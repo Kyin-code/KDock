@@ -111,8 +111,9 @@ fn year_dates(app: &AppHandle, year: i32, fetch: bool) -> Vec<String> {
     let key = year.to_string();
     let now = Utc::now().timestamp_millis();
     if let Some(item) = cache.years.get(&key) {
-        let cache_fresh = now - item.fetched_ms < CACHE_MAX_AGE_MS;
-        let recent_attempt = now - item.attempt_ms < CACHE_MAX_AGE_MS;
+        const FAIL_BACKOFF_MS: i64 = 30 * 60 * 1000;
+        let cache_fresh = item.fetched_ms > 0 && now - item.fetched_ms < CACHE_MAX_AGE_MS;
+        let recent_attempt = now - item.attempt_ms < FAIL_BACKOFF_MS;
         if !fetch || cache_fresh || recent_attempt {
             return item.dates.clone();
         }
@@ -199,12 +200,18 @@ fn next_change(ts_ms: i64, holidays: &HashSet<String>) -> i64 {
             return t;
         }
     }
-    next_minute
+    next_minute + 240 * 60_000
 }
 
 /// 给前端一次带齐当前状态和未来一年节假日；节假日只在这里按需联网并落盘缓存。
 #[tauri::command]
-pub fn agent_pricing_calendar(app: AppHandle, years: Option<Vec<i32>>) -> Value {
+pub async fn agent_pricing_calendar(app: AppHandle, years: Option<Vec<i32>>) -> Value {
+    tauri::async_runtime::spawn_blocking(move || agent_pricing_calendar_blocking(&app, years))
+        .await
+        .unwrap_or_else(|_| json!({ "error": "定价日历加载失败" }))
+}
+
+fn agent_pricing_calendar_blocking(app: &AppHandle, years: Option<Vec<i32>>) -> Value {
     let now = Utc::now().timestamp_millis();
     let this_year = china_time(now).map(|t| t.year()).unwrap_or(2026);
     let mut wanted = years.unwrap_or_else(|| vec![this_year]);
@@ -213,7 +220,7 @@ pub fn agent_pricing_calendar(app: AppHandle, years: Option<Vec<i32>>) -> Value 
     wanted.dedup();
     let mut out = BTreeMap::new();
     for year in wanted {
-        out.insert(year, year_dates(&app, year, true));
+        out.insert(year, year_dates(app, year, true));
     }
     let dates = out.get(&this_year).cloned().unwrap_or_default();
     let set: HashSet<String> = dates.into_iter().collect();

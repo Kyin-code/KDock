@@ -21,8 +21,19 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
+    pub fn parse_args(&self) -> Result<Value, String> {
+        let raw = self.raw_args.trim();
+        if raw.is_empty() {
+            return Ok(json!({}));
+        }
+        serde_json::from_str::<Value>(raw).map_err(|e| {
+            let preview: String = raw.chars().take(160).collect();
+            format!("工具参数 JSON 无效（{e}）：{preview}")
+        })
+    }
+
     pub fn args(&self) -> Value {
-        serde_json::from_str::<Value>(&self.raw_args).unwrap_or(json!({}))
+        self.parse_args().unwrap_or(json!({}))
     }
 }
 
@@ -42,7 +53,10 @@ fn usage_from(u: &Value) -> Usage {
     let num = |v: Option<&Value>| v.and_then(|x| x.as_u64()).unwrap_or(0);
     let prompt = num(u.get("prompt_tokens"));
     let completion = num(u.get("completion_tokens"));
-    let total = num(u.get("total_tokens"));
+    let mut total = num(u.get("total_tokens"));
+    if total == 0 {
+        total = prompt.saturating_add(completion);
+    }
     // DeepSeek 直接给 hit/miss；OpenAI 系给 prompt_tokens_details.cached_tokens
     let mut hit = num(u.get("prompt_cache_hit_tokens"));
     if hit == 0 {
@@ -316,12 +330,15 @@ pub fn chat(
                 if stop.load(Ordering::Relaxed) || !retryable || counted.emitted || attempt >= 3 {
                     return Err(last_err);
                 }
-                // 1.5s / 4s 退避
-                std::thread::sleep(std::time::Duration::from_millis(if attempt == 1 {
-                    1500
-                } else {
-                    4000
-                }));
+                // 1.5s / 4s 退避（按 100ms 切片检查 stop，点停止能立刻中断等待）
+                let wait_ms = if attempt == 1 { 1500u64 } else { 4000u64 };
+                let waited_end = Instant::now() + Duration::from_millis(wait_ms);
+                while Instant::now() < waited_end {
+                    if stop.load(Ordering::Relaxed) {
+                        return Err("用户停止".into());
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
             }
         }
     }
@@ -384,31 +401,52 @@ fn chat_once_openai(
         let text = resp
             .into_string()
             .map_err(|e| (format!("读响应失败: {e}"), true))?;
-        parse_plain(&text).map_err(|e| (e, false))
+        let out = parse_plain(&text).map_err(|e| (e, false))?;
+        if !out.reasoning.is_empty() {
+            sink.reasoning(&out.reasoning);
+        }
+        if !out.content.is_empty() {
+            sink.delta(&out.content);
+        }
+        Ok(out)
     }
 }
 
+fn extract_error_summary(body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<Value>(body) {
+        if let Some(msg) = v
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(|m| m.as_str())
+            .or_else(|| v.get("message").and_then(|m| m.as_str()))
+        {
+            let m = msg.trim();
+            if !m.is_empty() {
+                return m.chars().take(400).collect();
+            }
+        }
+    }
+    body.trim().chars().take(400).collect()
+}
+
 /// 返回 (人话, 值不值得重试)
-fn describe_http_error(url: &str, err: ureq::Error, payload: &str) -> (String, bool) {
+fn describe_http_error(url: &str, err: ureq::Error, _payload: &str) -> (String, bool) {
     match err {
         ureq::Error::Status(code, resp) => {
             let body = resp.into_string().unwrap_or_default();
-            let brief: String = body.chars().take(600).collect();
+            let brief = extract_error_summary(&body);
             // 429 限流、5xx 网关抖动都值得重试；4xx（形状/鉴权错）重试也没用
             let retryable = code == 429 || (500..600).contains(&code);
-            // 400/422 基本都是"请求形状不对"，把发出去的 body 落到临时文件里，方便对着看
-            let mut hint = String::new();
-            if code == 400 || code == 422 {
-                let path = std::env::temp_dir().join("kdock-agent-last-request.json");
-                if std::fs::write(&path, payload).is_ok() {
-                    hint = format!(
-                        "\n（发出去的请求已存到 {}，可以打开对着看）",
-                        path.display()
-                    );
-                }
-            }
+            let advice = match code {
+                401 | 403 => "（请检查设置中的 API Key 或账号权限）",
+                402 => "（账号余额不足或套餐已用完）",
+                404 => "（请检查模型名称或接口地址是否正确）",
+                413 => "（上下文超出模型上限，可尝试压缩上下文或新开会话）",
+                429 => "（请求触发限流或配额不足，稍后重试）",
+                _ => "",
+            };
             (
-                format!("模型返回 HTTP {}：{}{}", code, brief.trim(), hint),
+                format!("模型返回 HTTP {code}：{brief}{advice}"),
                 retryable,
             )
         }
@@ -497,7 +535,11 @@ fn read_sse(
                 sink.delta(text);
             }
         }
-        if let Some(text) = delta.get("reasoning_content").and_then(|v| v.as_str()) {
+        if let Some(text) = delta
+            .get("reasoning_content")
+            .or_else(|| delta.get("reasoning"))
+            .and_then(|v| v.as_str())
+        {
             if !text.is_empty() {
                 out.reasoning.push_str(text);
                 clock.mark();
@@ -509,10 +551,17 @@ fn read_sse(
                 clock.mark();
             }
             for call in calls {
-                let idx = call
-                    .get("index")
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(slots.len() as u64) as usize;
+                let idx = match call.get("index").and_then(|v| v.as_u64()) {
+                    Some(i) if i < 64 => i as usize,
+                    Some(_) => continue,
+                    None => {
+                        if !slots.is_empty() && call.get("id").and_then(|v| v.as_str()).unwrap_or("").is_empty() {
+                            slots.len() - 1
+                        } else {
+                            slots.len().min(63)
+                        }
+                    }
+                };
                 while slots.len() <= idx {
                     slots.push((String::new(), String::new(), String::new()));
                 }
@@ -583,18 +632,26 @@ fn parse_plain(text: &str) -> Result<ChatOut, String> {
     if let Some(err) = v.get("error") {
         return Err(format!("模型报错: {err}"));
     }
-    let msg = v
+    let first_choice = v
         .get("choices")
         .and_then(|c| c.as_array())
         .and_then(|a| a.first())
-        .and_then(|c| c.get("message"))
         .ok_or_else(|| {
             format!(
-                "响应里没有 message: {}",
+                "响应里没有 choices: {}",
                 text.chars().take(300).collect::<String>()
             )
         })?;
+    let msg = first_choice.get("message").ok_or_else(|| {
+        format!(
+            "响应里没有 message: {}",
+            text.chars().take(300).collect::<String>()
+        )
+    })?;
     let mut out = ChatOut::default();
+    if let Some(f) = first_choice.get("finish_reason").and_then(|x| x.as_str()) {
+        out.finish = f.to_string();
+    }
     out.response_model = v
         .get("model")
         .and_then(|x| x.as_str())

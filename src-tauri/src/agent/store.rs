@@ -36,14 +36,37 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    // 先写临时文件再改名：写到一半崩了不会把好文件弄坏
-    let tmp = path.with_extension("json.tmp");
+    // 每个写入方使用独立临时文件名，避免并发写同一 .json.tmp 互相覆盖；Windows 上若读方正打开目标文件则短暂重试。
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("data.json");
+    let tmp = path.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
     std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("改名到 {} 失败: {e}", path.display()))
+    let mut last_err = None;
+    for attempt in 0..4 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(12 * (attempt + 1)));
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&tmp);
+    Err(format!(
+        "改名到 {} 失败: {}",
+        path.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
 }
 
 // ── 供应商 profile ──────────────────────────────────────────────────
@@ -155,7 +178,14 @@ impl Provider {
         let base = self.endpoint.trim().trim_end_matches('/');
         if base.ends_with("/chat/completions") {
             base.to_string()
-        } else if base.ends_with("/v1") || base.ends_with("/api/v3") {
+        } else if base.ends_with("/v1")
+            || base.ends_with("/v2")
+            || base.ends_with("/v3")
+            || base.ends_with("/v4")
+            || base.ends_with("/openai")
+            || base.ends_with("/api/v3")
+            || base.ends_with("/api/paas/v4")
+        {
             format!("{base}/chat/completions")
         } else {
             format!("{base}/v1/chat/completions")
@@ -164,7 +194,19 @@ impl Provider {
     pub fn models_url(&self) -> String {
         let base = self.endpoint.trim().trim_end_matches('/');
         let cut = base.find("/chat/completions").unwrap_or(base.len());
-        format!("{}/models", &base[..cut])
+        let root = &base[..cut];
+        if root.ends_with("/v1")
+            || root.ends_with("/v2")
+            || root.ends_with("/v3")
+            || root.ends_with("/v4")
+            || root.ends_with("/openai")
+            || root.ends_with("/api/v3")
+            || root.ends_with("/api/paas/v4")
+        {
+            format!("{root}/models")
+        } else {
+            format!("{root}/v1/models")
+        }
     }
     /// 迁移并规范化思考强度列表：去空白、去重、保持顺序；旧单值自动并入。
     pub fn normalize_efforts(&mut self) {
@@ -462,8 +504,14 @@ mod dpapi {
         if ok == 0 {
             return Err(format!("DPAPI 调用失败: {}", std::io::Error::last_os_error()));
         }
-        let result = unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize).to_vec() };
-        unsafe { LocalFree(out.pb_data as *mut c_void) };
+        let result = if out.cb_data == 0 || out.pb_data.is_null() {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize).to_vec() }
+        };
+        if !out.pb_data.is_null() {
+            unsafe { LocalFree(out.pb_data as *mut c_void) };
+        }
         Ok(result)
     }
 
@@ -769,14 +817,23 @@ fn dir_signature_inner(dir: &Path, suffix: Option<&str>) -> String {
                 // 不过滤后缀时只关心目录（技能就是子目录）
                 continue;
             }
-            let t = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            parts.push(format!("{n}:{t}"));
+            let meta = if suffix.is_none() {
+                e.path().join("SKILL.md").metadata().or_else(|_| e.metadata())
+            } else {
+                e.metadata()
+            };
+            let (t, len) = meta
+                .map(|m| {
+                    let ms = m
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis())
+                        .unwrap_or(0);
+                    (ms, m.len())
+                })
+                .unwrap_or((0, 0));
+            parts.push(format!("{n}:{t}:{len}"));
         }
     }
     parts.sort();
@@ -1878,7 +1935,7 @@ pub fn default_workspace(app: &AppHandle) -> PathBuf {
     agent_dir(app).map(|d| d.join("workspace")).unwrap_or_else(|_| PathBuf::from("."))
 }
 
-/// 把相对路径钉在工作区内（拒绝绝对路径和 `..` 逃逸）—— 文件工具的守门人
+/// 把相对路径钉在工作区内（拒绝绝对路径、`..` 逃逸以及符号链接/联接点越界）—— 文件工具的守门人
 pub fn resolve_in_workspace(root: &Path, rel: &str) -> Result<PathBuf, String> {
     let rel = rel.trim().replace('\\', "/");
     if rel.starts_with('/') || rel.contains(':') {
@@ -1890,6 +1947,21 @@ pub fn resolve_in_workspace(root: &Path, rel: &str) -> Result<PathBuf, String> {
             "" | "." => continue,
             ".." => return Err("路径里不允许 ..".into()),
             other => out.push(other),
+        }
+    }
+    // 防符号链接 / NTFS Junction 逃逸：校验最近已存在祖先目录的规范路径仍在工作区内。
+    if let Ok(canon_root) = root.canonicalize() {
+        let mut probe = out.as_path();
+        while !probe.exists() {
+            match probe.parent() {
+                Some(parent) => probe = parent,
+                None => break,
+            }
+        }
+        if let Ok(canon_probe) = probe.canonicalize() {
+            if !canon_probe.starts_with(&canon_root) {
+                return Err("路径通过符号链接或目录联接跳出了工作区".into());
+            }
         }
     }
     Ok(out)

@@ -397,9 +397,11 @@ pub async fn agent_config_get(app: AppHandle) -> Value {
 
 /// 查这个供应商的余额（目前只接了 DeepSeek 的 /user/balance，别的厂商返回 supported=false）
 #[tauri::command]
-pub fn agent_provider_balance(app: AppHandle, id: String) -> Result<Value, String> {
+pub async fn agent_provider_balance(app: AppHandle, id: String) -> Result<Value, String> {
     let (provider, key) = resolve_provider(&app, Some(&id))?;
-    llm::balance(&provider, &key)
+    tauri::async_runtime::spawn_blocking(move || llm::balance(&provider, &key))
+        .await
+        .map_err(|e| format!("查询余额任务失败: {e}"))?
 }
 
 /// 链路快照。**用 try_lock**：设备读写/升级/link_read 这些长操作会把 link 独占很久，
@@ -446,6 +448,7 @@ pub fn agent_provider_save(
     if id.is_empty() {
         return Err("profile id 不能为空".into());
     }
+    provider.id = id.clone();
     match cfg.providers.iter().position(|p| p.id == id) {
         Some(i) => cfg.providers[i] = provider,
         None => cfg.providers.push(provider),
@@ -469,10 +472,17 @@ pub fn agent_provider_delete(app: AppHandle, id: String) -> Result<Value, String
     }
     store::save_providers(&app, &cfg)?;
     if let Some(p) = removed {
-        // The UI promises that deleting a provider also removes its key.
-        let _ = store::secret_set(&app, &p.id, "");
-        if !p.api_key_ref.trim().is_empty() && p.api_key_ref != p.id {
-            let _ = store::secret_set(&app, &p.api_key_ref, "");
+        let still_uses = |key_name: &str| {
+            cfg.providers
+                .iter()
+                .any(|other| other.id == key_name || other.api_key_ref.trim() == key_name)
+        };
+        if !still_uses(&p.id) {
+            let _ = store::secret_set(&app, &p.id, "");
+        }
+        let key_ref = p.api_key_ref.trim();
+        if !key_ref.is_empty() && key_ref != p.id && !still_uses(key_ref) {
+            let _ = store::secret_set(&app, key_ref, "");
         }
     }
     forget_speed(&app, &id);
@@ -502,16 +512,20 @@ pub fn agent_secret_set(app: AppHandle, name: String, value: String) -> Result<V
 
 /// 拉模型列表，给下拉框用（读已保存的 profile）
 #[tauri::command]
-pub fn agent_models(app: AppHandle, id: String) -> Result<Vec<String>, String> {
+pub async fn agent_models(app: AppHandle, id: String) -> Result<Vec<String>, String> {
     let (provider, key) = resolve_provider(&app, Some(&id))?;
-    llm::list_models(&provider, &key)
+    tauri::async_runtime::spawn_blocking(move || llm::list_models(&provider, &key))
+        .await
+        .map_err(|e| format!("拉取模型列表失败: {e}"))?
 }
 
 /// 连通性自检：发一句最短的话过去（读已保存的 profile）
 #[tauri::command]
-pub fn agent_ping_provider(app: AppHandle, id: String) -> Result<String, String> {
+pub async fn agent_ping_provider(app: AppHandle, id: String) -> Result<String, String> {
     let (provider, key) = resolve_provider(&app, Some(&id))?;
-    ping_once(&provider, &key)
+    tauri::async_runtime::spawn_blocking(move || ping_once(&provider, &key))
+        .await
+        .map_err(|e| format!("连通性自检任务失败: {e}"))?
 }
 
 fn ping_once(provider: &Provider, key: &str) -> Result<String, String> {
@@ -540,7 +554,7 @@ fn ping_once(provider: &Provider, key: &str) -> Result<String, String> {
 
 /// 用**表单里刚填的值**试连（不必先保存）—— 填完 Key 就能点
 #[tauri::command]
-pub fn agent_probe_models(
+pub async fn agent_probe_models(
     app: AppHandle,
     provider: Provider,
     api_key: Option<String>,
@@ -549,11 +563,13 @@ pub fn agent_probe_models(
         return Err("先填地址（endpoint）".into());
     }
     let key = form_key(&app, &provider, api_key);
-    llm::list_models(&provider, &key)
+    tauri::async_runtime::spawn_blocking(move || llm::list_models(&provider, &key))
+        .await
+        .map_err(|e| format!("探测模型列表失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn agent_probe_chat(
+pub async fn agent_probe_chat(
     app: AppHandle,
     provider: Provider,
     api_key: Option<String>,
@@ -565,14 +581,16 @@ pub fn agent_probe_chat(
         return Err("先填模型名".into());
     }
     let key = form_key(&app, &provider, api_key);
-    ping_once(&provider, &key)
+    tauri::async_runtime::spawn_blocking(move || ping_once(&provider, &key))
+        .await
+        .map_err(|e| format!("探测对话连通性失败: {e}"))?
 }
 
 /// 对同一模型实际发出多档思考请求，记录响应里可见的 reasoning、耗时和 token。
 /// 注意：很多厂商只返回最终答案、不暴露隐藏 CoT；这种情况下只能证明请求参数和
 /// 延迟/输出差异，不能把 reasoning 字符数当成模型内部真实思考量的绝对证明。
 #[tauri::command]
-pub fn agent_probe_reasoning(
+pub async fn agent_probe_reasoning(
     app: AppHandle,
     provider: Provider,
     api_key: Option<String>,
@@ -585,7 +603,9 @@ pub fn agent_probe_reasoning(
         return Err("先填模型名".into());
     }
     let key = form_key(&app, &provider, api_key);
-    probe_reasoning_core(provider, &key, efforts)
+    tauri::async_runtime::spawn_blocking(move || probe_reasoning_core(provider, &key, efforts))
+        .await
+        .map_err(|e| format!("探测思考强度失败: {e}"))?
 }
 
 fn probe_reasoning_core(
@@ -1701,14 +1721,12 @@ fn trim_for_request_detailed(
     let mut cut = head;
     let mut cur = messages.clone();
     while llm::estimate_messages_tokens(&cur) + tools_tokens > target {
-        // 找下一个"轮次边界"（用户消息，或者没有 tool_calls 的助手消息）
+        // 找下一个"轮次边界"（必须落在 user 消息，确保裁剪后第一条非 system 消息是 user，兼容 Anthropic 等严格接口）
         let mut next = cut;
         while next < messages.len() {
             let m = &messages[next];
             let is_user = m.get("role").and_then(|r| r.as_str()) == Some("user");
-            let plain_assistant = m.get("role").and_then(|r| r.as_str()) == Some("assistant")
-                && m.get("tool_calls").is_none();
-            if next > cut && (is_user || plain_assistant) {
+            if next > cut && is_user {
                 break;
             }
             next += 1;
@@ -1875,10 +1893,11 @@ fn events_to_messages(
         text.clear();
     }
 
-    // 是不是"思考型"模型：整段历史里只要出现过 reasoning，就认为是要回传的那种。
-    // （DeepSeek 的 thinking 档要求**每条带 tool_calls 的 assistant 消息**都必须有
-    //  reasoning_content 字段——哪怕那一轮它没输出思考，也得给个空串，否则 400。）
-    let thinking = events
+    // 压缩是"追加一条 summary + 跳过它覆盖的那段"，原文还在文件里（可以用 history_search 回查）。
+    let skip = store::summary_upto(events).min(events.len());
+    // 是不是"思考型"模型：只看当前活跃窗口（skip 之后）是否出现过 reasoning，
+    // 避免压缩/换到非思考模型后一直注入 reasoning_content。
+    let thinking = events[skip..]
         .iter()
         .any(|e| matches!(e, Event::Assistant { reasoning, .. } if !reasoning.trim().is_empty()));
 
@@ -1886,8 +1905,6 @@ fn events_to_messages(
         json!({ "role": "system", "content": system_prompt_frozen(app, session_id, workspace) }),
     ];
 
-    // 压缩是"追加一条 summary + 跳过它覆盖的那段"，原文还在文件里（可以用 history_search 回查）。
-    let skip = store::summary_upto(events).min(events.len());
     if let Some(sum) = store::summary_text(events) {
         out.push(json!({ "role": "user", "content": format!(
             "<对话摘要>\n下面是我们之前聊过的内容摘要（原始记录还在，要细节可以用 history_search 工具按关键词回查）：\n{sum}\n</对话摘要>"
@@ -1942,24 +1959,38 @@ fn events_to_messages(
                 pend_text.clear();
                 pend_reason.clear();
                 let mut answered: Vec<String> = Vec::new();
+                // 工具执行期间（例如用户切权限/改目标/自动命名）可能插进 Event::State 或 Event::Note，
+                // 不能因此截断并丢弃真实 ToolResult；先把它们暂存到所有 ToolResult 之后再发出。
+                let mut deferred_states: Vec<String> = Vec::new();
                 while i < events.len() {
-                    if let Event::ToolResult { id, text, ok, .. } = &events[i] {
-                        let body = if *ok {
-                            text.clone()
-                        } else {
-                            format!("[工具失败] {text}")
-                        };
-                        out.push(tool_msg(id, &body));
-                        answered.push(id.clone());
-                        i += 1;
-                    } else {
-                        break;
+                    match &events[i] {
+                        Event::ToolResult { id, text, ok, .. } => {
+                            let body = if *ok {
+                                text.clone()
+                            } else {
+                                format!("[工具失败] {text}")
+                            };
+                            out.push(tool_msg(id, &body));
+                            answered.push(id.clone());
+                            i += 1;
+                        }
+                        Event::State { text, .. } if answered.len() < ids.len() => {
+                            deferred_states.push(text.clone());
+                            i += 1;
+                        }
+                        Event::Note { .. } if answered.len() < ids.len() => {
+                            i += 1;
+                        }
+                        _ => break,
                     }
                 }
                 for id in ids {
                     if !answered.contains(&id) {
                         out.push(tool_msg(&id, "[这次调用没有结果：上一轮被中断]"));
                     }
+                }
+                for st_text in deferred_states {
+                    out.push(json!({ "role": "user", "content": st_text }));
                 }
             }
             // 状态注记：夹在对话里的小标签（权限/目标/称呼的变更），消息流里必须看得见
@@ -2083,26 +2114,23 @@ fn compact_if_needed(
         );
         return None;
     }
-    // **渐进式**：一次不用把欠的账全还清（欠太多时反而永远压不动）。
-    // 按"需要腾出的量"和"现有历史的 60%"取小 —— 每轮都往前推一点，几轮就收敛了。
+    // **渐进式**：从最老的未覆盖事件（covered）往前攒够 need_local 就切；
+    // 两个硬约束：至少留最后两条（最新一问一答），切点不能落在 tool 结果中间。
     let drop_want = need.min(history_tokens * 6 / 10).max(300);
     let need_local = ((drop_want as f64) / ratio).max(60.0) as usize;
-
-    // 从后往前攒够 need 就切；两个硬约束：至少留最后两条（最新一问一答），
-    // 切点不能落在 tool 结果中间（不然 tool_call / tool_result 被拆开，协议直接不合法）。
-    let mut keep_from = events.len();
+    let max_cut = events.len().saturating_sub(2);
+    let mut keep_from = covered;
     let mut acc = 0usize;
-    while keep_from > 0 && acc < need_local {
-        acc += llm::estimate_tokens(&event_brief(&events[keep_from - 1])) + 4;
-        keep_from -= 1;
-    }
-    if events.len() >= 2 && keep_from > events.len() - 2 {
-        keep_from = events.len() - 2;
+    while keep_from < max_cut && acc < need_local {
+        if !matches!(events[keep_from], Event::Summary { .. }) {
+            acc += llm::estimate_tokens(&event_brief(&events[keep_from])) + 4;
+        }
+        keep_from += 1;
     }
     while keep_from < events.len() && matches!(events[keep_from], Event::ToolResult { .. }) {
         keep_from += 1;
     }
-    if keep_from == 0 {
+    if keep_from <= covered || keep_from >= events.len() {
         diagnostics::context_event(
             app,
             session_id,
@@ -2121,7 +2149,15 @@ fn compact_if_needed(
             "上下文估算 {used} tokens 超预算 {budget}，历史也凑不够一段可压的（这一轮先照常跑）"
         ));
     }
-    let dropped: Vec<&Event> = events[..keep_from].iter().collect();
+    emit(
+        app,
+        "agent://note",
+        json!({ "session": session_id, "text": "上下文接近上限，正在压缩早期对话…" }),
+    );
+    let dropped: Vec<&Event> = events[covered..keep_from]
+        .iter()
+        .filter(|e| !matches!(e, Event::Summary { .. }))
+        .collect();
     // 摘要请求也得塞得下：只取要丢掉那段的**后半截**（越近越重要），并留出预算
     let mut transcript = String::new();
     let mut rev: Vec<&Event> = dropped.clone();
@@ -2154,9 +2190,19 @@ fn compact_if_needed(
     // 摘要这条也要留足输出额度：推理模型会把小额度全花在思考上、正文为空
     let mut summary_text = String::new();
     let mut last_err = String::new();
-    for budget in [provider.max_output_tokens.max(4000), 8000u32] {
+    let first_budget = provider.max_output_tokens.max(4000);
+    let second_budget = first_budget.max(8000);
+    let retry_budgets: Vec<u32> = if second_budget > first_budget {
+        vec![first_budget, second_budget]
+    } else {
+        vec![first_budget]
+    };
+    for budget_try in retry_budgets {
+        if stop_requested() {
+            return None;
+        }
         let mut big = provider.clone();
-        big.max_output_tokens = budget;
+        big.max_output_tokens = budget_try;
         let stop = AtomicBool::new(false);
         match llm::chat(&big, key, &msgs, &[], &stop, &mut llm::NullSink) {
             Ok(o) if !o.content.trim().is_empty() => {
@@ -2169,7 +2215,7 @@ fn compact_if_needed(
                     if o.finish.is_empty() { "?" } else { &o.finish },
                     o.content.chars().count(),
                     o.reasoning.chars().count(),
-                    budget
+                    budget_try
                 );
             }
             Err(e) => last_err = e,
@@ -2182,6 +2228,13 @@ fn compact_if_needed(
     } {
         Ok(summary) => match store::session_mark_summary(app, session_id, keep_from, &summary) {
             Ok(()) => {
+                // 清零旧的 last_tokens，避免下一轮拿压缩前的 reported 值立即再次触发压缩。
+                if let Some(mut meta) = store::session_meta_of(app, session_id) {
+                    meta.last_tokens = 0;
+                    meta.updated = now_ms();
+                    let _ = store::session_update_meta(app, &meta);
+                }
+                let dropped_count = keep_from.saturating_sub(covered);
                 diagnostics::context_event(
                     app,
                     session_id,
@@ -2196,7 +2249,7 @@ fn compact_if_needed(
                         "target": keep_target,
                         "historyTokens": history_tokens,
                         "keepFrom": keep_from,
-                        "droppedEvents": keep_from,
+                        "droppedEvents": dropped_count,
                         "summaryChars": summary.chars().count(),
                     }),
                 );
@@ -2204,9 +2257,9 @@ fn compact_if_needed(
                     app,
                     "agent://note",
                     json!({ "session": session_id,
-                        "text": format!("已压缩上下文：前 {} 条收成摘要（{} -> 预算 {} tokens）", keep_from, used, budget) }),
+                        "text": format!("已压缩上下文：收拢 {} 条早期记录为摘要（{} -> 预算 {} tokens）", dropped_count, used, budget) }),
                 );
-                Some(format!("已压缩：{} 条 -> 摘要", keep_from))
+                Some(format!("已压缩：{} 条 -> 摘要", dropped_count))
             }
             Err(e) => Some(format!("压缩后重写会话失败：{e}")),
         },
@@ -2226,10 +2279,19 @@ fn compact_if_needed(
                     "error": e,
                 }),
             );
-            // 摘要失败也要能继续：照样标记一段"已被丢弃"，但原文还在文件里（可回查）
-            let marker = format!("（这段内容的自动摘要没生成成功：{e}。原文还在会话文件里，可以用 history_search 回查）");
-            let _ = store::session_mark_summary(app, session_id, keep_from, &marker);
-            Some(format!("摘要没成功（{e}），这一段先标记为已跳过"))
+            // 摘要失败也要保留之前的有效摘要，不能覆盖丢失。
+            let note_tail = format!("（新增段落自动摘要失败：{e}。原文仍在会话文件里，可用 history_search 回查）");
+            let combined = if prev.trim().is_empty() {
+                note_tail
+            } else {
+                format!("{}\n\n{}", prev.trim(), note_tail)
+            };
+            let _ = store::session_mark_summary(app, session_id, keep_from, &combined);
+            if let Some(mut meta) = store::session_meta_of(app, session_id) {
+                meta.last_tokens = 0;
+                let _ = store::session_update_meta(app, &meta);
+            }
+            Some(format!("摘要没成功（{e}），已保留旧摘要并跳过本段"))
         }
     }
 }
@@ -2245,9 +2307,15 @@ fn host_call(
     args: &Value,
     timeout_ms: u64,
 ) -> Result<String, String> {
+    if stop_requested() {
+        return Err("用户停止了这一轮".into());
+    }
     // 示波器 / 流程 / 逻辑分析仪都是同一个前端页面，多个会话同时操作会互相覆盖。
     // 这里给 host 工具加一个进程内的串行门：不同会话排队，但不会丢结果。
     let _gate = st.host_gate.lock().map_err(|_| "host gate mutex".to_string())?;
+    if stop_requested() {
+        return Err("用户停止了这一轮".into());
+    }
     let id = st.host_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let (tx, rx) = std::sync::mpsc::channel();
     st.host_waiters
@@ -2259,12 +2327,27 @@ fn host_call(
         "agent://host_call",
         json!({ "id": id, "session": session, "tool": tool, "args": args }),
     );
-    let result = rx.recv_timeout(Duration::from_millis(timeout_ms));
+    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
+    let result = loop {
+        if stop_requested() {
+            break Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
+        }
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        if rem.is_zero() {
+            break Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        }
+        match rx.recv_timeout(rem.min(Duration::from_millis(200))) {
+            Ok(v) => break Ok(v),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(e) => break Err(e),
+        }
+    };
     if let Ok(mut map) = st.host_waiters.lock() {
         map.remove(&id);
     }
     match result {
         Ok(r) => r,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("用户停止了这一轮".into()),
         Err(_) => Err(format!(
             "前端没在 {}ms 内回这个工具的结果（{tool}）",
             timeout_ms
@@ -2280,6 +2363,9 @@ fn ask_user(
     tool: &str,
     args: &Value,
 ) -> Result<bool, String> {
+    if stop_requested() {
+        return Ok(false);
+    }
     let id = st.approve_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let (tx, rx) = std::sync::mpsc::channel();
     st.approve_waiters
@@ -2293,7 +2379,21 @@ fn ask_user(
             "id": id, "session": session, "tool": tool, "args": args
         }),
     );
-    let r = rx.recv_timeout(Duration::from_secs(300));
+    let deadline = std::time::Instant::now() + Duration::from_secs(300);
+    let r = loop {
+        if stop_requested() {
+            break Ok(false);
+        }
+        let rem = deadline.saturating_duration_since(std::time::Instant::now());
+        if rem.is_zero() {
+            break Err(std::sync::mpsc::RecvTimeoutError::Timeout);
+        }
+        match rx.recv_timeout(rem.min(Duration::from_millis(200))) {
+            Ok(ok) => break Ok(ok),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(e) => break Err(e),
+        }
+    };
     if let Ok(mut m) = st.approve_waiters.lock() {
         m.remove(&id);
     }
@@ -2390,7 +2490,13 @@ fn maybe_auto_title(app: &AppHandle, session_id: &str, provider: &Provider, key:
     if title.is_empty() {
         title = fallback;
     }
-    let mut meta = meta;
+    // 重新读最新 meta，避免 LLM 命名耗时期间覆盖并发更新的 usage/cost/perm/goal
+    let Some(mut meta) = store::session_meta_of(app, session_id) else {
+        return;
+    };
+    if !(meta.title.trim().is_empty() || meta.title == "新会话") {
+        return;
+    }
     meta.title = title.clone();
     if user_name_supported_by_message(&user_name, &first) {
         meta.user_name = user_name.trim().to_string();
@@ -2403,7 +2509,7 @@ fn maybe_auto_title(app: &AppHandle, session_id: &str, provider: &Provider, key:
         // 只刷新标题，不往对话里塞系统消息（名字本来就显示在对话头上）
         emit(app, "agent://session", json!(meta));
         // 称呼是**会话状态**：用一条注记告诉模型（别写进系统提示，那样每轮前缀都不一样了）
-        if !user_name.trim().is_empty() || !agent_name.trim().is_empty() {
+        if !meta.user_name.trim().is_empty() || !meta.agent_name.trim().is_empty() {
             append_state_note(app, session_id);
         }
     }
@@ -2542,6 +2648,63 @@ impl llm::ChatSink for BatchedSink {
     }
 }
 
+/// 命令白名单前缀匹配：防 shell 串联/重定向绕过（`git status && evil`）和前缀粘连（`ls` 命中 `lsof`）。
+fn allow_cmd_matches(cmd: &str, prefix: &str) -> bool {
+    let cmd = cmd.trim();
+    let prefix = prefix.trim();
+    if cmd.is_empty() || prefix.is_empty() {
+        return false;
+    }
+    if cmd.contains("&&")
+        || cmd.contains("||")
+        || cmd.contains(';')
+        || cmd.contains('|')
+        || cmd.contains('`')
+        || cmd.contains("$(")
+        || cmd.contains('\n')
+        || cmd.contains('\r')
+        || cmd.contains('>')
+        || cmd.contains('<')
+    {
+        return false;
+    }
+    match cmd.strip_prefix(prefix) {
+        Some("") => true,
+        Some(rest) => rest.starts_with(|c: char| c.is_whitespace()),
+        None => false,
+    }
+}
+
+/// 保证即使 run_turn 内部意外 panic，也会释放运行槽并通知前端恢复空闲。
+struct RunSlotGuard {
+    app: AppHandle,
+    st: Arc<AgentState>,
+    session_id: String,
+    handle: Arc<RunHandle>,
+    disarmed: bool,
+}
+
+impl Drop for RunSlotGuard {
+    fn drop(&mut self) {
+        if self.disarmed {
+            return;
+        }
+        CURRENT_STOP.with(|slot| *slot.borrow_mut() = None);
+        let _ = finish_run_slot(&self.st, &self.session_id, &self.handle);
+        emit(
+            &self.app,
+            "agent://error",
+            json!({ "session": self.session_id, "text": "Agent 内部执行异常中断，已自动恢复空闲状态" }),
+        );
+        emit(
+            &self.app,
+            "agent://state",
+            json!({ "running": false, "session": self.session_id }),
+        );
+        emit(&self.app, "agent://done", json!({ "session": self.session_id }));
+    }
+}
+
 fn run_turn(
     app: AppHandle,
     session_id: String,
@@ -2552,6 +2715,13 @@ fn run_turn(
     handle: Arc<RunHandle>,
 ) {
     let st = app.state::<Arc<AgentState>>().inner().clone();
+    let mut slot_guard = RunSlotGuard {
+        app: app.clone(),
+        st: st.clone(),
+        session_id: session_id.clone(),
+        handle: handle.clone(),
+        disarmed: false,
+    };
     let stop = handle.stop.clone();
     let ws = workspace_of(&app, &session_id);
     let _ = std::fs::create_dir_all(&ws);
@@ -2631,9 +2801,9 @@ fn run_turn(
             let tools_schema = tools_schema_frozen(&app, &session_id);
             let budget_now = provider.input_budget() as usize;
             // 摘要之外的再裁一道（只影响这次请求）。口径要和 provider 对齐：
-            // 工具定义也在 prompt 里，估算时得一起算，否则阈值永远踩不准
+            // 工具定义也在 prompt 里，估算时得一起算，否则阈值永远踩不准（estimate_tokens 已按 token 估算，不能再 / 4）
             let tools_est =
-                llm::estimate_tokens(&serde_json::to_string(&tools_schema).unwrap_or_default()) / 4;
+                llm::estimate_tokens(&serde_json::to_string(&tools_schema).unwrap_or_default());
             let (messages, trim) = trim_for_request_detailed(
                 events_to_messages(&app, &session_id, &events, &ws),
                 budget_now.max(1),
@@ -2827,9 +2997,22 @@ fn run_turn(
                     &session_id,
                     &Event::Note {
                         text: format!(
-                        "模型输出撞到 max_tokens 上限被截断（finish={}），自动续写第 {} / {} 次",
-                        out.finish, trunc_continues, MAX_TRUNC_CONTINUE
-                    ),
+                            "模型输出撞到 max_tokens 上限被截断（finish={}），自动续写第 {} / {} 次",
+                            out.finish, trunc_continues, MAX_TRUNC_CONTINUE
+                        ),
+                        ts: 0,
+                    },
+                )?;
+                let cue = if out.content.trim().is_empty() {
+                    "上一轮思考耗尽了输出额度导致正文为空，请直接给出简洁的结论或下一步行动。"
+                } else {
+                    "上一条输出因达到最大输出长度被截断，请紧接着继续输出剩余内容（不要重复前面已写过的部分）。"
+                };
+                store::session_append(
+                    &app,
+                    &session_id,
+                    &Event::State {
+                        text: format!("<会话状态>\n{cue}\n</会话状态>"),
                         ts: 0,
                     },
                 )?;
@@ -2876,8 +3059,8 @@ fn run_turn(
                 store::session_append(
                     &app,
                     &session_id,
-                    &Event::Note {
-                        text: text.clone(),
+                    &Event::State {
+                        text: format!("<会话状态>\n{text}\n</会话状态>"),
                         ts: 0,
                     },
                 )?;
@@ -2908,31 +3091,21 @@ fn run_turn(
                 store::session_append(
                     &app,
                     &session_id,
-                    &Event::Note {
-                        text: text.clone(),
+                    &Event::State {
+                        text: format!("<会话状态>\n{text}\n</会话状态>"),
                         ts: 0,
                     },
                 )?;
                 emit(&app, "agent://note", json!({ "session": session_id, "text": text }));
             }
-            // 执行工具（逐个，串行 —— 设备类操作没必要并行，还容易打架）
-            for call in out.tool_calls.iter() {
-                if stop.load(Ordering::Relaxed) {
-                    return Ok(());
-                }
-                let args = call.args();
-                // 权限可以在回合运行中切换。每个工具执行前重新读取，不能复用
-                // turn 开始时的旧快照，否则切到“自动”后后续工具仍会逐条审批。
-                let live_meta = store::session_meta_of(&app, &session_id);
-                let perm_now = live_meta
-                    .as_ref()
-                    .map(|m| m.perm.clone())
-                    .unwrap_or_else(|| "ask".into());
-                let allow_now = live_meta.as_ref().map(|m| m.allow.clone()).unwrap_or_default();
-                let allow_cmd_now = live_meta
-                    .as_ref()
-                    .map(|m| m.allow_cmd.clone())
-                    .unwrap_or_default();
+            // 先把本轮所有 ToolCall 连续落盘，再逐个执行并写 ToolResult，保持多工具调用消息结构完整。
+            let parsed_calls: Vec<(&llm::ToolCall, Result<Value, String>)> = out
+                .tool_calls
+                .iter()
+                .map(|call| (call, call.parse_args()))
+                .collect();
+            for (call, parsed) in &parsed_calls {
+                let args = parsed.as_ref().cloned().unwrap_or_else(|_| json!({}));
                 store::session_append(
                     &app,
                     &session_id,
@@ -2949,6 +3122,47 @@ fn run_turn(
                     json!({ "session": session_id, "round": round + 1,
                     "id": call.id, "name": call.name, "args": args }),
                 );
+            }
+            // 执行工具（逐个，串行 —— 设备类操作没必要并行，还容易打架）
+            for (call, parsed) in parsed_calls {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let args = match parsed {
+                    Ok(v) => v,
+                    Err(parse_err) => {
+                        store::session_append(
+                            &app,
+                            &session_id,
+                            &Event::ToolResult {
+                                id: call.id.clone(),
+                                name: call.name.clone(),
+                                ok: false,
+                                text: parse_err.clone(),
+                                ts: 0,
+                            },
+                        )?;
+                        emit(
+                            &app,
+                            "agent://tool_result",
+                            json!({ "session": session_id, "id": call.id, "name": call.name,
+                                "args": json!({}), "ok": false, "text": parse_err }),
+                        );
+                        continue;
+                    }
+                };
+                // 权限可以在回合运行中切换。每个工具执行前重新读取，不能复用
+                // turn 开始时的旧快照，否则切到“自动”后后续工具仍会逐条审批。
+                let live_meta = store::session_meta_of(&app, &session_id);
+                let perm_now = live_meta
+                    .as_ref()
+                    .map(|m| m.perm.clone())
+                    .unwrap_or_else(|| "ask".into());
+                let allow_now = live_meta.as_ref().map(|m| m.allow.clone()).unwrap_or_default();
+                let allow_cmd_now = live_meta
+                    .as_ref()
+                    .map(|m| m.allow_cmd.clone())
+                    .unwrap_or_default();
                 let ctx = ToolCtx {
                     app: &app,
                     state: &st,
@@ -2961,12 +3175,8 @@ fn run_turn(
                             return true;
                         }
                         if matches!(tool, "local_run" | "workspace_run" | "workspace_test" | "ssh_run") {
-                            let cmd = a.get("cmd").and_then(|v| v.as_str()).unwrap_or("").trim();
-                            return !cmd.is_empty()
-                                && allow_cmd_now.iter().any(|p| {
-                                    let p = p.trim();
-                                    !p.is_empty() && cmd.starts_with(p)
-                                });
+                            let cmd = a.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+                            return allow_cmd_now.iter().any(|p| allow_cmd_matches(cmd, p));
                         }
                         false
                     },
@@ -3019,6 +3229,7 @@ fn run_turn(
         Ok(())
     })();
 
+    let turn_failed = result.is_err();
     if let Err(e) = result {
         let _ = store::session_append(
             &app,
@@ -3034,8 +3245,8 @@ fn run_turn(
             json!({ "session": session_id, "text": e }),
         );
     }
-    // 起会话名放在最后、另开线程：它还要问一次模型，不能让用户干等。
-    {
+    // 起会话名放在最后、另开线程：失败或被停止的轮次不白花额外请求。
+    if !turn_failed && !stop.load(Ordering::Relaxed) {
         let app2 = app.clone();
         let sid = session_id.clone();
         let prov = provider.clone();
@@ -3047,6 +3258,7 @@ fn run_turn(
         // messages as ordinary user turns, but do not auto-start another run.
         let _ = drain_pending(&app, &handle.pending, &session_id);
     }
+    slot_guard.disarmed = true;
     if let Some((next_handle, pending_messages)) = finish_run_slot(&st, &session_id, &handle) {
         let app2 = app.clone();
         let sid = session_id.clone();
@@ -3117,6 +3329,7 @@ pub fn agent_send(
         }
         g.insert(session_id.clone(), handle.clone());
     }
+    STOPPED.store(false, Ordering::Relaxed);
     let app2 = app.clone();
     std::thread::spawn(move || {
         run_turn(app2, session_id, provider, key, vec![text], false, handle)
@@ -3130,11 +3343,20 @@ pub fn agent_send(
 pub async fn agent_running(app: AppHandle, session: Option<String>) -> Value {
     let st = app.state::<Arc<AgentState>>().inner().clone();
     let running = st.running(session.as_deref());
+    let stop_req = if let Some(sid) = session.as_deref() {
+        st.runs
+            .lock()
+            .ok()
+            .and_then(|g| g.get(sid).map(|h| h.stop.load(Ordering::Relaxed)))
+            .unwrap_or(false)
+    } else {
+        STOPPED.load(Ordering::Relaxed)
+    };
     json!({
         "running": running,
         "sessions": st.running_sessions(),
         "link": link_snapshot(&app, session.as_deref()),
-        "stopRequested": stop_requested(),
+        "stopRequested": stop_req,
     })
 }
 
@@ -3339,20 +3561,29 @@ pub fn mcp_delete(app: AppHandle, id: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn mcp_test(app: AppHandle, id: String) -> Result<String, String> {
-    mcp::describe(&app, &id)
+pub async fn mcp_test(app: AppHandle, id: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || mcp::describe(&app, &id))
+        .await
+        .map_err(|e| format!("MCP 测试任务失败: {e}"))?
 }
 
 #[tauri::command]
-pub fn mcp_call(app: AppHandle, id: String, tool: String, args: Value) -> Result<String, String> {
+pub async fn mcp_call(app: AppHandle, id: String, tool: String, args: Value) -> Result<String, String> {
     let srv = mcp::find(&app, &id).ok_or("找不到这个 MCP 服务")?;
-    mcp::call_tool(&srv, &tool, &args)
+    tauri::async_runtime::spawn_blocking(move || mcp::call_tool(&srv, &tool, &args))
+        .await
+        .map_err(|e| format!("MCP 调用任务失败: {e}"))?
 }
+
 #[tauri::command]
-pub fn mcp_tools(app: AppHandle, id: String) -> Result<Vec<Value>, String> {
+pub async fn mcp_tools(app: AppHandle, id: String) -> Result<Vec<Value>, String> {
     let srv = mcp::find(&app, &id).ok_or("找不到这个 MCP 服务")?;
-    let (_info, tools) = mcp::probe(&srv)?;
-    Ok(tools)
+    tauri::async_runtime::spawn_blocking(move || {
+        let (_info, tools) = mcp::probe(&srv)?;
+        Ok(tools)
+    })
+    .await
+    .map_err(|e| format!("MCP 工具列举失败: {e}"))?
 }
 
 #[tauri::command]
@@ -3362,13 +3593,17 @@ pub fn mcp_path_hint(app: AppHandle) -> String {
 
 /// 手动压缩一次上下文
 #[tauri::command]
-pub fn agent_compact(app: AppHandle, session_id: String) -> Result<Value, String> {
+pub async fn agent_compact(app: AppHandle, session_id: String) -> Result<Value, String> {
     let meta = store::session_meta_of(&app, &session_id).ok_or("找不到这个会话")?;
     let (provider, key) = resolve_provider(&app, Some(&meta.provider_id))?;
-    match compact_if_needed(&app, &provider, &key, &session_id, "manual") {
-        Some(note) => Ok(json!({ "ok": true, "note": note })),
-        None => Ok(json!({ "ok": true, "note": "上下文还很富裕，不用压缩" })),
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        match compact_if_needed(&app, &provider, &key, &session_id, "manual") {
+            Some(note) => Ok(json!({ "ok": true, "note": note })),
+            None => Ok(json!({ "ok": true, "note": "上下文还很富裕，不用压缩" })),
+        }
+    })
+    .await
+    .map_err(|e| format!("压缩任务失败: {e}"))?
 }
 
 /// 查这个供应商的余额（目前只接了 DeepSeek 的 /user/balance，别的厂商返回 supported=false）

@@ -58,16 +58,19 @@ fn to_anthropic_tools(tools: &[Value]) -> Vec<Value> {
 pub fn to_anthropic_messages(messages: &[Value]) -> (String, Vec<Value>) {
     let mut system = String::new();
     let mut out: Vec<Value> = Vec::new();
-    let is_tool_result_group = |m: &Value| -> bool {
-        m.get("role").and_then(|r| r.as_str()) == Some("user")
-            && m.get("content")
-                .and_then(|c| c.as_array())
-                .map(|a| {
-                    !a.is_empty()
-                        && a.iter()
-                            .all(|b| b.get("type").and_then(|t| t.as_str()) == Some("tool_result"))
-                })
-                .unwrap_or(false)
+    let push_blocks = |out: &mut Vec<Value>, role: &str, mut blocks: Vec<Value>| {
+        if blocks.is_empty() {
+            return;
+        }
+        if let Some(last) = out.last_mut() {
+            if last.get("role").and_then(|r| r.as_str()) == Some(role) {
+                if let Some(arr) = last.get_mut("content").and_then(|c| c.as_array_mut()) {
+                    arr.append(&mut blocks);
+                    return;
+                }
+            }
+        }
+        out.push(json!({ "role": role, "content": blocks }));
     };
     for m in messages {
         match m.get("role").and_then(|r| r.as_str()).unwrap_or("") {
@@ -84,11 +87,12 @@ pub fn to_anthropic_messages(messages: &[Value]) -> (String, Vec<Value>) {
                     system.push_str(t);
                 }
             }
-            "user" => out.push(json!({
-                "role": "user",
-                "content": [{ "type": "text",
-                              "text": m.get("content").and_then(|c| c.as_str()).unwrap_or("") }]
-            })),
+            "user" => {
+                let t = m.get("content").and_then(|c| c.as_str()).unwrap_or("");
+                if !t.is_empty() {
+                    push_blocks(&mut out, "user", vec![json!({ "type": "text", "text": t })]);
+                }
+            }
             "assistant" => {
                 let mut blocks: Vec<Value> = Vec::new();
                 if let Some(t) = m.get("content").and_then(|c| c.as_str()) {
@@ -99,43 +103,49 @@ pub fn to_anthropic_messages(messages: &[Value]) -> (String, Vec<Value>) {
                 if let Some(calls) = m.get("tool_calls").and_then(|c| c.as_array()) {
                     for c in calls {
                         let f = c.get("function").cloned().unwrap_or_else(|| json!({}));
+                        let name = f.get("name").and_then(|n| n.as_str()).unwrap_or("").trim();
+                        if name.is_empty() {
+                            continue;
+                        }
                         let raw = f.get("arguments").and_then(|a| a.as_str()).unwrap_or("{}");
+                        let input = serde_json::from_str::<Value>(raw)
+                            .ok()
+                            .filter(|v| v.is_object())
+                            .unwrap_or_else(|| json!({}));
                         blocks.push(json!({
                             "type": "tool_use",
                             "id": c.get("id").and_then(|i| i.as_str()).unwrap_or("call"),
-                            "name": f.get("name").and_then(|n| n.as_str()).unwrap_or(""),
-                            "input": serde_json::from_str::<Value>(raw).unwrap_or_else(|_| json!({})),
+                            "name": name,
+                            "input": input,
                         }));
                     }
                 }
                 if blocks.is_empty() {
                     continue; // 空 assistant（有些轮次只有思考）没有意义，跳过
                 }
-                out.push(json!({ "role": "assistant", "content": blocks }));
+                push_blocks(&mut out, "assistant", blocks);
             }
             "tool" => {
+                let text = m.get("content").and_then(|c| c.as_str()).unwrap_or("");
+                let content_text = if text.is_empty() { "(empty)" } else { text };
                 let block = json!({
                     "type": "tool_result",
                     "tool_use_id": m.get("tool_call_id").and_then(|i| i.as_str()).unwrap_or(""),
-                    "content": [{ "type": "text",
-                                  "text": m.get("content").and_then(|c| c.as_str()).unwrap_or("") }],
+                    "content": [{ "type": "text", "text": content_text }],
                 });
-                // 连续的工具结果并进同一条 user 消息（Anthropic 就是这么要求的）
-                let append = out.last().map(is_tool_result_group).unwrap_or(false);
-                if append {
-                    if let Some(arr) = out
-                        .last_mut()
-                        .and_then(|l| l.get_mut("content"))
-                        .and_then(|c| c.as_array_mut())
-                    {
-                        arr.push(block);
-                    }
-                } else {
-                    out.push(json!({ "role": "user", "content": [block] }));
-                }
+                push_blocks(&mut out, "user", vec![block]);
             }
             _ => {}
         }
+    }
+    // Anthropic Messages API strictly requires the first message to be role "user".
+    while out
+        .first()
+        .and_then(|m| m.get("role"))
+        .and_then(|r| r.as_str())
+        == Some("assistant")
+    {
+        out.remove(0);
     }
     (system, out)
 }
@@ -547,11 +557,21 @@ fn read_sse(
                             clock.mark();
                         }
                     }
+                    "text" => {
+                        if let Some(t) = cb.get("text").and_then(|x| x.as_str()) {
+                            if !t.is_empty() {
+                                out.content.push_str(t);
+                                clock.mark();
+                                sink.delta(t);
+                            }
+                        }
+                    }
                     "thinking" => {
                         if let Some(t) = cb.get("thinking").and_then(|x| x.as_str()) {
                             if !t.is_empty() {
                                 out.reasoning.push_str(t);
                                 clock.mark();
+                                sink.reasoning(t);
                             }
                         }
                     }
@@ -606,11 +626,15 @@ fn read_sse(
                 }
                 if let Some(u) = ev.get("usage") {
                     let more = usage_from(u);
-                    // message_delta 只带 output_tokens（有时也带最终 input），别把 input 覆盖没了
+                    // message_delta 只带 output_tokens（有时也带最终 input），别把之前的 cache_hit 覆盖没了
                     if more.prompt_tokens > 0 {
                         out.usage.prompt_tokens = more.prompt_tokens;
-                        out.usage.cache_hit_tokens = more.cache_hit_tokens;
-                        out.usage.cache_miss_tokens = more.cache_miss_tokens;
+                        if more.cache_hit_tokens > 0 || u.get("cache_read_input_tokens").is_some() {
+                            out.usage.cache_hit_tokens = more.cache_hit_tokens;
+                        }
+                        if more.cache_miss_tokens > 0 {
+                            out.usage.cache_miss_tokens = more.cache_miss_tokens;
+                        }
                     }
                     if more.completion_tokens > 0 {
                         out.usage.completion_tokens = more.completion_tokens;
