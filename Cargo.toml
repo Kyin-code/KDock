@@ -3,6 +3,6 @@ resolver = "2"
 members = ["crates/kdock-core", "src-tauri"]
 
 [workspace.package]
-version = "0.3.37"
+version = "0.3.38"
 edition = "2021"
 

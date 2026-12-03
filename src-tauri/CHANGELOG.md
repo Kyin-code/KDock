@@ -1,5 +1,19 @@
 # Changelog
 
+<!-- semifold:release version=0.3.38 -->
+## v0.3.38
+
+### 新增
+
+- feat(ux): polish Agent streaming, onboarding, markdown, actions, approvals, and session ergonomics
+
+### Dependencies
+
+- Update kdock-core to 0.3.38.
+<!-- semifold:release:end -->
+
+
+
 <!-- semifold:release version=0.3.37 -->
 ## v0.3.37
 
