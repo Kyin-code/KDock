@@ -5740,9 +5740,36 @@ html[data-tab="usb"] .params {
   border-color: hsl(var(--primary) / .65);
 }
 
-.aggoal-btn {
-  margin-right: 4px;
-  font-family: inherit;
+.ladevdetails {
+  flex: 0 0 auto;
+  margin: 0;
+}
+.ladevdetails > .ladevbar {
+  margin-top: 6px;
+}
+.seqpop,
+.rtfilterpop {
+  min-width: 156px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+}
+.seqpop > .btn {
+  width: 100%;
+  justify-content: flex-start;
+}
+.rtfilterpop > .chk {
+  white-space: nowrap;
+}
+.adv > .cardacts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+.adv > .cardacts > .btn {
+  margin-left: 0;
 }
 
 #ag-input.dragover {

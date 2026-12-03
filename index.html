@@ -689,20 +689,22 @@
 
               <div class="cardtitle">数据目录</div>
               <p class="hint" id="set-datadir"></p>
-              <div class="cardtitle">agent 能用的工具</div>
-              <div id="ag-tool-list" class="agentlist"></div>
+              <details class="adv">
+                <summary>内置工具总览</summary>
+                <div id="ag-tool-list" class="agentlist"></div>
+              </details>
             </div>
 
             <!-- 技能：本机技能的全部管理（Agent 信息页只放开关） -->
             <div class="setpane" data-setpane="skills" hidden>
               <p class="hint">两层分工（照 Codex 的规矩）：<b>技能</b>是按需读的流程 —— 上下文里只有一行
-                「名字 — 什么时候用」，正文要模型自己读；<b>指导文件 AGENTS.md</b>是一直播在场的东西
+                「名字 — 什么时候用」，正文要模型自己读；<b>指导文件 AGENTS.md</b>是一直在场的东西
                 （人格 / 口吻 / 通用规矩 / 项目规矩）。程序自带的行为规则不在这里，也不对外开放。</p>
 
               <div class="setcard">
                 <div class="cardtitle">全局指导（每轮都在场）<span class="grow"></span>
                   <span id="set-guidance-path" class="lb"></span></div>
-                <textarea id="set-guidance" rows="7" class="agskill"
+                <textarea id="set-guidance" rows="6" class="agskill"
                   placeholder="人格 / 口吻 / 通用规矩写这儿（等价于 Codex 的全局 AGENTS.md）。&#10;例：&#10;# 身份&#10;- 说话简短，先给结论。&#10;- 做事前先看现状，改设备状态前先说明。"></textarea>
                 <div class="trow">
                   <button id="set-guidance-save" class="btn small primary">保存指导</button>
@@ -726,30 +728,32 @@
                 </div>
               </div>
 
-              <div class="setcard">
-                <div class="cardtitle">工作区技能（项目级：存在即生效）<span class="grow"></span>
-                  <select id="set-wsskill-ws" class="tight" title="看哪个工作区的技能"></select></div>
-                <div id="set-wsskill-list" class="agentlist skilllist"></div>
+              <details class="adv">
+                <summary>工作区技能（项目级）</summary>
                 <div class="trow">
+                  <select id="set-wsskill-ws" class="tight" title="看哪个工作区的技能"></select>
+                  <span class="grow"></span>
                   <button id="set-wsskill-open" class="btn small">打开 .kdock_skill 目录</button>
-                  <span class="lb">放在 <code>&lt;工作区&gt;/.kdock_skill/&lt;名字&gt;/SKILL.md</code>，随项目走</span>
                 </div>
-              </div>
+                <div id="set-wsskill-list" class="agentlist skilllist"></div>
+                <p class="hint">放在 <code>&lt;工作区&gt;/.kdock_skill/&lt;名字&gt;/SKILL.md</code>，随项目走</p>
+              </details>
 
-              <div class="setcard">
-                <div class="cardtitle">技能归档（skill-archive：工作区技能的备份）<span class="grow"></span><span id="set-archive-count" class="lb"></span></div>
+              <details class="adv">
+                <summary>技能归档（备份）</summary>
+                <div class="trow"><span id="set-archive-count" class="lb"></span></div>
                 <div id="set-archive-list" class="agentlist"></div>
-              </div>
+              </details>
 
-              <div class="setcard">
-                <div class="cardtitle">斜杠指令（/xxx）</div>
+              <details class="adv">
+                <summary>斜杠指令（/xxx）</summary>
                 <p class="hint">一条 .md 一条指令：frontmatter 里写 name / description，正文就是提示词模板（里面的 {{args}} 会换成命令后面跟的参数）。把文件丢进下面的目录就行 —— 技能作者也能随技能一起分发。</p>
                 <div class="trow">
                   <span id="set-slash-dir" class="lb" title=""></span>
                   <span class="grow"></span>
                   <button id="set-slash-open" class="btn small">打开指令目录</button>
                 </div>
-              </div>
+              </details>
               <div class="setcard">
                 <div class="cardtitle">编辑技能<span class="grow"></span>
                   <span class="lb" id="set-skill-scope">点上面列表里的一项读进来</span></div>
@@ -886,7 +890,6 @@
         <div class="navsec">
           <div class="navgroup">调试</div>
           <button class="navitem active" data-tab="link"><svg class="navico" aria-hidden="true"><use href="#ni-transfer"></use></svg><span>传输</span></button>
-          <button class="navitem" data-tab="cmds"><svg class="navico" aria-hidden="true"><use href="#ni-terminal"></use></svg><span>命令表</span></button>
           <button class="navitem" data-tab="usb" title="监听：本机 USB（USBPcap）/ 网络（tshark）原始数据"><svg class="navico" aria-hidden="true"><use href="#ni-monitor"></use></svg><span>监听</span></button>
         </div>
         <div class="navsec">
@@ -978,14 +981,16 @@
               <select id="history" class="tight"><option value="" data-en="History…">历史记录…</option></select>
               <button id="clear" class="btn small">清屏</button>
               <span class="grow"></span>
-              <label class="chk" title="显示时间戳"><input type="checkbox" id="show-ts" checked /> 时间戳</label>
-              <label class="chk" title="显示行号"><input type="checkbox" id="show-no" /> 序号</label>
-              <label class="chk" title="显示 RX/TX 方向"><input type="checkbox" id="show-dir" /> 方向标记</label>
               <details class="more" id="more-panel" data-popover>
                 <summary class="btn small" title="传输设置">更多 ⋯</summary>
                 <div class="morebox panelbox">
                   <section class="msec">
                     <div class="msec-h">显示</div>
+                    <div class="mline">
+                      <label class="chk" title="显示时间戳"><input type="checkbox" id="show-ts" checked /> 时间戳</label>
+                      <label class="chk" title="显示行号"><input type="checkbox" id="show-no" /> 序号</label>
+                      <label class="chk" title="显示 RX/TX 方向"><input type="checkbox" id="show-dir" /> 方向标记</label>
+                    </div>
                     <div class="mline">
                       <label class="lb" for="encoding">编码</label>
                       <select id="encoding" class="tight" title="显示编码">
@@ -1076,8 +1081,6 @@
             <button id="usb-trace-save" class="btn small">保存…</button>
           </div>
           <div class="trow" id="usb-local-bar">
-            <span class="lb">本机 USB</span>
-            <span class="lb">设备</span>
             <select id="usb-cap-target" class="tight" title="只抓这个设备节点（USB 地址来自 Hub 端口信息）"></select>
             <button id="usb-cap-start" class="btn small primary">开始抓包</button>
             <button id="usb-cap-stop" class="btn small">停止抓包</button>
@@ -1085,7 +1088,6 @@
             <label class="chk" title="只看控制传输：设备枚举和 RNDIS 握手都在这里"><input type="checkbox" id="usb-ctl-only" /> 只看控制传输</label>
           </div>
           <div class="trow" id="net-bar" hidden>
-            <span class="lb">网络</span>
             <select id="net-iface" class="tight" title="tshark 列的网卡"></select>
             <button id="net-start" class="btn small primary">开始抓包</button>
             <button id="net-stop" class="btn small">停止抓包</button>
@@ -1105,12 +1107,11 @@
               <span id="env-rt-state" class="rtbadge off" data-en="Checking…">检测中…</span>
             <button id="env-rt-prepare" class="btn small primary" data-en="Prepare / update analyzer">准备 / 更新分析器</button>
             <button id="env-rt-open" class="btn small" title="打开分析器所在目录">定位</button>
-          </div>          <div class="trow">
+          </div>
+          <div class="trow">
             <span class="lb">环境配置</span>
             <span id="env-sum" class="lb"></span>
             <span class="grow"></span>
-            <input id="env-dir" class="dirinput envdir" placeholder="安装位置（留空 = 默认）" />
-            <button id="env-dir-pick" class="btn small" title="选一个目录当统一安装位置">选目录</button>
             <label class="chk" title="扫描会读 PATH / 注册表 / pnputil 的驱动列表和各盘常见目录"><input type="checkbox" id="env-only-missing" /> 只看缺失</label>
             <button id="env-scan" class="btn small primary" title="强制重新检测驱动 / 工具链并刷新列表">刷新同步</button>
           </div>
@@ -1121,11 +1122,6 @@
             <span id="env-hint-line" class="lb"></span>
           </div>
           <div id="env-grid" class="envgrid grow"></div>
-          <div class="trow">
-            <span class="lb">小驱动可以内置：把安装包丢进 </span>
-            <code id="env-bundled-path">drivers\&lt;组件id&gt;\</code>
-            <span class="lb">（exe / msi / inf 都认），点安装时会优先用本地的，不走网络。</span>
-          </div>
         </div>
 
         <!-- Agent：对话 + 工具调用 -->
@@ -1142,6 +1138,7 @@
               <div id="ag-more-pop" class="agpop agmorepop" hidden>
                 <div class="agentlist">
                   <div class="row" id="ag-m-ws"><span class="nm">工作区：<b id="ag-m-wsname"></b></span></div>
+                  <div class="row" id="ag-m-goal"><span class="nm">设定长期目标</span></div>
                   <div class="row" id="ag-m-compact"><span class="nm">压缩上下文</span></div>
                   <div class="row" id="ag-m-rename"><span class="nm">重命名对话</span></div>
                   <div class="row" id="ag-m-del"><span class="nm">删除这个对话</span></div>
@@ -1293,7 +1290,6 @@
             <span class="grow"></span>
             <span id="bt-state" class="btstate"></span>
           </div>
-          <p class="hint">一行一行发到当前串口（每行按上面的行尾设置），发完自动停；发送中再点一次就停下。</p>
         </div>
 
         <!-- 计算器：上部 1/3 只显示（小字算式 + 大字结果），下部 2/3 = 控制行 + 左键盘 / 右 32 位控制板 -->
@@ -1725,16 +1721,25 @@
         <!-- 中控：节点画布（Dify 那种编排） -->
         <div class="workpane" data-work="seq" hidden>
           <div class="trow">
-            <span class="lb">加节点</span>
-            <button class="btn small" data-add="step">步骤</button>
-            <button class="btn small" data-add="delay">延时</button>
-            <button class="btn small" data-add="branch">条件</button>
-            <button class="btn small" data-add="end">结束</button>
-            <button class="btn small" data-add="fail">失败结束</button>
+            <details class="more" data-popover>
+              <summary class="btn small">＋ 加节点 ▾</summary>
+              <div class="morebox panelbox seqpop">
+                <button class="btn small" data-add="step">步骤</button>
+                <button class="btn small" data-add="delay">延时</button>
+                <button class="btn small" data-add="branch">条件</button>
+                <button class="btn small" data-add="end">结束</button>
+                <button class="btn small" data-add="fail">失败结束</button>
+              </div>
+            </details>
+            <details class="more" data-popover>
+              <summary class="btn small">画布 ▾</summary>
+              <div class="morebox panelbox seqpop">
+                <button id="sq-example" class="btn small" title="载入 ping + TCP + 串口 的示例编排">示例</button>
+                <button id="sq-tidy" class="btn small" title="按流程分层自动排版（线就不乱了）">⌗ 整理</button>
+                <button id="sq-fit" class="btn small" title="缩放到合适大小">⤢ 适应</button>
+              </div>
+            </details>
             <span class="grow"></span>
-            <button id="sq-example" class="btn small" title="载入 ping + TCP + 串口 的示例编排">示例</button>
-            <button id="sq-tidy" class="btn small" title="按流程分层自动排版（线就不乱了）">⌗ 整理</button>
-            <button id="sq-fit" class="btn small" title="缩放到合适大小">⤢ 适应</button>
             <button id="sq-run" class="btn small primary">▶ 运行</button>
             <button id="sq-stop" class="btn small">⏹ 停止</button>
             <span id="sq-state" class="dot">空闲</span>
@@ -1802,12 +1807,16 @@
               <button id="rt-chain-pick" class="btn small" title="用当前选中的全部函数作为链路根；Ctrl / Shift 点击可多选"><svg class="btn-ico" aria-hidden="true"><use href="#ni-flow"></use></svg>拉选中链路</button>
               <button id="rt-chain-back" class="btn small" title="回到全固件图；直接使用本地缓存，不重新分析"><svg class="btn-ico" aria-hidden="true"><use href="#ni-arrow-left"></use></svg>返回全固件</button>
             </span>
-            <label class="chk" title="递归展开 main 可达调用"><input type="checkbox" id="rt-show-interrupts" /> <span data-en="Interrupts">中断</span></label>
-            <label class="chk" title="先显示 main 入口和组件入口，点击节点逐步展开"><input type="checkbox" id="rt-skeleton" checked /> 入口骨架</label>
-            <label class="chk" title="链路中隐藏 HAL / CMSIS / C 库等系统函数，优先显示应用逻辑"><input type="checkbox" id="rt-app-only" checked /> <span data-en="Application logic">应用逻辑</span></label>
-            <label class="chk" title="勾选后收起库函数下游分支；取消勾选立即展开"><input type="checkbox" id="rt-hide-lib" checked /> <span data-en="Collapse libraries">折叠库函数</span></label>
-            <span class="rtsep"></span>
-            <label class="chk"><input type="checkbox" id="rt-show-addr" checked /> 地址</label>
+            <details class="more" data-popover>
+              <summary class="btn small">筛选 ▾</summary>
+              <div class="morebox panelbox rtfilterpop">
+                <label class="chk" title="递归展开 main 可达调用"><input type="checkbox" id="rt-show-interrupts" /> <span data-en="Interrupts">中断</span></label>
+                <label class="chk" title="先显示 main 入口和组件入口，点击节点逐步展开"><input type="checkbox" id="rt-skeleton" checked /> 入口骨架</label>
+                <label class="chk" title="链路中隐藏 HAL / CMSIS / C 库等系统函数，优先显示应用逻辑"><input type="checkbox" id="rt-app-only" checked /> <span data-en="Application logic">应用逻辑</span></label>
+                <label class="chk" title="勾选后收起库函数下游分支；取消勾选立即展开"><input type="checkbox" id="rt-hide-lib" checked /> <span data-en="Collapse libraries">折叠库函数</span></label>
+                <label class="chk"><input type="checkbox" id="rt-show-addr" checked /> 地址</label>
+              </div>
+            </details>
             <span class="grow"></span>
             <span id="rt-stat" class="lb"></span>
           </div>
@@ -1955,8 +1964,8 @@
                 </section>
               </div>
 
-              <section class="adbsection">
-                <div class="cardtitle">首次配对</div>
+              <details class="adv">
+                <summary>首次配对</summary>
                 <div class="adbformrow">
                   <label for="adb-pair-addr">配对地址</label>
                   <input id="adb-pair-addr" class="grow" placeholder="手机配对弹窗中的 192.168.1.33:41053" />
@@ -1964,7 +1973,7 @@
                   <input id="adb-wl-code" class="num" inputmode="numeric" maxlength="6" placeholder="257688" />
                   <button id="adb-pair" class="btn primary" title="adb pair，仅首次配对使用">配对并连接</button>
                 </div>
-              </section>
+              </details>
 
               <section class="adbsection">
                 <div class="cardtitle">连接地址
@@ -1994,18 +2003,6 @@
               <div id="adb-view" class="capview fit grown" tabindex="0">
                 <div class="placeholder">选择设备后点「开始投屏」；画面可点击或拖动控制手机。</div>
               </div>
-              <div class="adbmirrorctl">
-                <div class="field"><label for="adb-fps">帧率</label><input id="adb-fps" type="number" min="1" max="30" value="6" class="num" /><span class="lb">fps</span></div>
-                <div class="field"><label for="adb-q">画质</label><input id="adb-q" type="number" min="20" max="95" value="75" class="num" /></div>
-                <div class="field"><label for="adb-scale">缩放</label>
-                  <select id="adb-scale">
-                    <option value="1">原始</option>
-                    <option value="0.6" selected>60%</option>
-                    <option value="0.35">35%</option>
-                  </select>
-                </div>
-                <label class="chk"><input type="checkbox" id="adb-ctl" checked /> 反向控制</label>
-              </div>
               <div class="trow">
                 <button id="adb-key-back" class="btn small">返回</button>
                 <button id="adb-key-home" class="btn small">主屏</button>
@@ -2014,6 +2011,21 @@
                 <input id="adb-text" class="grow" placeholder="输入文字" />
                 <button id="adb-text-send" class="btn small">输入</button>
               </div>
+              <details class="adv">
+                <summary>画面参数</summary>
+                <div class="adbmirrorctl">
+                  <div class="field"><label for="adb-fps">帧率</label><input id="adb-fps" type="number" min="1" max="30" value="6" class="num" /><span class="lb">fps</span></div>
+                  <div class="field"><label for="adb-q">画质</label><input id="adb-q" type="number" min="20" max="95" value="75" class="num" /></div>
+                  <div class="field"><label for="adb-scale">缩放</label>
+                    <select id="adb-scale">
+                      <option value="1">原始</option>
+                      <option value="0.6" selected>60%</option>
+                      <option value="0.35">35%</option>
+                    </select>
+                  </div>
+                  <label class="chk"><input type="checkbox" id="adb-ctl" checked /> 反向控制</label>
+                </div>
+              </details>
               <details class="adv">
                 <summary>scrcpy 参数</summary>
                 <div class="field"><label for="adb-scrcpy-args">附加参数</label><input id="adb-scrcpy-args" placeholder="--max-size 1280 --max-fps 30" /></div>
@@ -2119,20 +2131,23 @@
             <button id="la-import" class="btn small">导入 VCD / CSV…</button>
             <button id="la-bin" class="btn small">原始二进制…</button>
           </div>
-          <div class="trow ladevbar">
-            <span class="lb">真机</span>
-            <select id="la-dev" class="tight" title="sigrok 看到的设备（fx2lafw / Saleae / DSLogic…）"></select>
-            <button id="la-dev-refresh" class="btn small" title="重新扫描设备">↻</button>
-            <span class="lb">采样率</span>
-            <select id="la-dev-rate" class="tight" title="设备支持的采样率"></select>
-            <span class="lb">点数</span>
-            <input id="la-dev-samples" class="la-devnum" value="200000" title="这次采多少个点" />
-            <span class="lb">通道</span>
-            <span id="la-dev-chans" class="ladevchans"></span>
-            <button id="la-dev-start" class="btn small primary">采集</button>
-            <span id="la-dev-state" class="lb"></span>
-            <span id="la-dev-bw" class="lb" title="DSLogic 的采样率是所有已启用通道共享的"></span>
-          </div>
+          <details class="adv ladevdetails">
+            <summary>真机采集（sigrok）</summary>
+            <div class="trow ladevbar">
+              <span class="lb">真机</span>
+              <select id="la-dev" class="tight" title="sigrok 看到的设备（fx2lafw / Saleae / DSLogic…）"></select>
+              <button id="la-dev-refresh" class="btn small" title="重新扫描设备">↻</button>
+              <span class="lb">采样率</span>
+              <select id="la-dev-rate" class="tight" title="设备支持的采样率"></select>
+              <span class="lb">点数</span>
+              <input id="la-dev-samples" class="la-devnum" value="200000" title="这次采多少个点" />
+              <span class="lb">通道</span>
+              <span id="la-dev-chans" class="ladevchans"></span>
+              <button id="la-dev-start" class="btn small primary">采集</button>
+              <span id="la-dev-state" class="lb"></span>
+              <span id="la-dev-bw" class="lb" title="DSLogic 的采样率是所有已启用通道共享的"></span>
+            </div>
+          </details>
           <div class="trow laviewbar">
             <span class="lb">视图</span>
             <button id="la-zout" class="btn small" title="缩小">−</button>
@@ -2165,7 +2180,6 @@
             <button id="la-clr-cur" class="btn tiny">清光标</button>
             <div id="la-marks" class="lamarks"></div>
             <span class="grow"></span>
-            <span class="lb">点 A · Shift 点 B · Alt 点/「＋标记」加标记 · 拖标记线 · 点解码块选中区间</span>
             <span id="la-msg" class="lb"></span>
           </div>
         </div>
@@ -2210,17 +2224,30 @@
             <pre id="ag-br-body" class="agbrbody">（读取当前页后可在这里查看正文 / 源码）</pre>
           </div>
 
-          <!-- ② Agent 信息（上）+ 技能 / MCP（下） -->
+          <!-- ② Agent 信息（上）+ 折叠的上下文成分 / 技能 / MCP（下） -->
           <div class="agppane" data-agpane="skills">
             <div class="cardtitle">运行概览</div>
             <div id="ag-info" class="aginfo"></div>
-            <div class="cardtitle">上下文成分</div>
-            <div id="ag-ctx" class="aginfo"></div>
-            <div class="cardtitle">技能<button id="ag-skill-refresh" class="btn small">↻</button><button id="ag-skill-add" class="btn small" title="去设置里导入 / 新建技能">＋</button></div>
-            <div id="ag-skill-table" class="agtable"></div>
-
-            <div class="cardtitle">MCP 服务<button id="ag-mcp-refresh" class="btn small">↻</button><button id="ag-mcp-add" class="btn small" title="去设置里新增 MCP 服务">＋</button></div>
-            <div id="ag-mcp-table" class="agtable"></div>
+            <details class="adv">
+              <summary>上下文成分</summary>
+              <div id="ag-ctx" class="aginfo"></div>
+            </details>
+            <details class="adv">
+              <summary>技能</summary>
+              <div class="cardacts">
+                <button id="ag-skill-refresh" class="btn small">↻</button>
+                <button id="ag-skill-add" class="btn small" title="去设置里导入 / 新建技能">＋</button>
+              </div>
+              <div id="ag-skill-table" class="agtable"></div>
+            </details>
+            <details class="adv">
+              <summary>MCP 服务</summary>
+              <div class="cardacts">
+                <button id="ag-mcp-refresh" class="btn small">↻</button>
+                <button id="ag-mcp-add" class="btn small" title="去设置里新增 MCP 服务">＋</button>
+              </div>
+              <div id="ag-mcp-table" class="agtable"></div>
+            </details>
           </div>
 
 
@@ -2299,23 +2326,24 @@
           <div id="env-first" class="aginfo dcinfo"></div>
           <div class="btnrow">
             <button id="env-fix-required" class="btn primary">装齐必需项</button>
-            <button id="env-rescan" class="btn" title="强制重新检测驱动 / 工具链并刷新列表">刷新同步</button>
           </div>
           <p class="hint">「必需项」指的是认不出设备就没法干活的那几个（比如 CH340 串口驱动）。缺了会在启动后提示一次，随时可以在这里补。</p>
 
-          <div class="cardtitle">安装位置</div>
-          <div class="field"><label for="env-dir2">目录</label>
-            <div class="inline">
-              <input id="env-dir2" placeholder="例如 F:\ENV" />
-              <button id="env-dir-pick2" class="btn icon" title="选目录">…</button>
+          <details class="adv">
+            <summary>安装位置与内置驱动</summary>
+            <div class="field"><label for="env-dir2">目录</label>
+              <div class="inline">
+                <input id="env-dir2" placeholder="例如 F:\ENV" />
+                <button id="env-dir-pick2" class="btn icon" title="选目录">…</button>
+              </div>
             </div>
-          </div>
-          <p class="hint">便携类（工具链 zip / git 仓库）解到这儿；winget 装的走系统默认位置。留空 = 自动（优先 F:\ENV，没有就用用户目录下 KDock\env）。</p>
+            <p class="hint">便携类（工具链 zip / git 仓库）解到这儿；winget 装的走系统默认位置。留空 = 自动（优先默认环境目录，没有就用用户目录下 KDock\env）。</p>
+            <p class="hint">小驱动可放入 <code id="env-bundled-path">drivers\&lt;组件id&gt;\</code>（支持 exe / msi / inf），安装时优先使用本地包。</p>
+          </details>
 
           <div class="cardtitle">安装进度<span class="grow"></span><span id="env-prog-name" class="lb"></span></div>
           <div class="envbar"><div id="env-bar"></div></div>
           <pre id="env-log" class="envlog"></pre>
-          <p class="hint">需要装 USB 驱动的会弹一次 UAC 授权（驱动必须提权，我们不做静默绕过）。WCH / FTDI / SEGGER 官网的下载要点勾选同意，所以那几项只给官网入口 —— 或者把安装包丢进上面的"内置"目录，一键装。</p>
         </div>
 
         <!-- 传输参数 -->
@@ -2340,15 +2368,15 @@
               </div>
             </div>
             <div class="field"><label for="baud">波特率</label><select id="baud" title="波特率"></select></div>
-            <div class="field">
-              <label for="baud-custom-chk">自定义</label>
-              <div class="inline">
-                <input type="checkbox" id="baud-custom-chk" class="chk" title="启用自定义波特率" />
-                <input id="baud-custom" type="number" min="1" max="4000000" placeholder="例如 250000" title="自定义波特率" disabled />
-              </div>
-            </div>
             <details class="adv">
               <summary>高级参数</summary>
+              <div class="field">
+                <label for="baud-custom-chk">自定义</label>
+                <div class="inline">
+                  <input type="checkbox" id="baud-custom-chk" class="chk" title="启用自定义波特率" />
+                  <input id="baud-custom" type="number" min="1" max="4000000" placeholder="例如 250000" title="自定义波特率" disabled />
+                </div>
+              </div>
               <div class="field"><label for="data-bits">数据位</label><select id="data-bits"></select></div>
               <div class="field"><label for="stop-bits">停止位</label><select id="stop-bits"></select></div>
               <div class="field"><label for="parity">校验位</label><select id="parity"></select></div>
@@ -2881,19 +2909,24 @@
           <div class="field"><label>函数筛选</label><select id="rt-filter-kind"><option value="all">全部函数</option><option value="business">仅业务函数</option><option value="library">仅库函数</option><option value="irq">仅中断</option><option value="isolated">仅孤立函数</option></select></div>
           <div class="field"><label>连线</label><select id="rt-edge-mode" title="大图建议只突出选中节点的上下游链路"><option value="all">全部调用线</option><option value="selected" selected>选中上下游</option><option value="none">不画线</option></select></div>
           <label class="chk"><input type="checkbox" id="rt-color-scope" checked /> <span data-en="Color by scope">按作用域着色</span></label>
-          <div class="cardtitle">折叠分组<span class="grow"></span><button id="rt-group-add" class="btn small">＋ 新建</button></div>
-          <p class="hint">启用的分组会按名称或地址识别函数，并默认收起其下游分支；设置保存在本机。</p>
-          <div id="rt-groups" class="rtgroups"></div>
-          <div id="rt-group-editor" class="rtgroupeditor" hidden>
-            <div class="field"><label>名称</label><input id="rt-group-name" placeholder="例如：日志模块" /></div>
-            <div class="field"><label>匹配</label><select id="rt-group-mode"><option value="prefix">名称前缀</option><option value="contains">名称包含</option><option value="regex">正则表达式</option><option value="manual">精确名称（逗号分隔）</option><option value="addr">地址范围（十六进制）</option></select></div>
-            <div class="field"><label>规则</label><input id="rt-group-pattern" placeholder="例如：LOG_ 或 0x08010000-0x0801ffff" /></div>
-            <div class="btnrow">
-              <button id="rt-group-save" class="btn small primary">保存</button>
-              <button id="rt-group-cancel" class="btn small">取消</button>
-              <button id="rt-group-delete" class="btn small danger">删除</button>
+          <details class="adv">
+            <summary>折叠分组</summary>
+            <div class="cardacts">
+              <button id="rt-group-add" class="btn small">＋ 新建</button>
             </div>
-          </div>
+            <p class="hint">启用的分组会按名称或地址识别函数，并默认收起其下游分支；设置保存在本机。</p>
+            <div id="rt-groups" class="rtgroups"></div>
+            <div id="rt-group-editor" class="rtgroupeditor" hidden>
+              <div class="field"><label>名称</label><input id="rt-group-name" placeholder="例如：日志模块" /></div>
+              <div class="field"><label>匹配</label><select id="rt-group-mode"><option value="prefix">名称前缀</option><option value="contains">名称包含</option><option value="regex">正则表达式</option><option value="manual">精确名称（逗号分隔）</option><option value="addr">地址范围（十六进制）</option></select></div>
+              <div class="field"><label>规则</label><input id="rt-group-pattern" placeholder="例如：LOG_ 或 0x08010000-0x0801ffff" /></div>
+              <div class="btnrow">
+                <button id="rt-group-save" class="btn small primary">保存</button>
+                <button id="rt-group-cancel" class="btn small">取消</button>
+                <button id="rt-group-delete" class="btn small danger">删除</button>
+              </div>
+            </div>
+          </details>
           <div class="cardtitle" data-en="Chain analysis">链路分析</div>
           <div class="rtchaincard">
             <div class="rtdet-row"><span data-en="Root:">根：</span><b id="rt-chain-root-side">main</b></div>
@@ -3014,29 +3047,9 @@
           </div>
           <p class="hint" id="fl-rom-dfu-note" hidden>STM32 USB DFU 不需要串口；BOOT0=1 后复位/上电，进入系统 Bootloader。</p>
           <div class="field fl-probe-only">
-            <label for="fl-adapter">适配器</label>
-            <select id="fl-adapter">
-              <option value="cmsis-dap">CMSIS-DAP</option>
-              <option value="stlink">ST-Link</option>
-              <option value="jlink">J-Link</option>
-              <option value="ftdi">FTDI</option>
-            </select>
-          </div>
-          <div class="field fl-probe-only"><label for="fl-swd-iface">接口</label>
-            <select id="fl-swd-iface">
-              <option value="swd">SWD</option>
-              <option value="jtag">JTAG</option>
-            </select>
-          </div>
-          <div class="field fl-probe-only"><label for="fl-speed">速度</label><input id="fl-speed" type="number" value="4000" class="num" /> kHz</div>
-          <div class="field fl-probe-only">
             <label for="fl-target">目标芯片</label>
             <input id="fl-target" value="stm32f4x" list="fl-pyocd-targets" />
             <datalist id="fl-pyocd-targets"></datalist>
-          </div>
-          <div class="field fl-probe-only">
-            <label for="fl-probe">探针 UID</label>
-            <input id="fl-probe" placeholder="多探针时填 pyOCD 的唯一 ID（可空）" data-en-ph="pyOCD unique ID when using multiple probes (optional)" />
           </div>
           <div class="field fl-probe-only">
             <label>器件库</label>
@@ -3045,6 +3058,29 @@
               <span id="fl-dev-pick" class="lb">未选</span>
             </div>
           </div>
+          <details class="adv fl-probe-only">
+            <summary>探针参数</summary>
+            <div class="field">
+              <label for="fl-adapter">适配器</label>
+              <select id="fl-adapter">
+                <option value="cmsis-dap">CMSIS-DAP</option>
+                <option value="stlink">ST-Link</option>
+                <option value="jlink">J-Link</option>
+                <option value="ftdi">FTDI</option>
+              </select>
+            </div>
+            <div class="field"><label for="fl-swd-iface">接口</label>
+              <select id="fl-swd-iface">
+                <option value="swd">SWD</option>
+                <option value="jtag">JTAG</option>
+              </select>
+            </div>
+            <div class="field"><label for="fl-speed">速度</label><input id="fl-speed" type="number" value="4000" class="num" /> kHz</div>
+            <div class="field">
+              <label for="fl-probe">探针 UID</label>
+              <input id="fl-probe" placeholder="多探针时填 pyOCD 的唯一 ID（可空）" data-en-ph="pyOCD unique ID when using multiple probes (optional)" />
+            </div>
+          </details>
           <div class="cardtitle">固件</div>
           <div class="field">
             <label>文件</label>
@@ -3054,7 +3090,7 @@
             </div>
           </div>
           <div class="field"><label for="fl-path">路径</label><input id="fl-path" placeholder="选文件后自动填" /></div>
-          <p class="hint" id="fl-fw-hint"><code>.hex</code> / <code>.elf</code> 自带地址；<code>.bin</code> 需填写起始地址。<code>.fw</code> 请在「固件升级」页使用。</p>
+          <p class="hint" id="fl-fw-hint"><code>.hex</code> / <code>.elf</code> 自带地址；<code>.bin</code> 需填写起始地址。<code>.fw</code> 请在「固件升级」页或选择「网络设备 · SVC1 / .fw」使用。</p>
           <div class="field" id="fl-file-addr-row"><label for="fl-addr" id="fl-addr-label">地址</label><input id="fl-addr" value="0x08000000" /></div>
           <div class="btnrow">
             <button id="fl-erase" class="btn">擦除</button>
@@ -3064,8 +3100,10 @@
             <button id="fl-verify" class="btn">校验</button>
             <button id="fl-reset" class="btn">复位</button>
           </div>
-          <div class="cardtitle">命令预览</div>
-          <div id="fl-cmd" class="stats">—</div>
+          <details class="adv">
+            <summary>命令预览</summary>
+            <div id="fl-cmd" class="stats">—</div>
+          </details>
         </div>
 
         <!-- 示波器参数 -->
@@ -3080,49 +3118,59 @@
           <div class="state"><span class="dot" id="sc-state">未连接</span></div>
           <p class="hint">RIGOL DS1000Z 系标配的网口口子（TCP 5555，SCPI 文本）。连上之后 agent 也能用同一套 scope_* 工具干同样的事。</p>
 
-          <div class="cardtitle">机器状态</div>
-          <div id="sc-info" class="aginfo"></div>
-
           <div class="cardtitle">通道</div>
           <div id="sc-channels" class="scchans"></div>
 
-          <div class="cardtitle scopemeashead"><span data-en="Auto measure">自动测量</span><span class="grow"></span>
-            <label class="chk" title="每 2 秒重测一次"><input type="checkbox" id="sc-meas-auto" /> <span data-en="Continuous">连续</span></label>
-            <button id="sc-meas" class="btn small" data-en="Measure once">测一次</button></div>
-          <div class="field"><label for="sc-meas-ch">通道</label>
-            <select id="sc-meas-ch" class="tight wide"></select></div>
-          <div id="sc-meas-out" class="aginfo"></div>
+          <details class="adv">
+            <summary>机器状态</summary>
+            <div id="sc-info" class="aginfo"></div>
+          </details>
 
-          <div class="cardtitle" data-en="Timebase / trigger">时基 / 触发</div>
-          <div class="trow">
-            <span class="lb" data-en="Timebase">时基</span>
-            <select id="sc-tb" class="tight grow"></select>
-            <button id="sc-tb-apply" class="btn small">应用</button>
-          </div>
-          <div class="trow">
-            <span class="lb" data-en="Trigger source">触发源</span>
-            <select id="sc-trig-src" class="tight grow"></select>
-          </div>
-          <div class="trow">
-            <span class="lb" data-en="Level V">电平 V</span>
-            <input id="sc-trig-lev" class="num" type="number" step="0.1" />
-            <button id="sc-trig-apply" class="btn small">应用</button>
-          </div>
-          <div class="trow">
-            <button id="sc-run" class="btn small primary">RUN</button>
-            <button id="sc-stop" class="btn small">STOP</button>
-            <span class="grow"></span>
-            <button id="sc-aut" class="btn small" title="让示波器自己找档位和时基（:AUT）" data-en="Autoset">自动设置</button>
-          </div>
-          <div class="btnrow">
-            <button id="sc-idn" class="btn small">*IDN?</button>
-            <button id="sc-shot-btn" class="btn small">截屏</button>
-          </div>
+          <details class="adv">
+            <summary data-en="Auto measure">自动测量</summary>
+            <div class="cardacts">
+              <label class="chk" title="每 2 秒重测一次"><input type="checkbox" id="sc-meas-auto" /> <span data-en="Continuous">连续</span></label>
+              <button id="sc-meas" class="btn small" data-en="Measure once">测一次</button>
+            </div>
+            <div class="field"><label for="sc-meas-ch">通道</label>
+              <select id="sc-meas-ch" class="tight wide"></select></div>
+            <div id="sc-meas-out" class="aginfo"></div>
+          </details>
 
-          <div class="cardtitle">SCPI（想发什么发什么）</div>
-          <textarea id="sc-cmd" rows="3" placeholder=":MEAS:VPP? CHAN2"></textarea>
-          <div class="btnrow"><button id="sc-send" class="btn primary">发送</button></div>
-          <div id="sc-log"></div>
+          <details class="adv">
+            <summary data-en="Timebase / trigger">时基 / 触发</summary>
+            <div class="trow">
+              <span class="lb" data-en="Timebase">时基</span>
+              <select id="sc-tb" class="tight grow"></select>
+              <button id="sc-tb-apply" class="btn small">应用</button>
+            </div>
+            <div class="trow">
+              <span class="lb" data-en="Trigger source">触发源</span>
+              <select id="sc-trig-src" class="tight grow"></select>
+            </div>
+            <div class="trow">
+              <span class="lb" data-en="Level V">电平 V</span>
+              <input id="sc-trig-lev" class="num" type="number" step="0.1" />
+              <button id="sc-trig-apply" class="btn small">应用</button>
+            </div>
+            <div class="trow">
+              <button id="sc-run" class="btn small primary">RUN</button>
+              <button id="sc-stop" class="btn small">STOP</button>
+              <span class="grow"></span>
+              <button id="sc-aut" class="btn small" title="让示波器自己找档位和时基（:AUT）" data-en="Autoset">自动设置</button>
+            </div>
+            <div class="btnrow">
+              <button id="sc-idn" class="btn small">*IDN?</button>
+              <button id="sc-shot-btn" class="btn small">截屏</button>
+            </div>
+          </details>
+
+          <details class="adv">
+            <summary>SCPI 控制台</summary>
+            <textarea id="sc-cmd" rows="3" placeholder=":MEAS:VPP? CHAN2"></textarea>
+            <div class="btnrow"><button id="sc-send" class="btn primary">发送</button></div>
+            <div id="sc-log"></div>
+          </details>
         </div>
 
         <!-- 屏幕共享参数：桌面 / VNC / RTSP / RTMP / H.264 -->
@@ -3172,41 +3220,43 @@
             <div class="btnrow"><button id="cap-h264-pick" class="btn small">选文件…</button></div>
           </div>
 
-          <div class="cardtitle">画面</div>
-          <div class="field"><label for="cap-fps">帧率</label><input id="cap-fps" type="number" min="1" max="60" value="8" class="num" /> fps</div>
-          <div class="field"><label for="cap-q">画质</label><input id="cap-q" type="number" min="20" max="95" value="70" class="num" /></div>
-          <div class="field">
-            <label for="cap-scale">缩放</label>
-            <select id="cap-scale">
-              <option value="1">原始（1:1）</option>
-              <option value="0.75">75%</option>
-              <option value="0.5">50%（省带宽）</option>
-              <option value="0.25">25%（只看大概）</option>
-            </select>
-          </div>
-          <div class="field" data-caps="desktop rtmp h264">
-            <label>显示</label>
-            <select id="cap-mode">
-              <option value="fit">适应窗口（默认）</option>
-              <option value="native">1:1（窗口小就裁左上角）</option>
-            </select>
-          </div>
-          <div class="field" data-caps="rtsp rtmp h264" hidden>
-            <label for="cap-size">解码尺寸</label>
-            <select id="cap-size">
-              <option value="1920x1080">1920 × 1080</option>
-              <option value="1280x720" selected>1280 × 720</option>
-              <option value="960x540">960 × 540</option>
-              <option value="640x360">640 × 360</option>
-            </select>
-          </div>
-          <p class="hint" data-caps="rtsp rtmp h264" hidden>FFmpeg 负责解码（含 H.264），按上面这个尺寸等比缩放 + 黑边填充；没装 FFmpeg 就到「环境配置」一键安装。</p>
-
           <div class="btnrow">
             <button id="cap-start" class="btn primary">开始</button>
             <button id="cap-stop" class="btn">停止</button>
           </div>
           <div class="state"><span class="dot" id="cap-state">未开始</span></div>
+
+          <details class="adv">
+            <summary>画面参数</summary>
+            <div class="field"><label for="cap-fps">帧率</label><input id="cap-fps" type="number" min="1" max="60" value="8" class="num" /> fps</div>
+            <div class="field"><label for="cap-q">画质</label><input id="cap-q" type="number" min="20" max="95" value="70" class="num" /></div>
+            <div class="field">
+              <label for="cap-scale">缩放</label>
+              <select id="cap-scale">
+                <option value="1">原始（1:1）</option>
+                <option value="0.75">75%</option>
+                <option value="0.5">50%（省带宽）</option>
+                <option value="0.25">25%（只看大概）</option>
+              </select>
+            </div>
+            <div class="field" data-caps="desktop rtmp h264">
+              <label>显示</label>
+              <select id="cap-mode">
+                <option value="fit">适应窗口（默认）</option>
+                <option value="native">1:1（窗口小就裁左上角）</option>
+              </select>
+            </div>
+            <div class="field" data-caps="rtsp rtmp h264" hidden>
+              <label for="cap-size">解码尺寸</label>
+              <select id="cap-size">
+                <option value="1920x1080">1920 × 1080</option>
+                <option value="1280x720" selected>1280 × 720</option>
+                <option value="960x540">960 × 540</option>
+                <option value="640x360">640 × 360</option>
+              </select>
+            </div>
+            <p class="hint" data-caps="rtsp rtmp h264" hidden>FFmpeg 负责解码（含 H.264），按上面这个尺寸等比缩放 + 黑边填充；没装 FFmpeg 就到「环境配置」一键安装。</p>
+          </details>
           <p class="hint">全屏：点上面的【⛶ 全屏】或按 F11；退出按 Esc 或 F11。VNC 全屏后鼠标键盘直接作用到被控端（「允许控制键鼠」打开时）。</p>
         </div>
 
@@ -3247,13 +3297,7 @@
         </div>
 
         <!-- 逻辑分析仪参数 -->
-        <!-- 逻辑分析仪参数：解码器 + 测量 + 来源说明（查看/解码这一版；真机采集下一版接） -->
         <div class="parampane" data-param="logic" hidden>
-          <div class="cardtitle">数据来源</div>
-          <div class="field"><label for="la-rate">采样率</label>
-            <div class="inline"><input id="la-rate" type="number" value="1000000" /><span class="lb">Hz</span></div></div>
-          <p class="hint">现在能吃：内置示例场景、VCD、CSV、原始二进制（一个字节 = 8 个通道，采样率按上面填）。真机采集（fx2lafw / DSLogic 这类 USB 逻辑分析仪）要加驱动，下一版接。</p>
-
           <div class="cardtitle">解码器</div>
           <div class="btnrow">
             <select id="la-proto" class="tight" title="协议"></select>
@@ -3265,23 +3309,33 @@
           <div id="la-dec-results" class="ladecresults"></div>
           <p class="hint">缩小时波形上的标签会自动避让；完整结果始终在这里。</p>
 
-          <div class="cardtitle" data-en="DSView decoding">DSView 解码</div>
-          <div class="btnrow">
-            <select id="la-dsv-dec" class="tight" title="DSView 自带解码器"></select>
-            <input id="la-dsv-params" placeholder="rxtx=D0,baudrate=115200" />
-            <button id="la-dsv-run" class="btn small" data-en="Decode">解码</button>
-          </div>
-          <pre id="la-dsv-out" class="hint" style="max-height:180px;overflow:auto;white-space:pre-wrap"></pre>
+          <details class="adv">
+            <summary>数据来源与采样率</summary>
+            <div class="field"><label for="la-rate">采样率</label>
+              <div class="inline"><input id="la-rate" type="number" value="1000000" /><span class="lb">Hz</span></div></div>
+            <p class="hint">支持内置示例场景、sigrok 真机采集（fx2lafw / DSLogic / Saleae）、VCD、CSV 与原始二进制（1 字节 = 8 通道）。</p>
+          </details>
 
-          <div class="cardtitle">测量（当前视图窗口 · 选中的通道）</div>
-          <div class="aginfo dcinfo">
-            <div class="row"><span class="k">通道</span><span class="v" id="la-msel">—</span></div>
-            <div class="row"><span class="k">频率</span><span class="v" id="la-mfreq">—</span></div>
-            <div class="row"><span class="k">占空比</span><span class="v" id="la-mduty">—</span></div>
-            <div class="row"><span class="k">脉冲数</span><span class="v" id="la-mpulse">—</span></div>
-            <div class="row"><span class="k">高 / 低脉宽</span><span class="v" id="la-mw">—</span></div>
-          </div>
-          <p class="hint">点通道名选中它；点波形放 A，Shift 点放 B，Alt 点加标记。</p>
+          <details class="adv">
+            <summary data-en="DSView decoding">DSView 解码</summary>
+            <div class="btnrow">
+              <select id="la-dsv-dec" class="tight" title="DSView 自带解码器"></select>
+              <input id="la-dsv-params" placeholder="rxtx=D0,baudrate=115200" />
+              <button id="la-dsv-run" class="btn small" data-en="Decode">解码</button>
+            </div>
+            <pre id="la-dsv-out" class="hint" style="max-height:180px;overflow:auto;white-space:pre-wrap"></pre>
+          </details>
+
+          <details class="adv">
+            <summary>测量（选中通道）</summary>
+            <div class="aginfo dcinfo">
+              <div class="row"><span class="k">通道</span><span class="v" id="la-msel">—</span></div>
+              <div class="row"><span class="k">频率</span><span class="v" id="la-mfreq">—</span></div>
+              <div class="row"><span class="k">占空比</span><span class="v" id="la-mduty">—</span></div>
+              <div class="row"><span class="k">脉冲数</span><span class="v" id="la-mpulse">—</span></div>
+              <div class="row"><span class="k">高 / 低脉宽</span><span class="v" id="la-mw">—</span></div>
+            </div>
+          </details>
         </div>
       </aside>
     </main>

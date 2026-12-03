@@ -408,20 +408,6 @@ export function createAgentUx(deps) {
       });
     }
 
-    // 在输入框顶部 meta 栏挂一个轻量的「设定长期目标」快捷按钮（不碰 .agcomposer 工具条）
-    const metaBar = document.querySelector('[data-work="agent"] .agcomposer-meta');
-    if (metaBar && !document.getElementById("ag-goal-toggle")) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.id = "ag-goal-toggle";
-      btn.className = "btn tiny aggoal-btn";
-      btn.textContent = en("设定长期目标");
-      btn.onclick = () => openGoalEditor();
-      const usage = document.getElementById("ag-usage");
-      if (usage && usage.parentElement === metaBar) metaBar.insertBefore(btn, usage);
-      else metaBar.appendChild(btn);
-    }
-
     // 审批卡片键盘快捷键：焦点不在输入框且有待批准卡片时，按 Y 允许 / N 拒绝
     if (!approvalKeyBound) {
       approvalKeyBound = true;
@@ -438,8 +424,6 @@ export function createAgentUx(deps) {
 
   function syncLabels() {
     syncJumpButton();
-    const goalBtn = document.getElementById("ag-goal-toggle");
-    if (goalBtn) goalBtn.textContent = en("设定长期目标");
   }
 
   return {

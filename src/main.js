@@ -11489,6 +11489,15 @@ async function bindAgent() {
     const pop = agEl("ag-more-pop");
     if (pop && !pop.hidden && !e.target.closest(".aghistwrap")) pop.hidden = true;
   });
+  if (agEl("ag-m-goal")) {
+    agEl("ag-m-goal").onclick = () => {
+      agEl("ag-more-pop").hidden = true;
+      const card = agEl("ag-goal-card");
+      const text = agEl("ag-goal-text");
+      if (card) card.hidden = false;
+      if (text) { text.focus(); text.select(); }
+    };
+  }
   if (agEl("ag-m-compact")) {
     agEl("ag-m-compact").onclick = async () => {
       agEl("ag-more-pop").hidden = true;
