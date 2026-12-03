@@ -17,6 +17,7 @@ import {
   DECODERS, DEC_CATS, CLS_COLOR, mkCtx, decList, decDefaults, normalizeDec, decBrief, decodeItems, fmtItems,
 } from "./logic-decoders.js";
 import { scenarioList, buildScenario } from "./logic-demo.js";
+import { parseVcdText, parseCsvText, formatVcdText, formatCsvText } from "./logic-io.js";
 
 const $id = (id) => document.getElementById(id);
 const T = (s) => (window.kdockT ? window.kdockT(s) : s);
@@ -44,6 +45,8 @@ const LA = {
   dec: [],                    // 解码器 [{ kind, opts... }]
   sel: 0,                     // 当前通道（测量用）
   drag: null,
+  dataVer: 0,                 // 数据版本号（用于解码缓存失效）
+  decCache: new Map(),        // `${dataVer}|${rate}|${JSON.stringify(d)}` -> items[]
 };
 const COLORS = ["#4ea1ff", "#ffd166", "#7ee787", "#ff8fa3", "#c792ea", "#7fd1e0", "#f5a97f", "#c9d1d9",
   "#9ad6ff", "#e5c07b", "#98c379", "#e06c75", "#c678dd", "#56b6c2", "#d19a66", "#abb2bf"];
@@ -56,6 +59,12 @@ function setChans(list, rate, src) {
   LA.rate = rate;
   LA.n = list.length ? list[0].bits.length : 0;
   LA.src = src;
+  LA.dataVer += 1;
+  LA.decCache.clear();
+  LA.sel = list.length ? Math.max(0, Math.min(list.length - 1, LA.sel)) : 0;
+  if (LA.dec.length && list.length) {
+    LA.dec = LA.dec.filter((d) => !normalizeDec(d, list.length).err);
+  }
   LA.ctx = mkCtx(rate, list);
   LA.cur = { a: null, b: null };
   LA.marks = [];
@@ -100,70 +109,24 @@ function loadScenario(id) {
 
 /** VCD：$timescale / $var / #time / 0! 1" bx ... 只认单比特标量 */
 function parseVcd(text) {
-  const lines = text.split(/\r?\n/);
-  let scale = 1e-9, pend = null;
-  const times = [], vals = [];                       // times[i] 秒；vals[i] = {id:0/1}
-  const byId = new Map();
-  const ids = [];
-  for (const raw of lines) {
-    const l = raw.trim();
-    if (!l) continue;
-    if (l.startsWith("$timescale")) {
-      const m = l.match(/(\d+)\s*([fpnum]?s)/);
-      if (m) scale = Number(m[1]) * ({ s: 1, ms: 1e-3, us: 1e-6, ns: 1e-9, ps: 1e-12, fs: 1e-15 }[m[2]] || 1e-9);
-      continue;
-    }
-    if (l.startsWith("$var")) {
-      const m = l.match(/\$var\s+\S+\s+\d+\s+(\S+)\s+([^\s$]+)/);
-      if (m && !byId.has(m[1])) { byId.set(m[1], ids.length); ids.push({ id: m[1], name: m[2] }); }
-      continue;
-    }
-    if (l[0] === "#") { const t = Number(l.slice(1)); if (Number.isFinite(t)) { pend = t * scale; times.push(pend); vals.push({}); } continue; }
-    const m = l.match(/^([01xz])(\S+)$/);
-    if (m && pend != null) { const k = byId.get(m[2]); if (k != null) vals[vals.length - 1][k] = m[1] === "1" ? 1 : 0; }
+  let r;
+  try {
+    r = parseVcdText(text, COLORS);
+  } catch (e) {
+    throw new Error(T(e && e.message ? e.message : String(e)));
   }
-  if (!times.length || !ids.length) throw new Error(T("VCD 里没找到信号（只支持单比特标量）"));
-  // VCD 是"变化点"记录：展开成等间隔采样
-  const tEnd = times[times.length - 1];
-  const step = Math.max(scale, tEnd / 200000);
-  const n = Math.max(2, Math.min(400000, Math.round(tEnd / step) + 1));
-  const chans = ids.map((x, k) => ({ name: x.name, color: COLORS[k % COLORS.length], bits: new Uint8Array(n), on: true }));
-  let gi = 0;
-  const cur = ids.map(() => 0);
-  for (let i = 0; i < n; i++) {
-    const t = i * step;
-    while (gi < times.length && times[gi] <= t + 1e-15) { for (const [k, v] of Object.entries(vals[gi])) cur[k] = v; gi++; }
-    chans.forEach((c, k) => { c.bits[i] = cur[k] ? 1 : 0; });
-  }
-  setChans(chans, 1 / step, T("导入 VCD") + "：" + T("{n} 个信号 / {m} 点").replace("{n}", chans.length).replace("{m}", n));
+  setChans(r.chans, r.rate, T("导入 VCD") + "：" + T("{n} 个信号 / {m} 点").replace("{n}", r.chans.length).replace("{m}", r.n));
 }
 
-/** CSV：每行一个采样（首行可以是表头 time,ch0,... 或 ch0,ch1,...） */
+/** CSV：每行一个采样（首行可以是表头 time,ch0,... 或 ch0,ch1,...；也支持无表头与非均匀边沿时间戳） */
 function parseCsv(text) {
-  const rows = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  if (!rows.length) throw new Error(T("CSV 是空的"));
-  const head = rows[0].split(/[,;\t]/).map((x) => x.trim());
-  const headIsHeader = !head.every((x) => /^[01]$/.test(x));
-  const hasTime = headIsHeader && /^(time|t|时间|时间戳|timestamp)$/i.test(head[0]);
-  const body = headIsHeader ? rows.slice(1) : rows;
-  const n = body.length;
-  if (!n) throw new Error(T("CSV 里没有采样"));
-  const ncol = body[0].split(/[,;\t]/).length;
-  const nch = Math.max(1, Math.min(16, hasTime ? ncol - 1 : ncol));
-  const chans = Array.from({ length: nch }, (_, k) => ({
-    name: headIsHeader && head[k + (hasTime ? 1 : 0)] ? head[k + (hasTime ? 1 : 0)] : "CH" + k,
-    color: COLORS[k % COLORS.length], bits: new Uint8Array(n), on: true,
-  }));
-  let rate = 1e6;
-  const first = body[0].split(/[,;\t]/);
-  const second = body[1] ? body[1].split(/[,;\t]/) : null;
-  if (hasTime && second) { const dt = Number(second[0]) - Number(first[0]); if (dt > 0) rate = 1 / dt; }
-  body.forEach((line, i) => {
-    const p2 = line.split(/[,;\t]/);
-    const off = hasTime ? 1 : 0;
-    chans.forEach((c, k) => { c.bits[i] = Number(p2[k + off]) ? 1 : 0; });
-  });
-  setChans(chans, rate, T("导入 CSV") + "：" + T("{n} 个信号 / {m} 点").replace("{n}", chans.length).replace("{m}", n));
+  let r;
+  try {
+    r = parseCsvText(text, COLORS);
+  } catch (e) {
+    throw new Error(T(e && e.message ? e.message : String(e)));
+  }
+  setChans(r.chans, r.rate, T("导入 CSV") + "：" + T("{n} 个信号 / {m} 点").replace("{n}", r.chans.length).replace("{m}", r.n));
 }
 /** 原始二进制：一个字节 = 8 个通道的状态（bit0 = CH0），采样率用户给 */
 function parseBin(bytes, rate) {
@@ -373,10 +336,16 @@ async function laDevCapture() {
 
 /* ============================ 解码器 ============================ */
 
-/** 当前数据 + 一个解码器配置 → 解出来的项（走 logic-decoders.js 的注册表） */
+/** 当前数据 + 一个解码器配置 → 解出来的项（走 logic-decoders.js 的注册表，按数据版本+采样率+配置缓存） */
 function decodeOf(d) {
   if (!LA.ctx) LA.ctx = mkCtx(LA.rate, LA.chans);
-  return decodeItems(LA.ctx, d);
+  const key = `${LA.dataVer}|${LA.rate}|${JSON.stringify(d)}`;
+  const cached = LA.decCache.get(key);
+  if (cached) return cached;
+  const items = decodeItems(LA.ctx, d);
+  if (LA.decCache.size > 128) LA.decCache.clear();
+  LA.decCache.set(key, items);
+  return items;
 }
 
 /** 测量：选中通道的频率 / 占空比 / 脉冲数（只看当前视图窗口） */
@@ -479,7 +448,7 @@ function renderWave() {
   const t2x = (t) => (t - LA.view.t0) / LA.view.span * W;
 
   const key = [
-    W.toFixed(3), H.toFixed(3), LA.view.t0, LA.view.span, LA.n, LA.rate, LA.rowScale,
+    LA.dataVer, W.toFixed(3), H.toFixed(3), LA.view.t0, LA.view.span, LA.n, LA.rate, LA.rowScale,
     LA.chans.map((ch) => `${ch.name}:${ch.color}:${ch.on ? 1 : 0}`).join("|"),
     JSON.stringify(LA.dec),
   ].join("~");
@@ -833,6 +802,33 @@ function renderMarks() {
   });
 }
 
+/** 悬停读数轻量刷新：只原地改时间/电平文字，不重建 #la-labels / #la-marks，也不触发全窗口测量。 */
+function updateHoverDom() {
+  const hEl = $id("la-hover");
+  if (hEl) hEl.textContent = LA.hover == null ? "—" : fmtT(LA.hover, LA.view.span);
+  const hvEl = $id("la-hoverv");
+  if (hvEl) {
+    hvEl.textContent = LA.hover != null && LA.chans[LA.sel] ? String(at(LA.chans[LA.sel], t2i(LA.hover))) : "—";
+  }
+  const box = $id("la-labels");
+  if (!box) return;
+  const vals = box.querySelectorAll(".lalabel:not(.ladec) .laval");
+  const idx = LA.hover != null ? t2i(LA.hover) : -1;
+  for (let i = 0; i < vals.length && i < LA.chans.length; i++) {
+    vals[i].textContent = idx >= 0 ? String(at(LA.chans[i], idx)) : "";
+  }
+}
+
+/** 拖动 A/B 光标时的轻量刷新：只更新光标时间与 Δt / 频率，避免拖动中高频重建 DOM。 */
+function updateCursorDom() {
+  const set = (id, v) => { const e = $id(id); if (e) e.textContent = v; };
+  set("la-a", LA.cur.a == null ? "—" : fmtT(LA.cur.a, LA.view.span));
+  set("la-b", LA.cur.b == null ? "—" : fmtT(LA.cur.b, LA.view.span));
+  const d = LA.cur.a != null && LA.cur.b != null ? Math.abs(LA.cur.b - LA.cur.a) : null;
+  set("la-dt", d == null ? "—" : fmtT(d, d));
+  set("la-freq", d ? (1 / d >= 1000 ? (1 / d / 1000).toFixed(3) + " kHz" : (1 / d).toFixed(1) + " Hz") : "—");
+}
+
 /* ============================ 交互 ============================ */
 
 function bindInteract() {
@@ -883,18 +879,22 @@ function bindInteract() {
     if (LA.drag && LA.drag.kind === "cur") {
       if (Math.abs(e.offsetX - LA.drag.x) > 1) LA.drag.moved = true;
       LA.cur[LA.drag.key] = Math.max(0, Math.min(LA.n / LA.rate, x2t(e.offsetX)));
-      renderWave(); renderReadout();
+      renderWave(); updateCursorDom(); updateHoverDom();
     } else if (LA.drag && LA.drag.kind === "mark") {
       if (Math.abs(e.offsetX - LA.drag.x) > 1) LA.drag.moved = true;
       LA.marks[LA.drag.index].t = Math.max(0, Math.min(LA.n / LA.rate, x2t(e.offsetX)));
-      renderWave(); renderReadout();
+      renderWave(); updateHoverDom();
+      const markEl = $id("la-marks") && $id("la-marks").children[LA.drag.index];
+      const markT = markEl && markEl.querySelector(".lamark-t");
+      if (markT) markT.textContent = fmtT(LA.marks[LA.drag.index].t, LA.view.span);
     } else if (LA.drag && LA.drag.kind === "pan") {
       const dt = -((e.offsetX - LA.drag.x) / W) * LA.view.span;
       if (Math.abs(e.offsetX - LA.drag.x) > 2) LA.drag.moved = true;
       LA.view.t0 = LA.drag.t0 + dt;
-      clampView(); renderWave();
-    } else renderWave();
-    renderLabels(); renderReadout();
+      clampView(); renderWave(); renderReadout(); updateHoverDom();
+    } else {
+      renderWave(); updateHoverDom();
+    }
   });
   c.addEventListener("pointerup", (e) => {
     if (LA.drag && LA.drag.kind === "cur") {
@@ -919,7 +919,7 @@ function bindInteract() {
   c.addEventListener("pointerleave", () => {
     LA.hover = null; LA.hoverDec = null;
     if ($id("la-msg")) $id("la-msg").textContent = LA.msgText || "";
-    renderAll();
+    renderWave(); updateHoverDom();
   });
   c.addEventListener("dblclick", () => { fitView(); renderAll(); });
   // 键盘：← → 平移，+ - 缩放，Home 回起点
@@ -1018,7 +1018,7 @@ export function laAgentRead(args) {
 export async function laAgentConfig(args) {
   const a = args || {};
   const done = [];
-  if (a.sampleRate != null) { const r = Number(a.sampleRate); if (!(r > 0)) return "sampleRate 要正数"; LA.rate = r; LA.ctx = mkCtx(r, LA.chans); done.push(`采样率=${fmtHz(r)}`); }
+  if (a.sampleRate != null) { const r = Number(a.sampleRate); if (!(r > 0)) return "sampleRate 要正数"; LA.rate = r; LA.ctx = mkCtx(r, LA.chans); LA.decCache.clear(); done.push(`采样率=${fmtHz(r)}`); }
   if (Array.isArray(a.decoders)) {
     const next = [];
     for (const d of a.decoders) {
@@ -1139,26 +1139,10 @@ export async function laAgentSave(args, sessionId = "") {
   if (!path) return "要给 path（存到哪）";
   const format = String((args && args.format) || (/\.vcd$/i.test(path) ? "vcd" : "csv")).toLowerCase();
   const cap = 200000;
-  const n = Math.min(LA.n, cap);
-  let text = "";
-  if (format === "vcd") {
-    const ps = Math.max(1, Math.round(1e12 / LA.rate));       // 每个采样多少 ps
-    const idOf = (i) => String.fromCharCode(33 + i);          // ! " # ...
-    text += `$timescale 1ps $end\n$scope module logic $end\n`;
-    LA.chans.forEach((c, i) => { text += `$var wire 1 ${idOf(i)} ${c.name} $end\n`; });
-    text += `$upscope $end\n$enddefinitions $end\n`;      // 第一个 #0 由下面循环自己写，别重复
-    let prev = null;
-    for (let i = 0; i < n; i++) {
-      const cur = LA.chans.map((c) => at(c, i));
-      if (prev && cur.every((v, k) => v === prev[k])) continue;
-      text += `#${i * ps}\n`;
-      cur.forEach((v, k) => { text += `${v}${idOf(k)}\n`; });
-      prev = cur;
-    }
-  } else {
-    text = "time," + LA.chans.map((c) => c.name).join(",") + "\n";
-    for (let i = 0; i < n; i++) text += (i / LA.rate).toFixed(9) + "," + LA.chans.map((c) => at(c, i)).join(",") + "\n";
-  }
+  const res = format === "vcd"
+    ? formatVcdText(LA.chans, LA.rate, cap)
+    : formatCsvText(LA.chans, LA.rate, cap);
+  const { text, n } = res;
   const saved = sessionId
     ? await invoke("agent_workspace_write", { sessionId, path, content: text })
     : (await invoke("file_write_text", { path, content: text }), path);
@@ -1190,7 +1174,7 @@ export function initLogic() {
   const rateEl = $id("la-rate");
   if (rateEl) rateEl.onchange = () => {                      // 只改"怎么解释"，不动采集到的数据
     const r = Number(rateEl.value);
-    if (r > 0) { LA.rate = r; LA.ctx = mkCtx(r, LA.chans); clampView(); renderAll(); msg(T("采样率已改为 ") + fmtHz(r)); }
+    if (r > 0) { LA.rate = r; LA.ctx = mkCtx(r, LA.chans); LA.decCache.clear(); clampView(); renderAll(); msg(T("采样率已改为 ") + fmtHz(r)); }
     else renderAll();
   };
   // 真机采集：设备 / 采样率 / 点数 / 通道 / 采集
@@ -1265,7 +1249,7 @@ export function initLogic() {
     if (!LA.n || !sel || !sel.value) { if (out) out.textContent = T("先载入一段数据"); return; }
     if (out) out.textContent = T("解码中…");
     const n = Math.min(LA.n, 200000);
-    const chn = LA.chans.length;
+    const chn = Math.min(LA.chans.length, 16);
     const bps = chn > 8 ? 2 : 1;
     const buf = new Uint8Array(n * bps);
     for (let i = 0; i < n; i++) {
@@ -1273,7 +1257,7 @@ export function initLogic() {
     }
     try {
       const r = await invoke("dsview_decode", {
-        rate: LA.rate, channels: LA.chans.map((c) => c.name), samples: Array.from(buf), bps,
+        rate: LA.rate, channels: LA.chans.slice(0, chn).map((c) => c.name), samples: Array.from(buf), bps,
         decoder: sel.value, params: ($id("la-dsv-params") && $id("la-dsv-params").value) || "",
       });
       const lines = (r.items || []).slice(0, 300).map((it) =>

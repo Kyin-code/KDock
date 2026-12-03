@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -14,6 +15,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 
 use crate::env_setup;
+
+static DSVIEW_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// sigrok-cli 可能在的地方（PATH 之外）
 const EXE_EXTRA: &str =
@@ -72,7 +75,7 @@ fn cli_for(device: &str) -> Option<PathBuf> {
             return Some(p);
         }
     }
-    find_cli()
+    find_cli().or_else(find_dsview_cli)
 }
 
 fn no_window(c: &mut Command) {
@@ -163,8 +166,38 @@ fn parse_rates(text: &str) -> Vec<u64> {
     out
 }
 
+/// 根据设备总通道数、本次启用通道数、请求点数和实际字节数推断每采样字节数（unitsize）。
+/// 关键：16 通道设备只勾 <=8 路时，部分驱动/版本仍按 1 字节/采样输出；此时偶数点数的总字节数
+/// 既能被 1 也能被 2 整除，必须先比对 requested*1 / requested*2，不能只靠取模。
+fn infer_bps(total_chans: usize, enabled_chans: usize, requested: u64, byte_len: usize) -> Result<usize, String> {
+    let default_bps = if total_chans > 8 { 2 } else { 1 };
+    if requested > 0 {
+        let req = requested as usize;
+        if enabled_chans <= 8 && byte_len == req {
+            return Ok(1);
+        }
+        if byte_len == req.saturating_mul(2) {
+            return Ok(2);
+        }
+        if enabled_chans > 8 && byte_len % 2 == 0 {
+            return Ok(2);
+        }
+    }
+    if byte_len % default_bps == 0 {
+        return Ok(default_bps);
+    }
+    let alt = if default_bps == 1 { 2 } else { 1 };
+    if byte_len % alt == 0 {
+        return Ok(alt);
+    }
+    Err(format!(
+        "返回的数据长度不是 {} 字节/采样的整数倍（{} 字节）",
+        default_bps, byte_len
+    ))
+}
+
 fn devices_blocking() -> Result<Value, String> {
-    let cli = find_cli().ok_or_else(|| {
+    let cli = find_cli().or_else(find_dsview_cli).ok_or_else(|| {
         "没找到 sigrok-cli.exe —— 去「环境配置」页装 sigrok-cli，或者把它的目录加进 PATH。".to_string()
     })?;
     let (scan, scan_err) = run_both(&cli, &["--scan"])?;
@@ -244,8 +277,6 @@ fn capture_blocking(
     //   fx2lafw 8ch = 1 字节 / 16ch = 2 字节；DSLogic、saleae-logic16 恒为 2 字节。
     // 先按设备总通道数定，再用实际文件长度兜底（两次采集之间设备换了也不至于解错）。
     let total = total_channels(&cli, device);
-    let mut bps: usize = if total > 8 { 2 } else { 1 };
-
     let dir = crate::configured_output_subdir(app, "logic")
         .unwrap_or_else(|| std::env::temp_dir().join("kdock-la"));
     std::fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败：{e}"))?;
@@ -315,15 +346,7 @@ fn capture_blocking(
             format!("没采到数据：{hint}｜{msg}")
         });
     }
-    if bytes.len() % bps != 0 {
-        // 兜底：另一个 unitsize 能整除就用它
-        let alt = if bps == 1 { 2 } else { 1 };
-        if bytes.len() % alt == 0 {
-            bps = alt;
-        } else {
-            return Err(format!("返回的数据长度不是 {} 字节/采样的整数倍（{} 字节）", bps, bytes.len()));
-        }
-    }
+    let bps = infer_bps(total, channels.len(), n, bytes.len())?;
     let got = (bytes.len() / bps) as u64;
     let warning = if got < n {
         Some(format!("设备只采到 {} / {} 点", got, n))
@@ -411,6 +434,34 @@ pub async fn dsview_decoders() -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// VCD `$var` 信号名不允许含空白或 `$`；清洗成合法标识符。
+fn vcd_ident_name(raw: &str, idx: usize) -> String {
+    let mut s = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == '.' {
+            s.push(ch);
+        } else if !s.ends_with('_') {
+            s.push('_');
+        }
+    }
+    let trimmed = s.trim_matches('_');
+    if trimmed.is_empty() {
+        format!("CH{idx}")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn vcd_code(idx: usize) -> String {
+    let first = (33 + (idx % 94)) as u8 as char;
+    if idx < 94 {
+        first.to_string()
+    } else {
+        let second = (33 + ((idx / 94) % 94)) as u8 as char;
+        format!("{second}{first}")
+    }
+}
+
 fn vcd_from_samples(path: &Path, rate: u64, channels: &[String], samples: &[u8], bps: usize) -> Result<(), String> {
     use std::fmt::Write as _;
     if rate == 0 || bps == 0 || channels.is_empty() {
@@ -427,33 +478,57 @@ fn vcd_from_samples(path: &Path, rate: u64, channels: &[String], samples: &[u8],
     if n == 0 {
         return Err("没有可解码的采样数据".into());
     }
-    let ids = ["!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", ":"];
+    let codes: Vec<String> = (0..channels.len()).map(vcd_code).collect();
     let mut s = String::with_capacity(n / 4 + 4096);
     s.push_str("$timescale 1ns $end\n$scope module logic $end\n");
     for (i, ch) in channels.iter().enumerate() {
-        let _ = writeln!(s, "$var wire 1 {} {} $end", ids[i.min(ids.len() - 1)], ch);
+        let _ = writeln!(s, "$var wire 1 {} {} $end", codes[i], vcd_ident_name(ch, i));
     }
-    s.push_str("$upscope $end\n$enddefinitions $end\n$dumpvars\n");
+    s.push_str("$upscope $end\n$enddefinitions $end\n#0\n$dumpvars\n");
     let bit = |i: usize, c: usize| -> u8 {
         let byte = samples[i * bps + c / 8];
         (byte >> (c % 8)) & 1
     };
     for c in 0..channels.len() {
-        let _ = writeln!(s, "{}{}", bit(0, c), ids[c.min(ids.len() - 1)]);
+        let _ = writeln!(s, "{}{}", bit(0, c), codes[c]);
     }
+    s.push_str("$end\n");
     let mut prev: Vec<u8> = (0..channels.len()).map(|c| bit(0, c)).collect();
+    let mut last_t: u64 = 0;
     for i in 1..n {
+        let mut changed: Vec<(usize, u8)> = Vec::new();
         for c in 0..channels.len() {
             let v = bit(i, c);
             if v != prev[c] {
-                let t = (i as u128 * 1_000_000_000u128 / rate as u128) as u64;
-                let _ = writeln!(s, "#{t}\n{}{}", v, ids[c.min(ids.len() - 1)]);
                 prev[c] = v;
+                changed.push((c, v));
+            }
+        }
+        if !changed.is_empty() {
+            let t = (i as u128 * 1_000_000_000u128 / rate as u128) as u64;
+            if t > last_t {
+                let _ = writeln!(s, "#{t}");
+                last_t = t;
+            }
+            for (c, v) in changed {
+                let _ = writeln!(s, "{v}{}", codes[c]);
             }
         }
     }
-    let _ = writeln!(s, "#{}", (n as u128 * 1_000_000_000u128 / rate as u128) as u64);
+    let end_t = (n as u128 * 1_000_000_000u128 / rate as u128) as u64;
+    if end_t > last_t {
+        let _ = writeln!(s, "#{end_t}");
+    }
     std::fs::write(path, s).map_err(|e| e.to_string())
+}
+
+struct TempCleanup(Vec<PathBuf>);
+impl Drop for TempCleanup {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
 }
 
 /// 用 DSView 解码器解一段原始采样（最多 2M 点）。params 是 CLI 形式的
@@ -469,20 +544,49 @@ pub async fn dsview_decode(
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let cli = find_dsview_cli().ok_or_else(|| "先装「DSView 解码引擎」".to_string())?;
-        let tmp = std::env::temp_dir().join(format!("kdock_dsview_{}.vcd", std::process::id()));
+        let seq = DSVIEW_SEQ.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let tmp = std::env::temp_dir().join(format!("kdock_dsview_{pid}_{seq}.vcd"));
+        let tmp_out = std::env::temp_dir().join(format!("kdock_dsview_{pid}_{seq}.out"));
+        let tmp_err = std::env::temp_dir().join(format!("kdock_dsview_{pid}_{seq}.err"));
+        let _cleanup = TempCleanup(vec![tmp.clone(), tmp_out.clone(), tmp_err.clone()]);
         vcd_from_samples(&tmp, rate, &channels, &samples, bps)?;
         let mut spec = decoder.clone();
         if !params.trim().is_empty() {
             spec.push(':');
             spec.push_str(params.trim());
         }
-        let (out, err) = run_both(
-            &cli,
-            &[
-                "-i", &tmp.to_string_lossy(), "-I", "vcd",
-                "-P", &spec, "-A", &decoder, "--protocol-decoder-samplenum",
-            ],
-        )?;
+        let mut c = Command::new(&cli);
+        c.args([
+            "-i", &tmp.to_string_lossy(), "-I", "vcd",
+            "-P", &spec, "-A", &decoder, "--protocol-decoder-samplenum",
+        ]);
+        no_window(&mut c);
+        let of = std::fs::File::create(&tmp_out).map_err(|e| format!("建临时输出失败：{e}"))?;
+        let ef = std::fs::File::create(&tmp_err).map_err(|e| format!("建临时日志失败：{e}"))?;
+        c.stdout(Stdio::from(of));
+        c.stderr(Stdio::from(ef));
+        let mut child = crate::process_guard::spawn(&mut c)
+            .map_err(|e| format!("启动 DSView 解码失败：{e}"))?;
+        let timeout = Duration::from_secs(60);
+        let t0 = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {}
+                Err(e) => return Err(format!("等待 DSView 解码进程失败：{e}")),
+            }
+            if t0.elapsed() > timeout {
+                crate::process_guard::terminate_tree(&mut child);
+                return Err("DSView 解码超时（60 秒）".into());
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        };
+        let out = std::fs::read_to_string(&tmp_out).unwrap_or_default();
+        let err = std::fs::read_to_string(&tmp_err).unwrap_or_default();
+        if !status.success() && out.trim().is_empty() && err.trim().is_empty() {
+            return Err(format!("sigrok-cli 退出码 {}", status.code().unwrap_or(-1)));
+        }
         let mut items = Vec::new();
         for line in out.lines() {
             let Some((range, rest)) = line.split_once(' ') else { continue };
@@ -491,9 +595,99 @@ pub async fn dsview_decode(
             let text = rest.split_once(": ").map(|(_, t)| t).unwrap_or(rest).trim();
             items.push(json!({ "start": start, "end": end, "text": text }));
         }
-        let _ = std::fs::remove_file(&tmp);
         Ok(json!({ "decoder": decoder, "items": items, "log": err.lines().take(6).collect::<Vec<_>>().join("\n") }))
     })
     .await
     .map_err(|e| format!("后台任务失败：{e}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_devices_skips_demo_and_extracts_channels() {
+        let scan = "\
+The following devices were found:
+demo - Demo device with 13 channels: D0 D1 D2 D3 D4 D5 D6 D7 A0 A1 A2 A3 A4
+fx2lafw:conn=1.54 - Saleae Logic [S/N: Saleae Logic] with 8 channels: D0 D1 D2 D3 D4 D5 D6 D7
+dreamsourcelab-dslogic:conn=1.8 - DreamSourceLab DSLogic Plus with 16 channels: D0 D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13 D14 D15
+";
+        let devs = parse_devices(scan);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0]["id"], "fx2lafw:conn=1.54");
+        assert_eq!(devs[0]["channels"].as_array().unwrap().len(), 8);
+        assert_eq!(devs[1]["id"], "dreamsourcelab-dslogic:conn=1.8");
+        assert_eq!(devs[1]["channels"].as_array().unwrap().len(), 16);
+    }
+
+    #[test]
+    fn parse_rates_and_total_channels_handle_sigrok_show_output() {
+        let show = "\
+Driver functions:
+    Logic analyzer
+fx2lafw:conn=1.54 - Saleae Logic with 16 channels: D0 D1 D2 D3 D4 D5 D6 D7 D8 D9 D10 D11 D12 D13 D14 D15
+Supported configuration options across all channel groups:
+    samplerate - supported samplerates:
+      20 kHz
+      100 kHz
+      1 MHz (current)
+      24 MHz
+    captureratio: 0 (current)
+";
+        assert_eq!(parse_total_channels(show), Some(16));
+        assert_eq!(parse_rates(show), vec![20_000, 100_000, 1_000_000, 24_000_000]);
+    }
+
+    #[test]
+    fn infer_bps_detects_1byte_pack_on_16ch_device_with_subset_channels() {
+        // 16ch device, only 4 channels enabled, 200_000 samples requested, driver emitted 1 byte/sample:
+        // 200_000 is divisible by both 1 and 2, so naive modulo-2 fails; infer_bps must pick 1!
+        assert_eq!(infer_bps(16, 4, 200_000, 200_000).unwrap(), 1);
+        // Same device emitting full 2 bytes/sample:
+        assert_eq!(infer_bps(16, 4, 200_000, 400_000).unwrap(), 2);
+        // 16ch device with 12 enabled channels:
+        assert_eq!(infer_bps(16, 12, 200_000, 400_000).unwrap(), 2);
+        // 8ch device with partial capture (short read):
+        assert_eq!(infer_bps(8, 8, 200_000, 123_455).unwrap(), 1);
+        // Invalid odd length on 16ch capture when 12 channels enabled:
+        assert_eq!(infer_bps(16, 12, 100, 199).unwrap(), 1);
+    }
+
+    #[test]
+    fn vcd_from_samples_sanitizes_names_and_groups_simultaneous_edges() {
+        let tmp = std::env::temp_dir().join(format!(
+            "kdock_logic_test_{}_{}.vcd",
+            std::process::id(),
+            DSVIEW_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _cleanup = TempCleanup(vec![tmp.clone()]);
+        let channels = vec!["CH0 UART".to_string(), "CH1 PWM".to_string(), "  ".to_string()];
+        // 4 samples at 1 MHz (1000ns per sample):
+        // sample 0: 0b001 (CH0=1, CH1=0, CH2=0)
+        // sample 1: 0b001 (no change)
+        // sample 2: 0b110 (all 3 flip simultaneously at 2000ns)
+        // sample 3: 0b110 (no change)
+        let samples = vec![0b001u8, 0b001, 0b110, 0b110];
+        vcd_from_samples(&tmp, 1_000_000, &channels, &samples, 1).unwrap();
+        let text = std::fs::read_to_string(&tmp).unwrap();
+        assert!(text.contains("$var wire 1 ! CH0_UART $end"), "spaces must be sanitized: {text}");
+        assert!(text.contains("$var wire 1 \" CH1_PWM $end"), "spaces must be sanitized: {text}");
+        assert!(text.contains("$var wire 1 # CH2 $end"), "blank name must fallback: {text}");
+        assert!(text.contains("#0\n$dumpvars\n1!\n0\"\n0#\n$end\n"), "initial dumpvars missing: {text}");
+        // Simultaneous changes at t=2000ns must share ONE #2000 timestamp!
+        assert_eq!(text.matches("#2000\n").count(), 1, "duplicate #2000 timestamp: {text}");
+        assert!(text.contains("#2000\n0!\n1\"\n1#\n"), "simultaneous transitions not grouped: {text}");
+        assert!(text.ends_with("#4000\n"), "end timestamp missing: {text}");
+    }
+
+    #[test]
+    fn vcd_from_samples_rejects_invalid_inputs() {
+        let tmp = std::env::temp_dir().join("kdock_logic_invalid.vcd");
+        assert!(vcd_from_samples(&tmp, 0, &["D0".into()], &[0], 1).is_err());
+        assert!(vcd_from_samples(&tmp, 1_000_000, &[], &[0], 1).is_err());
+        assert!(vcd_from_samples(&tmp, 1_000_000, &["D0".into()], &[], 1).is_err());
+        let nine: Vec<String> = (0..9).map(|i| format!("D{i}")).collect();
+        assert!(vcd_from_samples(&tmp, 1_000_000, &nine, &[0, 0], 1).is_err());
+    }
 }

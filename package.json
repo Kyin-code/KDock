@@ -14,6 +14,8 @@
     "test:vite:agent": "node tests/agent-typography.vite-smoke.mjs",
     "test:vite:agent-stop": "node tests/agent-stop.vite-smoke.mjs",
     "test:flash": "node tests/flash-rom.unit.mjs",
+    "test:logic": "node tests/logic-analyzer.unit.mjs",
+    "test:vite:logic": "node tests/logic-analyzer.vite-smoke.mjs",
     "test:lazy": "node tests/lazy-pages.vite-smoke.mjs",
     "test:vite:flash": "node tests/flash-bootloader.vite-smoke.mjs",
     "test:vite:reasoning": "node tests/reasoning-effort.vite-smoke.mjs",

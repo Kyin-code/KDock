@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN" data-lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KDock Logic Analyzer Vite Smoke</title>
+  <link rel="stylesheet" href="/src/styles.css" />
+  <style>
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+    #la-host { width: 100%; height: 100%; display: flex; }
+    .app-shell { width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+  <div id="la-host"></div>
+  <script type="module">
+    const source = await fetch("/index.html").then((r) => r.text());
+    const parsed = new DOMParser().parseFromString(source, "text/html");
+    const host = document.getElementById("la-host");
+    const fragment = document.createDocumentFragment();
+    for (const node of [...parsed.body.cloneNode(true).childNodes]) {
+      if (node.nodeType === Node.ELEMENT_NODE && node.tagName === "SCRIPT") continue;
+      fragment.appendChild(node);
+    }
+    host.appendChild(fragment);
+
+    // 切到逻辑分析仪页签（隐藏其它页签，显示 data-work="logic" 和 data-param="logic"）
+    for (const el of document.querySelectorAll("[data-work]")) {
+      el.hidden = el.getAttribute("data-work") !== "logic";
+    }
+    for (const el of document.querySelectorAll("[data-param]")) {
+      el.hidden = el.getAttribute("data-param") !== "logic";
+    }
+    const rightPane = document.getElementById("right-pane");
+    if (rightPane) rightPane.hidden = false;
+
+    window.kdockT = (text) => text;
+    window.kdockToast = () => {};
+    window.kdockUiScale = () => 1;
+    window.kdockSyncDataLang = () => {};
+    window.kdockTranslateText = (text) => text;
+    window.kdockOnLang = () => {};
+    window.__TAURI_INTERNALS__ = {
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { windowLabel: "main", label: "main" },
+      },
+      invoke: async (command) => {
+        if (command === "logic_devices") return [];
+        if (command === "dsview_decoders") return [];
+        return null;
+      },
+      transformCallback: () => 1,
+      unregisterCallback: () => {},
+      convertFileSrc: (path) => path,
+    };
+
+    const logic = await import("/src/logic-analyzer.js");
+    window.__logicMod = logic;
+    logic.initLogic();
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    document.documentElement.dataset.logicReady = "1";
+  </script>
+</body>
+</html>

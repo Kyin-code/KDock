@@ -67,7 +67,7 @@ function it(i0, i1, cls, text, aux) { return { i0, i1, cls, text, aux }; }
 
 const hx = (v, w) => "0x" + (v >>> 0).toString(16).toUpperCase().padStart(w || 2, "0");
 /** 界面文案跟着语言走（解码器是共用模块，只能借 window.kdockT） */
-const LT = (s) => (window.kdockT ? window.kdockT(s) : s);
+const LT = (s) => (typeof window !== "undefined" && window.kdockT ? window.kdockT(s) : s);
 const hexBytes = (arr) => arr.map((b) => b.toString(16).toUpperCase().padStart(2, "0")).join(" ");
 /** 可打印就带上字符，方便一眼看出是 ASCII 还是二进制 */
 const chOf = (v) => (v >= 32 && v < 127 ? String.fromCharCode(v) : "");
