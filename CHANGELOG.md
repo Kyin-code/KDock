@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.40 -->
+## v0.3.40
+
+### 修复
+
+- fix(logic): harden sigrok/VCD/CSV/UI glue and add 3-layer logic analyzer tests
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.39 -->
 ## v0.3.39
 
