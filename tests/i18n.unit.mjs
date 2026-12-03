@@ -32,6 +32,9 @@ assert.equal(translate(testI18n, "zh", "你好"), "你好");
 assert.match(main, /createI18n\(EN, LANG\)/);
 
 for (const group of HELP_GROUPS) {
+  if (/[\u3400-\u9fff]/.test(group.title)) {
+    assert.ok(EN[group.title], `help group title missing in EN dictionary: ${group.title}`);
+  }
   for (const item of group.items) {
     assert.ok(item.title && item.zh && item.en, `help item ${item.id} is not bilingual`);
     assert.ok(HELP_TITLE_EN[item.title], `help title missing EN mapping: ${item.title}`);

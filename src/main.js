@@ -8427,6 +8427,7 @@ const HELP_SETTINGS_ROOT = {
   netip: "help-settings-netip",
   cache: "help-settings-cache",
   help: "help-settings-help",
+  about: "help-settings-about",
 };
 
 let HELP_GROUPS = [];
@@ -8466,28 +8467,36 @@ const HELP_HEADING_MAP = {
     "会话日志": "help-transfer-session",
     "回放": "help-transfer-session",
   },
-  agent: { "Agent 信息": "help-agent-info", "上下文成分": "help-agent-context", "技能": "help-agent-skills", "MCP 服务": "help-agent-mcp" },
+  agent: { "运行概览": "help-agent-info", "Agent 信息": "help-agent-info", "上下文成分": "help-agent-context", "技能": "help-agent-skills", "MCP 服务": "help-agent-mcp" },
   kb: { "共享浏览器": "help-kb-shared" },
   upgrade: { "从这里开始": "help-upgrade-start", "固件": "help-upgrade-firmware" },
   flash: { "烧录器": "help-flash-programmer", "固件": "help-flash-firmware", "命令预览": "help-flash-preview" },
   files: { "从这里开始": "help-files-start", "目录": "help-files-dir", "取回本机": "help-files-pull", "发到设备": "help-files-push" },
-  adb: { "设备": "help-adb-device", "无线调试": "help-adb-wireless", "投屏": "help-adb-mirror", "传文件": "help-adb-transfer", "APK": "help-adb-apk", "常用命令": "help-adb-commands" },
+  adb: { "当前设备": "help-adb-device", "设备": "help-adb-device", "无线调试": "help-adb-wireless", "连接地址": "help-adb-wireless", "传文件": "help-adb-transfer", "APK": "help-adb-apk", "常用命令": "help-adb-commands" },
   env: { "首次运行检查": "help-env-first", "安装位置": "help-env-location", "安装进度": "help-env-progress" },
   chart: { "图表": "help-chart-main", "通道": "help-chart-channels" },
   seq: { "中控连接": "help-seq-links", "选中节点": "help-seq-node", "编排文件": "help-seq-file" },
   scope: { "连接": "help-scope-connect", "机器状态": "help-scope-status", "通道": "help-scope-channels", "自动测量": "help-scope-measure", "时基 / 触发": "help-scope-timebase", "SCPI": "help-scope-scpi" },
   capture: { "来源": "help-capture-source", "画面": "help-capture-view" },
-  logic: { "数据来源": "help-logic-source", "解码器": "help-logic-decoder", "测量": "help-logic-measure" },
-  usb: { "本机 USB": "help-usb-local", "网络": "help-usb-network", "设备管理器": "help-usb-manager" },
-  runtime: { "分析目标": "help-runtime-start", "显示策略": "help-runtime-mode", "链路分析": "help-runtime-chain", "选中函数": "help-runtime-mode" },
+  logic: { "数据来源": "help-logic-source", "解码器": "help-logic-decoder", "解码结果": "help-logic-decoder", "测量": "help-logic-measure" },
+  usb: { "设备管理器": "help-usb-manager" },
+  runtime: { "分析目标": "help-runtime-start", "BIN 参数": "help-runtime-bin", "显示策略": "help-runtime-mode", "链路分析": "help-runtime-chain", "选中函数": "help-runtime-mode" },
+  batch: { "输入": "help-batch-main", "结果": "help-batch-main" },
   calc: { "历史记录": "help-calc-history", "各进制一览": "help-calc-bases" },
   datacalc: { "串口常用换算": "help-datacalc-main", "说明": "help-datacalc-main" },
   debug: { "GDB Server": "help-debug-server", "固件 / 运行控制": "help-debug-firmware", "GDB": "help-debug-gdb" },
 };
 
 const HELP_SUMMARY_MAP = {
-  flash: { "烧录工具路径": "help-flash-tools" },
+  agent: { "上下文成分": "help-agent-context", "技能": "help-agent-skills", "MCP 服务": "help-agent-mcp" },
+  env: { "安装位置与内置驱动": "help-env-location" },
+  flash: { "烧录工具路径": "help-flash-tools", "探针参数": "help-flash-programmer", "命令预览": "help-flash-preview" },
   files: { "内置 TFTP 服务端": "help-files-tftp" },
+  adb: { "首次配对": "help-adb-wireless", "画面参数": "help-adb-mirror", "scrcpy 参数": "help-adb-mirror" },
+  runtime: { "如何生成 ELF": "help-runtime-elf", "折叠分组": "help-runtime-libcfg" },
+  scope: { "机器状态": "help-scope-status", "自动测量": "help-scope-measure", "时基 / 触发": "help-scope-timebase", "SCPI": "help-scope-scpi" },
+  capture: { "画面参数": "help-capture-view" },
+  logic: { "真机采集": "help-logic-source", "数据来源与采样率": "help-logic-source", "DSView 解码": "help-logic-decoder", "测量": "help-logic-measure" },
 };
 
 let helpCurrent = "help-work";
@@ -8655,14 +8664,6 @@ function bindHelp() {
       }
     });
   }
-  if ($("help-prev")) $("help-prev").onclick = () => {
-    const index = HELP_GROUPS.findIndex((group) => group.title === helpCurrentGroup);
-    if (index > 0) void showHelpGroup(HELP_GROUPS[index - 1].title);
-  };
-  if ($("help-next")) $("help-next").onclick = () => {
-    const index = HELP_GROUPS.findIndex((group) => group.title === helpCurrentGroup);
-    if (index >= 0 && index < HELP_GROUPS.length - 1) void showHelpGroup(HELP_GROUPS[index + 1].title);
-  };
   if ($("set-help-open")) $("set-help-open").onclick = () => openHelp();
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !m.hidden) {

@@ -107,17 +107,62 @@ export function createHelpRenderer({
     }
   };
 
+  const appendInline = (parent, text) => {
+    const parts = String(text || "").split(/(`[^`\n]+`)/g);
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.length >= 2 && part.startsWith("`") && part.endsWith("`")) {
+        const code = doc.createElement("code");
+        code.textContent = part.slice(1, -1);
+        parent.appendChild(code);
+      } else {
+        parent.appendChild(doc.createTextNode(part));
+      }
+    }
+  };
+
   const renderText = (item, container) => {
     let list = null;
+    let listTag = "";
     let subsection = null;
+    let inCode = false;
+    let codeLines = [];
+    const host = () => subsection || container;
+    const flushCode = () => {
+      if (!inCode) return;
+      const pre = doc.createElement("pre");
+      pre.className = "helpcode";
+      const code = doc.createElement("code");
+      code.textContent = codeLines.join("\n");
+      pre.appendChild(code);
+      host().appendChild(pre);
+      inCode = false;
+      codeLines = [];
+    };
     for (const raw of textOf(item).split("\n")) {
-      const line = raw.trim();
-      if (!line) continue;
-      if (line.startsWith("### ")) {
+      const trimmed = raw.trim();
+      if (trimmed.startsWith("```")) {
         list = null;
+        listTag = "";
+        if (inCode) {
+          flushCode();
+        } else {
+          inCode = true;
+          codeLines = [];
+        }
+        continue;
+      }
+      if (inCode) {
+        codeLines.push(raw);
+        continue;
+      }
+      if (!trimmed) continue;
+      if (trimmed.startsWith("### ")) {
+        list = null;
+        listTag = "";
         subsection = doc.createElement("div");
         subsection.className = "helpsub";
-        const heading = line.slice(4);
+        const heading = trimmed.slice(4);
         if (/^(联动|Relationships?|Relationship)$/i.test(heading)) {
           subsection.classList.add("help-related");
         }
@@ -125,21 +170,33 @@ export function createHelpRenderer({
         h4.textContent = heading;
         subsection.appendChild(h4);
         container.appendChild(subsection);
-      } else if (line.startsWith("- ")) {
-        if (!list) {
+      } else if (trimmed.startsWith("- ")) {
+        if (!list || listTag !== "ul") {
           list = doc.createElement("ul");
-          (subsection || container).appendChild(list);
+          listTag = "ul";
+          host().appendChild(list);
         }
         const li = doc.createElement("li");
-        li.textContent = line.slice(2);
+        appendInline(li, trimmed.slice(2));
+        list.appendChild(li);
+      } else if (/^\d+\.\s+/.test(trimmed)) {
+        if (!list || listTag !== "ol") {
+          list = doc.createElement("ol");
+          listTag = "ol";
+          host().appendChild(list);
+        }
+        const li = doc.createElement("li");
+        appendInline(li, trimmed.replace(/^\d+\.\s+/, ""));
         list.appendChild(li);
       } else {
         list = null;
+        listTag = "";
         const p = doc.createElement("p");
-        p.textContent = line;
-        (subsection || container).appendChild(p);
+        appendInline(p, trimmed);
+        host().appendChild(p);
       }
     }
+    flushCode();
   };
 
   const updatePager = (index) => {
@@ -189,9 +246,34 @@ export function createHelpRenderer({
     const lead = doc.createElement("p");
     lead.className = "helpdoclead";
     lead.textContent = lang() === "en"
-      ? `${group.items.length} topics on this page. Search the sidebar or use Previous / Next to switch pages.`
-      : `本页共 ${group.items.length} 个主题，可搜索左侧页面或使用底部的上一页 / 下一页切换。`;
+      ? `${group.items.length} topics on this page. Search the sidebar or use Previous / Next (Alt+← / Alt+→) to switch pages.`
+      : `本页共 ${group.items.length} 个主题，可搜索左侧页面或使用底部上一页 / 下一页（Alt+← / Alt+→）切换。`;
     body.append(heading, lead);
+
+    const scrollHost = body.closest(".helpdoc");
+    const scrollToItem = (id) => {
+      if (!id || !scrollHost) return;
+      const target = body.querySelector(`[data-help-item="${escSel(id)}"]`);
+      if (!target) return;
+      scrollHost.scrollTop +=
+        target.getBoundingClientRect().top - scrollHost.getBoundingClientRect().top - 18;
+      target.classList.add("target");
+      setTimeout(() => target.classList.remove("target"), 900);
+    };
+
+    if (group.items.length >= 4) {
+      const toc = doc.createElement("div");
+      toc.className = "helptoc";
+      group.items.forEach((item, itemIndex) => {
+        const chip = doc.createElement("button");
+        chip.type = "button";
+        chip.className = "helptoc-chip";
+        chip.textContent = `${padIndex(itemIndex)} ${titleOf(item)}`;
+        chip.onclick = () => scrollToItem(item.id);
+        toc.appendChild(chip);
+      });
+      body.appendChild(toc);
+    }
 
     group.items.forEach((item, itemIndex) => {
       const section = doc.createElement("section");
@@ -214,19 +296,25 @@ export function createHelpRenderer({
     });
     updatePager(safeIndex);
 
-    const scrollHost = body.closest(".helpdoc");
     if (scrollHost) scrollHost.scrollTop = 0;
-    if (focusAnchor && anchorId && scrollHost) {
-      requestAnimationFrame(() => {
-        const target = body.querySelector(`[data-help-item="${escSel(anchorId)}"]`);
-        if (!target) return;
-        scrollHost.scrollTop +=
-          target.getBoundingClientRect().top - scrollHost.getBoundingClientRect().top - 18;
-        target.classList.add("target");
-        setTimeout(() => target.classList.remove("target"), 900);
-      });
+    let resolvedAnchor = anchorId;
+    let shouldFocus = focusAnchor;
+    if (!shouldFocus) {
+      const q = normalize($("help-search")?.value || "");
+      if (q) {
+        const matched = group.items.find((item) =>
+          [item.title, titleOf(item), item.zh, item.en].join(" ").toLocaleLowerCase().includes(q),
+        );
+        if (matched && matched.id !== group.items[0]?.id) {
+          resolvedAnchor = matched.id;
+          shouldFocus = true;
+        }
+      }
     }
-    return { group, currentId: anchorId || group.items[0]?.id || "" };
+    if (shouldFocus && resolvedAnchor && scrollHost) {
+      requestAnimationFrame(() => scrollToItem(resolvedAnchor));
+    }
+    return { group, currentId: resolvedAnchor || group.items[0]?.id || "" };
   };
 
   return {

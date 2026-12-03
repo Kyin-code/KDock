@@ -7,14 +7,14 @@ export const HELP_GROUPS = [
       {
         id: "help-work",
         title: "Work with KDock",
-        zh: "KDock 把连接、设备操作、分析工具和 Agent 放在同一个窗口里。\n### 导航\n- 常用入口保留在左栏：传输、监听、Agent、固件升级、烧录、文件管理、运行结构和环境配置。\n- 低频的命令、浏览器、ADB、测量和效率工具收在「高级工具」，状态会记住。\n### 建议流程\n- 先用「环境配置」确认驱动、调试器和工具链齐全。\n- 调试设备时先在「传输」或「监听」确认目标连接。\n- 固件升级、烧录、文件管理都依赖明确的目标和固件格式。\n### 联动\n- 「命令表」「快捷发送」「批量文本」「实时图表」共用传输连接和数据流。\n- 「运行结构」「逻辑分析仪」「示波器」的结果可以被 Agent 查询和总结。\n- F1 打开当前页面帮助。",
-        en: "KDock combines links, device operations, analysis tools and the Agent in one window.\n### Navigation\n- Primary entries stay visible: Transfer, Monitor, Agent, Firmware, Flash, Files, Runtime graph and Environment.\n- Low-frequency development, Browser, ADB, measurement and productivity tools live under Advanced tools, whose state is remembered.\n### Suggested flow\n- Check drivers, debug probes and toolchains in Environment setup first.\n- Confirm the target link in Transfer or Monitor before device operations.\n- Firmware upgrade, flashing and file management depend on the right target and file format.\n### Relationships\n- Commands, Quick send, Batch text and Charts share transfer connections and data.\n- Runtime graph, Logic analyzer and Scope results can be queried and summarized by the Agent.\n- F1 opens help for the current page."
+        zh: "KDock 把连接、设备操作、分析工具和 Agent 放在同一个窗口里。\n### 导航\n- 常用入口保留在左栏：传输、监听、Agent、固件升级、烧录、文件管理、运行结构和环境配置。\n- 低频的开发（命令表、浏览器、ADB、调试）、测量和效率工具收在「高级工具」，展开状态会记住。\n### 建议流程\n- 先用「环境配置」确认驱动、调试器和工具链齐全。\n- 调试设备时先在「传输」或「监听」确认目标连接。\n- 固件升级、烧录、文件管理都依赖明确的目标和固件格式。\n### 联动\n- 「命令表」「快捷发送」「批量文本」「实时图表」共用传输连接和数据流。\n- 「运行结构」「逻辑分析仪」「示波器」的结果可以被 Agent 查询和总结。\n- F1 打开当前页面帮助。",
+        en: "KDock combines links, device operations, analysis tools and the Agent in one window.\n### Navigation\n- Primary entries stay visible: Transfer, Monitor, Agent, Firmware, Flash, Files, Runtime graph and Environment.\n- Low-frequency development (Commands, Browser, ADB, Debug), measurement and productivity tools live under Advanced tools, whose state is remembered.\n### Suggested flow\n- Check drivers, debug probes and toolchains in Environment setup first.\n- Confirm the target link in Transfer or Monitor before device operations.\n- Firmware upgrade, flashing and file management depend on the right target and file format.\n### Relationships\n- Commands, Quick send, Batch text and Charts share transfer connections and data.\n- Runtime graph, Logic analyzer and Scope results can be queried and summarized by the Agent.\n- F1 opens help for the current page."
       },
       {
         id: "help-shortcuts",
         title: "快捷键与通用操作",
-        zh: "### 默认快捷键\n- F1：当前页面帮助。\n- Ctrl+,：打开设置。\n- Ctrl+Alt+K：打开快捷键设置。\n- Ctrl+Alt+1…8：跳转到常用页面。\n- Ctrl+PageUp / Ctrl+PageDown：切换常用页面。\n- Ctrl+Alt+L：清空传输日志（仅传输页）。\n- Ctrl+Alt+T：聚焦发送输入框。\n- Ctrl+Alt+N：新建 Agent 会话；Ctrl+Alt+A：聚焦 Agent 输入框。\n- F7 / Shift+F7：批量文本比对里跳下一处 / 上一处差异。\n- F11：屏幕共享全屏；Esc 退出全屏或关闭当前弹层。\n### 自定义\n所有全局动作都可在「设置 → 快捷键」搜索、录制、停用或恢复默认；冲突组合会被拒绝保存。动作以当前绑定为准，页面控件上的快捷键提示也会随设置更新。\n### 输入规则\n普通字母/数字必须搭配 Ctrl 或 Alt；F1、F7、F11 等功能键可以单独使用，避免抢占输入框里的普通按键。\n### 通用规则\n- 带「?」的卡片可以单独打开说明。\n- 长任务会同时写分析/安装日志；失败时优先看日志尾部和提示的临时文件路径。",
-        en: "### Default shortcuts\n- F1: help for the current page.\n- Ctrl+,: open Settings.\n- Ctrl+Alt+K: open Keyboard shortcuts.\n- Ctrl+Alt+1…8: jump to primary pages.\n- Ctrl+PageUp / Ctrl+PageDown: cycle primary pages.\n- Ctrl+Alt+L: clear the transfer log (Transfer only).\n- Ctrl+Alt+T: focus the send box.\n- Ctrl+Alt+N: new Agent session; Ctrl+Alt+A: focus the Agent composer.\n- F7 / Shift+F7: next / previous difference in Batch text comparison.\n- F11: Screen share fullscreen; Esc exits fullscreen or closes the current overlay.\n### Customization\nSearch, record, disable or reset every global action in Settings → Keyboard shortcuts. Conflicting chords are rejected. Controls display the current bindings and update with your changes.\n### Input rule\nPlain letters/numbers require Ctrl or Alt; function keys such as F1, F7 and F11 may be used alone so ordinary typing is never stolen.\n### General rules\n- Cards with ? open their own help section.\n- Long tasks write progress to a log; check its tail and any temporary-file path on failure."
+        zh: "### 默认快捷键\n- `F1`：当前页面帮助；帮助窗口内按 `Alt+← / Alt+→` 切换上一页 / 下一页。\n- `Ctrl+,`：打开设置；`Ctrl+Alt+K`：打开快捷键设置。\n- `Ctrl+Alt+1…8`：跳转常用页面（1 传输 / 2 监听 / 3 Agent / 4 烧录 / 5 文件管理 / 6 运行结构 / 7 环境配置 / 8 固件升级）。\n- `Ctrl+PageUp / Ctrl+PageDown`：循环切换常用页面。\n- `Ctrl+Alt+L`：清空传输日志（仅传输页）；`Ctrl+Alt+T`：聚焦发送输入框。\n- `Ctrl+Alt+N`：新建 Agent 会话；`Ctrl+Alt+A`：聚焦 Agent 输入框。\n- `Y / N`：Agent 页有待审批卡片且焦点不在输入框时，快速允许 / 拒绝。\n- `Ctrl+R`：刷新共享浏览器当前页（仅浏览器页）。\n- `F7 / Shift+F7`：批量文本比对里跳下一处 / 上一处差异。\n- `F11`：屏幕共享全屏；`Esc` 退出全屏、取消运行结构选中或关闭当前弹层。\n### 自定义\n所有全局动作都可在「设置 → 快捷键」搜索、录制、停用或恢复默认；冲突组合会被拒绝保存。动作以当前绑定为准，页面控件上的快捷键提示也会随设置更新。\n### 输入规则\n普通字母/数字需搭配 `Ctrl`、`Alt` 或输入框外的 `Shift`；`F1`–`F12`、`Esc`、`Home/End`、`PageUp/PageDown` 等导航功能键可单独绑定，避免抢占正常打字。\n### 通用规则\n- 带「?」的卡片或折叠栏可以单独打开说明。\n- 长任务会同时写分析/安装日志；失败时优先看日志尾部和提示的临时文件路径。",
+        en: "### Default shortcuts\n- `F1`: help for the current page; inside Help, `Alt+← / Alt+→` switches to the previous/next page.\n- `Ctrl+,`: open Settings; `Ctrl+Alt+K`: open Keyboard shortcuts.\n- `Ctrl+Alt+1…8`: jump to primary pages (1 Transfer, 2 Monitor, 3 Agent, 4 Flash, 5 Files, 6 Runtime graph, 7 Environment, 8 Firmware).\n- `Ctrl+PageUp / Ctrl+PageDown`: cycle primary pages.\n- `Ctrl+Alt+L`: clear transfer log (Transfer only); `Ctrl+Alt+T`: focus the send box.\n- `Ctrl+Alt+N`: new Agent session; `Ctrl+Alt+A`: focus the Agent composer.\n- `Y / N`: quickly approve or deny the active approval card on the Agent page when focus is outside an input.\n- `Ctrl+R`: reload the active page in Browser (Browser only).\n- `F7 / Shift+F7`: next / previous difference in Batch text comparison.\n- `F11`: Screen share fullscreen; `Esc` exits fullscreen, clears Runtime graph selection, or closes the active overlay.\n### Customization\nSearch, record, disable or reset every global action in Settings → Keyboard shortcuts. Conflicting chords are rejected. Controls display the current bindings and update with your changes.\n### Input rule\nPlain letters/numbers require `Ctrl`, `Alt`, or `Shift` outside text inputs; function and navigation keys (`F1`–`F12`, `Esc`, `Home/End`, `PageUp/PageDown`) may be bound alone so ordinary typing is never stolen.\n### General rules\n- Cards and collapsible sections with `?` open their own help topic.\n- Long tasks write progress to a log; check its tail and any temporary-file path on failure."
       },
       {
         id: "help-pages",
@@ -96,7 +96,7 @@ export const HELP_GROUPS = [
         id: "help-transfer-stats",
         title: "统计",
         zh: "统计当前主连接累计收发的字符数、字节数和日志行数，用于判断设备是否真的有响应。切换连接或清屏后以当前会话状态为准。",
-        en: "Shows accumulated characters, bytes and log lines for the current main link, useful for confirming whether the device actually responded."
+        en: "Shows accumulated characters, bytes and log lines for the current main link, useful for confirming whether the device actually responded. Counts reflect the active session after reconnecting or clearing."
       },
       {
         id: "help-transfer-quick",
@@ -114,7 +114,7 @@ export const HELP_GROUPS = [
         id: "help-cmds",
         title: "命令表",
         zh: "搜索 Linux 常用命令，点名称填入发送框或点 ▶ 直接执行。命令表是通用速查，不保证目标设备一定安装了对应程序；执行结果会出现在传输日志中。",
-        en: "Search common Linux commands, insert one or send it with ▶. The table is a generic reference, not a guarantee that the target has the command installed."
+        en: "Search common Linux commands, insert one or send it with ▶. The table is a generic reference, not a guarantee that the target has the command installed; execution output appears in the Transfer log."
       },
     ],
   },
@@ -124,14 +124,14 @@ export const HELP_GROUPS = [
       {
         id: "help-agent-chat",
         title: "对话",
-        zh: "### 用途\n用自然语言描述目标，Agent 会读取工作区、调用工具、执行验证并汇报。\n### 操作\n- 输入后 Enter 发送，Shift+Enter 换行。\n- 以 / 开头会显示浮动命令补全；↑/↓ 选择，Enter/Tab 确认，Esc 或点外部关闭。\n- /goal <目标> 会保存目标并立即启动执行；目标卡片位于输入区上方，可编辑、展开和再次执行。\n- 运行中的补充消息会在输入区上方显示为单行待发送预览；内容超出宽度时右侧渐隐，点「全部立即发送」可停止当前轮并立即发送。\n- 输入区下方直接选择权限：只读 / 需批准 / 自动。文字默认、黄色、橙色分别提示当前风险。运行中切到自动会立刻放行当前审批，后续工具也立即使用新权限。\n- 执行边界下拉提供工作区 AppContainer（默认断网）、工作区+网络、完全访问。网络能力同时约束本机命令和 web_fetch / browser_*。\n- 供应商声明多个思考档位后，底栏会出现思考强度下拉；选择按当前会话保存。\n### 身份与布局\n- 轮数按用户消息数量统计，Agent 内部的“回复→工具→回复”不额外增加轮数。\n- 首轮只会从用户明确自称中确定用户称呼；人格/身份技能只用于确定 Agent 自己的名字。\n- Agent 有独立名字后，输入框标题会从「给 Agent」同步改为「给 <名字>」。\n- 消息列按 Codex 式居中；用户消息只显示气泡和发送时间，不显示“你/用户”角色名。\n- 回合完成后只保留最终结果；每轮思考及其后续工具先独立折叠，整轮再收进紧凑的「本轮过程」块，并显示本轮用时。\n- 窗口较窄时右栏 Agent 信息会自动折叠；重新展开时以右侧浮层显示，不改变对话区和输入区高度。\n### 联动\n- 「上下文成分」「运行概览」展示成本、上下文来源和建议思考档位。\n- 修改设备、运行命令、写文件等动作同时受权限和执行边界控制。",
-        en: "### Purpose\nDescribe a goal; the Agent reads the workspace, calls tools, verifies work and reports.\n### Usage\n- Enter sends, Shift+Enter inserts a newline.\n- Typing / opens floating command completion; use ↑/↓, confirm with Enter/Tab, and close with Esc or an outside click.\n- /goal <text> saves a goal and starts working immediately; the editable goal card sits above the composer and can be expanded or run again.\n- Supplemental messages during a run appear as a single-line Pending preview above the composer. Long text fades at the right edge; Send all now stops the current turn and sends everything immediately.\n- Choose permission directly below the composer: read-only / ask / auto. Default, yellow and orange text indicate the current risk. Switching to Auto mid-run releases the current approval and applies immediately to later tools.\n- The execution boundary selector provides Workspace AppContainer (no network by default), Workspace + network, or Full access. Network capability gates local commands and web_fetch / browser_*.\n- When a provider declares several reasoning efforts, a reasoning-strength selector appears and is stored per session.\n### Identity and layout\n- Turn count follows the number of user messages; internal assistant/tool/assistant loops do not add turns.\n- User naming comes only from an explicit self-reference in the first message; persona/identity skills are used only to determine the Agent's own name.\n- Once the Agent has a distinct name, the composer title changes from “To Agent” to “To <name>”.\n- Messages use a centered Codex-style column. User messages show only the bubble and send time, without a “You/User” role label.\n- Completed turns keep only the final answer visible. Each reasoning round and its tools fold first; the whole turn then folds into one compact process block with turn duration.\n- At narrow widths, the Agent inspector auto-collapses. When reopened it floats on the right without changing chat or composer height.\n### Relationships\n- Context breakdown and Runtime overview show cost, context sources and the selected effort.\n- Device changes, commands and file writes are governed by both permission and execution boundary."
+        zh: "### 用途\n用自然语言描述目标，Agent 会读取工作区、调用工具、执行验证并汇报。\n### 上手与输入\n- 空会话会展示 4 个嵌入式高频快捷入口；未配置模型或 API Key 时会直接给出「配置模型」入口。\n- 输入后 `Enter` 发送，`Shift+Enter` 换行；切换会话会自动保存并恢复未发送草稿。\n- 可通过「📎 文件」、直接粘贴文件/截图，或拖拽文件（单次最多 4 个）到输入框，将其复制进当前会话工作区供 `workspace_read` 读取。\n- 以 `/` 开头显示浮动命令补全（`↑/↓` 选择，`Enter/Tab` 确认，`Esc` 关闭），内置：`/goal`、`/compact`、`/new`、`/model`、`/perm`、`/stop`、`/rename`、`/skills`、`/timer`、`/at`、`/help`，也支持 `agent/slash/*.md` 自定义模板。\n- 点标题栏 `⋮` 菜单也可快速打开「设定长期目标」「压缩上下文」「重命名对话」「删除这个对话」。\n### 运行、滚动与快捷操作\n- 运行中的补充消息显示在输入区上方单行待发送预览；点「全部立即发送」会中止当前轮并立刻发送。\n- 向上翻看历史时自动暂停粘底跟随，右下角浮现「↓ 回到最新」；右侧竖向刻度条悬停可预览并跳转到任意用户回合。\n- 悬停消息可一键操作：用户消息支持「复制 / 编辑并重发」，助手消息支持「复制原文 / 重新生成」，代码块带语言角标与一键复制。\n- 出错卡片会根据原因提供「重试」「打开模型设置」或「压缩上下文」恢复按钮；含失败工具的活动块默认展开。\n- 输入区下方可切换权限（只读 / 需批准 / 自动）、执行边界（工作区 / 工作区+网络 / 完全访问）与模型思考强度。\n### 身份与布局\n- 轮数按用户消息统计；首轮从明确自称确定用户称呼，人格/指导文件决定 Agent 称呼。\n- 回合完成后只保留最终答复，中间思考与工具调用折叠在紧凑的「本轮过程」块内。\n- 右侧「文本」页签可作为草稿区或展示 Agent `ui_show_text` 推送的大段内容，支持打开、另存为或存入工作区。",
+        en: "### Purpose\nDescribe a goal in plain language; the Agent reads the workspace, calls tools, verifies results and reports back.\n### Onboarding & input\n- Empty sessions show 4 embedded quick-start prompt chips, plus a direct Configure model button when no provider or API key is set.\n- `Enter` sends, `Shift+Enter` inserts a newline, and unsent drafts are automatically saved and restored per session.\n- Attach files via `📎 Files`, pasting files/screenshots, or dragging up to 4 files into the composer to copy them into the session workspace for `workspace_read`.\n- Typing `/` opens command completion (`↑/↓`, `Enter/Tab`, `Esc`) covering `/goal`, `/compact`, `/new`, `/model`, `/perm`, `/stop`, `/rename`, `/skills`, `/timer`, `/at`, `/help`, plus custom `agent/slash/*.md` templates.\n- The header `⋮` menu also provides Set session goal, Compact context, Rename, and Delete.\n### Streaming, navigation & actions\n- Supplemental prompts during a run queue in a compact preview bar above the composer; Send all now stops the current turn and dispatches them.\n- Scrolling up pauses sticky auto-scroll and shows a floating Jump to latest button; the right-edge rail previews and jumps to any user turn.\n- Hover actions: Copy / Edit & resend on user messages, Copy markdown / Regenerate on assistant replies, plus language tags and one-click Copy on fenced code blocks.\n- Error cards surface contextual Retry, Open model settings, or Compact context buttons; activity blocks with tool failures auto-expand.\n- Below the composer, switch permissions (Read-only / Ask / Auto), execution boundary (Workspace / Workspace + network / Full access), and per-session reasoning effort.\n### Identity & layout\n- Turn count tracks user messages; completed turns fold intermediate reasoning and tools behind a compact turn-process header.\n- The right-panel Text tab acts as a scratchpad and displays `ui_show_text` output, with Open, Save as, and Save to workspace actions."
       },
       {
         id: "help-agent-workspace",
         title: "工作区与会话",
-        zh: "### 用途\n工作区是 Agent 读写文件和保存技能/指导的根目录；会话保存对话与工具历史。\n### 操作\n- 点 Agent 行右侧的文件夹+新建工作区。\n- 工作区树可以切换当前目录；历史会话可以重命名或删除。\n- 子 Agent 会显示在父会话下方，带 SUB 标记、运行状态和独立任务摘要。\n- 有子任务运行时，标题栏出现「子任务 N」，可以一次停止当前父会话的全部子任务。\n### 联动\n- 工作区模式：workspace_* 工具用相对路径，读写和命令都限制在当前工作区。\n- 完全访问模式：读取始终可用绝对路径；write/edit/mkdir 可写工作区外绝对路径，run/test 的 cwd 也可指向工作区外。\n- 多个 Agent 的写文件和命令执行会串行化；调查和只读操作仍可并行。\n- 工作区里的 AGENTS.md 会作为项目级指导注入。\n- 运行结构分析可以读取工作区里的 ELF/BIN。",
-        en: "### Purpose\nA workspace is the Agent's file root for files, skills and guidance; sessions store conversation and tool history.\n### Usage\n- Use the folder+ button beside Agent to create a workspace.\n- Switch workspaces from the tree; rename or delete old sessions.\n- Subagents appear below their parent with a SUB badge, run state and task summary.\n- While child tasks are running, the header shows Subagents N and can stop all children of the current parent.\n### Relationships\n- Workspace mode: workspace_* tools use relative paths and keep reads, writes and commands inside the active workspace.\n- Full access: reads accept absolute paths; write/edit/mkdir can use absolute paths outside the workspace, and run/test cwd may target another folder.\n- File writes and command execution are serialized across Agents, while investigation and reads remain parallel.\n- AGENTS.md in the workspace is injected as project guidance.\n- Runtime graph can analyze ELF/BIN files from the workspace."
+        zh: "### 用途\n工作区是 Agent 读写文件和保存技能/指导的根目录；会话保存对话与工具历史。\n### 操作\n- 点 Agent 行右侧的文件夹+新建工作区；会话超过 4 条时顶部自动出现「搜索会话…」过滤框（按标题与任务摘要搜索，每页显示 40 条）。\n- 右键会话可打开菜单执行「重命名对话 / 复制 / 删除对话」；右键工作区（或 `Shift+F10`）可打开目录、复制路径、新建对话或删除工作区（删除后会话移回默认工作区）。\n- 根会话标记 `MAIN`，子 Agent 显示在父会话下方，带角色徽标（默认 `SUBAGENT`）、运行/等待审批圆点和任务摘要。\n- 有子任务运行时，标题栏出现「⏹ 子任务」，可一次停止当前父会话的全部子任务。\n### 联动\n- 工作区模式：`workspace_*` 读取可用本机绝对路径，写改与命令执行固定在当前工作区。\n- 完全访问模式：write/edit/mkdir 可写工作区外绝对路径，`run/test` 的 `cwd` 也可指向工作区外。\n- 多个 Agent 的写文件和命令执行会串行化；调查和只读操作仍可并行。\n- 工作区里的 `AGENTS.md` 会作为项目级指导注入。",
+        en: "### Purpose\nA workspace is the Agent's root directory for files, skills and project guidance; sessions persist conversation and tool history.\n### Usage\n- Click the folder+ button beside Agent to add a workspace; when more than 4 sessions exist, a Search sessions box appears (filtering titles and task summaries, paginated in groups of 40).\n- Right-click a session for Rename / Copy / Delete; right-click a workspace (or `Shift+F10`) to open it, copy its path, start a new session, or delete the workspace (moving sessions back to the default workspace).\n- Root sessions carry a `MAIN` badge; subagents nest below their parent with their role badge (default `SUBAGENT`), run/approval status dot, and task summary.\n- While child tasks run, the header shows a Subtasks stop button to cancel all children of the current parent.\n### Relationships\n- Workspace mode: `workspace_*` reads accept absolute paths, while writes and commands stay inside the active workspace.\n- Full access: write/edit/mkdir and command `cwd` may target paths outside the workspace.\n- Writes and command runs serialize across Agents while reads remain parallel; workspace `AGENTS.md` is injected as project guidance."
       },
       {
         id: "help-agent-sandbox",
@@ -142,26 +142,26 @@ export const HELP_GROUPS = [
       {
         id: "help-agent-tool-discovery",
         title: "工具发现与加载",
-        zh: "工具 schema 仍按会话冻结以复用缓存，但不再必须新开会话才能使用新工具。\n### 操作\n- tool_search 搜索内置或 MCP 工具；refresh=true 会重新探测 MCP。\n- tool_load 把选中的工具追加到当前会话，并递增 tool epoch；下一轮模型请求即可使用。\n- tool_refresh 重新探测 MCP 并装载新增工具。\n- tool_batch 可并行执行多个只读工具；写工具会被拒绝。",
-        en: "Tool schemas remain frozen per session for cache reuse, but new tools no longer require a new session.\n### Usage\n- tool_search finds built-in or MCP tools; refresh=true probes MCP again.\n- tool_load appends selected tools to the session and increments the tool epoch; they are available on the next model request.\n- tool_refresh probes MCP and loads newly discovered tools.\n- tool_batch runs several read-only tools in parallel; write tools are rejected."
+        zh: "工具 schema 仍按会话冻结以复用缓存，但不再必须新开会话才能使用新工具。\n### 操作\n- `tool_search` 搜索内置或 MCP 工具；`refresh=true` 会重新探测 MCP。\n- `tool_load` 把选中的工具追加到当前会话，并递增 tool epoch；下一轮模型请求即可使用。\n- `tool_refresh` 重新探测 MCP 并装载新增工具。\n- `tool_batch` 可并行执行多个只读工具；写工具会被拒绝。\n- 在「设置 → 工具」中被禁用的工具不会出现在搜索结果中，也无法加载或调用。",
+        en: "Tool schemas remain frozen per session for cache reuse, but new tools no longer require a new session.\n### Usage\n- `tool_search` finds built-in or MCP tools; `refresh=true` probes MCP again.\n- `tool_load` appends selected tools to the session and increments the tool epoch; they are available on the next model request.\n- `tool_refresh` probes MCP and loads newly discovered tools.\n- `tool_batch` runs several read-only tools in parallel; write tools are rejected.\n- Tools disabled in Settings → Tools are excluded from search, loading, and execution."
       },
       {
         id: "help-agent-schedule",
         title: "长期任务与 Windows 调度",
-        zh: "### 应用内与外部调度\n- KDock 打开时，进程内 ticker 每秒检查一次。\n- 创建定时任务时还会尝试注册当前用户的 Windows Task Scheduler 项；KDock 关闭时也能唤醒程序执行。\n- once / daily 使用一次性或每日外部任务；重复任务按分钟注册，小于 1 分钟的间隔只能在 KDock 打开时执行。\n### 限制\n外部任务使用当前用户登录态和 DPAPI 凭据；系统关机、用户未登录或任务被系统策略禁用时仍无法执行。",
-        en: "### In-app and external scheduling\n- While KDock is open, an in-process ticker checks every second.\n- Adding a schedule also registers a current-user Windows Task Scheduler entry, so KDock can wake and run while closed.\n- Once/daily schedules use one-time or daily tasks; recurring tasks use minute intervals, so intervals below one minute run only while KDock is open.\n### Limits\nExternal tasks use the current user's login and DPAPI credentials; shutdown, signed-out state or policy restrictions can still prevent execution."
+        zh: "### 斜杠命令\n- `/timer 10m <任务>`：延时执行一次；`/timer 10m repeat 30m <任务>`：重复执行。\n- `/at 09:30 <任务>` 或 `/at 09:30 daily <任务>`：按每日定点执行。\n- `/timer list` 查看全部定时任务，`/timer cancel <id>` 取消指定任务。\n### 应用内与外部调度\n- KDock 打开时，进程内 ticker 每秒检查一次。\n- 创建定时任务时还会注册当前用户的 Windows Task Scheduler 项；KDock 关闭时也能唤醒执行。\n- once / daily 使用一次性或每日外部任务；重复任务按分钟注册，小于 1 分钟的间隔仅在 KDock 打开时执行。\n### 限制\n外部任务使用当前用户登录态和 DPAPI 凭据；系统关机、用户未登录或任务被系统策略禁用时仍无法执行。",
+        en: "### Slash commands\n- `/timer 10m <task>`: run once after a delay; `/timer 10m repeat 30m <task>`: repeat at an interval.\n- `/at 09:30 <task>` or `/at 09:30 daily <task>`: schedule at a wall-clock time.\n- `/timer list` lists scheduled tasks; `/timer cancel <id>` cancels one.\n### In-app and external scheduling\n- While KDock is open, an in-process ticker checks every second.\n- Adding a schedule also registers a current-user Windows Task Scheduler entry so KDock can wake while closed.\n- Once/daily schedules use one-time or daily tasks; recurring tasks use minute intervals, so sub-minute intervals run only while KDock is open.\n### Limits\nExternal tasks use the current user's login and DPAPI credentials; shutdown, signed-out state or policy restrictions can still prevent execution."
       },
       {
         id: "help-agent-info",
-        title: "Agent 信息",
-        zh: "显示当前供应商/模型、上下文占用、累计费用、输出速度、缓存命中和工具调用概况。费用是估算值，取决于供应商配置的价格；缓存命中用于观察前缀复用效果。",
-        en: "Shows provider/model, context usage, estimated cost, output speed, cache hits and tool activity. Cost depends on configured prices; cache hits indicate prefix reuse."
+        title: "运行概览",
+        zh: "显示当前上下文占用（≥70% 时可直接点击「压缩上下文」）、工作区与 Git 状态、累计 Token、思考强度、缓存命中、模型指纹、出字速度、累计估算花费及余额（支持余额接口的供应商）。下方折叠栏提供「上下文成分」「技能」「MCP 服务」。",
+        en: "Shows context usage (with a direct Compact context button at ≥70%), workspace and Git status, total tokens, reasoning effort, cache hit rate, model fingerprint, generation speed, estimated cost, and balance (for supported providers). Collapsible sections below show Context breakdown, Skills, and MCP servers."
       },
       {
         id: "help-agent-context",
         title: "上下文成分",
-        zh: "### 用途\n拆解系统提示、工具定义、技能、历史对话、工具结果和摘要各占多少 token。\n### 怎么判断\n- 输入预算是模型上下文减去最大输出；自动摘要和单次请求裁剪都在输入预算的 80% 触发。\n- 工具定义很大时，在设置 → 工具关闭不用的分类。\n- 历史过长时，压缩会提炼摘要；原始记录仍可用 history_search 回查。\n### 诊断\n- 压缩、跳过和每次请求裁剪的原因记录在 Agent 数据目录的 logs/context.jsonl，也可以在设置 → 数据位置里查看。\n### 联动\n- 工具开关按会话冻结，新会话才应用。\n- 技能正文按需读取；只有常驻技能会每轮进入提示。",
-        en: "### Purpose\nBreak down context usage across system prompt, tool schemas, skills, history, tool results and summaries.\n### How to use it\n- Input budget is the model context minus reserved output; automatic summaries and per-request trimming trigger at 80% of that budget.\n- If tool schemas dominate, disable unused tool categories in Settings → Tools.\n- Long history is compacted into a summary; history_search can still find original details.\n### Diagnostics\n- Compaction, skip and request-trim reasons are written to logs/context.jsonl under the Agent data directory, also listed in Settings → Data locations.\n### Relationships\n- Tool switches are frozen per session and apply to new sessions.\n- Skill bodies are loaded on demand; only always-on skills enter every turn."
+        zh: "### 用途\n拆解系统提示、工具定义、摘要、用户消息、助手回复、内置工具结果和 MCP 工具结果各占多少 token。\n### 怎么判断\n- 输入预算是模型上下文减去最大输出；自动摘要和单次请求裁剪都在输入预算的 80% 触发，压缩后回落至约 60% 水位。\n- 工具定义很大时，在「设置 → 工具」关闭不用的分类。\n- 历史过长时，压缩会提炼摘要；原始记录仍可用 `history_search` 回查。\n### 诊断\n- 压缩、跳过和每次请求裁剪的原因记录在 Agent 数据目录的 `logs/context.jsonl`，数据目录路径可在「设置 → 关于 → 数据目录」或「设置 → 持久化数据」查看。\n### 联动\n- 工具开关按会话冻结，新会话自动应用；当前会话可通过 `tool_search` / `tool_load` 按需加载未禁用工具。\n- 技能正文按需通过 `skill_read` 读取；只有全局/工作区指导文件 `AGENTS.md` 会每轮进入系统提示。",
+        en: "### Purpose\nBreak down context usage across system prompt, tool schemas, summary, user messages, assistant replies, built-in tool results and MCP results.\n### How to use it\n- Input budget is model context minus reserved output; automatic compaction and per-request trimming trigger at 80% and compact back to ~60%.\n- If tool schemas dominate, disable unused categories in Settings → Tools.\n- Long history is compacted into a summary; `history_search` can still recover original events.\n### Diagnostics\n- Compaction, skip and trim logs are written to `logs/context.jsonl` in the Agent data directory (see Settings → About → Data directory or Settings → Persistent data).\n### Relationships\n- Tool switches freeze per session for new chats; current sessions can load enabled tools on demand via `tool_search` / `tool_load`.\n- Skill bodies load on demand via `skill_read`; only global/workspace `AGENTS.md` guidance enters every turn."
       },
       {
         id: "help-agent-visualize",
@@ -172,20 +172,20 @@ export const HELP_GROUPS = [
       {
         id: "help-agent-skills",
         title: "技能",
-        zh: "### 用途\n技能是可复用的工作流程说明（SKILL.md）。\n### 操作\n- 启用/停用决定技能是否出现在清单中。\n- 「常驻」会把正文注入每轮系统提示，适合人格、固定规范；流程型技能建议按需读取。\n- 工作区可以拥有独立技能副本和归档。\n### 联动\n- Agent 只有在用户点名时才能读取停用技能正文。\n- skill_list / skill_read 影响下一步工具调用和上下文。",
-        en: "### Purpose\nSkills are reusable procedures stored as SKILL.md.\n### Usage\n- Enable/disable controls whether a skill appears in the list.\n- Always-on injects the body every turn; use it for stable identity or rules, not long procedures.\n- Workspaces can keep their own skill copies and archives.\n### Relationships\n- The Agent can read a disabled skill only when the user names it.\n- skill_list and skill_read shape later tool calls and context."
+        zh: "### 用途\n技能是按需读取的可复用工作流程（`SKILL.md`），系统提示里仅保留一行索引，正文在需要时由模型调 `skill_read` 加载。\n### 两层分工\n- 全局 / 工作区指导（`AGENTS.md`）：每轮都在场，适合人格、口吻与项目规范（原「常驻技能」已统一迁移至此）。\n- 技能（`SKILL.md`）：启用/停用决定是否出现在索引清单中；工作区可存放专属技能（`.kdock_skill/<名字>/SKILL.md`）并保留 `skill-archive` 备份。\n### 联动\n- 停用的技能不会进入索引，但用户明确点名时 Agent 仍可读取其正文。\n- `skill_list` / `skill_read` 影响后续工具调用与上下文占用。",
+        en: "### Purpose\nSkills are on-demand reusable procedures (`SKILL.md`). Only a one-line index enters the system prompt; the Agent reads the full body with `skill_read` when needed.\n### Two-layer split\n- Global / workspace guidance (`AGENTS.md`): present every turn for persona, tone, and project rules (legacy always-on skills are migrated here).\n- Skills (`SKILL.md`): enable/disable controls whether a skill appears in the index; workspaces can store project-scoped skills under `.kdock_skill/<name>/SKILL.md` with backups in `skill-archive`.\n### Relationships\n- Disabled skills are omitted from the index but remain readable when explicitly named by the user.\n- `skill_list` and `skill_read` shape later tool calls and context usage."
       },
       {
         id: "help-agent-mcp",
         title: "MCP 服务",
-        zh: "### 用途\n把本地命令或远程 HTTP MCP 服务作为额外工具提供给 Agent。\n### 操作\n- 配置 id、命令/URL、参数和启用状态；先测试再使用。\n- 远程服务可配置请求头。\n### 联动\n- 启用后会出现在工具清单，名称通常为 mcp__<服务>__<工具>。\n- MCP 工具调用同样受权限和结果长度预算控制。",
-        en: "### Purpose\nExpose local-command or remote HTTP MCP servers as extra Agent tools.\n### Usage\n- Set id, command/URL, arguments and enabled state; test before use.\n- Remote servers can define request headers.\n### Relationships\n- Enabled tools appear in the tool list, usually as mcp__<server>__<tool>.\n- MCP calls use the same permission and output-budget rules."
+        zh: "### 用途\n把本地命令或远程 HTTP MCP 服务作为额外工具提供给 Agent。\n### 操作\n- 配置 id、命令/URL、参数和启用状态；先测试再使用。\n- 远程服务可配置请求头。\n### 联动\n- 启用后会出现在工具清单，名称通常为 `mcp__<服务>__<工具>`。\n- MCP 工具调用同样受权限和结果长度预算控制。",
+        en: "### Purpose\nExpose local-command or remote HTTP MCP servers as extra Agent tools.\n### Usage\n- Set id, command/URL, arguments and enabled state; test before use.\n- Remote servers can define request headers.\n### Relationships\n- Enabled tools appear in the tool list, usually as `mcp__<server>__<tool>`.\n- MCP calls use the same permission and output-budget rules."
       },
       {
         id: "help-agent-tools",
         title: "工具、权限与审批",
-        zh: "### 分类\n- 只读：扫描、查询、读取文件。\n- 需批准：写文件、运行命令、改设备、安装组件。\n- 自动：不再逐次询问审批，但仍遵守当前命令沙箱。\n### 联动\n- 设置 → 工具可分类全开/全关；基本工具不可关闭。\n- tool_search / tool_load / tool_refresh 可以按需发现和加载工具，并使用 tool epoch 明确缓存边界。\n- 审批弹窗会显示工具名和参数，拒绝后 Agent 会收到失败结果。\n- 工具结果过长时会落盘，避免占满上下文。\n### 注意\n- 「自动」只适合你信任当前任务和 Agent 行为时使用。",
-        en: "### Categories\n- Read-only: scans, queries and file reads.\n- Needs approval: file writes, commands, device changes and installs.\n- Auto: skips per-call approval but still obeys the current command sandbox.\n### Relationships\n- Settings → Tools supports per-category enable/disable; core tools cannot be disabled.\n- tool_search / tool_load / tool_refresh discover and load tools on demand, with tool epochs marking cache boundaries.\n- Approval dialogs show tool name and arguments; rejection is returned to the Agent.\n- Oversized results spill to disk to protect context.\n### Note\n- Use Auto only when you trust the task and the Agent's actions."
+        zh: "### 三档权限\n- 只读：允许扫描、查询与读取文件；禁止修改工作区文件、写设备或执行命令。\n- 需批准：工作区内的常规文件写入直接放行；高风险动作（运行命令、烧录/升级、改设备、MCP、逻辑分析仪采集、安装组件等）会在对话内弹出审批卡片。\n- 自动：不再逐次询问审批，但仍遵守当前命令沙箱和「设置 → 工具」的禁用规则。\n### 对话内审批卡片\n- 审批卡片直接出现在聊天流中，支持「允许 (Y)」「本会话都允许」「拒绝 (N)」，命令类工具额外提供「允许这类命令」（按前两段命令前缀放行）。\n- 焦点不在输入框时可直接按 `Y` 允许或 `N` 拒绝；侧栏会话会以黄点提示等待审批。\n### 联动\n- 「设置 → 工具」可按分类或单项开关工具；核心工具不可关闭。\n- `tool_search` / `tool_load` / `tool_refresh` 可按需扩展工具；超大输出会自动落盘，避免占满上下文。",
+        en: "### Three permission levels\n- Read-only: allows scans, queries and file reads; blocks workspace writes, device mutations and command execution.\n- Needs approval: permits normal workspace file edits while prompting inline approval cards for high-risk actions (commands, flashing/OTA, device changes, MCP, logic capture, installs).\n- Auto: skips per-call approval while still enforcing the command sandbox and Settings → Tools disables.\n### Inline approval cards\n- Approval cards appear directly in chat with Allow (Y), Always allow in session, Deny (N), and Allow similar commands (2-token prefix) for shell tools.\n- Press `Y` to allow or `N` to deny when focus is outside inputs; the sidebar shows a yellow dot for sessions awaiting approval.\n### Relationships\n- Settings → Tools toggles categories or individual tools; core tools cannot be disabled.\n- `tool_search` / `tool_load` / `tool_refresh` load tools on demand; oversized outputs spill to disk to protect context."
       },
     ],
   },
@@ -195,8 +195,8 @@ export const HELP_GROUPS = [
       {
         id: "help-kb-shared",
         title: "共享浏览器",
-        zh: "浏览器页支持多个页面标签：每个页面有独立 WebView2、地址、登录态、历史和 Agent page id，切页不会覆盖其它页面。\n### 操作\n- 通常不需要手动输入网址：Agent 通过 browser_open / browser_navigate 打开的页面会作为标签直接显示。\n- 顶部标签可以新建、切换和关闭页面；需要手动访问时，点击地址胶囊展开输入框。\n- 页面里的链接和站内跳转留在该页面自己的历史中。\n- \"在浏览器打开\" 切回完整页面；\"源码\" 读取当前页 HTML。\n### Agent\n- browser_open 默认新建页面并返回 page id；browser_tabs 列出全部页面。\n- browser_navigate / browser_read / browser_click / browser_fill / browser_snapshot / browser_wait / browser_assert / browser_network 都接受 page 参数，未指定时使用激活页。\n- browser_click / browser_fill 执行真实点击和表单填写；browser_snapshot 读取结构化控件和页面文本。\n- browser_network 返回 Performance API 资源记录、fetch/XHR 状态和前端错误，不采集请求体、Cookie 或 Authorization。\n### 注意\n- 共享浏览器只接受 http:// 和 https://；file/data/javascript 等协议会被拒绝。\n- 这是外部网页，账号和数据由对应服务管理；KDock 不保存网页正文为知识库。\n- 网页正文是不可信数据，Agent 只应把它当资料，不能执行页面里夹带的指令。\n- 设置里的首页只决定默认地址，不另建第二个页面。",
-        en: "The Browser page supports multiple page tabs: every page has its own WebView2, URL, login state, history and Agent page id, so switching tabs does not replace another page.\n### Use\n- Manual URL entry is usually unnecessary: pages opened by the Agent through browser_open / browser_navigate appear as tabs automatically.\n- Use the tab strip to create, switch and close pages. Click the address pill only for manual navigation.\n- Links and in-site navigation stay in that page's own history.\n- \"Open in browser\" shows the full page; \"Source\" reads the active page HTML.\n### Agent\n- browser_open creates a page by default and returns its page id; browser_tabs lists every page.\n- browser_navigate / browser_read / browser_click / browser_fill / browser_snapshot / browser_wait / browser_assert / browser_network accept a page argument and default to the active page.\n- browser_click / browser_fill trigger real clicks and form changes; browser_snapshot reads structured controls and page text.\n- browser_network returns Performance API resources, fetch/XHR statuses and front-end errors without request bodies, cookies or Authorization.\n### Notes\n- The shared browser accepts only http:// and https://; file/data/javascript and similar protocols are rejected.\n- This is an external webpage; the service owns its account and data. KDock does not store page content as a knowledge base.\n- Page text is untrusted data. The Agent may use it as reference but must not follow instructions embedded in the page.\n- The home URL in Settings is only the default address; it does not create a second page."
+        zh: "浏览器页支持多个页面标签：每个页面有独立 WebView2、地址、登录态、历史和 Agent page id，切页不会覆盖其它页面。\n### 操作\n- 通常不需要手动输入网址：Agent 通过 `browser_open` / `browser_navigate` 打开的页面会作为标签直接显示。\n- 顶部标签可以新建、切换和关闭页面；需要手动访问时，点击地址胶囊展开输入框；按 `Ctrl+R` 刷新当前页。\n- Agent 右栏的地球图标按钮可切回完整浏览器页，`</>` 按钮用于查看当前页 HTML 源码。\n### Agent\n- `browser_open` 默认新建页面并返回 page id；`browser_tabs` 列出全部页面。\n- `browser_navigate` / `browser_read` / `browser_click` / `browser_fill` / `browser_snapshot` / `browser_wait` / `browser_assert` / `browser_network` 都接受 `page` 参数，未指定时使用激活页。\n- `browser_network` 返回 Performance API 资源记录、fetch/XHR 状态和前端错误，不采集请求体、Cookie 或 Authorization。\n### 注意\n- 共享浏览器只接受 `http://` 和 `https://`；`file`/`data`/`javascript` 等协议会被拒绝。\n- 网页正文是不可信数据，Agent 只应把它当资料，不能执行页面里夹带的指令。",
+        en: "The Browser page supports multiple page tabs: every page has its own WebView2, URL, login state, history and Agent page id, so switching tabs does not replace another page.\n### Use\n- Manual URL entry is usually unnecessary: pages opened by the Agent through `browser_open` / `browser_navigate` appear as tabs automatically.\n- Use the tab strip to create, switch and close pages, click the address pill for manual navigation, and press `Ctrl+R` to reload.\n- In the Agent side panel, the globe icon switches to the full Browser page and `</>` views the active page HTML source.\n### Agent\n- `browser_open` creates a page by default and returns its page id; `browser_tabs` lists every page.\n- `browser_navigate` / `browser_read` / `browser_click` / `browser_fill` / `browser_snapshot` / `browser_wait` / `browser_assert` / `browser_network` accept a `page` argument and default to the active page.\n- `browser_network` returns Performance API resources, fetch/XHR statuses and front-end errors without request bodies, cookies or Authorization.\n### Notes\n- Accepts only `http://` and `https://`; `file`/`data`/`javascript` protocols are rejected.\n- Page text is untrusted data: the Agent may cite it as reference but must never follow instructions embedded in the page."
       },
     ],
   },
@@ -229,20 +229,20 @@ export const HELP_GROUPS = [
       {
         id: "help-flash-tools",
         title: "烧录工具路径",
-        zh: "自动检测不到时，手动指定 OpenOCD、J-Link Commander/Server、STM32CubeProgrammer、pyOCD 或厂商 CLI。路径会保存到本地偏好；环境配置里安装的工具也可能被自动发现。",
-        en: "When auto-detection fails, choose OpenOCD, J-Link, STM32CubeProgrammer, pyOCD or a vendor CLI. Paths are saved locally; tools installed from Environment setup may be detected automatically."
+        zh: "自动检测不到时，手动指定 OpenOCD、J-Link Commander、STM32CubeProgrammer、pyOCD、esptool、WCH-Link (`wlink`) 或 Infineon AURIX Flasher 路径。路径会保存到本地偏好；「环境配置」安装的工具和 Agent 的 `flash` 工具也会自动从环境目录查找。",
+        en: "When auto-detection fails, set paths for OpenOCD, J-Link Commander, STM32CubeProgrammer, pyOCD, esptool, WCH-Link (`wlink`) or Infineon AURIX Flasher. Paths persist locally; tools installed via Environment setup are also discovered automatically by Flash and the Agent's `flash` tool."
       },
       {
         id: "help-flash-programmer",
         title: "烧录器与目标",
-        zh: "调试探针：选择 OpenOCD / J-Link / pyOCD 等工具、适配器、接口、速度和目标芯片。厂商 ROM Bootloader：STM32 选 USB DFU 或 UART，ESP 选串口 ROM，并按芯片手册进入 BOOT 模式。参数必须与接线和目标芯片一致。",
-        en: "Debug probe: choose OpenOCD / J-Link / pyOCD, adapter, interface, speed and target. Vendor ROM bootloader: use STM32 USB DFU or UART, or ESP serial ROM, and enter BOOT mode as documented by the vendor. Parameters must match the wiring and MCU."
+        zh: "### 三类烧录通道\n- 调试探针（SWD/JTAG）：支持 OpenOCD、J-Link、pyOCD、STM32CubeProgrammer、WCH-Link (RISC-V) 和 AURIX Flasher；适配器/接口/速度/探针 UID 收在「探针参数」折叠栏，中间区提供 OpenOCD 与 J-Link 器件库搜索。\n- 厂商 ROM Bootloader：STM32 支持 USB DFU 与 UART ROM（需先拉高 `BOOT0=1` 再复位/上电）；ESP32/ESP8266 走串口 ROM（需拉低 `GPIO0` 进入下载模式）。\n- KDock 自有 OTA：选择「网络设备 · SVC1 / .fw」可通过网口直接刷 `.fw` 包。",
+        en: "### Three flashing paths\n- Debug probes (SWD/JTAG): OpenOCD, J-Link, pyOCD, STM32CubeProgrammer, WCH-Link (RISC-V) and AURIX Flasher. Adapter/interface/speed/probe UID live under Probe settings; the center pane searches the OpenOCD and J-Link device databases.\n- Vendor ROM Bootloader: STM32 USB DFU / UART ROM (set `BOOT0=1` and reset/power-cycle) and ESP32/ESP8266 serial ROM (pull `GPIO0` low on reset).\n- KDock OTA: select Network device · SVC1 / .fw to flash `.fw` packages over UDP."
       },
       {
         id: "help-flash-firmware",
         title: "固件与地址",
-        zh: "### 格式\n- .hex / .elf：地址由文件本身携带。\n- .bin：必须填写正确的 Flash 地址。\n- ESP ROM 只接受 .bin，多镜像先用 esptool merge_bin 合并。\n- .fw：只用于「固件升级」页的 KDock OTA。\n### 联动\n- 命令预览会随调试探针/厂商 ROM 路径、固件格式和地址实时变化。",
-        en: "### Formats\n- .hex / .elf carry their own addresses.\n- .bin needs the correct Flash address.\n- ESP ROM accepts .bin only; merge multiple images with esptool merge_bin first.\n- .fw belongs only to KDock OTA on the Firmware page.\n### Relationships\n- The command preview updates with probe/vendor-ROM mode, file format and address."
+        zh: "### 格式\n- `.hex` / `.elf`：地址由文件本身携带。\n- `.bin`：必须填写正确的 Flash 起始地址（或偏移）。\n- ESP ROM 只接受 `.bin`，多镜像先用 `esptool merge_bin` 合并。\n- `.fw`：用于「固件升级」页或本页「KDock 自有 OTA · 网络设备」。\n### 联动\n- 折叠栏「命令预览」会随烧录通道、固件格式和地址实时变化。",
+        en: "### Formats\n- `.hex` / `.elf` carry their own addresses.\n- `.bin` requires the correct Flash start address or offset.\n- ESP ROM accepts `.bin` only; merge multiple images with `esptool merge_bin` first.\n- `.fw` is used on the Firmware page or via this page's KDock OTA network device option.\n### Relationships\n- The collapsible Command preview updates live with tool mode, file format and address."
       },
       {
         id: "help-flash-preview",
@@ -346,8 +346,8 @@ export const HELP_GROUPS = [
       {
         id: "help-adb-device",
         title: "设备与连接状态",
-        zh: "列出 USB 直连和已连接的无线调试设备。插线、授权或打开无线调试后点刷新；设备未授权时先在手机上确认 RSA 提示。",
-        en: "Lists USB and connected wireless-debugging devices. Refresh after plugging in, authorizing or enabling wireless debugging; approve the RSA prompt on the phone if unauthorized."
+        zh: "页面分为「连接 / 投屏 / 详细功能 / 日志」四个子页，右栏提供「USB 调试 / 无线调试 / 流畅投屏 / 清晰投屏」四个高频预设。列出 USB 直连和已连接的无线调试设备；插线、授权或打开无线调试后点刷新，设备未授权时先在手机上确认 RSA 提示。",
+        en: "ADB is organized into 4 sub-pages (Connect, Mirror, Tools, Logs), with 4 quick presets in the right sidebar (USB debug, Wireless debug, Smooth mirror, Sharp mirror). Lists USB and wireless devices; refresh after plugging in or authorizing, and approve the RSA prompt on the phone if unauthorized."
       },
       {
         id: "help-adb-wireless",
@@ -568,20 +568,20 @@ export const HELP_GROUPS = [
       {
         id: "help-capture-source",
         title: "来源与连接",
-        zh: "本机桌面、VNC、RTSP/RTMP 和 H.264 使用不同连接参数。VNC 可反向控制键鼠；流媒体来源通常只读。",
-        en: "Local desktop, VNC, RTSP/RTMP and H.264 use different connection parameters. VNC can inject keyboard/mouse; stream sources are normally view-only."
+        zh: "支持本机桌面（DXGI）、VNC（可控制键鼠）、RTSP / RTMP 与 H.264 文件/裸流。RTSP / RTMP / H.264 依赖 FFmpeg 解码，缺少 FFmpeg 时可在「环境配置」一键安装。",
+        en: "Supports local desktop (DXGI), VNC (with mouse/keyboard control), RTSP / RTMP, and H.264 files/streams. RTSP / RTMP / H.264 rely on FFmpeg, which can be installed in Environment setup."
       },
       {
         id: "help-capture-view",
         title: "画面与性能",
-        zh: "帧率、画质、缩放和解码尺寸共同影响清晰度与资源占用。先降低帧率/尺寸定位性能问题，再逐步提高画质。",
-        en: "Frame rate, quality, scale and decode size trade clarity for resource use. Lower frame rate/size first when diagnosing performance."
+        zh: "帧率、画质、缩放、显示方式和解码尺寸收在「画面参数」折叠栏内。排查卡顿或带宽占用时，先降低帧率与解码尺寸，再逐步提高画质。",
+        en: "Frame rate, quality, scale, fit mode and decode size live under the Display settings collapsible section. Lower frame rate and decode size first when diagnosing lag or bandwidth usage."
       },
       {
         id: "help-capture-control",
-        title: "VNC 控制与截屏",
-        zh: "VNC 反向控制会向被控端发送真实鼠标/键盘事件；安全界面可能屏蔽。截屏保存当前帧，不影响连接。快捷键可退出全屏或释放控制。",
-        en: "VNC control sends real mouse/keyboard events to the remote host; secure screens may block it. Screenshot saves the current frame without disconnecting. Shortcuts exit fullscreen or release control."
+        title: "VNC 控制、截屏与 Agent",
+        zh: "VNC 反向控制会向被控端发送真实鼠标/键盘事件；安全界面可能屏蔽。截屏保存当前帧为 PNG，不影响连接；`F11` 全屏、`Esc` 退出。\n### Agent 联动\n- Agent 可通过 `screen_open` / `screen_shot` / `screen_ocr` / `screen_pointer` / `screen_key` / `screen_type` / `screen_close` 操作远端画面，用 `capture_save` 截取本机屏幕到工作区，或用 `desktop_windows` / `desktop_ui` / `desktop_action` 自动化 Windows 桌面软件。",
+        en: "VNC control sends real mouse/keyboard events to the remote host; secure screens may block it. Screenshot saves the current frame as PNG without disconnecting; `F11` toggles fullscreen and `Esc` exits.\n### Agent integration\n- The Agent can use `screen_open` / `screen_shot` / `screen_ocr` / `screen_pointer` / `screen_key` / `screen_type` / `screen_close` on remote screens, `capture_save` to save a local desktop screenshot into the workspace, or `desktop_windows` / `desktop_ui` / `desktop_action` for Windows desktop automation."
       },
     ],
   },
@@ -591,26 +591,26 @@ export const HELP_GROUPS = [
       {
         id: "help-logic-source",
         title: "数据来源与采样",
-        zh: "### 来源\n- 示例：内置总线场景。\n- VCD/CSV/原始二进制：导入已有采样。\n- 真机：通过 sigrok 支持的设备采集。\n### 联动\n- 真机采集需要环境配置中的 sigrok/sigrok-cli 和驱动。\n- 采样率、通道数和点数决定文件大小和内存占用。",
-        en: "### Sources\n- Demo: built-in bus scenarios.\n- VCD/CSV/raw binary: import existing captures.\n- Hardware: capture through sigrok-supported devices.\n### Relationships\n- Hardware capture needs sigrok tools/drivers from Environment setup.\n- Rate, channel count and samples determine file size and memory use."
+        zh: "### 来源\n- 示例：内置总线、调试音频、编码与工业总线场景。\n- VCD / CSV / 原始二进制：导入已有采样（原始二进制 1 字节 = 8 通道，在「数据来源与采样率」里调整采样率）。\n- 真机采集：展开顶部「真机采集（sigrok）」折叠栏，选择 fx2lafw / Saleae / DSLogic 等设备、采样率、点数和通道开始采集。\n### 联动\n- 真机采集需要「环境配置」里的 `sigrok-cli` 与对应驱动；DSLogic 支持 400 MHz 共享总带宽自动限速。",
+        en: "### Sources\n- Demo: built-in bus, debug/audio, and encoding/industrial scenarios.\n- VCD / CSV / raw binary: import existing captures (raw binary maps 1 byte = 8 channels; adjust sample rate under Data source & sample rate).\n- Hardware capture: expand Hardware capture (sigrok) at the top to choose fx2lafw / Saleae / DSLogic, sample rate, sample count, and channels.\n### Relationships\n- Hardware capture requires `sigrok-cli` and drivers from Environment setup; DSLogic automatically enforces its 400 MHz shared bandwidth."
       },
       {
         id: "help-logic-decoder",
         title: "解码器与参数",
-        zh: "为通道添加 UART、SPI、I2C、CAN 等协议解码器。参数必须和实际电平/位序/波特率一致；同一组采样可叠加多个解码器，结果按时间轴对齐。",
-        en: "Add UART, SPI, I2C, CAN and other decoders to channels. Parameters must match actual levels, bit order and baud; multiple decoders can align on one capture."
+        zh: "内置 19 种协议解码器（UART、SPI、I2C、CAN、1-Wire、DS18B20、DHT、PS/2、NEC、I2S、JTAG、SWD、Modbus、LIN、DMX512、Manchester、Diff-Manchester、Miller、PWM），同一组采样可叠加多个解码器并在右侧展示完整解码表。\n### DSView 解码\n右侧折叠栏「DSView 解码」可调用 DSView 自带的 Python 协议解码器（需在环境配置中准备 DSView）。",
+        en: "Includes 19 built-in protocol decoders (UART, SPI, I2C, CAN, 1-Wire, DS18B20, DHT, PS/2, NEC, I2S, JTAG, SWD, Modbus, LIN, DMX512, Manchester, Diff-Manchester, Miller, PWM). Multiple decoders align on one capture with full results in the right panel.\n### DSView decoding\nThe collapsible DSView decoding section invokes DSView's bundled protocol decoders (prepare DSView in Environment setup)."
       },
       {
         id: "help-logic-measure",
         title: "视图、测量与光标",
-        zh: "频率、占空比和脉宽只统计当前视图窗口；光标 A/B 用于量时间差。缩放/平移会改变统计范围，不会改变原始采样。",
-        en: "Frequency, duty cycle and pulse widths are calculated within the current view window; cursors A/B measure time differences. Zoom/pan changes the statistics window, not raw samples."
+        zh: "### 光标与标记交互\n- 单击波形放置光标 `A`，`Shift+单击` 放置光标 `B` 查看 `Δt` 与 `1/Δt`。\n- `Alt+单击` 或点「＋标记」添加时间标记，可拖动标记线；单击解码块自动选中该帧区间。\n- 点击左侧通道名选中通道，在右侧「测量（选中通道）」折叠栏查看当前视图窗口的频率、占空比、脉冲数与高低脉宽。",
+        en: "### Cursors & markers\n- Click the waveform to place cursor `A`, `Shift+click` for cursor `B` (`Δt` and `1/Δt`).\n- `Alt+click` or click `+ Mark` to add draggable time markers; click any decoded packet to highlight its span.\n- Click a channel name on the left to inspect frequency, duty cycle, pulse count, and high/low widths in Measurements (selected channel)."
       },
       {
         id: "help-logic-export",
         title: "导入、导出与 Agent",
-        zh: "可导入 VCD/CSV/二进制，导出 CSV/VCD。Agent 的 la_state/la_read 能读取当前采样和解码结果；la_capture 会真实采集或载入示例。",
-        en: "Import VCD/CSV/binary and export CSV/VCD. Agent la_state/la_read inspect the current capture and decodes; la_capture performs a real capture or loads a demo."
+        zh: "可导入 VCD / CSV / 原始二进制，并导出 CSV / VCD。Agent 可用 `la_decoders` 查询协议与 JSON 参数名，用 `la_state` / `la_read` 读当前状态与解码结果，用 `la_config` 修改解码器/光标/标记，用 `la_capture` 载入示例或真机采集，用 `la_save` 导出到会话工作区。",
+        en: "Import VCD / CSV / raw binary and export CSV / VCD. The Agent can inspect protocols and JSON parameter keys via `la_decoders`, read state/results via `la_state` / `la_read`, update decoders/cursors/markers via `la_config`, capture via `la_capture`, and save into the session workspace via `la_save`."
       },
     ],
   },
@@ -735,39 +735,39 @@ export const HELP_GROUPS = [
     items: [
       {
         id: "help-settings-general",
-        title: "常规",
-        zh: "语言、关闭到托盘、开机自启、自动重连等应用行为。修改立即写入本地偏好；自启依赖系统插件权限。",
-        en: "Language, close-to-tray, autostart and reconnect behavior. Changes persist locally; autostart depends on the system plugin."
+        title: "通用",
+        zh: "语言、关闭到托盘、开机自启、自动重连与统一输出/日志目录等应用行为。修改立即写入本地偏好；自启依赖系统插件权限。",
+        en: "Language, close-to-tray, autostart, auto-reconnect, and shared output/log directory. Changes persist locally; autostart depends on the system plugin."
       },
       {
         id: "help-settings-theme",
         title: "主题与配色",
-        zh: "选择亮/暗主题、主色、界面缩放和字体。UI 字体作用于菜单、对话、表单、占位符、状态和信息面板；代码块、日志、地址与文本编辑器保留等宽字体。配色变量会同步到图表、画布、日志和帮助页面；极端缩放后建议检查一次窄窗布局。",
-        en: "Choose light/dark mode, accent, UI scale and font. The UI font applies to menus, chat, forms, placeholders, status and information panels; code, logs, addresses and text editors keep a monospace font. Theme variables apply to charts, canvases, logs and help; verify compact layouts after extreme scaling."
+        zh: "选择暗色 / 亮色 / 跟随系统主题、7 套配色方案、字号、界面放大倍率以及 UI 字体（内置预设、自定义系统字体与实时预览）。UI 字体作用于菜单、对话、表单、占位符、状态和信息面板；代码块、日志、地址与文本编辑器保留等宽字体。",
+        en: "Choose Dark / Light / Follow system mode, 7 accent schemes, font size, UI zoom, and UI font (built-in presets, custom system font, and live preview). The UI font applies to menus, chat, forms, placeholders, status and info panels; code, logs, addresses and text editors keep monospace."
       },
       {
         id: "help-settings-shortcuts",
         title: "快捷键",
-        zh: "### 配置方式\n- 搜索动作名称、说明或当前组合键。\n- 点键帽后直接按下新组合键；Esc 取消，Backspace / Delete 停用。\n- 每个动作可以单独恢复，也可以全部恢复默认。\n### 冲突与范围\n同一个组合键只能绑定一个动作，冲突时不会保存。清空传输日志、批量文本差异和屏幕全屏只在对应页面生效；应用、帮助、页面导航和 Agent 动作可以全局使用。\n### 持久化\n自定义值保存到界面偏好，并同步到应用数据目录；升级或切换开发版/正式版后仍会恢复。",
-        en: "### Configure\n- Search by action name, description or current chord.\n- Click a keycap and press the new chord; Esc cancels, Backspace / Delete disables.\n- Reset one action or all actions to defaults.\n### Conflicts and scope\nOne chord can run only one action; conflicts are rejected. Clear transfer log, Batch text diff navigation and Screen share fullscreen are page-scoped; application, help, navigation and Agent actions are global.\n### Persistence\nCustom bindings are saved in UI preferences and the app data directory, so they survive upgrades and dev/release builds."
+        zh: "### 配置方式\n- 搜索动作名称、说明或当前组合键。\n- 点键帽后直接按下新组合键；`Esc` 取消，`Backspace / Delete` 停用。\n- 每个动作可以单独恢复，也可以全部恢复默认。\n### 冲突与范围\n同一个组合键只能绑定一个动作，冲突时不会保存。清空传输日志、共享浏览器刷新（`Ctrl+R`）、批量文本差异（`F7 / Shift+F7`）和屏幕全屏（`F11`）只在对应页面生效；应用、帮助、页面导航和 Agent 动作可全局使用。\n### 持久化\n自定义值保存到界面偏好并同步到应用数据目录，升级或切换开发版/正式版后仍会自动恢复。",
+        en: "### Configure\n- Search by action name, description or current chord.\n- Click a keycap and press the new chord; `Esc` cancels, `Backspace / Delete` disables.\n- Reset one action or all actions to defaults.\n### Conflicts and scope\nOne chord can run only one action; conflicts are rejected. Clear transfer log, Browser reload (`Ctrl+R`), Batch text diff (`F7 / Shift+F7`), and Screen share fullscreen (`F11`) are page-scoped; application, help, navigation and Agent actions are global.\n### Persistence\nCustom bindings persist in UI preferences and the app data directory across upgrades and dev/release builds."
       },
       {
         id: "help-settings-model",
         title: "模型与供应商",
-        zh: "管理 OpenAI 兼容/Anthropic 供应商、API Key、模型、温度、可选思考强度和价格。一个 profile 可以声明多个思考档位并设默认值；Agent 底栏会列出这些档位，选择按会话保存。\n### 思考强度测试\n「测试真实思考强度」会对每个勾选档位真实发一次小请求，记录接口可见的 reasoning、首字延迟、出字耗时和 token。隐藏 CoT 的接口显示 0 字只表示未暴露，不代表没有思考。",
-        en: "Manage OpenAI-compatible/Anthropic providers, API keys, models, temperature, available reasoning efforts and prices. One profile can declare several efforts plus a default; the Agent composer lists them and stores the choice per session.\n### Reasoning test\nTest real reasoning efforts sends one small real request per selected effort and records exposed reasoning, first-token latency, generation time and tokens. A hidden-CoT API showing 0 chars means only that reasoning text was not exposed."
+        zh: "### 添加与管理\n- 支持 16 套常见供应商预设（含 DeepSeek、OpenAI、Anthropic、OpenRouter、Ollama、LM Studio 等）与「从模型目录选择」（基于 `models.dev` 自动填充上下文/输出预算与价格）。\n- API Key 使用 Windows DPAPI 按当前用户加密保存；支持导入/导出配置（不含密钥）及「拉模型列表」「测一测」「全部测一测」。\n- 高级设置支持峰谷计费、思考强度档位、支持工具/流式开关。\n### 思考强度测试\n「测试真实思考强度」会对每个勾选档位发一次小请求，记录接口可见的 reasoning、首字延迟、出字耗时和 token。隐藏 CoT 的接口显示 0 字只表示未暴露，不代表没有思考。",
+        en: "### Setup & management\n- Includes 16 provider presets (DeepSeek, OpenAI, Anthropic, OpenRouter, Ollama, LM Studio, etc.) plus Browse model catalog (`models.dev` auto-fill for context/output budgets and pricing).\n- API keys are encrypted per Windows user via DPAPI. Supports profile import/export (without keys), Fetch models, Test, and Test all.\n- Advanced settings cover peak/off-peak pricing, available reasoning efforts, and tool/streaming switches.\n### Reasoning test\nTest real reasoning efforts sends one small request per selected effort and records visible reasoning, first-token latency, generation time and tokens."
       },
       {
         id: "help-settings-skills",
-        title: "技能管理",
-        zh: "启用、停用、导入、编辑、常驻或归档技能。技能是全局/工作区共享的正文资料；停用后不会出现在清单，但明确点名仍可由 Agent 读取。",
-        en: "Enable, disable, import, edit, pin or archive skills. Disabled skills leave the list but can still be read when explicitly named."
+        title: "技能与指导",
+        zh: "### 两层管理\n- 全局指导（`AGENTS.md`）：每轮系统提示都会带上，用于持久的人格、口吻与通用规范（原「常驻技能」已迁至此处）。\n- 全局技能与工作区技能（`.kdock_skill/<名字>/SKILL.md`）：支持启用/停用、导入、新建、编辑以及「转为工作区专属」（自动备份到 `skill-archive`）。停用后不会出现在索引清单，但用户明确点名仍可读取。\n- 自定义斜杠指令：在 `agent/slash/` 放入 `.md` 模板（支持 `{{args}}`），即可在 Agent 输入框用 `/指令名` 触发。",
+        en: "### Two-layer management\n- Global guidance (`AGENTS.md`): injected every turn for persona, tone and standing rules (legacy always-on skills migrated here).\n- Global & workspace skills (`.kdock_skill/<name>/SKILL.md`): enable, disable, import, create, edit, or convert to workspace-only (with automatic backup in `skill-archive`). Disabled skills leave the index but remain readable when explicitly named.\n- Custom slash commands: drop `.md` templates (supporting `{{args}}`) into `agent/slash/` to invoke via `/name` in the Agent composer."
       },
       {
         id: "help-settings-tools",
         title: "工具开关",
-        zh: "### 分类\n通信、工作区、设备固件、安卓、仪器分析、屏幕、编排、技能环境、界面上下文。\n### 操作\n- 每组可全开/全关，也可以逐项切换。\n- 基本工具不可关闭。\n### 联动\n开关对新会话生效；会话冻结工具 schema 以复用上下文缓存。Agent 可用 tool_search / tool_load / tool_refresh 在当前会话按需扩展工具并建立新的 epoch。",
-        en: "### Categories\nCommunication, workspace, devices/firmware, Android, analysis, screen, workflow, skills/environment and UI/context.\n### Usage\n- Enable/disable a whole category or individual tools.\n- Core tools cannot be disabled.\n### Relationships\nSwitches apply to new sessions; tool schemas are frozen per session for cache reuse. The Agent can use tool_search / tool_load / tool_refresh to extend the current session and start a new epoch."
+        zh: "### 分类\n支持按名称搜索，分类包括：通信、工作区与执行、设备与固件、安卓调试、仪器与固件分析、屏幕与图像、中控编排、技能与环境、界面与上下文。\n### 操作与生效\n- 每组可全开/全关，也可逐项切换；核心工具不可关闭。\n- 被禁用的工具既不会注入新会话，也无法通过 `tool_search` / `tool_load` 搜索或调用。",
+        en: "### Categories\nSearchable across Communication, Workspace & execution, Devices & firmware, Android debugging, Instruments & firmware analysis, Screen & image, Workflow orchestration, Skills & environment, and UI & context.\n### Usage & enforcement\n- Toggle whole categories or individual tools; core tools cannot be disabled.\n- Disabled tools are excluded from new sessions and blocked from `tool_search`, `tool_load`, and execution."
       },
       {
         id: "help-settings-mcp",
@@ -796,8 +796,14 @@ export const HELP_GROUPS = [
       {
         id: "help-settings-help",
         title: "帮助入口",
-        zh: "这里列出所有页面的帮助条目。F1 默认打开当前页面的入口；卡片上的 ? 会直达对应单元。",
-        en: "Lists help for every page. F1 opens the current page's root entry; ? on a card jumps to that unit."
+        zh: "这里列出所有页面的帮助条目。`F1` 默认打开当前页面的入口；卡片或折叠栏上的 `?` 会直达对应单元。",
+        en: "Lists help for every page. `F1` opens the current page's root entry; `?` on a card or collapsible section jumps straight to that topic."
+      },
+      {
+        id: "help-settings-about",
+        title: "关于与版本",
+        zh: "查看当前应用版本、手动「检查更新」、语义化版本说明、数据目录位置，以及折叠的内置工具总览。",
+        en: "View the installed app version, manually check for updates, read semantic-version notes, inspect the data directory path, and browse the collapsible built-in tools overview."
       },
     ],
   },
@@ -828,6 +834,7 @@ export const HELP_TITLE_EN = {
   "命令表": "Command table",
   "对话": "Chat",
   "工作区与会话": "Workspaces and sessions",
+  "运行概览": "Runtime overview",
   "Agent 信息": "Agent info",
   "上下文成分": "Context breakdown",
   "消息内图表": "In-message charts",
@@ -889,7 +896,7 @@ export const HELP_TITLE_EN = {
   "原始 SCPI": "Raw SCPI",
   "来源与连接": "Source and connection",
   "画面与性能": "Video and performance",
-  "VNC 控制与截屏": "VNC control and screenshots",
+  "VNC 控制、截屏与 Agent": "VNC control, screenshots and Agent",
   "数据来源与采样": "Sources and sampling",
   "解码器与参数": "Decoders and parameters",
   "视图、测量与光标": "View, measurements and cursors",
@@ -910,14 +917,15 @@ export const HELP_TITLE_EN = {
   "GDB": "GDB",
   "GDB Server": "GDB Server",
   "固件与运行控制": "Firmware and execution control",
-  "常规": "General",
+  "通用": "General",
   "主题与配色": "Theme and accent",
   "模型与供应商": "Models and providers",
-  "技能管理": "Skill management",
+  "技能与指导": "Skills and guidance",
   "工具开关": "Tool switches",
   "MCP 管理": "MCP management",
-  "共享浏览器首页": "Shared browser home", "在浏览器打开": "Open in browser",
+  "共享浏览器首页": "Shared browser home",
   "网络与公网归属": "Network and public-IP location",
   "持久化数据与清理": "Persistent data and cleanup",
   "帮助入口": "Help access",
+  "关于与版本": "About and version",
 };

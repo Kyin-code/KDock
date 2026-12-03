@@ -5463,8 +5463,9 @@ html[data-tab="usb"] .params {
   border-left: 2px solid hsl(var(--primary) / .68);
 }
 .helpsub.help-related h4 { color: hsl(var(--primary)); }
-.helpitem-body ul {
-  margin: 4px 0 10px; padding-left: 1.25rem;
+.helpitem-body ul,
+.helpitem-body ol {
+  margin: 4px 0 10px; padding-left: 1.35rem;
   color: hsl(var(--muted-foreground)); font-size: 12.5px; line-height: 1.72;
 }
 .helpitem-body li { margin: 3px 0; }
@@ -5472,6 +5473,31 @@ html[data-tab="usb"] .params {
   padding: 1px 5px; border-radius: 5px;
   background: hsl(var(--accent)); color: hsl(var(--foreground));
   font: 11px/1.5 var(--font-mono); overflow-wrap: anywhere;
+}
+.helpitem-body pre.helpcode {
+  margin: 6px 0 10px; padding: 9px 11px;
+  max-width: 100%; overflow-x: auto;
+  border: 1px solid var(--surface-line); border-radius: 9px;
+  background: var(--surface-0);
+}
+.helpitem-body pre.helpcode > code {
+  display: block; padding: 0; background: transparent;
+  white-space: pre; overflow-wrap: normal; font-size: 11px; line-height: 1.55;
+}
+.helptoc {
+  display: flex; flex-wrap: wrap; gap: 6px;
+  margin: 0 0 14px;
+}
+.helptoc-chip {
+  padding: 3px 9px; border: 1px solid var(--surface-line); border-radius: 999px;
+  background: var(--surface-2); color: hsl(var(--muted-foreground));
+  font: inherit; font-size: 11.5px; line-height: 1.45; cursor: pointer;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.helptoc-chip:hover {
+  border-color: hsl(var(--primary) / .5);
+  color: hsl(var(--primary));
+  background: hsl(var(--primary) / .08);
 }
 .helppager {
   flex: 0 0 auto;
