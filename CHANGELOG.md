@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.37 -->
+## v0.3.37
+
+### 修复
+
+- fix(agent-tools): harden tool permissions, workspace sandboxing, flash pipes, MCP, scheduler, and shell encoding
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.36 -->
 ## v0.3.36
 
