@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.39 -->
+## v0.3.39
+
+### 修复
+
+- docs(help): fix Help rendering, dead links, outdated claims, and document all features
+
+### Dependencies
+
+- Update kdock-core to 0.3.39.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.38 -->
 ## v0.3.38
 
