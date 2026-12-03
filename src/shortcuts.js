@@ -179,9 +179,9 @@ export function isValidShortcut(value) {
   if (!key || MODIFIERS.includes(key)) return false;
   const hasModifier = parts.some((part) => MODIFIERS.includes(part));
   const functionKey = /^F(?:[1-9]|1[0-9]|2[0-4])$/.test(key);
-  const navigationKey = /^(?:Enter|Escape|Tab|Backspace|Delete|Insert|Home|End|PageUp|PageDown|Arrow(?:Up|Down|Left|Right)|Space)$/.test(key);
-  // 普通字母/数字必须带修饰键，避免一个按键就把输入抢走。
-  return hasModifier || functionKey || navigationKey;
+  const safeNavigationKey = /^(?:Escape|Insert|Home|End|PageUp|PageDown)$/.test(key);
+  // 普通字母/数字以及 Enter/Space/Tab/方向键/Backspace/Delete 必须带修饰键，避免抢占常规交互与输入。
+  return hasModifier || functionKey || safeNavigationKey;
 }
 
 export function shortcutCanRunInText(value) {
@@ -275,6 +275,11 @@ export function createShortcutManager(options = {}) {
     },
     reset(id) {
       if (!Object.prototype.hasOwnProperty.call(custom, id)) return false;
+      const def = findDef(id);
+      if (def?.defaultBinding) {
+        const conflict = SHORTCUT_DEFS.find((item) => item.id !== id && bindingFor(item.id) === def.defaultBinding);
+        if (conflict) return false;
+      }
       delete custom[id];
       save();
       return true;
@@ -449,8 +454,18 @@ export function mountShortcutSettings({ root, manager, getLang }) {
     reset.textContent = pick("恢复", "Reset");
     reset.disabled = !customized;
     reset.addEventListener("click", () => {
-      manager.reset(def.id);
-      setMessage(pick("已恢复默认快捷键", "Default shortcut restored"), "ok");
+      if (!manager.reset(def.id)) {
+        const other = SHORTCUT_DEFS.find((item) => item.id !== def.id && manager.bindingFor(item.id) === def.defaultBinding);
+        setMessage(
+          other
+            ? pick(`默认键 ${def.defaultBinding} 与「${other.titleZh}」冲突，未恢复`,
+              `Default ${def.defaultBinding} conflicts with “${other.titleEn}”; not restored`)
+            : pick("未能恢复默认快捷键", "Could not restore default shortcut"),
+          "err",
+        );
+      } else {
+        setMessage(pick("已恢复默认快捷键", "Default shortcut restored"), "ok");
+      }
       render();
     });
     row.append(copy, bindingWrap, reset);
@@ -518,6 +533,7 @@ export function mountShortcutSettings({ root, manager, getLang }) {
   render();
   return {
     refresh: render,
+    stopRecording,
     destroy() {
       stopRecording();
       root.replaceChildren();

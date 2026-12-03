@@ -64,7 +64,11 @@ export function createSshHistoryController({ doOpen, toast, translate }) {
   }
 
   function saveProfiles() {
-    storage.setItem(SSH_PROFILES_KEY, JSON.stringify(profiles));
+    try {
+      storage.setItem(SSH_PROFILES_KEY, JSON.stringify(profiles));
+    } catch (_) {
+      // Ignore storage quota or private-mode errors.
+    }
   }
 
   async function invokeCommand(command, args) {
@@ -135,7 +139,12 @@ export function createSshHistoryController({ doOpen, toast, translate }) {
       if (profile.auth === "password") {
         password = sessionPasswords.get(profile.id) || "";
         if (!password && profile.rememberPassword) {
-          password = await invokeCommand("ssh_secret_get", { id: profile.id }) || "";
+          try {
+            password = await invokeCommand("ssh_secret_get", { id: profile.id }) || "";
+          } catch (error) {
+            toast(String(error));
+            password = "";
+          }
         }
         if (!password) {
           const pass = document.getElementById("ssh-pass");

@@ -1225,10 +1225,10 @@ html.noparam[data-tab="agent"] .split {
 .scopeempty {
   position: absolute; inset: 0; z-index: 2;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px;
-  padding: 24px; color: hsl(var(--muted-foreground)); text-align: center;
+  padding: 24px; color: hsl(215 16% 74%); text-align: center;
   background: radial-gradient(circle at 50% 44%, hsl(var(--primary) / .08), transparent 38%);
 }
-.scopeempty b { color: hsl(var(--foreground)); font-size: 14px; font-weight: 600; }
+.scopeempty b { color: hsl(216 20% 94%); font-size: 14px; font-weight: 600; }
 .scopeempty > span:last-child { max-width: 390px; font-size: 12px; line-height: 1.65; }
 .scopeemptyicon {
   display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: 3px;
@@ -1786,7 +1786,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 /* 左栏变宽/变窄时，Agent 顶栏和底栏不能改变行数：
    一旦 flex-wrap 重新折行，整个对话区会跟着上下跳。窄了就横向滚动。 */
 .workpane[data-work="agent"] > .trow:first-child {
-  flex-wrap: nowrap; min-width: 0; overflow: hidden;
+  flex-wrap: nowrap; min-width: 0; overflow: visible;
 }
 .workpane[data-work="agent"] > .trow:first-child > * { flex-shrink: 0; }
 .workpane[data-work="agent"] > .trow:first-child > #ag-title {
@@ -2197,6 +2197,14 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .agtool .agdiff .add { color: hsl(145 65% 68%); background: hsl(145 55% 35% / .13); }
 .agtool .agdiff .del { color: hsl(0 70% 72%); background: hsl(0 55% 40% / .13); }
 .agtool .agdiff .hunk { color: hsl(210 85% 72%); }
+[data-theme="light"] .agtool .agdiff .add { color: hsl(145 62% 26%); background: hsl(145 55% 42% / .12); }
+[data-theme="light"] .agtool .agdiff .del { color: hsl(0 68% 36%); background: hsl(0 65% 46% / .11); }
+[data-theme="light"] .agtool .agdiff .hunk { color: hsl(214 78% 36%); }
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"] .agtool .agdiff .add { color: hsl(145 62% 26%); background: hsl(145 55% 42% / .12); }
+  :root[data-theme="auto"] .agtool .agdiff .del { color: hsl(0 68% 36%); background: hsl(0 65% 46% / .11); }
+  :root[data-theme="auto"] .agtool .agdiff .hunk { color: hsl(214 78% 36%); }
+}
 .agtool .agdiff .meta { color: hsl(var(--muted-foreground)); }
 .agtool .agtable { border-collapse: collapse; margin-top: 5px; font-size: 11px; }
 .agtool .agtable th, .agtool .agtable td {
@@ -2582,6 +2590,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .modalcontent .field > label { font-size: 12.5px; }
 .modalcontent .field.ag-limit-field { grid-template-columns: 118px minmax(0, 1fr); }
 .ag-token-line { display: flex; align-items: center; gap: 10px; min-width: 0; }
+input.num.ag-token-input,
 .ag-token-input {
   flex: 1 1 auto; width: 100%; min-width: 0; max-width: none;
   font-variant-numeric: tabular-nums;
@@ -2773,12 +2782,46 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 #ag-sandbox-wrap[data-level="caution"] .agselect-trigger::before {
   opacity: 1; box-shadow: 0 0 8px currentColor;
 }
+[data-theme="light"] .agselect-option[data-level="warn"] .agselect-mark,
+[data-theme="light"] .agselect-option[data-level="warn"] b,
+[data-theme="light"] #ag-perm-wrap[data-level="warn"] select,
+[data-theme="light"] #ag-sandbox-wrap[data-level="warn"] select,
+[data-theme="light"] #ag-perm-wrap[data-level="warn"] .agselect-trigger,
+[data-theme="light"] #ag-sandbox-wrap[data-level="warn"] .agselect-trigger {
+  color: hsl(34 86% 32%); text-shadow: none;
+}
+[data-theme="light"] .agselect-option[data-level="caution"] .agselect-mark,
+[data-theme="light"] .agselect-option[data-level="caution"] b,
+[data-theme="light"] #ag-perm-wrap[data-level="caution"] select,
+[data-theme="light"] #ag-sandbox-wrap[data-level="caution"] select,
+[data-theme="light"] #ag-perm-wrap[data-level="caution"] .agselect-trigger,
+[data-theme="light"] #ag-sandbox-wrap[data-level="caution"] .agselect-trigger {
+  color: hsl(16 82% 38%); text-shadow: none;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"] .agselect-option[data-level="warn"] .agselect-mark,
+  :root[data-theme="auto"] .agselect-option[data-level="warn"] b,
+  :root[data-theme="auto"] #ag-perm-wrap[data-level="warn"] select,
+  :root[data-theme="auto"] #ag-sandbox-wrap[data-level="warn"] select,
+  :root[data-theme="auto"] #ag-perm-wrap[data-level="warn"] .agselect-trigger,
+  :root[data-theme="auto"] #ag-sandbox-wrap[data-level="warn"] .agselect-trigger {
+    color: hsl(34 86% 32%); text-shadow: none;
+  }
+  :root[data-theme="auto"] .agselect-option[data-level="caution"] .agselect-mark,
+  :root[data-theme="auto"] .agselect-option[data-level="caution"] b,
+  :root[data-theme="auto"] #ag-perm-wrap[data-level="caution"] select,
+  :root[data-theme="auto"] #ag-sandbox-wrap[data-level="caution"] select,
+  :root[data-theme="auto"] #ag-perm-wrap[data-level="caution"] .agselect-trigger,
+  :root[data-theme="auto"] #ag-sandbox-wrap[data-level="caution"] .agselect-trigger {
+    color: hsl(16 82% 38%); text-shadow: none;
+  }
+}
 .workpane[data-work="agent"] { position: relative; }
 .agcmdpop {
   position: absolute; left: 0; width: 320px; bottom: auto;
   max-height: min(280px, 50vh); overflow: auto; padding: 5px;
   border: 1px solid var(--surface-line); border-radius: 11px;
-  background: var(--surface-overlay); box-shadow: var(--shadow-2); z-index: 70;
+  background: var(--surface-overlay); box-shadow: var(--shadow-2); z-index: 85;
 }
 .agcmdpop[hidden] { display: none; }
 .agcmdrow {
@@ -3527,7 +3570,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   align-items: center; gap: 18px;
   margin-bottom: 14px; padding: 16px 18px;
   border: 1px solid hsl(var(--primary) / .22); border-radius: 14px;
-  background: linear-gradient(135deg, hsl(var(--primary) / .11), hsl(var(--surface-2) / .72));
+  background: linear-gradient(135deg, hsl(var(--primary) / .11), var(--surface-2));
 }
 .provcurrent-copy { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .provcurrent-kicker {
@@ -3813,7 +3856,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
    bindTooltips（DOM 上照旧写 title 就行，运行时赋值的也认）。
    ========================================================================== */
 .kdtip {
-  position: fixed; z-index: 1000; pointer-events: none;
+  position: fixed; z-index: 2300; pointer-events: none;
   max-width: min(420px, calc(var(--app-vw) * 70));
   padding: 4px 9px; border-radius: 8px;
   background: var(--surface-overlay);
@@ -4962,9 +5005,13 @@ html[data-tab="usb"] .params {
   border-right: 1px solid var(--surface-line);
   scrollbar-width: thin;
 }
-[data-theme="light"] #settings-modal .modalnav,
-:root[data-theme="auto"] #settings-modal .modalnav {
+[data-theme="light"] #settings-modal .modalnav {
   background: var(--surface-2);
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"] #settings-modal .modalnav {
+    background: var(--surface-2);
+  }
 }
 /* Confirm/update dialogs are shared overlays and must stay above settings. */
 #ag-dlg,
@@ -5265,8 +5312,21 @@ html[data-tab="usb"] .params {
   background: hsl(var(--tint-h) 20% 12.5%);
   border-right: 1px solid var(--surface-line);
 }
-[data-theme="light"] #help-modal .helppane,
-:root[data-theme="auto"] #help-modal .helppane { background: var(--surface-2); }
+[data-theme="light"] #help-modal .helppane { background: var(--surface-2); }
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"] #help-modal .helppane { background: var(--surface-2); }
+}
+
+/* Unified keyboard focus-visible indicator & reduced-motion support */
+:is(button, a, [tabindex], summary):focus-visible {
+  outline: 2px solid hsl(var(--ring) / .72);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin, .kbprogress, .seqedge.sel, .agmsg.streaming .bubble::after {
+    animation: none !important;
+  }
+}
 .helpnavhead {
   display: flex; align-items: center; gap: 8px;
   padding: 2px 9px 0;

@@ -8,12 +8,21 @@
 
 const DEFAULT_SCREEN_ROWS = 24;
 const DEFAULT_TAB_STOP = 4;
+const MAX_TERM_LINES = 5000;
 
 export function termNew() {
   return {
     lines: [""], row: 0, col: 0, top: 0, screenRows: DEFAULT_SCREEN_ROWS,
-    applicationCursor: false, bracketedPaste: false,
+    applicationCursor: false, bracketedPaste: false, pendingEsc: "",
   };
+}
+
+function clampScrollback(st) {
+  if (st.lines.length <= MAX_TERM_LINES) return;
+  const drop = st.lines.length - MAX_TERM_LINES;
+  st.lines.splice(0, drop);
+  st.row = Math.max(0, st.row - drop);
+  st.top = Math.max(0, st.top - drop);
 }
 
 function ensureRow(st, row) {
@@ -98,6 +107,7 @@ export function termPut(st, ch) {
     st.row += 1;
     st.col = 0;
     ensureRow(st, st.row);
+    clampScrollback(st);
     syncScroll(st);
     return;
   }
@@ -114,7 +124,8 @@ export function termPut(st, ch) {
     for (let i = 0; i < n; i++) termPut(st, " ");
     return;
   }
-  if (ch < " ") return;
+  const code = ch.charCodeAt(0);
+  if (code < 0x20 || code === 0x7f) return;
 
   const line = lineAt(st);
   st.lines[st.row] = st.col < line.length
@@ -126,102 +137,129 @@ export function termPut(st, ch) {
 export function termFeed(st, text, options = {}) {
   const screenRows = Math.max(1, Number(options.screenRows) || DEFAULT_SCREEN_ROWS);
   st.screenRows = screenRows;
+  const input = (st.pendingEsc || "") + String(text || "");
+  st.pendingEsc = "";
   let i = 0;
-  while (i < text.length) {
-    const ch = text[i];
+  while (i < input.length) {
+    const ch = input[i];
     if (ch !== "\u001b") {
       termPut(st, ch);
       i += 1;
       continue;
     }
 
-    const rest = text.slice(i);
-    // OSC (window title etc.): consume the whole sequence.
-    const osc = /^\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/.exec(rest);
-    if (osc) {
-      i += osc[0].length;
+    const rest = input.slice(i);
+    // Incomplete ESC sequence at chunk boundary: buffer for next chunk.
+    if (rest.length === 1) {
+      st.pendingEsc = rest;
+      break;
+    }
+    if (rest[1] === "]") {
+      // OSC (window title etc.): wait for BEL or ST if split across chunks (bounded to 4KB).
+      const osc = /^\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/.exec(rest);
+      if (osc) {
+        i += osc[0].length;
+        continue;
+      }
+      if (rest.length < 4096 && !/\u0007|\u001b\\/.test(rest)) {
+        st.pendingEsc = rest;
+        break;
+      }
+      i += 2;
       continue;
     }
+    if (rest[1] === "[") {
+      // CSI supports an empty parameter list and private/intermediate bytes.
+      const m = /^\u001b\[([0-9;?><!]*)[ -/]*([@-~])/.exec(rest);
+      if (!m) {
+        // Still accumulating CSI parameters/intermediates at end of chunk?
+        if (/^\u001b\[[0-9;?><! -/]*$/.test(rest) && rest.length < 128) {
+          st.pendingEsc = rest;
+          break;
+        }
+        i += 2;
+        continue;
+      }
 
-    // CSI supports an empty parameter list and private/intermediate bytes.
-    const m = /^\u001b\[([0-9;?><!]*)[ -/]*([@-~])/.exec(rest);
-    if (!m) {
-      // A bare ESC is not printable. If it starts an incomplete CSI, leave the
-      // incomplete bytes unrendered as well.
-      i += 1;
-      continue;
-    }
-
-    const privateSeq = /[?><!]/.test(m[1]);
-    const params = m[1] === "" ? [] : m[1].split(";").map((p) => Number.parseInt(p, 10) || 0);
-    const n = param(params, 0, 1);
-    if (privateSeq) {
-      if (m[2] === "h" || m[2] === "l") {
-        const enabled = m[2] === "h";
-        for (const mode of m[1].replace(/[?><!]/g, "").split(";").map(Number)) {
-          if (mode === 1) st.applicationCursor = enabled;
-          else if (mode === 2004) st.bracketedPaste = enabled;
+      const privateSeq = /[?><!]/.test(m[1]);
+      const params = m[1] === "" ? [] : m[1].split(";").map((p) => Number.parseInt(p, 10) || 0);
+      const n = param(params, 0, 1);
+      if (privateSeq) {
+        if (m[2] === "h" || m[2] === "l") {
+          const enabled = m[2] === "h";
+          for (const mode of m[1].replace(/[?><!]/g, "").split(";").map(Number)) {
+            if (mode === 1) st.applicationCursor = enabled;
+            else if (mode === 2004) st.bracketedPaste = enabled;
+          }
+        }
+      } else {
+        switch (m[2]) {
+          case "A":
+            st.row = Math.max(st.top, st.row - n);
+            break;
+          case "B":
+            st.row = Math.min(st.top + screenRows - 1, st.row + n);
+            ensureRow(st, st.row);
+            break;
+          case "C":
+            st.col += n;
+            break;
+          case "D":
+            st.col = Math.max(0, st.col - n);
+            break;
+          case "E":
+            st.row = Math.min(st.top + screenRows - 1, st.row + n);
+            st.col = 0;
+            ensureRow(st, st.row);
+            break;
+          case "F":
+            st.row = Math.max(st.top, st.row - n);
+            st.col = 0;
+            break;
+          case "G":
+            st.col = Math.max(0, n - 1);
+            break;
+          case "H":
+          case "f":
+            st.row = st.top + Math.max(0, param(params, 0, 1) - 1);
+            st.col = Math.max(0, param(params, 1, 1) - 1);
+            ensureRow(st, st.row);
+            break;
+          case "J":
+            eraseDisplay(st, params[0] ?? 0, screenRows);
+            break;
+          case "K":
+            eraseLine(st, params[0] ?? 0);
+            break;
+          case "P":
+            deleteChars(st, n);
+            break;
+          case "X":
+            eraseChars(st, n);
+            break;
+          case "@":
+            insertChars(st, n);
+            break;
+          case "d":
+            st.row = st.top + Math.max(0, n - 1);
+            ensureRow(st, st.row);
+            break;
+          default:
+            // SGR, cursor visibility, paste modes, device reports, etc. do not
+            // alter the text grid.
+            break;
         }
       }
-    } else {
-      switch (m[2]) {
-        case "A":
-          st.row = Math.max(st.top, st.row - n);
-          break;
-        case "B":
-          st.row = Math.min(st.top + screenRows - 1, st.row + n);
-          ensureRow(st, st.row);
-          break;
-        case "C":
-          st.col += n;
-          break;
-        case "D":
-          st.col = Math.max(0, st.col - n);
-          break;
-        case "E":
-          st.row = Math.min(st.top + screenRows - 1, st.row + n);
-          st.col = 0;
-          ensureRow(st, st.row);
-          break;
-        case "F":
-          st.row = Math.max(st.top, st.row - n);
-          st.col = 0;
-          break;
-        case "G":
-          st.col = Math.max(0, n - 1);
-          break;
-        case "H":
-        case "f":
-          st.row = st.top + Math.max(0, param(params, 0, 1) - 1);
-          st.col = Math.max(0, param(params, 1, 1) - 1);
-          ensureRow(st, st.row);
-          break;
-        case "J":
-          eraseDisplay(st, params[0] ?? 0, screenRows);
-          break;
-        case "K":
-          eraseLine(st, params[0] ?? 0);
-          break;
-        case "P":
-          deleteChars(st, n);
-          break;
-        case "X":
-          eraseChars(st, n);
-          break;
-        case "@":
-          insertChars(st, n);
-          break;
-        case "d":
-          st.row = st.top + Math.max(0, n - 1);
-          ensureRow(st, st.row);
-          break;
-        default:
-          // SGR, cursor visibility, paste modes, device reports, etc. do not
-          // alter the text grid.
-          break;
-      }
+      i += m[0].length;
+      continue;
     }
-    i += m[0].length;
+    // Two-byte ESC sequence (e.g. ESC ( B, ESC =, ESC >): skip cleanly.
+    if (rest[1] === "(" || rest[1] === ")") {
+      if (rest.length < 3) { st.pendingEsc = rest; break; }
+      i += 3;
+      continue;
+    }
+    i += 2;
   }
 }
 

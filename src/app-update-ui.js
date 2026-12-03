@@ -240,6 +240,10 @@ export function createAppUpdateUi({
       if (!appUpdateBusy && !pendingAppUpdateDownload) resetState();
       return;
     }
+    if (appUpdateBusy) {
+      paintIndicator();
+      return;
+    }
     const same = pendingAppUpdate && updateIdentity(pendingAppUpdate) === updateIdentity(info);
     if (!same) {
       pendingAppUpdate = info;

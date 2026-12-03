@@ -584,7 +584,7 @@ function renderOverlay(svg, W, H, AXIS, rowH, t2x, fg, muted) {
 function renderLabels() {
   const box = $id("la-labels");
   if (!box) return;
-  const { on } = rowsOut();
+  const { on, dec } = rowsOut();
   const c = cv();
   const H = c ? c.getBoundingClientRect().height : 300;
   const { AXIS, rowH } = laGeom(H);
@@ -604,21 +604,25 @@ function renderLabels() {
     r.onclick = () => { LA.sel = i; renderAll(); };
     box.appendChild(r);
   });
+  dec.forEach((d) => {
+    const r = el("div", "lalabel ladec");
+    r.style.height = rowH + "px";
+    const del = el("button", "laeye", "✕"); del.title = T("删掉这个解码器");
+    del.onclick = () => {
+      const idx = LA.dec.indexOf(d);
+      if (idx >= 0) LA.dec.splice(idx, 1);
+      renderAll();
+    };
+    const spec = DECODERS[d.kind];
+    r.append(del, el("span", "laname", spec ? T(spec.name) : String(d.kind)));
+    box.appendChild(r);
+  });
   if (LA.chans.some((c2) => !c2.on)) {
     const b = el("button", "btn tiny", T("显示全部通道"));
     b.style.margin = "4px 0";
     b.onclick = () => { LA.chans.forEach((c2) => { c2.on = true; }); renderAll(); };
     box.appendChild(b);
   }
-  LA.dec.forEach((d, i) => {
-    const r = el("div", "lalabel ladec");
-    r.style.height = rowH + "px";
-    const del = el("button", "laeye", "✕"); del.title = T("删掉这个解码器");
-    del.onclick = () => { LA.dec.splice(i, 1); renderAll(); };
-    const spec = DECODERS[d.kind];
-    r.append(del, el("span", "laname", spec ? T(spec.name) : String(d.kind)));
-    box.appendChild(r);
-  });
 }
 
 /** 解码器参数列表（右栏）：参数怎么排完全由 logic-decoders.js 里那份 params 决定 ——
@@ -1007,7 +1011,7 @@ export function laAgentRead(args) {
 export async function laAgentConfig(args) {
   const a = args || {};
   const done = [];
-  if (a.sampleRate != null) { const r = Number(a.sampleRate); if (!(r > 0)) return "sampleRate 要正数"; LA.rate = r; done.push(`采样率=${fmtHz(r)}`); }
+  if (a.sampleRate != null) { const r = Number(a.sampleRate); if (!(r > 0)) return "sampleRate 要正数"; LA.rate = r; LA.ctx = mkCtx(r, LA.chans); done.push(`采样率=${fmtHz(r)}`); }
   if (Array.isArray(a.decoders)) {
     const next = [];
     for (const d of a.decoders) {
@@ -1160,7 +1164,7 @@ export function initLogic() {
   const rateEl = $id("la-rate");
   if (rateEl) rateEl.onchange = () => {                      // 只改"怎么解释"，不动采集到的数据
     const r = Number(rateEl.value);
-    if (r > 0) { LA.rate = r; clampView(); renderAll(); msg(T("采样率已改为 ") + fmtHz(r)); }
+    if (r > 0) { LA.rate = r; LA.ctx = mkCtx(r, LA.chans); clampView(); renderAll(); msg(T("采样率已改为 ") + fmtHz(r)); }
     else renderAll();
   };
   // 真机采集：设备 / 采样率 / 点数 / 通道 / 采集

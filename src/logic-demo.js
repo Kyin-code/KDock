@@ -281,7 +281,8 @@ function buildMore() {
   fill(ch[1], 0); fill(ch[5], 0); fill(ch[8], 1);   // TCK / SCK 空闲低
   canPut(ch[0], rate, 0.3e-3, 250000, { id: 0x123, data: [0x11, 0x22, 0x33] });
   canPut(ch[0], rate, 1.2e-3, 250000, { id: 0x18daf110, ext: true, data: [1, 2, 3, 4, 5, 6, 7, 8] });
-  jtagPut(ch[1], ch[2], ch[3], ch[4], rate, 3e-3, jtagSequence([1, 0, 1, 1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1], [1, 1, 1, 0]));
+  // JTAG 按 IEEE 1149.1 LSB-first 移位：0xBEEF (16-bit) 与 0xE (4-bit)
+  jtagPut(ch[1], ch[2], ch[3], ch[4], rate, 3e-3, jtagSequence([1, 1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1, 0, 1], [0, 1, 1, 1]));
   i2sPut(ch[5], ch[6], ch[7], rate, 5e-3, [[0, 0x1234], [1, 0x5678], [0, 0xfffe], [1, 0x0001]], 16);
   ps2Put(ch[8], ch[9], rate, 7e-3, [0x1c, 0xf0]);
   return {
@@ -391,7 +392,7 @@ function swdPut(clk, dio, rate, t0, o) {
   let ones = 0;
   if (ack === 1 && o.rnw && o.data != null) {
     const db = [];
-    for (let k = 31; k >= 0; k--) { const b = (o.data >>> k) & 1; db.push(b); if (b) ones++; }
+    for (let k = 0; k < 32; k++) { const b = (o.data >>> k) & 1; db.push(b); if (b) ones++; }
     stream.push.apply(stream, db);
     stream.push(ones % 2);
   }

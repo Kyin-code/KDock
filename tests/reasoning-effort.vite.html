@@ -22,6 +22,10 @@
     const advanced = pane.querySelector('[data-provtab-pane="new"]');
     if (!advanced) throw new Error("Advanced provider pane markup missing");
     advanced.hidden = false;
+    const stepForm = pane.querySelector("#ag-prov-step-form");
+    if (stepForm) stepForm.hidden = false;
+    const advDetails = pane.querySelector("#ag-prov-advanced");
+    if (advDetails) advDetails.open = true;
     document.getElementById("test-root").appendChild(pane);
 
     const modes = [

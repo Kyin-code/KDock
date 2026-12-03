@@ -63,19 +63,61 @@ export function applyDomLanguage(root, instance, language) {
   while ((node = walker.nextNode())) {
     if (node.nodeType === 1) {
       if (node.dataset.en) {
-        if (english && node.childNodes.length > 1) {
-          if (!node.dataset.zhHtml) node.dataset.zhHtml = node.innerHTML;
-          node.textContent = node.dataset.en;
-        } else if (english && node.firstChild && node.firstChild.nodeType === 3) {
-          const raw = node.firstChild.nodeValue;
-          const lead = raw.match(/^\s*/)?.[0] || "";
-          node.dataset.zhText = node.dataset.zhText || raw;
-          node.firstChild.nodeValue = lead + node.dataset.en;
-        } else if (!english && node.dataset.zhText != null
-          && node.firstChild && node.firstChild.nodeType === 3) {
-          node.firstChild.nodeValue = node.dataset.zhText;
+        if (english) {
+          if (node.childNodes.length > 1) {
+            // 保留内嵌 SVG 图标等子元素：仅替换文本节点内容，避免擦除图标；无纯文本节点时再兜底替换。
+            const textNodes = [...node.childNodes].filter(
+              (c) => c.nodeType === 3 && (c.nodeValue || "").trim(),
+            );
+            if (textNodes.length === 1 && !node.querySelector("code")) {
+              const t = textNodes[0];
+              const lead = (t.nodeValue || "").match(/^\s*/)?.[0] || "";
+              if (t.__zh == null) t.__zh = t.nodeValue;
+              t.nodeValue = lead + node.dataset.en;
+            } else {
+              if (!node.dataset.zhHtml) node.dataset.zhHtml = node.innerHTML;
+              node.textContent = node.dataset.en;
+            }
+          } else if (node.firstChild && node.firstChild.nodeType === 3) {
+            const raw = node.firstChild.nodeValue;
+            const lead = raw.match(/^\s*/)?.[0] || "";
+            node.dataset.zhText = node.dataset.zhText || raw;
+            node.firstChild.nodeValue = lead + node.dataset.en;
+          }
+        } else {
+          if (node.dataset.zhHtml != null) {
+            node.innerHTML = node.dataset.zhHtml;
+            delete node.dataset.zhHtml;
+          } else if (
+            node.dataset.zhText != null
+            && node.firstChild
+            && node.firstChild.nodeType === 3
+          ) {
+            node.firstChild.nodeValue = node.dataset.zhText;
+            delete node.dataset.zhText;
+          }
         }
-        if (!english) delete node.dataset.zhText;
+      }
+      if (node.tagName === "OPTGROUP" && node.label) {
+        const labelTr = translatedOrNull(instance, language, node.label);
+        if (english && labelTr) {
+          node.dataset.zhLabel = node.dataset.zhLabel || node.label;
+          node.label = labelTr;
+        } else if (!english && node.dataset.zhLabel) {
+          node.label = node.dataset.zhLabel;
+          delete node.dataset.zhLabel;
+        }
+      }
+      const aria = node.getAttribute("aria-label");
+      if (aria) {
+        const ariaTr = translatedOrNull(instance, language, aria);
+        if (english && ariaTr) {
+          node.dataset.zhAria = node.dataset.zhAria || aria;
+          node.setAttribute("aria-label", ariaTr);
+        } else if (!english && node.dataset.zhAria) {
+          node.setAttribute("aria-label", node.dataset.zhAria);
+          delete node.dataset.zhAria;
+        }
       }
       if (node.dataset.enPh) {
         if (english) {
@@ -143,23 +185,46 @@ export function syncDataLanguage(root, language) {
   if (!root) return;
   const english = language === "en";
   for (const element of root.querySelectorAll("[data-en], [data-en-ph]")) {
-    if (element.dataset.en && element.childNodes.length > 1) {
+    if (element.dataset.en) {
       if (english) {
-        if (!element.dataset.zhHtml) element.dataset.zhHtml = element.innerHTML;
-        element.textContent = element.dataset.en;
-      } else if (element.dataset.zhHtml) {
-        element.innerHTML = element.dataset.zhHtml;
-        delete element.dataset.zhHtml;
-      }
-    } else if (element.dataset.en && element.firstChild && element.firstChild.nodeType === 3) {
-      if (english) {
-        const raw = element.firstChild.nodeValue;
-        const lead = raw.match(/^\s*/)?.[0] || "";
-        element.dataset.zhText = element.dataset.zhText || raw;
-        element.firstChild.nodeValue = lead + element.dataset.en;
-      } else if (element.dataset.zhText != null) {
-        element.firstChild.nodeValue = element.dataset.zhText;
-        delete element.dataset.zhText;
+        if (element.childNodes.length > 1) {
+          const textNodes = [...element.childNodes].filter(
+            (c) => c.nodeType === 3 && (c.nodeValue || "").trim(),
+          );
+          if (textNodes.length === 1 && !element.querySelector("code")) {
+            const t = textNodes[0];
+            const lead = (t.nodeValue || "").match(/^\s*/)?.[0] || "";
+            if (t.__zh == null) t.__zh = t.nodeValue;
+            t.nodeValue = lead + element.dataset.en;
+          } else {
+            if (!element.dataset.zhHtml) element.dataset.zhHtml = element.innerHTML;
+            element.textContent = element.dataset.en;
+          }
+        } else if (element.firstChild && element.firstChild.nodeType === 3) {
+          const raw = element.firstChild.nodeValue;
+          const lead = raw.match(/^\s*/)?.[0] || "";
+          element.dataset.zhText = element.dataset.zhText || raw;
+          element.firstChild.nodeValue = lead + element.dataset.en;
+        }
+      } else {
+        if (element.dataset.zhHtml != null) {
+          element.innerHTML = element.dataset.zhHtml;
+          delete element.dataset.zhHtml;
+        } else if (
+          element.dataset.zhText != null
+          && element.firstChild
+          && element.firstChild.nodeType === 3
+        ) {
+          element.firstChild.nodeValue = element.dataset.zhText;
+          delete element.dataset.zhText;
+        } else {
+          for (const c of element.childNodes) {
+            if (c.nodeType === 3 && c.__zh != null) {
+              c.nodeValue = c.__zh;
+              c.__zh = null;
+            }
+          }
+        }
       }
     }
     if (element.dataset.enPh) {

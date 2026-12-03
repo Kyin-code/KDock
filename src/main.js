@@ -387,6 +387,10 @@ function initControls() {
       baudSel.appendChild(o);
     }
   }
+  $("baud").onchange = () => {
+    const v = Number($("baud").value);
+    if (v > 0) currentBaud = v;
+  };
   fillSelect($("data-bits"), DATA_BITS, "eight");
   fillSelect($("stop-bits"), STOP_BITS, "one");
   fillSelect($("parity"), PARITY, "none");
@@ -457,7 +461,11 @@ function applyEndpointToUi(ep) {
     };
     if (t === "serial") {
       setSel("ports", ep.port || "");
-      if (ep.config) setSel("baud", ep.config.baud || "");
+      if (ep.config && ep.config.baud) {
+        const b = Number(ep.config.baud);
+        if (b > 0) currentBaud = b;
+        setSel("baud", ep.config.baud);
+      }
     } else if (t === "tcp_client") {
       $("tcp-client-host").value = ep.host || "";
       $("tcp-client-port").value = ep.port ?? "";
@@ -696,9 +704,11 @@ function filterDevEcho(text, ts, mine, devSeen) {
   let out = "";
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === "\u001b") {                     // 转义序列原样留着
-      const m = /^\u001b\[[0-9;]*[A-Za-z]/.exec(text.slice(i));
+    if (ch === "\u001b") {                     // 转义序列原样留着（含私有 CSI、OSC、两字节 ESC）
+      const rest = text.slice(i);
+      const m = /^\u001b(?:\[[0-9;?><!]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/.exec(rest);
       if (m) { out += m[0]; i += m[0].length - 1; }
+      else out += ch;
       continue;
     }
     const k = mine.findIndex((x) => x.ch === ch && ts - x.ts < ECHO_WIN_MS);
@@ -946,22 +956,24 @@ function netipPaint(st) {
   }
   const summary = $("netip-summary");
   if (summary) {
+    const place = [b.city, b.region].filter(Boolean).join(" / ") || "—";
+    const updated = b.updatedAt ? new Date(b.updatedAt).toLocaleString(LANG === "zh" ? "zh-CN" : "en-US") : "—";
     summary.innerHTML =
-      `<div class="row"><span class="k">${en("归属地")}</span><span class="v">${label}</span></div>` +
-      `<div class="row"><span class="k">${en("城市 / 地区")}</span><span class="v">${[b.city, b.region].filter(Boolean).join(" / ") || "—"}</span></div>` +
-      `<div class="row"><span class="k">${en("网络组织")}</span><span class="v wrap">${b.org || "—"}</span></div>` +
-      `<div class="row"><span class="k">${en("最后更新")}</span><span class="v">${b.updatedAt ? new Date(b.updatedAt).toLocaleString(LANG === "zh" ? "zh-CN" : "en-US") : "—"}</span></div>`;
+      `<div class="row"><span class="k">${escapeHtml(en("归属地"))}</span><span class="v">${escapeHtml(label)}</span></div>` +
+      `<div class="row"><span class="k">${escapeHtml(en("城市 / 地区"))}</span><span class="v">${escapeHtml(place)}</span></div>` +
+      `<div class="row"><span class="k">${escapeHtml(en("网络组织"))}</span><span class="v wrap">${escapeHtml(b.org || "—")}</span></div>` +
+      `<div class="row"><span class="k">${escapeHtml(en("最后更新"))}</span><span class="v">${escapeHtml(updated)}</span></div>`;
   }
   const budget = $("netip-budget");
   if (budget) {
     const used = Number(b.todayRequests || 0), max = Number(b.dailyLimit || 100);
     const pct = Math.min(100, Math.round((used / Math.max(1, max)) * 100));
     budget.innerHTML =
-      `<div class="row"><span class="k">${en("今日已请求")}</span><span class="v">${used} / ${max}</span></div>` +
-      `<div class="row"><span class="k">${en("剩余")}</span><span class="v">${Math.max(0, max - used)}</span></div>` +
-      `<div class="row"><span class="k">${en("统计日期")}</span><span class="v">${b.day || "—"}</span></div>` +
+      `<div class="row"><span class="k">${escapeHtml(en("今日已请求"))}</span><span class="v">${used} / ${max}</span></div>` +
+      `<div class="row"><span class="k">${escapeHtml(en("剩余"))}</span><span class="v">${Math.max(0, max - used)}</span></div>` +
+      `<div class="row"><span class="k">${escapeHtml(en("统计日期"))}</span><span class="v">${escapeHtml(b.day || "—")}</span></div>` +
       `<div class="agctx-bar"><i style="width:${pct}%;background:hsl(var(--primary));display:block;height:100%"></i></div>` +
-      (b.blocked ? `<div class="sub" style="color:hsl(var(--destructive))">${en("今日额度已用完，明天自动恢复。")}</div>` : "");
+      (b.blocked ? `<div class="sub" style="color:hsl(var(--destructive))">${escapeHtml(en("今日额度已用完，明天自动恢复。"))}</div>` : "");
   }
   const stateEl = $("netip-state");
   if (stateEl) {
@@ -1129,27 +1141,52 @@ async function doSend() {
       refreshHistory();
     }
     toast(`${en("已发送")} ${ack.bytes} B`);
+    return true;
   } catch (e) {
     cancelTxLog(txEntry);
     toast(String(e));
+    return false;
   }
 }
 
+let loopBusy = false;
+function stopLoop() {
+  if (loopTimer) {
+    clearInterval(loopTimer);
+    loopTimer = null;
+  }
+  loopBusy = false;
+  if ($("loop")) $("loop").checked = false;
+}
 function toggleLoop() {
   if (loopTimer) {
     clearInterval(loopTimer);
     loopTimer = null;
   }
+  loopBusy = false;
   if ($("loop").checked) {
     const ms = Math.max(10, Number($("loop-ms").value) || 1000);
-    loopTimer = setInterval(doSend, ms);
+    loopTimer = setInterval(async () => {
+      if (loopBusy) return;
+      loopBusy = true;
+      try {
+        const ok = await doSend();
+        if (!ok) stopLoop();
+      } finally {
+        loopBusy = false;
+      }
+    }, ms);
   }
 }
 
 async function reloadFromBackend() {
   const lines = await invoke("get_log");
+  if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
+  rxPending = [];
+  tailEntry = null;
   rxEntryNo = 0;
-  rxBuffer = lines.map((l) => {
+  const slice = lines.length > MAX_RX ? lines.slice(-MAX_RX) : lines;
+  rxBuffer = slice.map((l) => {
     const bytes = (l.data.match(/[0-9A-Fa-f]{2}/g) || []).map((h) => parseInt(h, 16));
     const e = {
       dir: l.dir,
@@ -1660,7 +1697,10 @@ async function flConnect() {
 
 $("fl-mode").onchange = () => switchPaneMode("fl", $("fl-mode").value);
 $("fl-open").onclick = flConnect;
-$("fl-close").onclick = async () => { await flCloseNet(); await doClose(); };
+$("fl-close").onclick = async () => {
+  if (flIsNet()) await flCloseNet();
+  else await doClose();
+};
 $("fl-refresh").onclick = refreshPorts;
 if ($("fl-mkdir")) $("fl-mkdir").onclick = async () => {
   if (!flIsNet()) return toast(en("「新建目录」只在 FTP / FTPS 下可用"));
@@ -2223,6 +2263,8 @@ function kbVisible() {
   if (help && !help.hidden) return false;
   const agdlg = document.getElementById("ag-dlg");
   if (agdlg && !agdlg.hidden) return false;
+  const updDlg = document.getElementById("app-update-dlg");
+  if (updDlg && !updDlg.hidden) return false;
   return true;
 }
 
@@ -2507,16 +2549,19 @@ function chartFeed(text) {
     const nums = t.split(/[\s,;]+/).filter(Boolean).map(Number);
     if (!nums.length || nums.some((n) => !Number.isFinite(n))) continue;
     if (!chYs.length || nums.length > chYs.length) {
-      // 通道数变了（或第一次）：重建
+      // 通道数变了（或第一次）：重建，新通道补齐历史长度避免数组错位
       const n = nums.length;
-      chYs = Array.from({ length: n }, (_, i) => chYs[i] || []);
+      const padLen = chXs.length;
+      chYs = Array.from({ length: n }, (_, i) => chYs[i] || Array(padLen).fill(null));
       chColors = Array.from({ length: n }, (_, i) => CH_PALETTE[i % CH_PALETTE.length]);
       chHidden = new Set();
       void rebuildChart();
       refreshChannelList();
     }
     chXs.push(chXs.length);
-    nums.forEach((v, i) => { if (chYs[i]) chYs[i].push(v); });
+    for (let i = 0; i < chYs.length; i++) {
+      chYs[i].push(i < nums.length ? nums[i] : null);
+    }
     chDirty = true;
   }
   const keep = Math.max(100, Number($("ch-keep").value) || 2000);
@@ -2599,7 +2644,7 @@ function bindChart() {
   $("ch-channels").onchange = () => {
     const on = new Set(Array.from($("ch-channels").selectedOptions).map((o) => Number(o.value)));
     chHidden = new Set(chYs.map((_, i) => i).filter((i) => !on.has(i)));
-    if (chart) chart.setSeries(chYs.map((_, i) => ({ show: !chHidden.has(i) })));
+    if (chart) chYs.forEach((_, i) => chart.setSeries(i + 1, { show: !chHidden.has(i) }));
   };
   window.addEventListener("resize", () => { if (!$("chart-box").closest("[hidden]")) chartResize(); });
   // 定期重绘（采样间隔可调），别每个数据点都重画
@@ -2787,7 +2832,7 @@ function flashOpts(action) {
   return {
     tool: $("fl-tool").value,
     adapter: $("fl-adapter") ? $("fl-adapter").value : "cmsis-dap",
-    iface: $("fl-iface").value,
+    iface: ($("fl-swd-iface") ? $("fl-swd-iface").value : "swd"),
     speed: Number($("fl-speed").value) || 4000,
     target: $("fl-target").value.trim() || "stm32f4x",
     rawTarget: $("fl-target").value.trim(),
@@ -3056,7 +3101,7 @@ async function flashAction(action) {
 
 function bindFlash() {
   const on = () => flashSync();
-  ["fl-tool", "fl-iface", "fl-speed", "fl-target", "fl-probe", "fl-path", "fl-addr", "fl-extra", "fl-rom-port", "fl-rom-baud"].forEach((id) => {
+  ["fl-tool", "fl-swd-iface", "fl-speed", "fl-target", "fl-probe", "fl-path", "fl-addr", "fl-extra", "fl-rom-port", "fl-rom-baud"].forEach((id) => {
     const el = $(id);
     if (el) { el.onchange = on; el.oninput = on; }
   });
@@ -3104,6 +3149,7 @@ function bindFlash() {
     if (/\.bin$/i.test(p) && !$("fl-addr").value) {
       $("fl-addr").value = $("fl-tool").value === "esprom" ? "0x0" : "0x08000000";
     }
+    flashSync();
   };
   $("fl-dev-filter").oninput = flRenderDevs;
   $("fl-src").onchange = flRenderDevs;
@@ -3136,7 +3182,8 @@ function bindFlash() {
   browseTool("fl-browse-esptool", "fl-tool-esptool", false);
   browseTool("fl-browse-wch", "fl-tool-wch", false);
   browseTool("fl-browse-aurix", "fl-tool-aurix", false);
-  for (const id of ["fl-tool-openocd", "fl-tool-scripts", "fl-tool-jlink", "fl-tool-stm32", "fl-tool-pyocd", "fl-tool-esptool", "fl-tool-wch", "fl-tool-aurix", "fl-extra"]) $(id).oninput = () => flCfgSave();
+  for (const id of ["fl-tool-openocd", "fl-tool-scripts", "fl-tool-jlink", "fl-tool-stm32", "fl-tool-pyocd", "fl-tool-esptool", "fl-tool-wch", "fl-tool-aurix"]) $(id).oninput = () => flCfgSave();
+  if ($("fl-extra")) $("fl-extra").oninput = () => { flCfgSave(); flashSync(); };
   $("fl-tool-detect").onclick = () => flDetectTools(false);
   $("fl-tool-clear").onclick = () => flDetectTools(true);
   flashSync();
@@ -3691,6 +3738,10 @@ function bindScope() {
     }
   };
   $("sc-close").onclick = async () => {
+    if (scMeasTimer) { clearInterval(scMeasTimer); scMeasTimer = null; }
+    if (scWaveTimer) { clearInterval(scWaveTimer); scWaveTimer = null; }
+    if ($("sc-meas-auto")) $("sc-meas-auto").checked = false;
+    if ($("sc-wave-auto")) $("sc-wave-auto").checked = false;
     await invoke("scope_close").catch(() => {});
     scStatus(en("未连接"));
     scInfo = null;
@@ -3911,7 +3962,7 @@ function capKeysym(e) {
   if (/^F\d{1,2}$/.test(k)) return 0xffbe + (Number(k.slice(1)) - 1);
   if (k.length === 1) {
     const cp = k.codePointAt(0);
-    return cp <= 0xff ? cp : cp <= 0xffff ? cp : 0x01000000 + cp;   // Unicode → keysym
+    return cp <= 0xff ? cp : 0x01000000 | cp;   // X11 keysym: Latin-1 直接映射，其余 Unicode 加 0x01000000
   }
   return 0;
 }
@@ -3951,7 +4002,7 @@ async function bindCapture() {
       });
       if (!list.length) sel.innerHTML = '<option value="0">' + en("（没找到显示器）") + '</option>';
     } catch (e) {
-      $("cap-mon").innerHTML = `<option value="0">${e}</option>`;      // e 已经过 en()
+      $("cap-mon").innerHTML = `<option value="0">${escapeHtml(String(e))}</option>`;
     }
   };
   $("cap-start").onclick = async () => {
@@ -3985,6 +4036,7 @@ async function bindCapture() {
         : `[屏幕共享] ${CAP_SRC_LABEL[capSrcName()]} 开始：${capRsArgs().url || $("cap-vnc-host").value}`);
     } catch (e) {
       capRunning = false;
+      capWanted = false;
       capState(en("启动失败: ") + e, "err");
       toast(String(e));
     }
@@ -4012,6 +4064,8 @@ async function bindCapture() {
     capBtnMask &= ~(e.button === 0 ? 1 : e.button === 1 ? 2 : e.button === 2 ? 4 : 0);
     capSendPointer(e);
   });
+  window.addEventListener("mouseup", () => { capBtnMask = 0; });
+  window.addEventListener("blur", () => { capBtnMask = 0; });
   view.addEventListener("contextmenu", (e) => { if (capSrcName() === "vnc" && capCtlOn()) e.preventDefault(); });
   view.addEventListener("wheel", (e) => {
     if (capSrcName() !== "vnc" || !capCtlOn() || !capRunning) return;
@@ -4279,7 +4333,7 @@ async function adbRefreshDevices(silent) {
 async function adbMirrorStart() {
   const serial = adbSerial();
   if (!serial) { toast(en("先选一台设备")); return; }
-  adbStopMirror(true);
+  await adbStopMirror(true);
   $("adb-view").innerHTML = "";
   adbImg = document.createElement("img");
   $("adb-view").appendChild(adbImg);
@@ -4793,12 +4847,21 @@ function sqSanitize() {
   if (sqSel && sqSel.kind === "node" && !ok.has(sqSel.id)) sqSel = null;
   if (sqSel && sqSel.kind === "edge" && !sqGraph.edges.some((e) => sqKey(e) === sqSel.id)) sqSel = null;
 }
+function sqSyncSeq() {
+  let maxId = 0;
+  for (const n of sqGraph.nodes || []) {
+    const num = Number(String(n && n.id || "").replace(/^n/, ""));
+    if (Number.isFinite(num) && num > maxId) maxId = num;
+  }
+  sqSeq = Math.max(1, maxId + 1);
+}
 function sqLoadCfg() {
   try {
     const g = JSON.parse(localStorage.getItem("kdock_seq_graph") || "null");
-    if (g && Array.isArray(g.nodes) && g.nodes.length) { sqGraph = { nodes: g.nodes, edges: g.edges || [] }; sqSanitize(); return; }
+    if (g && Array.isArray(g.nodes) && g.nodes.length) { sqGraph = { nodes: g.nodes, edges: g.edges || [] }; sqSanitize(); sqSyncSeq(); return; }
   } catch (_) {}
   sqGraph = { nodes: [], edges: [] };
+  sqSeq = 1;
 }
 function sqEnsureStart() {
   if (!sqGraph.nodes.some((n) => n.type === "start")) {
@@ -5864,7 +5927,7 @@ function bindSeq() {
       if (!Array.isArray(v.nodes)) throw new Error("不是编排文件");
       sqGraph = { nodes: v.nodes, edges: v.edges || [] };
       sqSanitize();
-      sqSel = null; sqSeq = sqGraph.nodes.length + 1;
+      sqSel = null; sqSyncSeq();
       sqEnsureStart(); sqSave(); sqRender(); sqFit();
       toast("已导入 " + sqGraph.nodes.length + " 节点 / " + sqGraph.edges.length + " 连线");
     } catch (e) { toast(String(e)); }
@@ -5877,82 +5940,14 @@ function bindSeq() {
 }
 
 
-// ---------------- 命令表：标准 Linux 命令速查（点名字填进输入框，点 ▶ 直接发） ----------------
-// 面向"设备上跑的是 Linux 类 shell"的通用场景：这里是**标准命令**，没有项目私有命令。
-// 说明文字按 "名字 | 参数模板 | 说明 | 分组" 组织；参数模板里的 <> 是占位。
-const CSHELL_CMDS = [
-  // 文件
-  ["ls", "[-l] [dir]", "列目录", "文件"],
-  ["cd", "<dir>", "切换目录", "文件"],
-  ["pwd", "", "显示当前目录", "文件"],
-  ["cat", "<file>", "打印文件内容", "文件"],
-  ["less", "<file>", "分页查看文件", "文件"],
-  ["head", "<file> [-n 10]", "看前 n 行", "文件"],
-  ["tail", "<file> [-n 10]", "看后 n 行", "文件"],
-  ["mkdir", "[-p] <dir>", "建目录", "文件"],
-  ["rm", "[-rf] <path>", "删除文件/目录", "文件"],
-  ["cp", "[-r] <src> <dst>", "复制", "文件"],
-  ["mv", "<src> <dst>", "移动 / 改名", "文件"],
-  ["touch", "<file>", "建空文件 / 改时间", "文件"],
-  ["ln", "-s <target> <link>", "建软链接", "文件"],
-  ["find", "<dir> -name '<pat>'", "按名字找文件", "文件"],
-  ["stat", "<path>", "看类型 / 大小 / 时间", "文件"],
-  ["du", "-sh <dir>", "统计占用", "文件"],
-  ["df", "-h", "文件系统占用", "文件"],
-  ["tree", "[-L 2] [dir]", "递归列目录（需已安装）", "文件"],
-  ["file", "<file>", "猜文件类型", "文件"],
-  // 文本
-  ["echo", "<text>", "回显 / 重定向", "文本"],
-  ["grep", "[-rn] '<pat>' <path>", "搜索文本", "文本"],
-  ["sed", "-n '<range>p' <file>", "流编辑", "文本"],
-  ["awk", "'{print $1}' <file>", "按列处理", "文本"],
-  ["cut", "-d: -f1 <file>", "按分隔符取列", "文本"],
-  ["sort", "<file>", "排序", "文本"],
-  ["uniq", "-c", "去重（配合 sort）", "文本"],
-  ["wc", "-l <file>", "统计行/字/字节", "文本"],
-  ["tr", "'a-z' 'A-Z'", "字符替换", "文本"],
-  ["diff", "<a> <b>", "比较两个文件", "文本"],
-  ["xxd", "<file> | head", "十六进制查看", "文本"],
-  // 系统
-  ["uname", "-a", "内核 / 架构信息", "系统"],
-  ["date", "", "系统时间", "系统"],
-  ["uptime", "", "运行时长 / 负载", "系统"],
-  ["free", "-h", "内存占用", "系统"],
-  ["ps", "aux", "进程列表", "系统"],
-  ["top", "-b -n 1", "进程快照", "系统"],
-  ["kill", "[-9] <pid>", "结束进程", "系统"],
-  ["dmesg", "| tail -n 20", "内核日志", "系统"],
-  ["env", "", "环境变量", "系统"],
-  ["export", "KEY=value", "设置环境变量", "系统"],
-  ["sync", "", "刷写缓存到存储", "系统"],
-  ["mount", "", "查看挂载", "系统"],
-  ["reboot", "", "重启设备", "系统"],
-  ["sleep", "1", "等待 1 秒", "系统"],
-  ["which", "<cmd>", "命令路径", "系统"],
-  // 网络
-  ["ip", "addr", "网卡地址", "网络"],
-  ["ifconfig", "", "网卡信息（旧写法）", "网络"],
-  ["ping", "-c 4 <host>", "连通性测试", "网络"],
-  ["netstat", "-ant", "连接 / 端口", "网络"],
-  ["ss", "-ant", "连接 / 端口（新写法）", "网络"],
-  ["curl", "-s <url>", "HTTP 请求", "网络"],
-  ["wget", "<url>", "下载文件", "网络"],
-  ["nc", "-zv <host> <port>", "端口探测", "网络"],
-  // 权限
-  ["chmod", "755 <path>", "改权限", "权限"],
-  ["chown", "root:root <path>", "改属主", "权限"],
-  ["id", "", "当前用户 / 组", "权限"],
-  ["whoami", "", "当前用户名", "权限"],
-  ["sudo", "<cmd>", "提权执行", "权限"],
-];
-
 /* ── 指令表：可编辑、可持久化 ─────────────────────────────────────────
  * 结构：{ groups: [ { name, items: [ { name, args, desc } ] } ] }
- * 内置的那份（CSHELL_CMDS，标准 Linux 指令）只是"默认值"：第一次运行写进
- * agent/commands.json，之后用户加/改/删都以文件为准（设置 → 缓存 里能看到/删掉它）。 */
+ * 内置的那份（CSHELL_CMDS，标准 Linux 指令）按需懒加载，减少首屏包体；
+ * 第一次运行写进 agent/commands.json，之后用户加/改/删都以文件为准。 */
 let CMD_TABLE = { groups: [] };
 
-const cmdDefaults = () => {
+const cmdDefaults = async () => {
+  const { CSHELL_CMDS } = await import("./cmds-data.js");
   const groups = [];
   for (const [name, args, desc, grp] of CSHELL_CMDS) {
     let g = groups.find((x) => x.name === grp);
@@ -5966,7 +5961,7 @@ async function cmdTableLoad() {
   let t = null;
   try { t = await invoke("command_table_get"); } catch (_) { t = null; }
   if (!t || !Array.isArray(t.groups) || !t.groups.length) {
-    CMD_TABLE = cmdDefaults();
+    CMD_TABLE = await cmdDefaults();
     await cmdTableSave();          // 首次运行：把默认指令集落盘
   } else {
     CMD_TABLE = t;
@@ -6251,7 +6246,7 @@ function cmdOpenEditor() {
   addCmd.onclick = async () => { if (await cmdEditCommand()) redraw(); };
   reset.onclick = async () => {
     if (!(await agConfirm(en("恢复成内置的标准 Linux 指令集？你自己加的组和指令会丢掉。"), en("恢复默认指令表"), true))) return;
-    CMD_TABLE = cmdDefaults();
+    CMD_TABLE = await cmdDefaults();
     await cmdTableSave(); buildCmdTable(); redraw();
     toast(en("已恢复默认指令表"));
   };
@@ -6922,6 +6917,7 @@ async function usbCapSave() {
 /* ────────── 网络抓包（tshark） ────────── */
 let monMode = "local";
 let netInit = false;
+let netSeq = 0;
 const netRecords = [];
 const NET_MAX = 4000;
 
@@ -7987,15 +7983,15 @@ function bindDebug() {
     if (raw.startsWith("^done")) {
       if (raw.includes("stack=[")) {
         const rows = miPairs(raw, "frame");
-        dbgRows("dbg-stack", rows, (r) => `<span class="k">#${r.level || "?"}</span><span class="v">${r.func || "?"} ${r.addr || ""} ${r.file ? r.file + ":" + (r.line || "") : ""}</span>`);
+        dbgRows("dbg-stack", rows, (r) => `<span class="k">#${escapeHtml(r.level || "?")}</span><span class="v">${escapeHtml(r.func || "?")} ${escapeHtml(r.addr || "")} ${r.file ? escapeHtml(r.file + ":" + (r.line || "")) : ""}</span>`);
       }
       if (raw.includes("bkpt=")) {
         const rows = miPairs(raw, "bkpt");
-        dbgRows("dbg-bkpt", rows, (r) => `<span class="k">${r.number}</span><span class="v">${r.enabled === "n" ? "（停用）" : ""}${r.func || r.addr || ""} ${r.file ? r.file + ":" + (r.line || "") : ""} · ${r.times || 0} 次</span>`);
+        dbgRows("dbg-bkpt", rows, (r) => `<span class="k">${escapeHtml(r.number)}</span><span class="v">${r.enabled === "n" ? "（停用）" : ""}${escapeHtml(r.func || r.addr || "")} ${r.file ? escapeHtml(r.file + ":" + (r.line || "")) : ""} · ${escapeHtml(r.times || 0)} 次</span>`);
       }
       if (raw.includes("variables=[")) {
         const rows = miArray(raw, "variables");
-        dbgRows("dbg-vars", rows, (r) => `<span class="k">${r.name}</span><span class="v">${r.value || r.type || ""}</span>`);
+        dbgRows("dbg-vars", rows, (r) => `<span class="k">${escapeHtml(r.name)}</span><span class="v">${escapeHtml(r.value || r.type || "")}</span>`);
       }
       if (raw.includes("register-names=[")) {
         dbgRegNames = miNames(raw, "register-names");
@@ -8004,7 +8000,7 @@ function bindDebug() {
         const rows = miArray(raw, "register-values");
         dbgRows("dbg-regs", rows, (r) => {
           const n = dbgRegNames[Number(r.number)];
-          return `<span class="k">${n || "#" + r.number}</span><span class="v">${r.value || ""}</span>`;
+          return `<span class="k">${escapeHtml(n || "#" + r.number)}</span><span class="v">${escapeHtml(r.value || "")}</span>`;
         });
       }
       return;
@@ -8337,6 +8333,7 @@ function bindAsciiMode() {
 // ---------------- Ctrl+Enter 发送 ----------------
 function bindSendShortcut() {
   $("tx").addEventListener("keydown", (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
     if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
       ev.preventDefault();
       doSend();
@@ -8808,6 +8805,7 @@ function openSettings(section) {
 }
 
 function closeSettings() {
+  if (shortcutSettingsUi && shortcutSettingsUi.stopRecording) shortcutSettingsUi.stopRecording();
   const m = document.getElementById("settings-modal");
   if (m) m.hidden = true;
   kbSyncSoon();      // 关掉设置再贴回来
@@ -8818,6 +8816,9 @@ function bindSettings() {
   if (!m) return;
   document.querySelectorAll(".modaltab").forEach((b) => {
     b.onclick = () => {
+      if (b.dataset.set !== "shortcuts" && shortcutSettingsUi && shortcutSettingsUi.stopRecording) {
+        shortcutSettingsUi.stopRecording();
+      }
       document.querySelectorAll(".modaltab").forEach((x) => x.classList.toggle("active", x === b));
       document.querySelectorAll(".setpane").forEach((p) => { p.hidden = p.dataset.setpane !== b.dataset.set; });
       syncSettingsHeader(b.dataset.set);
@@ -13103,8 +13104,8 @@ function kdForm({ title, fields, okText }) {
       return out;
     };
     const onKey = (e) => {
-      if (e.key === "Escape") { e.preventDefault(); close(null); }
-      if (e.key === "Enter" && document.activeElement && document.activeElement.tagName === "INPUT" &&
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(null); }
+      if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter" && document.activeElement && document.activeElement.tagName === "INPUT" &&
           document.activeElement.type !== "checkbox") {
         e.preventDefault(); close(collect());
       }
@@ -13125,7 +13126,7 @@ async function cacheRender() {
   if (!box) return;
   box.innerHTML = "";
   let items = [];
-  try { items = await invoke("cache_items"); } catch (e) { box.innerHTML = '<p class="hint">' + String(e) + '</p>'; return; }
+  try { items = await invoke("cache_items"); } catch (e) { box.innerHTML = '<p class="hint">' + escapeHtml(String(e)) + '</p>'; return; }
   cacheRows = items;
   for (const it of items) {
     const row = document.createElement("div");
@@ -13234,7 +13235,11 @@ function kdConfirmDelete(items) {
     box.appendChild(acts);
     mask.appendChild(box);
     document.body.appendChild(mask);
-    const close = (v) => { mask.remove(); resolve(v); };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(null); }
+    };
+    const close = (v) => { document.removeEventListener("keydown", onKey, true); mask.remove(); resolve(v); };
+    document.addEventListener("keydown", onKey, true);
     cancel.onclick = () => close(null);
     ok.onclick = () => {
       const keys = boxes.filter((b) => b.checked).map((b) => b.dataset.key);
@@ -14308,8 +14313,8 @@ function tbMenuDefs() {
     ]},
     { label: "帮助", items: [
       { t: "功能帮助…", k: "F1", run: () => openHelp(HELP_PAGE_ROOT[helpCurrentPage()]) },
-    { t: "快捷键", run: () => { pushSys("[帮助] F1 当前页帮助 / Ctrl+, 设置 / Ctrl+Alt+K 快捷键设置 / Ctrl+PageUp·PageDown 切常用页 / Ctrl+Alt+L 清屏 / F7·Shift+F7 文本差异 / F11 屏幕全屏；完整清单和自定义见设置 → 快捷键"); toast("快捷键已写到输出区"); } },
-      { t: "关于 KDock", run: () => { pushSys("[关于] KDock · 串口/网络调试 + openocd/J-Link 烧录 + 中控编排（Tauri 2 + Rust）"); toast("KDock"); } },
+      { t: "快捷键", k: "Ctrl+Alt+K", run: () => openSettings("shortcuts") },
+      { t: "关于 KDock", run: () => openSettings("about") },
     ]},
   ];
 }
@@ -14385,10 +14390,16 @@ function bindTitleBar() {
       left.textContent = (it.chk && it.chk() ? "✓ " : "") + en(it.t);
       b.appendChild(left);
       if (it.k) { const k = document.createElement("span"); k.className = "kbd"; k.textContent = it.k; b.appendChild(k); }
-      b.onclick = (ev) => { ev.stopPropagation(); tbCloseMenus(); try { it.run(); } catch (e) { toast(String(e)); } };
+      b.onclick = (ev) => { ev.stopPropagation(); tbCloseMenus(); openIdx = -1; try { it.run(); } catch (e) { toast(String(e)); } };
       pop.appendChild(b);
     }
   };
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && openIdx >= 0) {
+      tbCloseMenus();
+      openIdx = -1;
+    }
+  });
   menu.forEach((sec, idx) => {
     const root = document.createElement("div");
     root.className = "tb-menu-root";
@@ -14600,9 +14611,10 @@ async function main() {
     if (e.target.value !== "") $("tx").value = history[Number(e.target.value)] ?? "";
   };
 
-  // Enter 发送 / Shift+Enter 换行（和主流串口工具一致）
+  // Enter 发送 / Shift+Enter 换行（和主流串口工具一致；Ctrl/Meta+Enter 由 bindSendShortcut 处理，避免重复发两次）
   $("tx").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
       doSend();
     }
@@ -14783,7 +14795,7 @@ async function main() {
   await listen("flash://log", (ev) => {
     const s = String(ev.payload || "");
     pushSys(s.replace(/[\r\n]+$/, ""));
-    if (!$("fl-log").closest("[hidden]")) flashLog(s);
+    flashLog(s);
   });
   await listen("flash://done", (ev) => {
     // 常见坑：openocd(libusb 版) 认不到用 SEGGER 驱动的 J-Link —— 给一句可操作的提示

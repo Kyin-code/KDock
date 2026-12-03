@@ -755,15 +755,25 @@ const i2sDec = {
       groups[groups.length - 1].list.push(e);
     }
     const full = groups.filter((g) => g.list.length >= bits);
-    const slotLen = full.length ? Math.min(...full.map((g) => g.list.length)) : bits;
     const out = [];
-    for (const g of groups) {
-      if (g.list.length < bits) continue;
-      const off = p.fmt === "右对齐" ? g.list.length - bits : 0;
+    for (let gi = 0; gi < groups.length; gi++) {
+      const g = groups[gi];
+      let slice;
+      if (p.fmt === "I2S（标准）") {
+        // 标准 Philips I2S：WS 翻转后延迟 1 个 BCLK 才出 MSB，LSB 落在下一声道第 1 个 BCLK（或槽内多余时钟）
+        const next = groups[gi + 1];
+        const merged = g.list.slice(1).concat(next && next.list.length ? [next.list[0]] : []);
+        if (merged.length < bits) continue;
+        slice = merged.slice(0, bits);
+      } else {
+        if (g.list.length < bits) continue;
+        const off = p.fmt === "右对齐" ? g.list.length - bits : 0;
+        slice = g.list.slice(off, off + bits);
+      }
       let v = 0;
-      for (let k = 0; k < bits; k++) v = ((v << 1) | g.list[off + k].b) >>> 0;
+      for (let k = 0; k < bits; k++) v = ((v << 1) | slice[k].b) >>> 0;
       const signed = bits === 32 ? (v | 0) : ((v & (1 << (bits - 1))) ? v - (1 << bits) : v);
-      out.push(it(g.list[off].i, g.list[off + bits - 1].i, g.chn === "L" ? "data" : "addr",
+      out.push(it(slice[0].i, slice[bits - 1].i, g.chn === "L" ? "data" : "addr",
         g.chn + " " + hx(v, bits / 4) + " (" + signed + ")",
         { ch: g.chn, value: v, signed, bits, slotBits: g.list.length }));
     }
@@ -866,7 +876,7 @@ const jtagDec = {
     const finish = (endI) => {
       if (!shift) return;
       const n = shift.tdi.length;
-      const val = (arr) => { let v = 0; for (let k = 0; k < arr.length && k < 32; k++) v = ((v << 1) | arr[k]) >>> 0; return v; };
+      const val = (arr) => { let v = 0; for (let k = 0; k < arr.length && k < 32; k++) v = (v | ((arr[k] ? 1 : 0) << k)) >>> 0; return v; };
       const parts = [];
       if (p.tdi >= 0) parts.push("TDI " + hx(val(shift.tdi), Math.ceil(n / 4)));
       if (p.tdo >= 0) parts.push("TDO " + hx(val(shift.tdo), Math.ceil(n / 4)));
@@ -932,7 +942,7 @@ const swdDec = {
         for (let k = 0; k < 33 && e < ed.length; k++, e++) db.push(ed[e].v);
         if (db.length === 33) {
           let v = 0, ones = 0;
-          for (let k = 0; k < 32; k++) { v = ((v << 1) | db[k]) >>> 0; if (db[k]) ones++; }
+          for (let k = 0; k < 32; k++) { v = (v | ((db[k] ? 1 : 0) << k)) >>> 0; if (db[k]) ones++; }
           val = v;
           parts.push("→ " + hx(v, 8) + ((ones % 2) === db[32] ? "" : " 校验错"));
         }
@@ -961,7 +971,7 @@ const modbusDec = {
   // Modbus RTU：帧之间靠 >=3.5 个字符时间的静默分隔，最后两个字节是 CRC-16
   decode(ctx, p) {
     const baud = p.baud || 9600;
-    const gap = Math.round(3.5 / baud * ctx.rate);
+    const gap = Math.round(3.5 * 11 / baud * ctx.rate);
     const bytes = uartBytes(ctx, Object.assign({ polarity: "idle high", dataBits: 8 }, p));
     const out = [];
     let frame = [];

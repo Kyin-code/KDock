@@ -1773,12 +1773,7 @@ function rtShowCfg(n) {
   const detail = rtAddrNode(n.addr);
   if (!detail || !detail.block_nodes) return toast(rtZh("这个函数没有 CFG 数据（BIN 无符号时常见）", "No CFG data for this function (common for unsigned BIN)"));
   rtSel = n.addr;
-  rtCollapsed.clear();
   const blocks = detail.block_nodes || [];
-  for (const b of blocks) {
-    const key = n.addr + "@" + b.addr;
-    rtCollapsed.delete(key);
-  }
   rtLog(rtZh(`展开 ${n.name} 的 ${blocks.length} 个基本块`, `Opened ${blocks.length} basic blocks for ${n.name}`));
   rtRenderCfgBlocks(detail);
 }
@@ -1786,7 +1781,12 @@ function rtRenderCfgBlocks(n) {
   const box = $("rt-fn-card");
   if (!box) return;
   box.textContent = "";
-  box.appendChild(rtEl("div", "cardtitle", `${n.name} · CFG`));
+  const head = rtEl("div", "rtdet-head");
+  head.appendChild(rtEl("div", "cardtitle", `${n.name} · CFG`));
+  const back = rtEl("button", "btn tiny", rtZh("← 返回详情", "← Back"));
+  back.onclick = () => rtRefreshSelection(rtNodes.find((x) => x.addr === n.addr) || n);
+  head.appendChild(back);
+  box.appendChild(head);
   for (const b of (n.block_nodes || []).slice(0, 40)) {
     const r = rtEl("div", "rtblock");
     r.appendChild(rtEl("b", "rtblock-a", "0x" + b.addr));
@@ -2058,6 +2058,7 @@ async function rtInit() {
     document.documentElement.dataset.rtEscBound = "1";
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
+      if (document.documentElement.dataset.tab !== "runtime") return;
       rtSearchClose();
       rtClearSelection();
     });
@@ -2090,7 +2091,7 @@ async function rtInit() {
   if ($("rt-bin-arch")) $("rt-bin-arch").onchange = () => { rtResetDataCache(); rtSetFileName(); };
   for (const id of ["rt-bin-base", "rt-bin-entry", "rt-vector-base"]) {
     const el = $(id);
-    if (el) el.oninput = () => rtResetDataCache();
+    if (el) el.oninput = () => { rtResetDataCache(); rtRender(); };
   }
   if ($("rt-log-clear")) $("rt-log-clear").onclick = () => { $("rt-log").textContent = ""; rtLogNo = 0; };
   if ($("rt-hide-lib")) $("rt-hide-lib").onchange = () => {

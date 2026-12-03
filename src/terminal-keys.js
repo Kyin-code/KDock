@@ -84,6 +84,9 @@ export function terminalKeySequence(event, modes = {}) {
 
   if (key.length !== 1) return "";
 
+  // On Windows, AltGr sets both ctrlKey and altKey while delivering a single printable character (e.g. @, \, €, {, }).
+  if (ctrlKey && altKey) return key;
+
   let out = key;
   if (ctrlKey) {
     const byte = controlByte(key);

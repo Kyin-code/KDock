@@ -168,8 +168,11 @@ export function createHelpRenderer({
     const group = groups[safeIndex];
     if (!group) return null;
     setActiveGroup(group.title);
+    const escSel = (v) => (typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(String(v))
+      : String(v).replace(/["\\]/g, "\\$&"));
     const active = doc.querySelector(
-      `#help-nav .helppagebtn[data-help-group="${group.title}"]`,
+      `#help-nav .helppagebtn[data-help-group="${escSel(group.title)}"]`,
     );
     if (active?.scrollIntoView) active.scrollIntoView({ block: "nearest" });
 
@@ -215,7 +218,7 @@ export function createHelpRenderer({
     if (scrollHost) scrollHost.scrollTop = 0;
     if (focusAnchor && anchorId && scrollHost) {
       requestAnimationFrame(() => {
-        const target = body.querySelector(`[data-help-item="${anchorId}"]`);
+        const target = body.querySelector(`[data-help-item="${escSel(anchorId)}"]`);
         if (!target) return;
         scrollHost.scrollTop +=
           target.getBoundingClientRect().top - scrollHost.getBoundingClientRect().top - 18;
