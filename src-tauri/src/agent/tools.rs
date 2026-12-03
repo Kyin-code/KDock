@@ -192,6 +192,8 @@ pub fn catalog() -> Vec<ToolDef> {
             "exe":{"type":"string","description":"工具可执行文件路径，不填就按 PATH 找"},
             "device":{"type":"string","description":"芯片型号，如 STM32F407VG"},
             "addr":{"type":"string","description":"bin 的烧写地址/ESP Flash 偏移，如 STM32 0x08000000、ESP 0x0"},
+            "config":{"type":"string","description":"OpenOCD 调试器配置，默认 interface/cmsis-dap.cfg"},
+            "target":{"type":"string","description":"OpenOCD 目标芯片配置，默认 target/stm32f4x.cfg"},
             "port":{"type":"string","description":"STM32 UART / ESP 使用的串口，如 COM5"},
             "baud":{"type":"integer","description":"ESP 串口波特率，默认 460800"}
         },"required":["tool","file"]}),
@@ -267,6 +269,8 @@ pub fn catalog() -> Vec<ToolDef> {
         json!({"type":"object","properties":{
             "path":{"type":"string","description":"单个文件；相对工作区或绝对路径"},
             "paths":{"type":"array","items":{"type":"string"},"description":"批量读取多个文件"},
+            "start_line":{"type":"integer","description":"可选，从第几行开始读（1 基，适合大文件分页）"},
+            "end_line":{"type":"integer","description":"可选，读到第几行（含）"},
             "max_bytes":{"type":"integer","description":"默认 65536"}
         }}),
         false,
@@ -691,7 +695,7 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
         json!({"type":"object","properties":{
             "sampleRate":{"type":"number"},
             "decoders":{"type":"array","description":"整份替换，参数名按 la_decoders：uart {kind,ch,baud,dataBits,parity,stop,polarity}；spi {kind,clk,mosi,miso,cs,mode,order,wordSize}；i2c {kind,scl,sda}；can {kind,ch,bitrate}；dht {kind,ch,model}；modbus {kind,ch,baud}；lin {kind,ch,baud}…",
-                "items":{"type":"object","properties":{"kind":{"type":"string","enum":["uart","spi"]},"ch":{"type":"integer"},"baud":{"type":"integer"},"cs":{"type":"integer"},"clk":{"type":"integer"},"mosi":{"type":"integer"}},"required":["kind"]}},
+                "items":{"type":"object","properties":{"kind":{"type":"string","enum":["uart","spi","i2c","can","1wire","ds18b20","dht","ps2","nec","i2s","jtag","swd","modbus","lin","dmx512","manchester","diff_manchester","miller","pwm"]},"ch":{"type":"integer"},"baud":{"type":"integer"},"cs":{"type":"integer"},"clk":{"type":"integer"},"mosi":{"type":"integer"}},"required":["kind"]}},
             "channels":{"type":"array","description":"通道显隐","items":{"type":"object","properties":{"i":{"type":"integer"},"on":{"type":"boolean"}}}},
             "select":{"type":"integer","description":"选中哪一路（测量就是它）"},
             "view":{"type":"object","description":"单位秒","properties":{"t0":{"type":"number"},"span":{"type":"number"}}},
@@ -1000,11 +1004,17 @@ fn arg_str(args: &Value, key: &str) -> Option<String> {
         .map(|s| s.to_string())
         .filter(|s| !s.trim().is_empty())
 }
+/// 保留空串与纯空白字符串（用于允许删除文本的 new_text、空回车发送、空格键等）。
+fn arg_str_raw(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+}
 fn arg_u64(args: &Value, key: &str, default: u64) -> u64 {
     args.get(key).and_then(|v| v.as_u64()).unwrap_or(default)
 }
 fn arg_u16(args: &Value, key: &str) -> Option<u16> {
-    args.get(key).and_then(|v| v.as_u64()).map(|v| v as u16)
+    args.get(key)
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u16::try_from(v).ok())
 }
 fn arg_bool(args: &Value, key: &str, default: bool) -> bool {
     args.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
@@ -1060,8 +1070,8 @@ fn meas_text(item: &str, v: Option<f64>) -> (String, String) {
         "VBASE" => "底电平",
         "FREQ" => "频率",
         "PER" => "周期",
-        "RIS" => "上升时间",
-        "FALL" => "下降时间",
+        "RIS" | "RTIM" => "上升时间",
+        "FALL" | "FTIM" => "下降时间",
         "PDUT" => "正占空比",
         "NDUT" => "负占空比",
         other => other,
@@ -1076,7 +1086,7 @@ fn meas_text(item: &str, v: Option<f64>) -> (String, String) {
                     format!("{x:.4} Hz")
                 }
             }
-            "PER" | "RIS" | "FALL" => fmt_time(x),
+            "PER" | "RIS" | "FALL" | "RTIM" | "FTIM" => fmt_time(x),
             "PDUT" | "NDUT" => format!("{x:.2} %"),
             _ => fmt_num(x, "V"),
         },
@@ -1534,9 +1544,32 @@ fn subagent_spawn(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             return Err("子会话已创建，但读不到它的元数据；已取消启动".into());
         }
     };
-    // 子会话继承父会话权限；父会话是 auto 时子会话也自动，避免后台任务卡在没人看的审批上。
+    // 限制子会话嵌套深度，防止 auto 权限下无限递归派生子会话。
+    let mut depth = 0usize;
+    let mut cur_parent = parent.parent_session.clone();
+    while !cur_parent.trim().is_empty() && depth < 8 {
+        depth += 1;
+        cur_parent = store::session_meta_of(ctx.app, &cur_parent)
+            .map(|m| m.parent_session)
+            .unwrap_or_default();
+    }
+    if depth >= 4 {
+        return Err("子会话嵌套深度已达上限（4 层），请直接在当前会话完成任务".into());
+    }
+    if crate::agent::stop_requested() {
+        return Err("父会话已停止，取消启动子会话".into());
+    }
+    // 子会话继承父会话权限、沙箱边界、思考强度和已批准白名单，避免后台任务静默失败或卡在审批上。
     // parent_session 必须落盘成功，否则父会话无法 wait/result，停止时也会漏掉这个孤儿会话。
     sub_meta.perm = parent.perm.clone();
+    sub_meta.sandbox_mode = parent.sandbox_mode.clone();
+    sub_meta.sandbox_network = parent.sandbox_network;
+    sub_meta.reasoning_effort = parent.reasoning_effort.clone();
+    sub_meta.allow = parent.allow.clone();
+    sub_meta.allow_cmd = parent.allow_cmd.clone();
+    if !parent.workspace.trim().is_empty() {
+        sub_meta.workspace = parent.workspace.clone();
+    }
     sub_meta.parent_session = ctx.session.to_string();
     sub_meta.agent_role = arg_str(args, "role")
         .map(|s| s.trim().chars().take(40).collect::<String>())
@@ -1661,6 +1694,7 @@ fn parallel_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         }
         parsed.push((name.to_string(), op.get("args").cloned().unwrap_or_else(|| json!({}))));
     }
+    let parent_stop = super::CURRENT_STOP.with(|slot| slot.borrow().clone());
     let results: Vec<Result<String, String>> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
         for (name, op_args) in parsed.iter() {
@@ -1669,7 +1703,9 @@ fn parallel_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             let app = ctx.app.clone();
             let ws = ctx.workspace.clone();
             let sid = ctx.session.to_string();
+            let worker_stop = parent_stop.clone();
             handles.push(scope.spawn(move || {
+                super::CURRENT_STOP.with(|slot| *slot.borrow_mut() = worker_stop);
                 let approve = |_: &str, _: &Value| Err("parallel_read 不执行危险工具".to_string());
                 let allowed = |_: &str, _: &Value| true;
                 let host = |_: &str, _: &Value, _: u64| {
@@ -1688,7 +1724,9 @@ fn parallel_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                     host: &host,
                     log: &log,
                 };
-                execute(&tctx, &name, &op_args)
+                let res = execute(&tctx, &name, &op_args);
+                super::CURRENT_STOP.with(|slot| *slot.borrow_mut() = None);
+                res
             }));
         }
         handles
@@ -2531,10 +2569,31 @@ fn network_allowed(ctx: &ToolCtx) -> bool {
         .unwrap_or(false)
 }
 
+fn is_mutating_for_readonly(name: &str) -> bool {
+    matches!(
+        name,
+        "workspace_write"
+            | "workspace_edit"
+            | "workspace_mkdir"
+            | "device_pull"
+            | "scope_screenshot"
+            | "scope_control"
+            | "scope"
+            | "link_open"
+            | "link_close"
+            | "plan_write"
+    )
+}
+
 pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String> {
     if is_network_tool(name) && !network_allowed(ctx) {
         return Err(format!(
             "网络工具 {name} 当前被沙箱禁止。把执行边界切到「工作区+网络」或「完全访问」后再试。"
+        ));
+    }
+    if ctx.perm == "read" && is_mutating_for_readonly(name) {
+        return Err(format!(
+            "当前权限是「只读」，{name} 不会修改文件或设备状态。要用的话，在输入框下面把权限切成「需要批准」或「自动」。"
         ));
     }
     // 权限闸门：只读直接拒；需要批准就先问人
@@ -2618,7 +2677,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                 .port_gate
                 .lock()
                 .map_err(|_| "port gate mutex".to_string())?;
-            let data = arg_str(args, "data").ok_or("缺少 data")?;
+            let data = arg_str_raw(args, "data").ok_or("缺少 data")?;
             let is_hex = args.get("hex").and_then(|v| v.as_bool()).unwrap_or(false);
             let le = arg_str(args, "line_ending").unwrap_or_else(|| "cr".to_string());
             let ack = crate::write_main(
@@ -2814,11 +2873,16 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
         }
         "scope_waveform" => scope_wave_text(args),
         "scope_screenshot" => {
-            // 不给路径就存进这个会话的工作区（用户能直接从界面打开）
-            let p = arg_str(args, "path")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| ctx.workspace.join(format!("scope_{}.png", crate::now_ms())));
+            // 路由经过工作区边界守门人，避免跳出工作区任意写盘
+            let p = match arg_str(args, "path") {
+                Some(raw) => tool_mutation_path(ctx, &raw)?,
+                None => ctx.workspace.join(format!("scope_{}.png", crate::now_ms())),
+            };
+            if let Some(parent) = p.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
             let v = crate::scope::screenshot(Some(p))?;
+            ctx.state.cache_clear(ctx.session);
             Ok(format!(
                 "截屏已保存：{}\n（{} 字节的 PNG；界面上「示波器」页点「截屏」也能直接看）",
                 v.get("path").and_then(|x| x.as_str()).unwrap_or("?"),
@@ -3040,12 +3104,13 @@ fn ssh_or_link(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         other => return Err(format!("不支持的链路类型 {other}")),
     };
     let label = endpoint.label();
-    let mut conn = crate::transport::open_endpoint(&endpoint)?;
     let link = ctx.state.link_for(ctx.session)?;
     let mut g = link.lock().map_err(|_| "link mutex".to_string())?;
+    // 先关旧连接再开新连接，避免同串口改波特率或 UDP 同端口重绑报占用错误。
     if let Some(mut old) = g.conn.take() {
         old.shutdown();
     }
+    let mut conn = crate::transport::open_endpoint(&endpoint)?;
     set_timeout(&mut conn, 200);
     g.conn = Some(conn);
     g.mode = mode.clone();
@@ -3055,7 +3120,7 @@ fn ssh_or_link(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
 }
 
 fn link_send(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
-    let data = arg_str(args, "data").ok_or("缺少 data")?;
+    let data = arg_str_raw(args, "data").ok_or("缺少 data")?;
     let hex = arg_bool(args, "hex", false);
     let le = arg_str(args, "line_ending").unwrap_or_else(|| "cr".into());
     let mut payload: Vec<u8> = if hex {
@@ -3153,16 +3218,21 @@ fn device_list(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
 
 fn device_pull(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let path = arg_str(args, "path").ok_or("缺少 path")?;
-    let save_to = match arg_str(args, "save_to") {
-        Some(p) => p,
+    let save_path = match arg_str(args, "save_to") {
+        Some(p) => tool_mutation_path(ctx, &p)?,
         None => {
-            let name = path.rsplit('/').next().unwrap_or("pull.bin").to_string();
+            let trimmed = path.trim_end_matches(['/', '\\']);
+            let name = trimmed
+                .rsplit(['/', '\\'])
+                .next()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("pull.bin")
+                .to_string();
             store::resolve_in_workspace(&ctx.workspace, &name)?
-                .to_string_lossy()
-                .to_string()
         }
     };
-    if let Some(parent) = std::path::Path::new(&save_to).parent() {
+    let save_to = save_path.to_string_lossy().to_string();
+    if let Some(parent) = save_path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
     let log = ctx.log;
@@ -3175,6 +3245,7 @@ fn device_pull(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             upgrade::svc_pull(svc, &path, &save_to, |s| log(s))
         })?
     };
+    ctx.state.cache_clear(ctx.session);
     Ok(format!(
         "已取回 {} 字节 -> {}\ncrc32={:08X}",
         r.bytes, save_to, r.crc32
@@ -3811,7 +3882,7 @@ fn screen_key(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         .and_then(|v| v.as_u64())
         .ok_or("缺少 session")? as u32;
     screen_owned(ctx, id)?;
-    let key = arg_str(args, "key").ok_or("缺少 key")?;
+    let key = arg_str_raw(args, "key").filter(|s| !s.is_empty()).ok_or("缺少 key")?;
     let ks = keysym_of(&key).ok_or_else(|| {
         format!("认不得这个键：{key}（可以用 enter/tab/esc/backspace/up/down/left/right/home/end/pgup/pgdn/f1-f12，或单个字符）")
     })?;
@@ -3833,7 +3904,7 @@ fn screen_type(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         .and_then(|v| v.as_u64())
         .ok_or("缺少 session")? as u32;
     screen_owned(ctx, id)?;
-    let text = arg_str(args, "text").ok_or("缺少 text")?;
+    let text = arg_str_raw(args, "text").filter(|s| !s.is_empty()).ok_or("缺少 text")?;
     let mut n = 0usize;
     for c in text.chars() {
         let key = match c {
@@ -3890,18 +3961,25 @@ fn screen_close(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
 }
 
 fn which(exe: &str) -> Option<String> {
-    let out = if cfg!(windows) {
-        std::process::Command::new("where").arg(exe).output().ok()?
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("where");
+        c.arg(exe);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        c
     } else {
-        std::process::Command::new("sh")
-            .args(["-c", &format!("command -v {exe}")])
-            .output()
-            .ok()?
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", &format!("command -v {exe}")]);
+        c
     };
+    let out = cmd.output().ok()?;
     if !out.status.success() {
         return None;
     }
-    String::from_utf8_lossy(&out.stdout)
+    crate::shell::decode(&out.stdout)
         .lines()
         .next()
         .map(|s| s.trim().to_string())
@@ -3910,8 +3988,11 @@ fn which(exe: &str) -> Option<String> {
 
 fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let tool = arg_str(args, "tool").ok_or("缺少 tool")?;
-    let file = arg_str(args, "file").ok_or("缺少 file")?;
-    if !std::path::Path::new(&file).exists() {
+    let file_arg = arg_str(args, "file").ok_or("缺少 file")?;
+    let file_path = store::resolve_read_path(&ctx.workspace, &file_arg)
+        .unwrap_or_else(|_| std::path::PathBuf::from(&file_arg));
+    let file = file_path.to_string_lossy().to_string();
+    if !file_path.exists() {
         return Err(format!("找不到固件文件 {file}"));
     }
     let exe = match arg_str(args, "exe") {
@@ -3939,13 +4020,24 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         if tool == "esptool" { "0x0".into() } else { "0x08000000".into() }
     });
     let device = arg_str(args, "device").unwrap_or_else(|| "STM32F407VG".into());
+    let is_bin = file.to_ascii_lowercase().ends_with(".bin");
+    let mut jlink_tmp: Option<std::path::PathBuf> = None;
     let mut argv: Vec<String>;
     match tool.as_str() {
         "jlink" => {
-            // 用命令行脚本方式：先写一份临时 script，再让 JLink.exe 跑它
+            let load_cmd = if is_bin {
+                format!("loadfile \"{file}\", {addr}")
+            } else {
+                format!("loadfile \"{file}\"")
+            };
             let script = format!(
-                "device {device}\nsi SWD\nspeed 4000\nconnect\nh\nloadfile \"{file}\"\nr\ng\nexit\n");
-            let tmp = std::env::temp_dir().join("kdock_agent_flash.jlink");
+                "device {device}\nsi SWD\nspeed 4000\nconnect\nh\n{load_cmd}\nr\ng\nexit\n"
+            );
+            let tmp = std::env::temp_dir().join(format!(
+                "kdock_agent_flash_{}_{}.jlink",
+                std::process::id(),
+                crate::now_ms()
+            ));
             std::fs::write(&tmp, script).map_err(|e| format!("写 J-Link 脚本失败: {e}"))?;
             argv = vec![
                 "-ExitOnError".into(),
@@ -3953,10 +4045,17 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                 "-CommanderScript".into(),
                 tmp.to_string_lossy().to_string(),
             ];
+            jlink_tmp = Some(tmp);
         }
         "openocd" => {
             let cfg = arg_str(args, "config").unwrap_or_else(|| "interface/cmsis-dap.cfg".into());
             let target = arg_str(args, "target").unwrap_or_else(|| "target/stm32f4x.cfg".into());
+            let tcl_file = file.replace('\\', "/");
+            let prog_cmd = if is_bin {
+                format!("program \"{tcl_file}\" {addr} verify reset exit")
+            } else {
+                format!("program \"{tcl_file}\" verify reset exit")
+            };
             argv = vec![
                 "-f".into(),
                 cfg,
@@ -3967,7 +4066,7 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                 "-c".into(),
                 "halt".into(),
                 "-c".into(),
-                format!("program \"{file}\" verify reset exit"),
+                prog_cmd,
             ];
         }
         "stm32dfu" | "stm32uart" => {
@@ -3982,13 +4081,13 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                 "-w".into(),
                 file.clone(),
             ];
-            if file.to_ascii_lowercase().ends_with(".bin") {
+            if is_bin {
                 argv.push(addr.clone());
             }
             argv.extend(["-v".into(), "-rst".into()]);
         }
         "esptool" => {
-            if !file.to_ascii_lowercase().ends_with(".bin") {
+            if !is_bin {
                 return Err("esptool ROM 烧录只接受 .bin；多镜像请先合并".into());
             }
             let port = arg_str(args, "port").ok_or("ESP ROM 烧录需要 port，例如 COM5")?;
@@ -4005,10 +4104,11 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                 "port=SWD".into(),
                 "-w".into(),
                 file.clone(),
-                addr.clone(),
-                "-v".into(),
-                "-rst".into(),
             ];
+            if is_bin {
+                argv.push(addr.clone());
+            }
+            argv.extend(["-v".into(), "-rst".into()]);
         }
         other => return Err(format!("不支持的烧录工具 {other}")),
     }
@@ -4020,28 +4120,50 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     );
     let mut cmd = std::process::Command::new(&exe);
     cmd.args(&argv)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
     let mut child = crate::process_guard::spawn(&mut cmd)
         .map_err(|e| format!("起 {exe} 失败: {e}"))?;
+    // 后台并发排空 stdout/stderr，避免烧录器输出 >4KB 时卡死在管道写缓冲区。
+    let out_reader = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut s, &mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut s, &mut buf);
+            buf
+        })
+    });
     let start = Instant::now();
     let timeout = Duration::from_millis(180_000);
-    loop {
+    let res = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => {
-                let out = child.wait_with_output().map_err(|e| e.to_string())?;
+                let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+                let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
                 let text = format!(
                     "exit={}\n{}\n{}",
                     status.code().unwrap_or(-1),
-                    String::from_utf8_lossy(&out.stdout),
-                    String::from_utf8_lossy(&out.stderr)
+                    crate::shell::decode(&stdout),
+                    crate::shell::decode(&stderr)
                 );
                 let _ = app.emit("flash://log", text.clone());
                 let tail: Vec<&str> = text.lines().rev().take(40).collect();
                 let mut tail: Vec<&str> = tail.into_iter().collect();
                 tail.reverse();
                 let ok = status.success();
-                return Ok(format!(
+                break Ok(format!(
                     "烧录退出码 {}（{}）\n--- 末尾输出 ---\n{}",
                     status.code().unwrap_or(-1),
                     if ok { "成功" } else { "失败" },
@@ -4051,16 +4173,20 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             None => {
                 if crate::agent::stop_requested() {
                     crate::process_guard::terminate_tree(&mut child);
-                    return Err("用户停止了这次烧录（烧录器进程已杀掉）".into());
+                    break Err("用户停止了这次烧录（烧录器进程已杀掉）".into());
                 }
                 if start.elapsed() > timeout {
                     crate::process_guard::terminate_tree(&mut child);
-                    return Err("烧录超过 180s，已中断".into());
+                    break Err("烧录超过 180s，已中断".into());
                 }
                 std::thread::sleep(Duration::from_millis(200));
             }
         }
+    };
+    if let Some(tmp) = jlink_tmp {
+        let _ = std::fs::remove_file(tmp);
     }
+    res
 }
 
 /// codex/magic-context 那套"原始记录永不丢，细节按需回查"的出口
@@ -4351,7 +4477,12 @@ fn fetch_url_text(url: &str, max: usize) -> Result<String, String> {
         .map_err(|e| format!("读取响应失败：{e}"))?;
     let cut = body.len() > max;
     if cut {
-        body.truncate(max);
+        let mut end = max;
+        let floor = end.saturating_sub(3);
+        while end > floor && (body[end] & 0xC0) == 0x80 {
+            end -= 1;
+        }
+        body.truncate(end);
     }
     let text = crate::shell::decode(&body);
     Ok(format!(
@@ -4371,7 +4502,9 @@ fn web_download(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     }
     let max_mb = arg_u64(args, "max_mb", 256).clamp(1, 1024);
     let expected = arg_str(args, "sha256");
-    download_url_file(&url, &target, max_mb, expected.as_deref())
+    let res = download_url_file(&url, &target, max_mb, expected.as_deref())?;
+    ctx.state.cache_clear(ctx.session);
+    Ok(res)
 }
 
 fn download_url_file(
@@ -4497,23 +4630,73 @@ fn workspace_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             for p in paths {
                 let rel = p.as_str().ok_or("paths 里必须是字符串")?;
                 let path = store::resolve_read_path(&ctx.workspace, rel)?;
-                let data = std::fs::read(&path).map_err(|e| format!("读不了 {rel}: {e}"))?;
-                let cut = &data[..data.len().min(max)];
+                let (cut, total) = read_file_capped(&path, max)
+                    .map_err(|e| format!("读不了 {rel}: {e}"))?;
+                let suffix = if total > cut.len() as u64 {
+                    format!("\n…(已截断：显示 {} / {} 字节)", cut.len(), total)
+                } else {
+                    String::new()
+                };
                 out.push(format!(
-                    "===== {rel} ({} bytes) =====\n{}",
-                    data.len(),
-                    text_and_hex(cut)
+                    "===== {rel} ({total} bytes) =====\n{}{suffix}",
+                    text_and_hex(&cut)
                 ));
             }
             return Ok(out.join("\n\n"));
         }
         let rel = arg_str(args, "path").ok_or("缺少 path")?;
         let max = arg_u64(args, "max_bytes", 65_536) as usize;
+        let start_line = args.get("start_line").and_then(|v| v.as_u64()).map(|n| n.max(1) as usize);
+        let end_line = args.get("end_line").and_then(|v| v.as_u64()).map(|n| n.max(1) as usize);
         let path = store::resolve_read_path(&ctx.workspace, &rel)?;
-        let data = std::fs::read(&path).map_err(|e| format!("读不了 {rel}: {e}"))?;
-        let cut = &data[..data.len().min(max)];
-        Ok(text_and_hex(cut))
+        if start_line.is_some() || end_line.is_some() {
+            let (raw, total) = read_file_capped(&path, max.max(512 * 1024))
+                .map_err(|e| format!("读不了 {rel}: {e}"))?;
+            let text = text_and_hex(&raw);
+            let lines: Vec<&str> = text.lines().collect();
+            let from = start_line.unwrap_or(1).saturating_sub(1).min(lines.len());
+            let to = end_line.unwrap_or(lines.len()).min(lines.len()).max(from);
+            let mut body = lines[from..to]
+                .iter()
+                .enumerate()
+                .map(|(idx, l)| format!("{}: {l}", from + idx + 1))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if total > raw.len() as u64 {
+                body.push_str(&format!("\n…(文件共 {total} 字节，仅扫描前 {} 字节)", raw.len()));
+            }
+            return Ok(truncate_chars(body, max.max(8_000)));
+        }
+        let (cut, total) = read_file_capped(&path, max)
+            .map_err(|e| format!("读不了 {rel}: {e}"))?;
+        let mut body = text_and_hex(&cut);
+        if total > cut.len() as u64 {
+            body.push_str(&format!(
+                "\n…(已截断：显示 {} / {} 字节；可用 start_line/end_line 分页读取)",
+                cut.len(),
+                total
+            ));
+        }
+        Ok(body)
     })
+}
+
+fn read_file_capped(path: &std::path::Path, max: usize) -> std::io::Result<(Vec<u8>, u64)> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let total = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let cap = max.max(1);
+    let mut buf = Vec::with_capacity(cap.min(total as usize).min(256 * 1024));
+    file.take((cap + 4) as u64).read_to_end(&mut buf)?;
+    if buf.len() > cap {
+        let mut cut = cap;
+        let floor = cut.saturating_sub(3);
+        while cut > floor && (buf[cut] & 0xC0) == 0x80 {
+            cut -= 1;
+        }
+        buf.truncate(cut);
+    }
+    Ok((buf, total))
 }
 
 fn workspace_write(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
@@ -4526,7 +4709,7 @@ fn workspace_write(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         }
     } else {
         let rel = arg_str(args, "path").ok_or("缺少 path（或给 files 数组）")?;
-        let content = arg_str(args, "content").unwrap_or_default();
+        let content = arg_str_raw(args, "content").unwrap_or_default();
         files.push((rel, content));
     }
     let append = arg_bool(args, "append", false);
@@ -4631,8 +4814,8 @@ fn workspace_edit(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         }
     } else {
         let rel = default_path.ok_or("缺少 path（或给 edits 数组）")?;
-        let old = arg_str(args, "old_text").ok_or("缺少 old_text")?;
-        let new = arg_str(args, "new_text").ok_or("缺少 new_text")?;
+        let old = arg_str_raw(args, "old_text").ok_or("缺少 old_text")?;
+        let new = arg_str_raw(args, "new_text").ok_or("缺少 new_text")?;
         if old.is_empty() {
             return Err("old_text 不能为空（新建文件请用 workspace_write）".into());
         }
@@ -4640,16 +4823,34 @@ fn workspace_edit(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     }
 
     // 先全部校验/在内存里改，确认无误后再落盘，避免批量编辑改到一半失败。
-    let mut files: std::collections::HashMap<String, (String, String, usize)> =
-        std::collections::HashMap::new();
+    // 按规范化路径去重（Windows 下大小写与斜杠别名不会互相覆盖）。
+    let mut files: std::collections::BTreeMap<String, (std::path::PathBuf, String, String, String, usize)> =
+        std::collections::BTreeMap::new();
     for (rel, old, new, all) in specs {
-        if !files.contains_key(&rel) {
-            let path = tool_mutation_path(ctx, &rel)?;
+        let path = tool_mutation_path(ctx, &rel)?;
+        let key = if cfg!(windows) {
+            path.to_string_lossy().replace('\\', "/").to_ascii_lowercase()
+        } else {
+            path.to_string_lossy().to_string()
+        };
+        if !files.contains_key(&key) {
             let text = std::fs::read_to_string(&path).map_err(|e| format!("读不了 {rel}: {e}"))?;
-            files.insert(rel.clone(), (text.clone(), text, 0));
+            files.insert(key.clone(), (path, rel.clone(), text.clone(), text, 0));
         }
-        let (_, text, count) = files.get_mut(&rel).unwrap();
-        let hit = text.matches(&old).count();
+        let (_, _, _, text, count) = files.get_mut(&key).unwrap();
+        let (match_old, match_new) = if text.contains(&old) {
+            (old, new)
+        } else if text.contains("\r\n") && !old.contains("\r\n") {
+            let crlf_old = old.replace('\n', "\r\n");
+            if text.contains(&crlf_old) {
+                (crlf_old, new.replace('\n', "\r\n"))
+            } else {
+                (old, new)
+            }
+        } else {
+            (old, new)
+        };
+        let hit = text.matches(&match_old).count();
         if hit == 0 {
             return Err(format!("old_text 在 {rel} 里找不到；没有改任何东西"));
         }
@@ -4659,15 +4860,14 @@ fn workspace_edit(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             ));
         }
         *text = if all {
-            text.replace(&old, &new)
+            text.replace(&match_old, &match_new)
         } else {
-            text.replacen(&old, &new, 1)
+            text.replacen(&match_old, &match_new, 1)
         };
         *count += if all { hit } else { 1 };
     }
     let mut out = Vec::new();
-    for (rel, (before, after, count)) in files {
-        let path = tool_mutation_path(ctx, &rel)?;
+    for (_, (path, rel, before, after, count)) in files {
         std::fs::write(&path, &after).map_err(|e| format!("写失败: {e}"))?;
         out.push(format!(
             "已改 {}（{} 处）\n{}",
@@ -4684,6 +4884,11 @@ fn workspace_diff(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let mut git = std::process::Command::new("git");
     git.args(["status", "--short"]);
     git.current_dir(&ctx.workspace);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        git.creation_flags(0x0800_0000);
+    }
     let status = git.output().map_err(|e| format!("工作区不是可用的 git 仓库（找不到 git）: {e}"))?;
     if !status.status.success() {
         return Err("工作区不是 git 仓库，暂时没有基线可 diff；请用 workspace_edit 的返回 diff 审查".into());
@@ -4694,6 +4899,11 @@ fn workspace_diff(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         diff.arg(p);
     }
     diff.current_dir(&ctx.workspace);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        diff.creation_flags(0x0800_0000);
+    }
     let out = diff.output().map_err(|e| format!("git diff 失败: {e}"))?;
     let status_text = crate::shell::decode(&status.stdout);
     let diff_text = crate::shell::decode(&out.stdout);
@@ -4802,7 +5012,8 @@ fn workspace_run(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let mut temp_script: Option<std::path::PathBuf> = None;
     let cmd = if let Some(body) = script {
         let shell = arg_str(args, "shell").unwrap_or_else(|| "powershell".into());
-        let (command, path) = inline_script_command(&body, &shell, &ctx.workspace)?;
+        // 临时脚本建在 cwd/.kdock-tmp 下，确保 AppContainer 授予 cwd ACL 后可直接读取执行。
+        let (command, path) = inline_script_command(&body, &shell, &cwd)?;
         temp_script = Some(path);
         command
     } else {
@@ -4826,6 +5037,7 @@ fn workspace_run(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     if let Some(p) = temp_script.as_ref() {
         let _ = std::fs::remove_file(p);
     }
+    ctx.state.cache_clear(ctx.session);
     let mut text = format!(
         "sandbox={} network={}\nexit={code}\n",
         mode.as_str(),
@@ -4841,7 +5053,22 @@ fn workspace_run(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     if !stderr.trim().is_empty() {
         text.push_str(&format!("--- stderr ---\n{}\n", stderr.trim_end()));
     }
-    Ok(truncate_chars(text, 16_000))
+    Ok(truncate_head_tail(text, 6_000, 10_000))
+}
+
+/// 保留头部 + 尾部输出（避免 cargo test / gcc 报错的尾部摘要被头部截断丢掉）。
+fn truncate_head_tail(text: String, head_chars: usize, tail_chars: usize) -> String {
+    let total = text.chars().count();
+    if total <= head_chars + tail_chars {
+        return text;
+    }
+    let head: String = text.chars().take(head_chars).collect();
+    let tail: String = text
+        .chars()
+        .skip(total.saturating_sub(tail_chars))
+        .collect();
+    let omitted = total.saturating_sub(head_chars + tail_chars);
+    format!("{head}\n…(中间省略 {omitted} 字符，完整输出见下方尾部或重跑重定向)…\n{tail}")
 }
 
 fn inline_script_command(

@@ -55,8 +55,40 @@ fn cjk_count(text: &str) -> usize {
 #[cfg(windows)]
 fn should_prefer_gbk(gbk: &str, oem: Option<&str>) -> bool {
     let gbk_cjk = cjk_count(gbk);
-    let local_letters = oem.map(non_ascii_alpha_count).unwrap_or(0);
-    gbk_cjk >= 1 && local_letters == 0 && !gbk.contains('\u{FFFD}')
+    if gbk_cjk == 0 || gbk.contains('\u{FFFD}') {
+        return false;
+    }
+    let Some(oem_text) = oem else {
+        return true;
+    };
+    // 本机 OEM 已经直接解出 CJK（如中文 Windows CP936/CP950），或解出日韩假名/谚文，就沿用 OEM。
+    if cjk_count(oem_text) > 0 {
+        return false;
+    }
+    let oem_cjk_or_kana = oem_text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3040..=0x30FF | 0xAC00..=0xD7AF
+        )
+    });
+    if oem_cjk_or_kana {
+        return false;
+    }
+    // 英文 Windows (CP437) 会把很多常见 GBK 中文（如"错误""命令""测试""输出""设备"）
+    // 映射成零星希腊字母/重音字母 + 大量制表符/数学符号。如果 GBK 能解出有效汉字，
+    // 而 OEM 里的非 ASCII 字符夹杂了制表/框线/数学符号，或者每 2 个非 ASCII 字节就能拼出 1 个汉字，
+    // 优先采用 GBK。
+    let oem_box_or_sym = oem_text
+        .chars()
+        .filter(|c| {
+            matches!(
+                *c as u32,
+                0x2500..=0x259F | 0x00A6..=0x00BF | 0x2200..=0x22FF | 0x0370..=0x03FF
+            )
+        })
+        .count();
+    let local_letters = non_ascii_alpha_count(oem_text);
+    local_letters == 0 || oem_box_or_sym > 0
 }
 
 #[cfg(windows)]
@@ -101,13 +133,28 @@ fn decode_code_page(bytes: &[u8], code_page: u32) -> Option<String> {
 
 /// 起一个跑本机命令的子进程（不弹窗、stdin 关掉、stdout/stderr 都接管道）。
 /// 在指定工作目录起一个命令（跨平台参数与编码规则统一在这里）。
+#[allow(dead_code)]
 pub fn spawn_in(cmd: &str, cwd: Option<&std::path::Path>) -> std::io::Result<std::process::Child> {
+    spawn_with_path(cmd, cwd, "")
+}
+
+fn spawn_with_path(
+    cmd: &str,
+    cwd: Option<&std::path::Path>,
+    extra_path: &str,
+) -> std::io::Result<std::process::Child> {
     #[cfg(windows)]
     let mut c = {
         use std::os::windows::process::CommandExt;
         let mut c = std::process::Command::new("cmd");
-        // raw_arg：命令原样交给 cmd，别再套一层引号（见文件头注释）
-        c.raw_arg("/C ").raw_arg(cmd);
+        let trimmed = cmd.trim();
+        // 当命令首尾都带引号（例如 `"C:\Program Files\tool.exe" "arg"`）时，
+        // `cmd /C` 会剥掉首尾引号导致语法错误；用 `/S /C "..."` 可完整保留内层引号。
+        if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
+            c.raw_arg("/S /C \"").raw_arg(trimmed).raw_arg("\"");
+        } else {
+            c.raw_arg("/C ").raw_arg(cmd);
+        }
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         c
     };
@@ -117,6 +164,17 @@ pub fn spawn_in(cmd: &str, cwd: Option<&std::path::Path>) -> std::io::Result<std
         c.args(["-c", cmd]);
         c
     };
+    let prefix = extra_path.trim();
+    if !prefix.is_empty() {
+        let sep = if cfg!(windows) { ";" } else { ":" };
+        let cur = std::env::var("PATH").unwrap_or_default();
+        let next = if cur.is_empty() {
+            prefix.to_string()
+        } else {
+            format!("{prefix}{sep}{cur}")
+        };
+        c.env("PATH", next);
+    }
     if let Some(dir) = cwd {
         c.current_dir(dir);
     }
@@ -126,26 +184,14 @@ pub fn spawn_in(cmd: &str, cwd: Option<&std::path::Path>) -> std::io::Result<std
     crate::process_guard::spawn(&mut c)
 }
 
-/// 跑命令前先把几个目录塞到 PATH 最前面。
-///
-/// 为什么：agent 用 local_run 时看的是**系统 PATH**，而 KDock 自己装的东西（adb / scrcpy /
-/// ffmpeg / plink）都在 `%ENVDIR%` 下 —— 它看不见，只能全盘 `Get-ChildItem -Recurse` 去找，
-/// 实测白烧好几分钟、还找不到我们的那份。这里等价于"KDock 装的东西默认就能直接调"。
+/// 跑命令前先把几个目录塞到 PATH 最前面（通过环境变量传入，避免 shell 注入与特殊字符转义问题）。
 pub fn run_with_path(
     cmd: &str,
     timeout_ms: u64,
     should_stop: &dyn Fn() -> bool,
     extra_path: &str,
 ) -> Result<(i32, String, String), String> {
-    let prefix = extra_path.trim();
-    if prefix.is_empty() {
-        return run(cmd, timeout_ms, should_stop);
-    }
-    #[cfg(windows)]
-    let patched = format!("set \"PATH={prefix};%PATH%\" && {cmd}");
-    #[cfg(not(windows))]
-    let patched = format!("PATH=\"{prefix}:$PATH\" {cmd}");
-    run(&patched, timeout_ms, should_stop)
+    run_with_path_opt(cmd, timeout_ms, should_stop, extra_path, None)
 }
 
 /// 同 `run_with_path`，但带工作目录（给 workspace_run / workspace_test 用）。
@@ -156,34 +202,51 @@ pub fn run_with_path_in(
     extra_path: &str,
     cwd: &std::path::Path,
 ) -> Result<(i32, String, String), String> {
-    let prefix = extra_path.trim();
-    #[cfg(windows)]
-    let patched = if prefix.is_empty() {
-        cmd.to_string()
-    } else {
-        format!("set \"PATH={prefix};%PATH%\" && {cmd}")
-    };
-    #[cfg(not(windows))]
-    let patched = if prefix.is_empty() {
-        cmd.to_string()
-    } else {
-        format!("PATH=\"{prefix}:$PATH\" {cmd}")
-    };
-    run_in(&patched, timeout_ms, should_stop, Some(cwd))
+    run_with_path_opt(cmd, timeout_ms, should_stop, extra_path, Some(cwd))
 }
 
 /// 跑完（或超时/被叫停）返回 (退出码, stdout, stderr)。文本已按本机代码页解好。
 pub fn run(cmd: &str, timeout_ms: u64, should_stop: &dyn Fn() -> bool) -> Result<(i32, String, String), String> {
-    run_in(cmd, timeout_ms, should_stop, None)
+    run_with_path_opt(cmd, timeout_ms, should_stop, "", None)
 }
 
+#[allow(dead_code)]
 pub fn run_in(
     cmd: &str,
     timeout_ms: u64,
     should_stop: &dyn Fn() -> bool,
     cwd: Option<&std::path::Path>,
 ) -> Result<(i32, String, String), String> {
-    let mut child = spawn_in(cmd, cwd).map_err(|e| format!("起进程失败: {e}"))?;
+    run_with_path_opt(cmd, timeout_ms, should_stop, "", cwd)
+}
+
+fn partial_tail(out_buf: &Arc<Mutex<Vec<u8>>>, err_buf: &Arc<Mutex<Vec<u8>>>) -> String {
+    let out = out_buf.lock().map(|v| decode(&v)).unwrap_or_default();
+    let err = err_buf.lock().map(|v| decode(&v)).unwrap_or_default();
+    let mut parts = Vec::new();
+    if !out.trim().is_empty() {
+        let tail: String = out.chars().rev().take(800).collect::<String>().chars().rev().collect();
+        parts.push(format!("已捕获 stdout 末尾：\n{}", tail.trim()));
+    }
+    if !err.trim().is_empty() {
+        let tail: String = err.chars().rev().take(800).collect::<String>().chars().rev().collect();
+        parts.push(format!("已捕获 stderr 末尾：\n{}", tail.trim()));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", parts.join("\n"))
+    }
+}
+
+fn run_with_path_opt(
+    cmd: &str,
+    timeout_ms: u64,
+    should_stop: &dyn Fn() -> bool,
+    extra_path: &str,
+    cwd: Option<&std::path::Path>,
+) -> Result<(i32, String, String), String> {
+    let mut child = spawn_with_path(cmd, cwd, extra_path).map_err(|e| format!("起进程失败: {e}"))?;
     let job = crate::process_guard::CommandJob::assign(&child).ok();
     let out_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
     let err_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -241,7 +304,8 @@ pub fn run_in(
                     } else {
                         crate::process_guard::terminate_tree(&mut child);
                     }
-                    return Err("用户停止了这条本机命令（进程已杀掉）".into());
+                    let tail = partial_tail(&out_buf, &err_buf);
+                    return Err(format!("用户停止了这条本机命令（进程已杀掉）{tail}"));
                 }
                 if start.elapsed() > timeout {
                     if let Some(job) = job.as_ref() {
@@ -250,7 +314,8 @@ pub fn run_in(
                     } else {
                         crate::process_guard::terminate_tree(&mut child);
                     }
-                    return Err(format!("命令超过 {}ms 没结束，已杀掉", timeout.as_millis()));
+                    let tail = partial_tail(&out_buf, &err_buf);
+                    return Err(format!("命令超过 {}ms 没结束，已杀掉{tail}", timeout.as_millis()));
                 }
                 std::thread::sleep(Duration::from_millis(40));
             }

@@ -93,7 +93,7 @@ mod windows {
         CreateAppContainerProfile, DeriveAppContainerSidFromAppContainerName,
     };
     use windows_sys::Win32::Security::{
-        CreateWellKnownSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+        CreateWellKnownSid, FreeSid, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
         SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, WinCapabilityInternetClientSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{
@@ -108,7 +108,7 @@ mod windows {
     use windows_sys::Win32::System::Pipes::CreatePipe;
     use windows_sys::Win32::System::Threading::{
         CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-        InitializeProcThreadAttributeList, ResumeThread, UpdateProcThreadAttribute,
+        InitializeProcThreadAttributeList, ResumeThread, TerminateProcess, UpdateProcThreadAttribute,
         WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT,
         EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION, STARTF_USESTDHANDLES, STARTUPINFOEXW,
         STARTUPINFOW, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
@@ -155,7 +155,16 @@ mod windows {
         }
     }
 
-    fn appcontainer_sid() -> Result<PSID, String> {
+    struct OwnedSid(PSID);
+    impl Drop for OwnedSid {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { FreeSid(self.0) };
+            }
+        }
+    }
+
+    fn appcontainer_sid() -> Result<OwnedSid, String> {
         let _guard = PROFILE_GATE.lock().map_err(|_| "AppContainer 锁不可用")?;
         let name = wide(OsStr::new(APP_CONTAINER_NAME));
         let mut sid: PSID = std::ptr::null_mut();
@@ -169,8 +178,8 @@ mod windows {
                 &mut sid,
             )
         };
-        if hr >= 0 {
-            return Ok(sid);
+        if hr >= 0 && !sid.is_null() {
+            return Ok(OwnedSid(sid));
         }
         let code = (hr as u32) & 0xffff;
         if code != ERROR_ALREADY_EXISTS as u32 && hr != E_ACCESSDENIED {
@@ -184,7 +193,7 @@ mod windows {
                 hr as u32
             ));
         }
-        Ok(sid)
+        Ok(OwnedSid(sid))
     }
 
     fn grant_acl(path: &Path, sid: &str, rights: &str, tree: bool) -> Result<(), String> {
@@ -296,7 +305,7 @@ mod windows {
         network: bool,
     ) -> Result<(i32, String, String), String> {
         let sid = appcontainer_sid()?;
-        let sid_text = sid_string(sid)?;
+        let sid_text = sid_string(sid.0)?;
         grant_acl(workspace, &sid_text, "(OI)(CI)M", true)?;
         let temp = workspace.join(".kdock-tmp");
         let _ = std::fs::create_dir_all(&temp);
@@ -328,7 +337,7 @@ mod windows {
             std::ptr::null_mut()
         };
         let security = SECURITY_CAPABILITIES {
-            AppContainerSid: sid,
+            AppContainerSid: sid.0,
             Capabilities: caps_ptr,
             CapabilityCount: if network && capability_ok != 0 { 1 } else { 0 },
             Reserved: 0,
@@ -429,21 +438,23 @@ mod windows {
         drop(err_write);
         drop(nul);
 
-        let job = build_job()?;
+        let job = match build_job() {
+            Ok(j) => j,
+            Err(e) => {
+                unsafe { TerminateProcess(process.0, 1) };
+                return Err(e);
+            }
+        };
         unsafe {
             if AssignProcessToJobObject(job.0, process.0) == 0 {
-                let _ = TerminateJobObject(job.0, 1);
-                return Err(format!(
-                    "把沙箱进程加入 Job 失败（{}）",
-                    std::io::Error::last_os_error()
-                ));
+                let err = std::io::Error::last_os_error();
+                TerminateProcess(process.0, 1);
+                return Err(format!("把沙箱进程加入 Job 失败（{err}）"));
             }
             if ResumeThread(thread.0) == u32::MAX {
+                let err = std::io::Error::last_os_error();
                 let _ = TerminateJobObject(job.0, 1);
-                return Err(format!(
-                    "恢复沙箱进程失败（{}）",
-                    std::io::Error::last_os_error()
-                ));
+                return Err(format!("恢复沙箱进程失败（{err}）"));
             }
         }
         drop(thread);
@@ -501,18 +512,31 @@ mod windows {
                 code = raw as i32;
             }
         }
-        let out = out_thread.join().unwrap_or_default();
-        let err = err_thread.join().unwrap_or_default();
+        let out = crate::shell::decode(&out_thread.join().unwrap_or_default());
+        let err = crate::shell::decode(&err_thread.join().unwrap_or_default());
+        let partial_suffix = || {
+            let mut parts = Vec::new();
+            if !out.trim().is_empty() {
+                let t: String = out.chars().rev().take(800).collect::<String>().chars().rev().collect();
+                parts.push(format!("已捕获 stdout 末尾：\n{}", t.trim()));
+            }
+            if !err.trim().is_empty() {
+                let t: String = err.chars().rev().take(800).collect::<String>().chars().rev().collect();
+                parts.push(format!("已捕获 stderr 末尾：\n{}", t.trim()));
+            }
+            if parts.is_empty() { String::new() } else { format!("\n{}", parts.join("\n")) }
+        };
         if stopped {
-            return Err("用户停止了这条沙箱命令（进程树已杀掉）".into());
+            return Err(format!("用户停止了这条沙箱命令（进程树已杀掉）{}", partial_suffix()));
         }
         if timed_out {
             return Err(format!(
-                "沙箱命令超过 {}ms 没结束，已杀掉整棵进程树",
-                timeout.as_millis()
+                "沙箱命令超过 {}ms 没结束，已杀掉整棵进程树{}",
+                timeout.as_millis(),
+                partial_suffix()
             ));
         }
-        Ok((code, crate::shell::decode(&out), crate::shell::decode(&err)))
+        Ok((code, out, err))
     }
 
     struct AttrGuard(*mut c_void);
@@ -529,7 +553,7 @@ mod windows {
         Ok(serde_json::json!({
             "mode": "appcontainer",
             "profile": APP_CONTAINER_NAME,
-            "sid": sid_string(sid)?,
+            "sid": sid_string(sid.0)?,
             "network_default": "denied",
             "workspace_only": true,
             "job_limits": {

@@ -163,7 +163,7 @@ pub fn find(app: &AppHandle, id: &str) -> Option<McpServer> {
     load(app).into_iter().find(|s| s.id == id)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct StdioTransport {
     child: Arc<Mutex<Child>>,
     stdin: Arc<Mutex<ChildStdin>>,
@@ -178,7 +178,7 @@ struct HttpTransport {
     authenticated: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 enum Transport {
     Stdio(StdioTransport),
     Http(HttpTransport),
@@ -205,12 +205,18 @@ impl Client {
         if srv.command.trim().is_empty() {
             return Err(format!("「{}」没写 command（本地 stdio 类型必须有要启动的命令）", srv.id));
         }
-        // npx/npm 这类在 Windows 上是 .cmd 脚本，必须借 cmd.exe 起（直接 CreateProcess 会失败）
+        // npx/npm/pnpm/yarn 这类在 Windows 上是 .cmd 脚本，必须借 cmd.exe 起（直接 CreateProcess 会失败）
         #[cfg(windows)]
-        let needs_shell = srv.command.ends_with(".cmd")
-            || srv.command.ends_with(".bat")
-            || srv.command == "npx"
-            || srv.command == "npm";
+        let needs_shell = {
+            let low = srv.command.trim().to_ascii_lowercase();
+            let base = std::path::Path::new(&low)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&low);
+            low.ends_with(".cmd")
+                || low.ends_with(".bat")
+                || matches!(base, "npx" | "npm" | "pnpm" | "yarn" | "corepack")
+        };
         #[cfg(not(windows))]
         let needs_shell = false;
 
@@ -278,8 +284,13 @@ impl Client {
         let stderr = child.stderr.take();
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines().map_while(Result::ok) {
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+                let line = crate::shell::decode(&buf)
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string();
+                buf.clear();
                 if tx.send(line).is_err() {
                     break;
                 }
@@ -289,8 +300,13 @@ impl Client {
         if let Some(stderr) = stderr {
             let tail = stderr_tail.clone();
             std::thread::spawn(move || {
-                let reader = BufReader::new(stderr);
-                for line in reader.lines().map_while(Result::ok) {
+                let mut reader = BufReader::new(stderr);
+                let mut buf = Vec::new();
+                while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+                    let line = crate::shell::decode(&buf)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string();
+                    buf.clear();
                     if let Ok(mut q) = tail.lock() {
                         if q.len() >= 40 { q.pop_front(); }
                         q.push_back(line);
@@ -519,7 +535,7 @@ fn client_key(srv: &McpServer) -> String {
     // 远程 HTTP 的 tools/list 可能每次探测都会变；连接池只按真正影响进程/端点的字段建 key，
     // 否则一次探测失败会把刚建好的会话丢掉。
     let endpoint = if srv.command.trim().is_empty() { srv.url.clone().unwrap_or_default() } else { format!("{} {:?}", srv.command, srv.args) };
-    format!("{}|{}|roots={roots}|headers={:?}", srv.id, endpoint, srv.headers)
+    format!("{}|{}|roots={roots}|headers={:?}|env={:?}", srv.id, endpoint, srv.headers, srv.env)
 }
 
 fn client_for(srv: &McpServer) -> Result<std::sync::Arc<Mutex<Client>>, String> {
@@ -562,27 +578,54 @@ pub fn probe(srv: &McpServer) -> Result<(Value, Vec<Value>), String> {
 
 /// 调一个工具，把 content 拼成文本
 pub fn call_tool(srv: &McpServer, tool: &str, args: &Value) -> Result<String, String> {
-    let call = |c: std::sync::Arc<Mutex<Client>>| -> Result<String, String> {
-        let mut g = c.lock().map_err(|_| "MCP client mutex".to_string())?;
-        let r = g.request(
+    enum CallOutcome {
+        Ok(String),
+        ToolErr(String),
+        TransportErr(String),
+    }
+    let call = |c: std::sync::Arc<Mutex<Client>>| -> CallOutcome {
+        let Ok(mut g) = c.lock() else {
+            return CallOutcome::TransportErr("MCP client mutex".to_string());
+        };
+        match g.request(
             "tools/call",
             json!({"name": tool, "arguments": args}),
             Duration::from_secs(120),
-        )?;
-        Ok(render_content(&r))
+        ) {
+            Ok(r) => {
+                let text = render_content(&r);
+                if r.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    CallOutcome::ToolErr(text)
+                } else {
+                    CallOutcome::Ok(text)
+                }
+            }
+            Err(e) => {
+                if e.starts_with("MCP 错误") {
+                    CallOutcome::ToolErr(e)
+                } else {
+                    CallOutcome::TransportErr(e)
+                }
+            }
+        }
     };
     let c = client_for(srv)?;
-    // 远程 HTTP MCP 没有常驻子进程；401 可能只是会话过期，重连一次即可。
     match call(c) {
-        Ok(v) => Ok(v),
-        Err(e) => {
+        CallOutcome::Ok(v) => Ok(v),
+        CallOutcome::ToolErr(e) => Err(e),
+        CallOutcome::TransportErr(e) => {
             if crate::agent::stop_requested() {
                 return Err(e);
             }
-            // 进程可能已经死了/协议错位：丢掉旧进程再试一次。
+            // 仅在传输/会话断开时丢弃旧连接并重连一次，避免对非幂等工具的正常业务报错重复执行。
             drop_client(srv);
             let c = client_for(srv)?;
-            call(c).map_err(|e2| format!("{e}；重连后仍失败：{e2}"))
+            match call(c) {
+                CallOutcome::Ok(v) => Ok(v),
+                CallOutcome::ToolErr(e2) | CallOutcome::TransportErr(e2) => {
+                    Err(format!("{e}；重连后仍失败：{e2}"))
+                }
+            }
         }
     }
 }
@@ -604,13 +647,27 @@ fn render_content(result: &Value) -> String {
     result.to_string()
 }
 
+/// 反向映射表：净化后的函数名 -> (原始 server_id, 原始 tool_name)，
+/// 避免 `fs.read_file` / `github/get_issue` 经净化变成 `fs_read_file` 后找不到真实工具名。
+static TOOL_NAME_MAP: LazyLock<Mutex<BTreeMap<String, (String, String)>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
 /// 给模型用的工具名：mcp__<server>__<tool>（跟别处一样用双下划线分段）
 pub fn tool_full_name(server_id: &str, tool: &str) -> String {
     let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect::<String>();
-    format!("mcp__{}__{}", clean(server_id), clean(tool))
+    let full = format!("mcp__{}__{}", clean(server_id), clean(tool));
+    if let Ok(mut map) = TOOL_NAME_MAP.lock() {
+        map.insert(full.clone(), (server_id.to_string(), tool.to_string()));
+    }
+    full
 }
 
 pub fn parse_tool_name(full: &str) -> Option<(String, String)> {
+    if let Ok(map) = TOOL_NAME_MAP.lock() {
+        if let Some(pair) = map.get(full) {
+            return Some(pair.clone());
+        }
+    }
     let rest = full.strip_prefix("mcp__")?;
     let (sid, tool) = rest.split_once("__")?;
     Some((sid.to_string(), tool.to_string()))

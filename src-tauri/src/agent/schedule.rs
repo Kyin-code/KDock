@@ -50,9 +50,16 @@ fn load(app: &AppHandle) -> Vec<ScheduleTask> {
 }
 
 fn save(app: &AppHandle, tasks: &[ScheduleTask]) -> Result<(), String> {
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let path = tasks_path(app)?;
     let text = serde_json::to_string_pretty(tasks).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("写 {} 失败: {e}", path.display()))
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("schedules.{}.{seq}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("保存 {} 失败: {e}", path.display())
+    })
 }
 
 fn external_task_name(id: &str) -> String {
@@ -101,7 +108,7 @@ fn register_external(task: &ScheduleTask) -> Result<String, String> {
         .wait_with_output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
+        let err = crate::shell::decode(&out.stderr);
         return Err(format!(
             "注册 Windows 计划任务失败（{}）：{}",
             out.status.code().unwrap_or(-1),
@@ -319,8 +326,11 @@ fn claim_external(app: &AppHandle, id: &str) -> Result<ScheduleTask, String> {
             }
         }
     } else if task.repeat_ms > 0 {
-        while task.next_at_ms <= now {
-            task.next_at_ms += task.repeat_ms;
+        let step = task.repeat_ms.max(1_000);
+        if task.next_at_ms <= now {
+            let diff = now.saturating_sub(task.next_at_ms);
+            let jumps = diff / step + 1;
+            task.next_at_ms = task.next_at_ms.saturating_add(jumps.saturating_mul(step));
         }
         for item in tasks.iter_mut() {
             if item.id == id {
@@ -329,6 +339,9 @@ fn claim_external(app: &AppHandle, id: &str) -> Result<ScheduleTask, String> {
         }
     } else {
         tasks.retain(|t| t.id != id);
+        if !task.external_task.is_empty() {
+            delete_external(&task.external_task);
+        }
     }
     save(app, &tasks)?;
     Ok(task)
