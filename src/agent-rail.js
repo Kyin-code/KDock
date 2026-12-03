@@ -27,6 +27,14 @@ export function decorateCodeBlocks(root) {
     pre.parentNode.insertBefore(wrap, pre);
     wrap.appendChild(pre);
 
+    const lang = String(pre.dataset.lang || "").trim();
+    if (lang) {
+      const badge = document.createElement("span");
+      badge.className = "agcode-lang";
+      badge.textContent = lang;
+      wrap.appendChild(badge);
+    }
+
     const button = document.createElement("button");
     button.type = "button";
     button.className = "agcodecopy";

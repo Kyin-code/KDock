@@ -9150,6 +9150,87 @@ function mdSetQuery(value) {
   void agEnsureCatalog().then((api) => api.setQuery(value));
 }
 
+/* ── Agent UX 增强模块（懒加载） ──────────────────────────────────────────── */
+let agUxImport = null;
+let agUxApi = null;
+function agEnsureUx() {
+  if (agUxApi) return Promise.resolve(agUxApi);
+  agUxImport ||= import("./agent-ux.js").then(({ createAgentUx }) => {
+    agUxApi = createAgentUx({
+      en,
+      toast,
+      getLang: () => LANG,
+      getMeta: () => agMeta,
+      getCfg: () => agCfg,
+      getEvents: () => agEvents,
+      isRunning: () => agRunning,
+      isAgentVisible: agAgentVisible,
+      openSettings,
+      sendText: (text) => agSend(text),
+      compactNow: async () => {
+        if (!agMeta) return;
+        const r = await invoke("agent_compact", { sessionId: agMeta.id }).catch((e) => ({ note: String(e) }));
+        toast(r.note || en("完成"));
+        await agOpenSession(agMeta.id);
+      },
+      renameSession: async (sess) => {
+        const name = await agAsk(en("给这个对话起个名字"), sess.title || "", en("重命名对话"));
+        if (!name) return;
+        await invoke("agent_session_rename", { id: sess.id, title: name }).catch((e) => toast(String(e)));
+        if (agMeta && agMeta.id === sess.id) { agMeta.title = name; agUpdateHeader(); }
+        agLoadTree();
+      },
+      deleteSession: async (sess) => {
+        if (!(await agConfirm(`删掉对话「${sess.title || "无标题"}」？`, en("删除对话"), true))) return;
+        try {
+          await invoke("agent_session_delete", { id: sess.id });
+        } catch (e) { toast(String(e)); return; }
+        agClearSessionApprovals(sess.id, en("已删除"));
+        if (agMeta && agMeta.id === sess.id) { agResetStreamState(); agSetMeta(null, "deleted"); agEvents = []; agRender(); }
+        agLoadTree();
+      },
+      attachBytes: async (name, bytes) => {
+        if (!agMeta) await agNewSession();
+        if (!agMeta) return;
+        const saved = await invoke("agent_workspace_write_bytes", {
+          sessionId: agMeta.id, path: name, data: Array.from(bytes),
+        });
+        const box = agEl("ag-input");
+        if (box) {
+          box.value = (box.value ? box.value.replace(/\s*$/, "") + "\n\n" : "") +
+            `（附件：${name}，已经放进会话工作区，你可以用 workspace_read 读它）`;
+          box.focus();
+        }
+        toast(en("已附上 ") + name + "\n" + saved);
+      },
+      openGoalEditor: () => {
+        const card = agEl("ag-goal-card");
+        const text = agEl("ag-goal-text");
+        if (card) card.hidden = false;
+        if (text) { text.focus(); text.select(); }
+      },
+      onApprovalKey: (allow) => {
+        const btn = document.querySelector(
+          allow ? "#ag-chat .agapprove .acts button.primary" : "#ag-chat .agapprove .acts button.danger",
+        );
+        if (!btn || btn.disabled) return false;
+        btn.click();
+        return true;
+      },
+    });
+    agUxApi.bindInteractive();
+    if (!agEvents.length) {
+      const box = agEl("ag-chat");
+      if (box && box.querySelector(".agwelcome")) {
+        agWelcomeHide();
+        box.appendChild(agUxApi.buildWelcomeNode());
+      }
+    }
+    return agUxApi;
+  });
+  return agUxImport;
+}
+
 function agEscape(s) {
   return String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -9197,7 +9278,7 @@ function agMdTable(s) {
   return out.join("\n");
 }
 
-/** 极简 markdown：代码块 / 表格 / 行内代码 / 粗体。其余按纯文本，绝不直接 innerHTML 模型输出 */
+/** 轻量安全 markdown：代码块 / 表格 / 标题 / 引用 / 列表 / 链接 / 行内代码 / 粗斜删除线 */
 function agMd(text) {
   const visuals = [];
   let src = String(text == null ? "" : text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -9216,14 +9297,33 @@ function agMd(text) {
     blocks.push({ lang: lang || "", code: code.replace(/\n$/, "") });
     return "\u0000B" + (blocks.length - 1) + "\u0000";
   });
-  // 先保护行内代码，再做表格切分与粗体替换（避免 `a|b` 拆裂表格、`**x**` 被误加粗）
+  // 先保护行内代码，再做表格切分与块/行内排版（避免 `a|b` 拆裂表格、`**x**` 被误加粗）
   const inlines = [];
   s = s.replace(/`([^`\n]+)`/g, (_m, code) => {
     inlines.push(code);
     return "\u0000I" + (inlines.length - 1) + "\u0000";
   });
   s = agMdTable(s);
+  // 块级元素（标题 / 引用 / 列表 / 分隔线）
+  s = s.split("\n").map((line) => {
+    if (line.startsWith("<table>") || /^\u0000[BV]\d+\u0000$/.test(line.trim())) return line;
+    const hm = /^(#{1,3})[ \t]+(.+)$/.exec(line);
+    if (hm) return `<div class="agmd-h agmd-h${hm[1].length}">${hm[2]}</div>`;
+    if (/^\s*(?:---|___|\*\*\*)\s*$/.test(line)) return '<hr class="agmd-hr">';
+    const qm = /^&gt;[ \t]?(.*)$/.exec(line);
+    if (qm) return `<div class="agmd-quote">${qm[1]}</div>`;
+    const ul = /^([ \t]*)[-*•][ \t]+(.+)$/.exec(line);
+    if (ul) return `<div class="agmd-li" style="--indent:${Math.min(4, Math.floor(ul[1].length / 2))}"><span class="agmd-bul">•</span><span>${ul[2]}</span></div>`;
+    const ol = /^([ \t]*)(\d+\.)[ \t]+(.+)$/.exec(line);
+    if (ol) return `<div class="agmd-li" style="--indent:${Math.min(4, Math.floor(ol[1].length / 2))}"><span class="agmd-bul">${ol[2]}</span><span>${ol[3]}</span></div>`;
+    return line;
+  }).join("\n");
+  // 安全链接（仅允许 http/https，防止 javascript: 协议注入）
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)<>"]+)\)/g, (_m, label, url) =>
+    `<a class="agmd-link" href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
+  s = s.replace(/(^|[\s(（])\*([^*\n]+)\*(?=$|[\s.,;:!?）)])/g, "$1<em>$2</em>");
+  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
   s = s.replace(/\u0000I(\d+)\u0000/g, (_m, i) => "<code>" + inlines[Number(i)] + "</code>");
   s = s.replace(/\u0000B(\d+)\u0000/g, (_m, i) => {
     const b = blocks[Number(i)];
@@ -9345,6 +9445,8 @@ function agThinkEnsure() {
 }
 /** 正文开始 / 这一段结束：收起思考块（没内容的直接删掉） */
 function agThinkSettle() {
+  if (agReasonRaf) { cancelAnimationFrame(agReasonRaf); agReasonRaf = 0; }
+  if (agThinkNode && agReasonText) agThinkPaint();
   const n = agThinkNode;
   agThinkNode = null;
   agReasonText = "";
@@ -9372,6 +9474,7 @@ function agThinkNodeFrom(text) {
 }
 
 function agScrollTail(force) {
+  if (agUxApi) { agUxApi.scrollTail(force); return; }
   const box = agEl("ag-chat");
   if (!box) return;
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
@@ -9434,6 +9537,7 @@ function agMsgNode(kind, text, ev, opts = {}) {
       if (meta) wrap.appendChild(meta);
     }
   }
+  agUxApi?.enhanceMessageNode(wrap, kind, text, ev, opts);
   return wrap;
 }
 
@@ -9791,6 +9895,7 @@ function agActivityNode(events, title = "") {
   }
   head.onclick = () => wrap.classList.toggle("open");
   wrap.append(head, body);
+  if (stats.failures > 0) wrap.classList.add("open");
   return wrap;
 }
 
@@ -9846,6 +9951,7 @@ function agTurnProcessNode(turn) {
   }
   head.onclick = () => wrap.classList.toggle("open");
   wrap.append(head, body);
+  if (stats.failures > 0) wrap.classList.add("open");
   return wrap;
 }
 
@@ -9878,6 +9984,7 @@ function agTurnNode(turn) {
 }
 
 function agWelcomeNode() {
+  if (agUxApi) return agUxApi.buildWelcomeNode();
   const welcome = document.createElement("div");
   welcome.className = "agwelcome";
   const title = document.createElement("div");
@@ -9959,10 +10066,10 @@ function agBuildApprovalCard(item) {
   } else {
     const yes = document.createElement("button");
     yes.type = "button";
-    yes.className = "btn small primary"; yes.textContent = en("允许");
+    yes.className = "btn small primary"; yes.textContent = `${en("允许")} (Y)`;
     const no = document.createElement("button");
     no.type = "button";
-    no.className = "btn small danger"; no.textContent = en("拒绝");
+    no.className = "btn small danger"; no.textContent = `${en("拒绝")} (N)`;
     const always = document.createElement("button");
     always.type = "button";
     always.className = "btn small";
@@ -10071,6 +10178,7 @@ function agRender() {
   else box.scrollTop = keepTop;
   agUpdateHeader();
   agBuildRail();
+  agUxApi?.syncJumpButton();
 }
 
 let streamed = false;
@@ -10122,6 +10230,7 @@ function agSetMeta(m, why) {
 }
 let agOpenWs = {};          // 哪些工作区是展开的
 let agSessShown = {};       // 每个工作区先渲染多少个会话（会话多了别一次铺满 DOM）
+let agSessQuery = "";       // 侧边栏会话搜索关键词
 
 async function agLoadTree() {
   agWorkspaces = await invoke("agent_workspaces").catch(() => []);
@@ -10133,12 +10242,43 @@ async function agLoadTree() {
 }
 
 function agRenderTree() {
-  const box = agEl("ag-nav-tree");
-  if (!box) return;
+  const host = agEl("ag-nav-tree");
+  if (!host) return;
+  let filterWrap = host.querySelector(".agsess-filter");
+  let listBox = host.querySelector(".agsess-list");
+  if (!listBox) {
+    host.innerHTML = "";
+    filterWrap = document.createElement("div");
+    filterWrap.className = "agsess-filter";
+    const inp = document.createElement("input");
+    inp.id = "ag-sess-filter";
+    inp.type = "search";
+    inp.autocomplete = "off";
+    inp.placeholder = en("搜索会话…");
+    inp.oninput = () => {
+      agSessQuery = inp.value || "";
+      agRenderTree();
+    };
+    filterWrap.appendChild(inp);
+    listBox = document.createElement("div");
+    listBox.className = "agsess-list";
+    host.append(filterWrap, listBox);
+  }
+  const filterInp = filterWrap.querySelector("input");
+  if (filterInp) filterInp.placeholder = en("搜索会话…");
+  filterWrap.hidden = agSessions.length <= 4 && !agSessQuery;
+  const q = agSessQuery.trim().toLowerCase();
+  const box = listBox;
   box.innerHTML = "";
   for (const w of agWorkspaces) {
-    const kids = agSessions.filter((x) => (x.ws || "default") === w.id);
-    const open = !!agOpenWs[w.id] || (agMeta && (agMeta.ws || "default") === w.id);
+    const allKids = agSessions.filter((x) => (x.ws || "default") === w.id);
+    const kids = q
+      ? allKids.filter((x) =>
+          String(x.title || "").toLowerCase().includes(q) ||
+          String(x.task_summary || "").toLowerCase().includes(q))
+      : allKids;
+    if (q && !kids.length) continue;
+    const open = !!q || !!agOpenWs[w.id] || (agMeta && (agMeta.ws || "default") === w.id);
     const row = document.createElement("div");
     // current = 当前会话就在这个工作区里：给它一层和 Agent 行同色系的高亮，
     // 免得看着跟 Agent 那一行"不是一套 UI"
@@ -10229,14 +10369,15 @@ function agRenderTree() {
       // 点会话：先确保中间已经切到 Agent 页再加载
       // （原来只加载、不切页 —— 在「传输」页点会话会看着没反应，必须先点一下 Agent）
       b.onclick = (e) => { e.stopPropagation(); agFocus(); agOpenSession(x.id); };
-      b.oncontextmenu = async (e) => {
+      b.oncontextmenu = (e) => {
         e.preventDefault();
-        if (!(await agConfirm(`删掉对话「${x.title || "无标题"}」？`, "删除对话", true))) return;
-        await invoke("agent_session_delete", { id: x.id }).catch(() => {});
-        if (agMeta && agMeta.id === x.id) { agSetMeta(null, "deleted"); agEvents = []; agRender(); }
-        agLoadTree();
+        if (agUxApi) {
+          agUxApi.openSessionMenu(x, e.clientX, e.clientY);
+        } else {
+          void agEnsureUx().then((ux) => ux.openSessionMenu(x, e.clientX, e.clientY));
+        }
       };
-      b.title = en("右键可以删除");
+      b.title = en("右键打开会话菜单");
       box.appendChild(b);
       for (const child of (byParent.get(x.id) || [])) renderSession(child, depth + 1);
     };
@@ -10593,6 +10734,9 @@ function agRenderInfo() {
   box.innerHTML =
     row("上下文", `${agK(used)} / ${agK(budget)}（${pct}%）`, pct >= 90 ? "bad" : pct >= 70 ? "warn" : "") +
     `<div class="bar${pct >= 70 ? " hot" : ""}"><i style="width:${pct}%"></i></div>` +
+    (pct >= 70 && agMeta
+      ? `<div class="aginfo-compact-row"><button type="button" id="ag-info-compact" class="btn tiny aginfo-compact">${en("压缩上下文")}</button></div>`
+      : "") +
     row("工作区", `<span title="${agEscape(ws)}">${agEscape(wsShort)}</span>`) +
     `<div class="row"><span class="k">Git</span>${gitLine}</div>` +
     `<div class="sep"></div>` +
@@ -10612,7 +10756,16 @@ function agRenderInfo() {
     })() +
     row("花费", costHtml, "") +
     (agBalance ? row("余额", agEscape(agBalance), "") : "");
-  // 上面那两个按钮是每次重画都新建的，绑一次就行
+  const infoCompact = box.querySelector("#ag-info-compact");
+  if (infoCompact) {
+    infoCompact.onclick = async () => {
+      if (!agMeta) return;
+      infoCompact.disabled = true;
+      const r = await invoke("agent_compact", { sessionId: agMeta.id }).catch((e) => ({ note: String(e) }));
+      toast(r.note || en("完成"));
+      await agOpenSession(agMeta.id);
+    };
+  }
 }
 
 /* ── 上下文成分分析（参考 opencode 的 context 面板）：把占 token 的东西按类目拆开 ── */
@@ -10691,7 +10844,29 @@ async function agRefreshBalance(force) {
 }
 
 let agLoadSeq = 0;
+let agStreamRaf = 0;
+let agReasonRaf = 0;
+function agCancelStreamRafs() {
+  if (agStreamRaf) { cancelAnimationFrame(agStreamRaf); agStreamRaf = 0; }
+  if (agReasonRaf) { cancelAnimationFrame(agReasonRaf); agReasonRaf = 0; }
+}
+function agScheduleReasonPaint() {
+  if (agReasonRaf) return;
+  agReasonRaf = requestAnimationFrame(() => {
+    agReasonRaf = 0;
+    agThinkPaint();
+    agScrollTail(false);
+  });
+}
+function agScheduleStreamPaint() {
+  if (agStreamRaf) return;
+  agStreamRaf = requestAnimationFrame(() => {
+    agStreamRaf = 0;
+    agFlushStream();
+  });
+}
 function agResetStreamState() {
+  agCancelStreamRafs();
   agStreamNode = null;
   agStreamText = "";
   agThinkNode = null;
@@ -10700,6 +10875,8 @@ function agResetStreamState() {
 
 async function agOpenSession(id) {
   const seq = ++agLoadSeq;
+  const prevId = agMeta ? agMeta.id : null;
+  if (prevId && prevId !== id) agUxApi?.saveDraft(prevId);
   try {
     const data = await invoke("agent_session_load", { id });
     if (seq !== agLoadSeq) return;
@@ -10709,6 +10886,7 @@ async function agOpenSession(id) {
     agToolCards = {};
     agToolArgs = {};
     agRender();
+    if (prevId !== agMeta.id) agUxApi?.restoreDraft(agMeta.id);
     if (agEl("ag-usage")) agEl("ag-usage").textContent = "";
     if (agEl("ag-perm")) agEl("ag-perm").value = agMeta.perm || "ask";
     if (agEl("ag-sandbox")) {
@@ -10734,6 +10912,7 @@ async function agOpenSession(id) {
 
 async function agNewSession(wsId) {
   try {
+    if (agMeta) agUxApi?.saveDraft(agMeta.id);
     const ws = wsId || (agMeta && agMeta.ws) || (agWorkspaces[0] && agWorkspaces[0].id) || "default";
     agResetStreamState();
     agSetMeta(await invoke("agent_session_new", {
@@ -10742,6 +10921,7 @@ async function agNewSession(wsId) {
     agEvents = [];
     agToolCards = {};
     agToolArgs = {};
+    agUxApi?.restoreDraft(agMeta.id);
     agRender();
     agOpenWs[ws] = true;
     await agLoadTree();
@@ -11081,12 +11261,16 @@ async function agSend(forcedText = null) {
   // 斜杠命令：本地处理，不走模型
   if (fromInput && text.startsWith("/")) {
     box.value = "";
+    agUxApi?.saveDraft(sid);
     await agSlash(text);
     return;
   }
   const runningNow = agRunSessions.has(sid);
   const backup = fromInput ? box.value : "";
-  if (fromInput) box.value = "";
+  if (fromInput) {
+    box.value = "";
+    agUxApi?.saveDraft(sid);
+  }
   // 空闲发送时先乐观上屏，避免思考块抢在用户消息前面。
   // 运行中补充只进入输入框上方的待发送区；后端真正并入后才转成正式消息。
   if (runningNow) {
@@ -11137,7 +11321,10 @@ async function agSend(forcedText = null) {
         agEvents.splice(i, 1);
       }
       agRender();
-      if (fromInput) box.value = backup;
+      if (fromInput) {
+        box.value = backup;
+        agUxApi?.saveDraft(sid);
+      }
       agRunning = false;
       agPaintRunUi();
     }
@@ -11147,6 +11334,7 @@ async function agSend(forcedText = null) {
   }
   agRunSessions.add(sid);
   if (agMeta && agMeta.id === sid) {
+    agCancelStreamRafs();
     agStreamText = "";
     agStreamNode = null;
     agRunning = true;
@@ -11158,7 +11346,7 @@ async function agSend(forcedText = null) {
 function agEnsureStreamNode() {
   if (agStreamNode && agStreamNode.isConnected) return agStreamNode;
   const box = agEl("ag-chat");
-  const node = agMsgNode("assistant", "");
+  const node = agMsgNode("assistant", "", null, { running: true });
   node.classList.add("streaming");
   box.appendChild(node);
   agStreamNode = node;
@@ -11166,7 +11354,8 @@ function agEnsureStreamNode() {
 }
 
 function agFlushStream() {
-  if (!agStreamNode) return;
+  if (agStreamRaf) { cancelAnimationFrame(agStreamRaf); agStreamRaf = 0; }
+  if (!agStreamNode || !agStreamNode.isConnected) return;
   const bubble = agStreamNode.querySelector(".bubble");
   if (bubble) {
     bubble.innerHTML = agMd(agStreamText);
@@ -11177,10 +11366,18 @@ function agFlushStream() {
 
 async function bindAgent() {
   if (!agEl("ag-chat")) return;
-  if (window.kdockOnLang) window.kdockOnLang(agRenderPending);
+  if (window.kdockOnLang) {
+    window.kdockOnLang(() => {
+      agRenderPending();
+      agUxApi?.syncLabels();
+      agRenderTree();
+      if (!agEvents.length) agRender();
+    });
+  }
   agInitReasoningModes();
   await agLoadConfig();
   await agEnsureComposer();
+  void agEnsureUx();
   await agLoadTree();
   // 打开最近一个对话；一个都没有才新建
   if (!agMeta) {
@@ -13810,19 +14007,15 @@ async function bindAgentEvents() {
     if (!agMeta || p.session !== agMeta.id) return;
     agThinkEnsure();
     agReasonText += p.text || "";
-    agThinkPaint();
-    agScrollTail(false);
+    agScheduleReasonPaint();
   });
   await agOn("agent://delta", (ev) => {
     const p = ev.payload || {};
     if (!agMeta || p.session !== agMeta.id) return;
     if (agThinkNode) agThinkSettle();      // 正文开始了：把思考块收起来
     agStreamText += p.text || "";
-    const node = agEnsureStreamNode();
-    const bubble = node.querySelector(".bubble");
-    bubble.innerHTML = agMd(agStreamText);
-    agDecorateAssistant(bubble);
-    agScrollTail(false);
+    agEnsureStreamNode();
+    agScheduleStreamPaint();
   });
   await agOn("agent://round", (ev) => {
     const p = ev.payload || {};
@@ -13838,6 +14031,7 @@ async function bindAgentEvents() {
       agState(`正在跑工具：${p.name}`, "ok");
     }
     agThinkSettle();                          // 这一段结束了：思考块收起来
+    agFlushStream();
     // 有工具调用说明这一轮的正文结束了
     if (agStreamNode) { agStreamNode.classList.remove("streaming"); agStreamNode = null; }
     // 这只是本轮里一段中间正文，后面还有工具调用；模型名/时间属于整轮

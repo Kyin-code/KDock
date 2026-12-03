@@ -2848,4 +2848,11 @@ export const EN = {
   "等你批准…": "Waiting for approval…",
   "已自动放行（权限已切到「自动」）": "Auto-approved (permission switched to Auto)",
   "已结束": "Finished",
+  "给这个对话起个名字": "Give this conversation a name",
+  "删除对话": "Delete conversation",
+  "已附上 ": "Attached ",
+  "右键打开会话菜单": "Right-click to open session menu",
+  "当前模型还没有配置 API Key，配置后即可开始对话。": "The current model has no API key configured yet. Configure it to start chatting.",
+  "当前仍在运行中": "Still running",
+  "没有可重发的用户消息": "No previous user message to resend",
 };

@@ -2058,7 +2058,8 @@ async function rtInit() {
     document.documentElement.dataset.rtEscBound = "1";
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape") return;
-      if (document.documentElement.dataset.tab !== "runtime") return;
+      const pane = document.querySelector('.workpane[data-work="runtime"]');
+      if (!pane || pane.hidden) return;
       rtSearchClose();
       rtClearSelection();
     });
