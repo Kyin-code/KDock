@@ -670,7 +670,7 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
     );
     push(
         "ui_goto",
-        "把界面切到某个页（transfer/upgrade/flash/files/runtime/chart/flow/capture/scope）。",
+        "把界面切到某个页（transfer/upgrade/flash/files/runtime/chart/flow/capture/scope/logic/env/usb/adb/commands/batch/calculator/datacalc/browser/agent）。",
         json!({"type":"object","properties":{"page":{"type":"string"}},"required":["page"]}),
         true,
     );
@@ -691,15 +691,22 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
         }}), true);
     push("la_decoders", "看逻辑分析仪**支持哪些协议**、每种协议能配哪些参数（通道 / 波特率 / 模式 / 位序 …）与默认值，另外列出内置的示例场景 id。配 la_config 的 decoders 之前先调它，别猜参数名。只读。",
         json!({"type":"object","properties":{}}), true);
-    push("la_config", "改逻辑分析仪的**配置**（不动采集到的数据）：设采样率、整份替换解码器列表（19 种协议：uart/spi/i2c/can/1wire/ds18b20/dht/ps2/nec/i2s/jtag/swd/modbus/lin/dmx512/manchester/diff_manchester/miller/pwm —— 每种协议要哪些参数先调 la_decoders 看）、显示/隐藏通道、选中某一路、移动视图窗口、放/清光标。改完界面立刻生效。",
+    push("la_config", "改逻辑分析仪的**配置**（不动采集到的数据）：设采样率、整份替换解码器列表（19 种协议：uart/spi/i2c/can/1wire/ds18b20/dht/ps2/nec/i2s/jtag/swd/modbus/lin/dmx512/manchester/diff_manchester/miller/pwm —— 每种协议要哪些参数先调 la_decoders 看）、显示/隐藏通道、选中某一路、移动视图窗口、放/清光标与标记。改完界面立刻生效。",
         json!({"type":"object","properties":{
             "sampleRate":{"type":"number"},
             "decoders":{"type":"array","description":"整份替换，参数名按 la_decoders：uart {kind,ch,baud,dataBits,parity,stop,polarity}；spi {kind,clk,mosi,miso,cs,mode,order,wordSize}；i2c {kind,scl,sda}；can {kind,ch,bitrate}；dht {kind,ch,model}；modbus {kind,ch,baud}；lin {kind,ch,baud}…",
-                "items":{"type":"object","properties":{"kind":{"type":"string","enum":["uart","spi","i2c","can","1wire","ds18b20","dht","ps2","nec","i2s","jtag","swd","modbus","lin","dmx512","manchester","diff_manchester","miller","pwm"]},"ch":{"type":"integer"},"baud":{"type":"integer"},"cs":{"type":"integer"},"clk":{"type":"integer"},"mosi":{"type":"integer"}},"required":["kind"]}},
+                "items":{"type":"object","properties":{
+                    "kind":{"type":"string","enum":["uart","spi","i2c","can","1wire","ds18b20","dht","ps2","nec","i2s","jtag","swd","modbus","lin","dmx512","manchester","diff_manchester","miller","pwm"]},
+                    "on":{"type":"boolean"},
+                    "ch":{"type":"integer"},"baud":{"type":"integer"},"dataBits":{"type":"integer"},"parity":{"type":"string"},"stop":{"type":"number"},"polarity":{"type":"string"},
+                    "cs":{"type":"integer"},"clk":{"type":"integer"},"mosi":{"type":"integer"},"miso":{"type":"integer"},"mode":{"type":"integer"},"order":{"type":"string"},"wordSize":{"type":"integer"},
+                    "scl":{"type":"integer"},"sda":{"type":"integer"},"bitrate":{"type":"integer"},"model":{"type":"string"}
+                },"required":["kind"]}},
             "channels":{"type":"array","description":"通道显隐","items":{"type":"object","properties":{"i":{"type":"integer"},"on":{"type":"boolean"}}}},
             "select":{"type":"integer","description":"选中哪一路（测量就是它）"},
             "view":{"type":"object","description":"单位秒","properties":{"t0":{"type":"number"},"span":{"type":"number"}}},
-            "cursors":{"type":"object","description":"单位秒；a/b 给 null 表示清掉","properties":{"a":{"type":"number"},"b":{"type":"number"}}}
+            "cursors":{"type":"object","description":"单位秒；a/b 给 null 表示清掉","properties":{"a":{"type":"number"},"b":{"type":"number"}}},
+            "markers":{"type":"array","description":"时间标记列表（秒，或 {t: 秒}）","items":{"oneOf":[{"type":"number"},{"type":"object","properties":{"t":{"type":"number"}}}]}}
         }}), true);
     push("la_capture", "**开始一次采集**。source=demo 载入内置示例场景（scenario 可选：bus = 常用总线 UART/PWM/I2C/SPI/DS18B20/NEC；more = 调试与音频 CAN/JTAG/I2S/PS2；enc = 编码与工业总线 Manchester/DHT/LIN/Modbus/SWD/DMX；不给就用第一个，场景 id 也能从 la_decoders 拿）；source=device 用接在机器上的真机采一段（sigrok-cli / fx2lafw 这类；device 不填就用当前选中的那台，rate 默认 1 MHz，samples 默认 200000）。",
         json!({"type":"object","properties":{
@@ -741,7 +748,7 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
         json!({"type":"object","properties":{}}), true);
     push("flow_add_node", "在**现有画布上新增一个节点**（不动别人已画的东西）。type 取自 flow_get 的 kinds；x/y 不给就自动摆在最右边节点的右侧；params 里的字段会并到该节点上（比如 label）。返回新节点的 id。",
         json!({"type":"object","properties":{
-            "type":{"type":"string","description":"节点类型，如 start / step / cond …（先 flow_get 看 kinds）"},
+            "type":{"type":"string","description":"节点类型，如 start / step / delay / branch / end / fail（先 flow_get 看 kinds）"},
             "x":{"type":"integer","description":"可选，画布坐标"},
             "y":{"type":"integer","description":"可选，画布坐标"},
             "params":{"type":"object","description":"可选，要并到节点上的字段（label 等）"}
@@ -1751,10 +1758,12 @@ fn known_tool_entries(
     if refresh_mcp {
         super::mcp::invalidate_cache();
     }
+    let off: std::collections::HashSet<String> = store::tools_off(ctx.app).into_iter().collect();
     let loaded: std::collections::HashSet<String> =
         super::tools_frozen(ctx.app, ctx.session).into_iter().collect();
     let mut out: Vec<Value> = catalog()
         .into_iter()
+        .filter(|tool| !off.contains(tool.name))
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -1770,6 +1779,9 @@ fn known_tool_entries(
     for schema in schemas {
         if let Some(function) = schema.get("function") {
             if let Some(name) = function.get("name").and_then(|v| v.as_str()) {
+                if off.contains(name) {
+                    continue;
+                }
                 out.push(json!({
                     "name": name,
                     "category": tool_category(name),
@@ -2586,6 +2598,9 @@ fn is_mutating_for_readonly(name: &str) -> bool {
 }
 
 pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String> {
+    if store::tools_off(ctx.app).iter().any(|off| off == name) {
+        return Err(format!("工具 {name} 已在「设置 → 工具」中被用户禁用。"));
+    }
     if is_network_tool(name) && !network_allowed(ctx) {
         return Err(format!(
             "网络工具 {name} 当前被沙箱禁止。把执行边界切到「工作区+网络」或「完全访问」后再试。"
@@ -2615,7 +2630,11 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
         }
     }
     if is_host(name) {
-        return (ctx.host)(name, args, 120_000);
+        let timeout_ms = match name {
+            "env_install" | "flow_run" => 300_000,
+            _ => 120_000,
+        };
+        return (ctx.host)(name, args, timeout_ms);
     }
     match name {
         "port_list" => {
@@ -2851,7 +2870,9 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
         "desktop_action" => desktop_action(ctx, args),
         "scope" => crate::scope::raw(&arg_str(args, "cmd").ok_or("缺少 cmd")?),
         "scope_connect" => {
-            let ip = arg_str(args, "ip").unwrap_or_else(|| "192.168.1.100".into());
+            let ip = arg_str(args, "ip")
+                .or_else(crate::scope::last_host)
+                .unwrap_or_else(|| "192.168.1.100".into());
             let port = arg_u64(args, "port", 5555) as u16;
             let idn = crate::scope::connect(&ip, port)?;
             Ok(format!("已连接 {ip}:{port}\n{idn}"))
@@ -3961,6 +3982,9 @@ fn screen_close(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
 }
 
 fn which(exe: &str) -> Option<String> {
+    if let Some(found) = crate::env_setup::find_tool_exe(exe) {
+        return Some(found);
+    }
     let mut cmd = if cfg!(windows) {
         let mut c = std::process::Command::new("where");
         c.arg(exe);

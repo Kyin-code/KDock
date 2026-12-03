@@ -229,6 +229,7 @@ function loadDeviceData(bytes, rate, names, src, bpsIn) {
 
 let laDevs = [];          // logic_devices 的结果：[{id,name,channels:[],rates:[]}]
 let laDevBusy = false;
+let laDevRefreshPromise = null;
 
 function laDevMsg(text, bad) {
   const n = $id("la-dev-state");
@@ -239,6 +240,7 @@ function laDevMsg(text, bad) {
 
 /** 扫设备（sigrok-cli --scan）。quiet = 不先清空下拉（首屏后台扫用） */
 async function laDevRefresh(quiet) {
+  if (laDevRefreshPromise) return laDevRefreshPromise;
   const sel = $id("la-dev");
   if (!sel) return;
   if (!quiet) {
@@ -246,29 +248,34 @@ async function laDevRefresh(quiet) {
     const o = el("option"); o.textContent = T("扫描设备中…"); sel.appendChild(o);
   }
   laDevMsg(T("扫描设备中…"));
-  try {
-    const r = await invoke("logic_devices");
-    laDevs = r.devices || [];
-    sel.textContent = "";
-    if (!laDevs.length) {
-      const o = el("option"); o.textContent = T("没有找到设备"); sel.appendChild(o);
-      laDevMsg(T("没找到逻辑分析仪（接了设备的话检查驱动）"), true);
-      return;
+  laDevRefreshPromise = (async () => {
+    try {
+      const r = await invoke("logic_devices");
+      laDevs = r.devices || [];
+      sel.textContent = "";
+      if (!laDevs.length) {
+        const o = el("option"); o.textContent = T("没有找到设备"); sel.appendChild(o);
+        laDevMsg(T("没找到逻辑分析仪（接了设备的话检查驱动）"), true);
+        return;
+      }
+      for (const d of laDevs) {
+        const o = el("option");
+        o.value = d.id;
+        o.textContent = d.name + (d.channels && d.channels.length ? " · " + d.channels.length + "ch" : "");
+        sel.appendChild(o);
+      }
+      laDevPick();
+      laDevMsg(T("找到 {n} 台设备").replace("{n}", laDevs.length));
+    } catch (e) {
+      laDevs = [];
+      sel.textContent = "";
+      const o = el("option"); o.textContent = T("不可用"); sel.appendChild(o);
+      laDevMsg(String(e && e.message ? e.message : e), true);
+    } finally {
+      laDevRefreshPromise = null;
     }
-    for (const d of laDevs) {
-      const o = el("option");
-      o.value = d.id;
-      o.textContent = d.name + (d.channels && d.channels.length ? " · " + d.channels.length + "ch" : "");
-      sel.appendChild(o);
-    }
-    laDevPick();
-    laDevMsg(T("找到 {n} 台设备").replace("{n}", laDevs.length));
-  } catch (e) {
-    laDevs = [];
-    sel.textContent = "";
-    const o = el("option"); o.textContent = T("不可用"); sel.appendChild(o);
-    laDevMsg(String(e && e.message ? e.message : e), true);
-  }
+  })();
+  return laDevRefreshPromise;
 }
 
 const laDevIsDs = (dev) => /dslogic/i.test(`${dev && dev.name} ${dev && dev.id}`);
@@ -1066,37 +1073,54 @@ export async function laAgentCapture(args) {
     return "已载入示例：" + LA.src + "\n" + laAgentState();
   }
   if (src === "device" || src === "usb") {
+    if (laDevRefreshPromise) await laDevRefreshPromise;
     if (!$id("la-dev") || !laDevs.length) await laDevRefresh(true);
+    if (!laDevs.length) return "没有找到可用的真机逻辑分析仪（请检查连接与驱动）";
     const sel = $id("la-dev");
-    if (a.device && sel && [...sel.options].some((o) => o.value === a.device)) {
+    if (a.device) {
+      if (!sel || ![...sel.options].some((o) => o.value === a.device)) {
+        return `没有找到设备 ${a.device}（当前可用：${laDevs.map((d) => d.id).join(" / ")}）`;
+      }
       sel.value = a.device;
       laDevPick();
     }
-    if (a.rate && $id("la-dev-rate")) $id("la-dev-rate").value = String(a.rate);
-    if (a.samples && $id("la-dev-samples")) $id("la-dev-samples").value = String(a.samples);
+    const dev = laDevs.find((d) => d.id === (sel && sel.value)) || laDevs[0];
     if (Array.isArray(a.channels) && $id("la-dev-chans")) {
-      for (const inp of $id("la-dev-chans").querySelectorAll("input[type=checkbox]")) inp.checked = a.channels.includes(inp.value);
+      for (const inp of $id("la-dev-chans").querySelectorAll("input[type=checkbox]")) {
+        inp.checked = a.channels.includes(inp.value);
+      }
+      laDevFillRates(dev);
     }
+    if (a.rate != null && $id("la-dev-rate")) {
+      const rateSel = $id("la-dev-rate");
+      const wantRate = String(a.rate);
+      if (![...rateSel.options].some((o) => o.value === wantRate)) {
+        return `当前设备/通道组合不支持采样率 ${fmtHz(Number(a.rate) || 0)}（可选：${[...rateSel.options].map((o) => o.value).join(", ")}）`;
+      }
+      rateSel.value = wantRate;
+    }
+    if (a.samples != null && $id("la-dev-samples")) $id("la-dev-samples").value = String(a.samples);
     const r = await laDevCapture();
     return (r || "（没有结果）") + "\n" + laAgentState();
   }
-  return `不认识的 source：${src}（可用：demo）`;
+  return `不认识的 source：${src}（可用：demo / device）`;
 }
 
 /** agent：看支持哪些协议（只读）—— 每个协议能设哪些参数都在这 */
 export function laAgentDecoders() {
   const L = [];
-  L.push("支持的协议（kind / 名称 / 分类 / 参数）：");
+  L.push("支持的协议（kind / 名称 / 分类 / JSON参数名(中文名)）：");
   for (const cat of DEC_CATS) {
     const list = decList().filter((x) => x.cat === cat);
     if (!list.length) continue;
     L.push("【" + cat + "】");
     for (const x of list) {
       const ps = x.params.map((p) => {
-        if (p.t === "ch") return p.l + "=通道号(必填)";
-        if (p.t === "ch0") return p.l + "=通道号或-1(不接)";
-        if (p.t === "num") return p.l + "=数字" + (p.d != null ? "(默认" + p.d + ")" : "");
-        return p.l + "=" + (p.vals || []).join("|") + (p.d != null ? "(默认" + p.d + ")" : "");
+        const keyLabel = `${p.k}(${p.l})`;
+        if (p.t === "ch") return keyLabel + "=通道号(必填)";
+        if (p.t === "ch0") return keyLabel + "=通道号或-1(不接)";
+        if (p.t === "num") return keyLabel + "=数字" + (p.d != null ? "(默认" + p.d + ")" : "");
+        return keyLabel + "=" + (p.vals || []).join("|") + (p.d != null ? "(默认" + p.d + ")" : "");
       });
       L.push("  · " + x.kind + " — " + x.name + "：" + ps.join("，"));
     }
@@ -1109,7 +1133,7 @@ export function laAgentDecoders() {
 }
 
 /** agent：把当前数据存成文件（CSV / VCD）。args: { path, format } */
-export async function laAgentSave(args) {
+export async function laAgentSave(args, sessionId = "") {
   if (!hasData()) return "没有数据可存。";
   const path = String((args && args.path) || "").trim();
   if (!path) return "要给 path（存到哪）";
@@ -1135,8 +1159,10 @@ export async function laAgentSave(args) {
     text = "time," + LA.chans.map((c) => c.name).join(",") + "\n";
     for (let i = 0; i < n; i++) text += (i / LA.rate).toFixed(9) + "," + LA.chans.map((c) => at(c, i)).join(",") + "\n";
   }
-  await invoke("file_write_text", { path, content: text });
-  return `已存 ${path}（${format.toUpperCase()}，${n} 点${LA.n > cap ? `，只存了前 ${cap} 点` : ""}，共 ${text.length} 字节）`;
+  const saved = sessionId
+    ? await invoke("agent_workspace_write", { sessionId, path, content: text })
+    : (await invoke("file_write_text", { path, content: text }), path);
+  return `已存 ${saved}（${format.toUpperCase()}，${n} 点${LA.n > cap ? `，只存了前 ${cap} 点` : ""}，共 ${text.length} 字节）`;
 }
 
 let laBound = false;

@@ -3895,6 +3895,17 @@ function capApplyLatest() {
   requestAnimationFrame(() => { capApplying = false; if (capLatest) { capApplying = true; capApplyLatest(); } });
 }
 
+/** 确保 #cap-view 里已经挂上 <img>，让 capture://frame 推送的帧不会被静默丢弃 */
+function capEnsureImg() {
+  const view = $("cap-view");
+  if (!view) return null;
+  if (capImg && capImg.isConnected) return capImg;
+  view.innerHTML = "";
+  capImg = document.createElement("img");
+  view.appendChild(capImg);
+  return capImg;
+}
+
 /** 统一入口：桌面捕获（capture://frame）和远端画面（rs://frame）都走这里 */
 function capPushFrame(f) {
   capLatest = f;
@@ -5765,11 +5776,13 @@ async function sqRunStep(n, idx) {
   }
   return port;
 }
+let sqLastRunResult = "空闲";
 async function sqRunGraph() {
   if (sqRunning) return;
   const start = sqGraph.nodes.find((n) => n.type === "start");
   if (!start) return toast("画布上没有「开始」节点");
   sqRunning = true; sqStop = false; sqRunConns = {};
+  sqLastRunResult = "完成";
   $("sq-run").disabled = true;
   $("sq-state").textContent = "运行中";
   sqLog("──── 开始运行（" + sqGraph.nodes.length + " 节点 / " + sqGraph.edges.length + " 连线）", "ok");
@@ -5784,13 +5797,14 @@ async function sqRunGraph() {
       if (!n) continue;
       sqMark(n.id);
       if (n.type === "end" || n.type === "fail") {
+        if (n.type === "fail") sqLastRunResult = "失败结束";
         sqLog(n.type === "end" ? "✔ 正常结束" : "✘ 失败结束", n.type === "end" ? "ok" : "err");
         const backs = sqEdgesFrom(n.id, "out");
         if (!backs.length) {
           if (!queue.length) break;          // 这条分支到这儿完了；还有别的分支就继续
           continue;
         }
-        if (guard > 200) { sqLog("   已经跑了 200 步，像是死循环，先停下", "err"); break; }
+        if (guard > 200) { sqLastRunResult = "超过 200 步中止"; sqLog("   已经跑了 200 步，像是死循环，先停下", "err"); break; }
         sqLog("   ↻ 回流：从「" + SQ_KINDS[n.type].name + "」继续（第 " + guard + " 步）");
         queue.push(...backs.map((e) => e.to));
         continue;
@@ -5819,8 +5833,9 @@ async function sqRunGraph() {
       if (nx.length > 1) sqLog("   扇出 " + nx.length + " 条 → 依次执行");
       queue.push(...nx.map((e) => e.to));
     }
-    if (sqStop) sqLog("已停止", "err");
+    if (sqStop) { sqLastRunResult = "已停止"; sqLog("已停止", "err"); }
   } catch (err) {
+    sqLastRunResult = "出错：" + err;
     sqLog("运行出错：" + err, "err");
   } finally {
     sqRunning = false; sqStop = false;
@@ -7314,7 +7329,7 @@ async function envInstall(id, opts) {
   try {
     const log = await invoke("env_install", {
       id,
-      dir: envDirPref() || null,
+      dir: (opts && opts.dir) || envDirPref() || null,
       dry,
       // USBPcap 永远先检测；只有“未安装”时后端才允许真正拉起安装器。
       force: id !== "usbpcap" && !!(it && it.installed && !it.warning),
@@ -11072,9 +11087,9 @@ async function agSlash(text) {
     }
     case "skills": {
       const on = (agSkills || []).filter((s) => s.enabled);
-      note("已启用的技能：" + (on.length
+      note("已启用的技能（按需由 skill_read 加载）：" + (on.length
         ? "\n" + on.map((s) => `- ${s.slug}${s.description ? " — " + s.description.slice(0, 40) : ""}`).join("\n")
-        : "（没有）") + "\n\n（在「设置 → 技能」里导入 / 开关；勾「常驻」的会每轮注入）");
+        : "（没有）") + "\n\n（在「设置 → 技能」里管理技能与全局指导 AGENTS.md）");
       return true;
     }
     case "timer":
@@ -13708,6 +13723,10 @@ function agShowText(title, text) {
   if (agEl("ag-tx-name")) agEl("ag-tx-name").value = title || "";
   if (agEl("ag-tx-body")) agEl("ag-tx-body").value = text || "";
   if (agEl("ag-tx-hint")) agEl("ag-tx-hint").textContent = title ? ("来自 agent：" + title) : "";
+  const layout = document.querySelector(".layout");
+  if (layout && layout.classList.contains("noparam")) {
+    layout.classList.remove("noparam");
+  }
   agShowPane("text");
 }
 
@@ -13767,6 +13786,23 @@ function agFocus() {
 }
 
 // ---------- host 工具（后端让前端干活） ----------
+/** 把节点类型注册表整理成"给 agent 看的格式说明"：每种类型有哪些输入/输出端口。 */
+function agFlowKindsBrief() {
+  const out = {};
+  for (const [k, v] of Object.entries(SQ_KINDS || {})) {
+    if (!v) continue;
+    // step 的 timeout 口只有勾了“发送后等待”才存在，所以这里给全量端口，
+    // 让模型能一次看清所有可连的输出。
+    const sample = { type: k, wait: true };
+    out[k] = {
+      label: v.label || v.name || k,
+      ins: v.ins ? ["in"] : [],
+      outs: sqOuts(sample).map((x) => x[0]),
+    };
+  }
+  return out;
+}
+
 const AG_HOST = {
   // 逻辑分析仪：读结果（只读）+ 改配置（不动数据）+ 采集 + 存盘
   async la_state() { const m = await loadLogicPage(); m.initLogic(); return m.laAgentState(); },
@@ -13774,10 +13810,14 @@ const AG_HOST = {
   async la_decoders() { const m = await loadLogicPage(); return m.laAgentDecoders(); },
   async la_config(a) { const m = await loadLogicPage(); m.initLogic(); return m.laAgentConfig(a || {}); },
   async la_capture(a) { const m = await loadLogicPage(); m.initLogic(); return m.laAgentCapture(a || {}); },
-  async la_save(a) { const m = await loadLogicPage(); m.initLogic(); return m.laAgentSave(a || {}); },
+  async la_save(a, ctx) {
+    const m = await loadLogicPage();
+    m.initLogic();
+    return m.laAgentSave(a || {}, (ctx && ctx.session) || (agMeta && agMeta.id) || "");
+  },
   // 环境配置：扫本机（只读）+ 装 / 更新（要审批；装的时候切到环境页让用户看着）
   async env_scan(a) {
-    const d = await invoke("env_scan", { force: !!(a && a.force) });
+    const d = await invoke("env_scan", { force: !!(a && a.force), dir: envDirPref() || null });
     envData = d;
     envRenderGrid();
     envRenderFirst();
@@ -13794,41 +13834,30 @@ const AG_HOST = {
   async env_install(a) {
     showPane("env");                       // 用户得看得见进度和日志
     if (!envData) await envRefresh(true);
-    return (await envInstall(a.id, { throw: true })) || "（没有返回）";
+    return (await envInstall(a.id, { throw: true, dir: (a && a.dir) || null })) || "（没有返回）";
   },
   async ui_goto(a) {
-    const map = { transfer: "link", firmware: "upgrade", flow: "seq", files: "files", flash: "flash",
-                  runtime: "runtime", chart: "chart", capture: "capture", scope: "scope", logic: "logic", commands: "cmds",
-                  batch: "batch", calculator: "calc", datacalc: "datacalc", env: "env", kb: "kb",
-                  knowledge: "kb", browser: "kb", agent: "agent", debug: "debug" };
-    const tab = map[a.page] || a.page;
+    const map = { transfer: "link", link: "link", firmware: "upgrade", upgrade: "upgrade",
+                  flow: "seq", seq: "seq", files: "files", flash: "flash",
+                  runtime: "runtime", chart: "chart", capture: "capture", scope: "scope",
+                  logic: "logic", commands: "cmds", cmds: "cmds",
+                  usb: "usb", monitor: "usb", adb: "adb", android: "adb",
+                  batch: "batch", calculator: "calc", calc: "calc", datacalc: "datacalc",
+                  env: "env", kb: "kb", knowledge: "kb", browser: "kb", agent: "agent", debug: "debug" };
+    const raw = String((a && a.page) || "").trim().toLowerCase();
+    const tab = map[raw] || raw;
     // 左导航里没有的（比如调试页被藏起来）就别切了，省得切到一片空白
-    const btn = document.querySelector(`.navitem[data-tab="${tab}"]`);
-    if (!btn || btn.hidden) return `没有「${a.page}」这个页面（可用：传输/命令表/固件升级/烧录/文件管理/运行结构/Agent/实时图表/中控编排/示波器/屏幕捕获/逻辑分析仪/批量文本/计算器/数据计算/环境配置/浏览器）`;
+    const btn = [...document.querySelectorAll(".navitem")].find((el) => el.dataset.tab === tab);
+    if (!btn || btn.hidden) {
+      return `没有「${a && a.page}」这个页面（可用：transfer/usb/commands/upgrade/flash/files/runtime/agent/adb/chart/flow/scope/capture/logic/batch/calculator/datacalc/env/browser）`;
+    }
     showPane(tab);
     return "已切到「" + tab + "」页";
-  },
-  /** 把节点类型注册表整理成"给 agent 看的格式说明"：每种类型有哪些输入/输出端口。
-   *  这样它不用猜字段名，而且这份清单是跟着 SQ_KINDS 走的，代码改了它自动跟着变。 */
-  flowKindsBrief() {
-    const out = {};
-    for (const [k, v] of Object.entries(SQ_KINDS || {})) {
-      if (!v) continue;
-      // step 的 timeout 口只有勾了“发送后等待”才存在，所以这里给全量端口，
-      // 让模型能一次看清所有可连的输出。
-      const sample = { type: k, wait: true };
-      out[k] = {
-        label: v.label || v.name || k,
-        ins: v.ins ? ["in"] : [],
-        outs: sqOuts(sample).map((x) => x[0]),
-      };
-    }
-    return out;
   },
   async flow_get() {
     return JSON.stringify({
       graph: sqGraph,
-      kinds: this.flowKindsBrief(),
+      kinds: agFlowKindsBrief(),
       note: "edges 是 {from:'节点id',port:'输出端口名',to:'节点id'}；端口名取自上面 kinds 里各类型的 outs。",
     });
   },
@@ -13839,22 +13868,31 @@ const AG_HOST = {
     sqGraph = { nodes: g.nodes, edges: Array.isArray(g.edges) ? g.edges : [] };
     sqSanitize();                                  // 已有体检：丢掉不认识的类型、重复 id、悬空连线
     if (!sqGraph.nodes.length) { sqGraph = before; return "导入失败：没有一个节点是认识的类型（可以先 flow_get 看 kinds）"; }
+    sqSyncSeq();
     showPane("seq");
     sqSave(); sqRender(); sqFit();
     return `已导入画布：${sqGraph.nodes.length} 个节点 / ${sqGraph.edges.length} 条连线（不认识的类型和悬空连线已丢掉），已经切到「中控编排」页，用户可以直接改或跑。`;
   },
   async flow_add_node(a) {
-    const type = String((a && a.type) || "").trim();
+    let type = String((a && a.type) || "").trim();
+    if (type === "cond") type = "branch";
     if (!type) return "缺少 type（先 flow_get 看 kinds 里有哪些类型）";
     if (!(SQ_KINDS || {})[type]) return `不认识的节点类型：${type}（可用：${Object.keys(SQ_KINDS || {}).join(", ")}）`;
+    sqSyncSeq();
     const n = sqNewNode(type);
     const xs = sqGraph.nodes.map((x) => Number(x.x) || 0);
     n.x = Math.round(a && a.x != null ? Number(a.x) : (xs.length ? Math.max(...xs) + 260 : 40));
     n.y = Math.round(a && a.y != null ? Number(a.y) : 60);
-    if (a && a.params && typeof a.params === "object") Object.assign(n, a.params);
+    if (a && a.params && typeof a.params === "object") {
+      for (const [k, v] of Object.entries(a.params)) {
+        if (k === "id" || k === "type" || k === "__proto__" || k === "constructor" || k === "prototype") continue;
+        n[k] = v;
+      }
+    }
     sqGraph.nodes.push(n);
     sqSel = { kind: "node", id: n.id };
-    sqSave(); sqRender(); showPane("seq");
+    showPane("seq");
+    sqSave(); sqRender();
     return `已新增节点 ${n.id}（type=${type}）坐标 ${n.x},${n.y}；连它用 flow_connect(from/port/to)`;
   },
   async flow_connect(a) {
@@ -13862,6 +13900,7 @@ const AG_HOST = {
     const to = String((a && a.to) || "").trim();
     const port = String((a && a.port) || "").trim();
     if (!from || !to || !port) return "需要 from / port / to（端口名见 flow_get 的 kinds[type].outs）";
+    if (from === to) return "不能把节点连到自己（不允许自环）";
     const fn = sqNode(from);
     if (!fn) return `没有这个节点：${from}`;
     if (!sqNode(to)) return `没有这个节点：${to}`;
@@ -13871,7 +13910,8 @@ const AG_HOST = {
     const edge = { from, port, to };
     sqGraph.edges.push(edge);
     sqSel = { kind: "edge", id: sqKey(edge) };
-    sqSanitize(); sqSave(); sqRender(); showPane("seq");
+    showPane("seq");
+    sqSanitize(); sqSave(); sqRender();
     return `已连上：${from}.${port} → ${to}`;
   },
   async flow_delete(a) {
@@ -13888,60 +13928,105 @@ const AG_HOST = {
     return `没找到 ${id}（节点 id 或连线 key 都可以；可以 flow_get 看现有的）`;
   },
   async flow_run(a) {
-    if (a && a.graph) {
-      const backup = JSON.stringify(sqGraph);
-      try {
-        sqGraph = a.graph;
-        sqSanitize();
-        sqRender();
+    if (sqRunning) return "编排已经在运行中；如需中止请先调用 flow_stop";
+    const wait = !(a && a.wait === false);
+    const runTask = async () => {
+      if (a && a.graph) {
+        const backup = JSON.stringify(sqGraph);
+        try {
+          sqGraph = a.graph;
+          sqSanitize();
+          sqSyncSeq();
+          sqRender();
+          await sqRunGraph();
+        } finally {
+          sqGraph = JSON.parse(backup);
+          sqSanitize();
+          sqSyncSeq();
+          sqRender();
+        }
+      } else {
         await sqRunGraph();
-      } finally {
-        sqGraph = JSON.parse(backup);
-        sqSanitize();
-        sqRender();
       }
-    } else {
-      await sqRunGraph();
+    };
+    if (!wait) {
+      void runTask();
+      return "已启动后台编排（可用 flow_status 查看进度，或 flow_stop 停止）";
     }
+    await runTask();
     const log = document.getElementById("sq-log");
     const lines = (log ? log.textContent : "").split("\n").filter((l) => l.trim()).slice(-14).join("\n");
-    return "编排跑完（结果 " + document.getElementById("sq-state").textContent + "）\n--- 日志尾巴 ---\n" + lines;
+    return `编排跑完（结果 ${sqLastRunResult}）\n--- 日志尾巴 ---\n${lines}`;
   },
   async flow_status() {
     const log = document.getElementById("sq-log");
     const lines = (log ? log.textContent : "").split("\n").filter((l) => l.trim()).slice(-14).join("\n");
-    return "状态：" + document.getElementById("sq-state").textContent + "\n" + lines;
+    const st = sqRunning ? "运行中" : sqLastRunResult;
+    return "状态：" + st + "\n" + lines;
   },
   async ui_show_text(a) {
     agShowText(a.title || "（agent 推来的文本）", a.text || "");
     return "已显示到右侧「文本」页";
   },
-  async ui_pane(a) {
-    agShowPane(a.pane || "browser");
-    return "右栏已切到「" + (a.pane || "browser") + "」";
-  },
   async flow_stop() {
     sqStop = true;
     return "已发停止";
   },
-  async capture_save(a) {
-    const monitor = Number(a.monitor) || 0;
-    const rel = (a.save_as || "shot.png").replace(/[\\/]/g, "/");
-    await invoke("capture_start", { monitor, fps: 6, quality: 80 });
-    await new Promise((r) => setTimeout(r, 1400));
-    const img = document.querySelector("#cap-view img");
-    const src = img && img.src ? img.src : "";
-    await invoke("capture_stop").catch(() => {});
+  async capture_save(a, ctx) {
+    const monitor = Number(a && a.monitor) || 0;
+    const rel = String((a && a.save_as) || "shot.png").replace(/[\\/]+/g, "/").replace(/^\/+/, "");
+    const sid = (ctx && ctx.session) || (agMeta && agMeta.id) || "";
+    if (!sid) return "没有可用的会话工作区";
+    const img = capEnsureImg();
+    if (!img) return "屏幕视图未初始化";
+    const alreadyRunning = !!capRunning;
+    let startedByAgent = false;
+    let src = alreadyRunning && img.src && img.src.startsWith("data:") ? img.src : "";
+    try {
+      if (!alreadyRunning) {
+        capBackend = "desktop";
+        capWanted = true;
+        img.src = "";
+        const capId = await invoke("capture_start", { monitor, fps: 6, quality: 80 });
+        capSession = Number(capId) || 0;
+        startedByAgent = true;
+        const deadline = Date.now() + 2400;
+        while (Date.now() < deadline) {
+          await new Promise((r) => setTimeout(r, 120));
+          if (img.src && img.src.startsWith("data:")) { src = img.src; break; }
+        }
+      }
+    } finally {
+      if (startedByAgent) {
+        capWanted = false;
+        capSession = 0;
+        await invoke("capture_stop").catch(() => {});
+      }
+    }
     if (!src.startsWith("data:")) return "抓屏没拿到帧";
-    const bin = atob(src.split(",")[1]);
+    let finalDataUrl = src;
+    if (/\.png$/i.test(rel) && !src.startsWith("data:image/png")) {
+      try {
+        if (!img.complete) await new Promise((r) => { img.onload = r; img.onerror = r; setTimeout(r, 600); });
+        const w = img.naturalWidth || capWH.w || 0;
+        const h = img.naturalHeight || capWH.h || 0;
+        if (w > 0 && h > 0) {
+          const cv = document.createElement("canvas");
+          cv.width = w; cv.height = h;
+          cv.getContext("2d").drawImage(img, 0, 0);
+          finalDataUrl = cv.toDataURL("image/png");
+        }
+      } catch (_) {}
+    }
+    const bin = atob(finalDataUrl.split(",")[1]);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const root = (agMeta && agMeta.workspace) || (agCfg && agCfg.workspace) || "";
-    if (!root) return "不知道工作区在哪";
-    const sep = root.includes("\\") ? "\\" : "/";
-    const path0 = root + sep + rel.replace(/\//g, sep);
-    await writeFile(path0, bytes);
-    return "已存 " + path0 + `（${bytes.length} 字节）`;
+    const saved = await invoke("agent_workspace_write_bytes", {
+      sessionId: sid,
+      path: rel,
+      data: Array.from(bytes),
+    });
+    return "已存 " + saved + `（${bytes.length} 字节）`;
   },
 };
 
@@ -13956,8 +14041,8 @@ async function agHostCall(p) {
   }
   try {
     // host 工具是 AG_HOST 上的方法；先取出来再 fn(...) 会丢失 this，
-    // flow_get 这类用 this 复用其它方法的工具会直接抛 TypeError。
-    const r = await fn.call(AG_HOST, p.args || {});
+    // 同时把 session 透传给需要写工作区的工具（la_save / capture_save）。
+    const r = await fn.call(AG_HOST, p.args || {}, { session: p.session || "" });
     await invoke("agent_host_result", { id: p.id, ok: true, result: String(r == null ? "ok" : r) });
   } catch (e) {
     await invoke("agent_host_result", { id: p.id, ok: false, result: String(e) }).catch(() => {});
@@ -13981,6 +14066,11 @@ function agOn(name, fn) {
 
 async function bindAgentEvents() {
   if (!agEl("ag-chat")) return;
+  // 优先挂 host_call 与 host_cancel，避免启动瞬间定时任务触发的 host 工具丢失事件
+  await agOn("agent://host_call", (ev) => { agHostCall(ev.payload || {}); });
+  await agOn("agent://host_cancel", () => {
+    if (sqRunning) sqStop = true;
+  });
   await agOn("agent://state", (ev) => {
     const p = ev.payload || {};
     if (p.session) {
@@ -14121,7 +14211,6 @@ async function bindAgentEvents() {
     const t = (ev.payload && ev.payload.text) || "";
     if (t) pushSys(t.replace(/\n$/, ""));
   });
-  await agOn("agent://host_call", (ev) => { agHostCall(ev.payload || {}); });
   await agOn("agent://approval", (ev) => {
     const p = ev.payload || {};
     const sid = p.session || (agMeta && agMeta.id) || "";

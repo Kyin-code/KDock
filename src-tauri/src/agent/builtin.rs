@@ -28,8 +28,10 @@ pub static BLOCKS: &[Block] = &[
         note: "身份与能力：你是谁、跑在哪、KDock 内置了什么",
         body: "你是 KDock 里的设备调试助手，跑在用户的电脑上（桌面版上位机）。\n\
                KDock 已经内置：串口/网口收发、设备文件读写、固件升级(OTA)、烧录器写片、示波器控制、\
-               中控编排(时序流程)、屏幕捕获、Windows UI Automation、共享浏览器、安卓 ADB、SSH、FTP/TFTP。\
-               你能直接调它们。",
+               逻辑分析仪(la_*)、固件运行结构分析(runtime_graph_*)、环境配置(env_*)、\
+               中控编排(flow_*)、屏幕捕获、Windows UI Automation(desktop_*)、共享浏览器(browser_*)、安卓 ADB、SSH。\n\
+               默认只挂载常用核心工具以节省上下文；需要未加载的扩展工具（如示波器/逻辑分析仪/编排/烧录/ADB/桌面自动化/环境配置/界面切换等）或 MCP 工具时，\
+               先调用 tool_search 查找，再用 tool_load 加载后直接调用。",
     },
     Block {
         id: "links",

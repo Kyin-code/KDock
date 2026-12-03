@@ -17,6 +17,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 static SCOPE: LazyLock<Mutex<Option<TcpStream>>> = LazyLock::new(|| Mutex::new(None));
+static LAST_HOST: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 static LAST_IO: LazyLock<Mutex<Instant>> = LazyLock::new(|| {
     let now = Instant::now();
     Mutex::new(now.checked_sub(Duration::from_secs(5)).unwrap_or(now))
@@ -193,6 +194,11 @@ fn num(v: &str) -> Option<f64> {
 
 // ── 连接 ────────────────────────────────────────────────────────────
 
+pub fn last_host() -> Option<String> {
+    let h = LAST_HOST.lock().ok()?.trim().to_string();
+    if h.is_empty() { None } else { Some(h) }
+}
+
 pub fn connect(host: &str, port: u16) -> Result<String, String> {
     let addr = format!("{host}:{port}")
         .to_socket_addrs()
@@ -212,7 +218,12 @@ pub fn connect(host: &str, port: u16) -> Result<String, String> {
         Ok(())
     })?;
     match with_stream(|s| ask(s, "*IDN?")) {
-        Ok(idn) => Ok(idn),
+        Ok(idn) => {
+            if let Ok(mut last) = LAST_HOST.lock() {
+                *last = host.trim().to_string();
+            }
+            Ok(idn)
+        }
         Err(e) => {
             *lock() = None;
             Err(e)

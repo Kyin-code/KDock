@@ -2119,6 +2119,12 @@ fn install_wchlink(
     }
 }
 
+/// 供 Agent 烧录/工具查找复用：先在 PATH、%ENVDIR% 及常见安装目录里找可执行文件。
+pub fn find_tool_exe(exe: &str) -> Option<String> {
+    let extra = "%ENVDIR%;C:\\Program Files\\SEGGER\\JLink;C:\\Program Files\\STMicroelectronics\\STM32Cube\\STM32CubeProgrammer\\bin;C:\\Program Files\\OpenOCD\\bin";
+    find_exe(exe, extra).map(|p| p.to_string_lossy().to_string())
+}
+
 /// 安装 / 更新。dry = 只打印将要做什么（下载照做，但不执行安装器）——测试用
 #[tauri::command]
 pub async fn env_install(

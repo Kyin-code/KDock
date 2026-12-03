@@ -1557,13 +1557,13 @@ fn state_note(
         }
     ));
     parts.push(format!(
-        "命令沙箱={}；网络={}",
+        "命令沙箱={}；网络={}；扩展/MCP 工具未加载时先用 tool_search + tool_load 按需加载",
         match mode {
             sandbox::SandboxMode::Workspace => "工作区 AppContainer",
             sandbox::SandboxMode::Trusted => "完全访问",
         },
         if network_allowed {
-            "允许（命令可联网；web_fetch / web_download / browser_* 可用；工具未加载时先 tool_search）"
+            "允许（命令可联网；web_fetch / web_download / browser_* 可用）"
         } else {
             "禁止（命令和 web_fetch / web_download / browser_* 均不可用）"
         }
@@ -3412,8 +3412,16 @@ pub fn agent_stop(app: AppHandle, session: Option<String>) -> Result<Value, Stri
             .filter_map(|id| g.remove(&id).map(|(_, tx)| tx))
             .collect()
     };
+    let had_hosts = !hosts.is_empty();
     for tx in hosts {
         let _ = tx.send(Err("用户停止了这一轮".into()));
+    }
+    if had_hosts {
+        emit(
+            &app,
+            "agent://host_cancel",
+            json!({ "session": session.clone().unwrap_or_default() }),
+        );
     }
     Ok(json!({ "ok": true, "approvalsResolved": n }))
 }
