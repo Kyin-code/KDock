@@ -46,7 +46,13 @@ export function bindAgentComposer(deps) {
     entry.trigger.querySelector(".agselect-value").textContent =
       selected ? selected.textContent.trim() : value;
     entry.trigger.dataset.level = entry.level(value);
+    const descs = typeof entry.getDescriptions === "function" ? entry.getDescriptions() : {};
     entry.menu.querySelectorAll(".agselect-option").forEach((row) => {
+      const opt = [...select.options].find((o) => o.value === row.dataset.value);
+      const titleEl = row.querySelector(".agselect-copy b");
+      const descEl = row.querySelector(".agselect-copy small");
+      if (titleEl && opt) titleEl.textContent = opt.textContent.trim();
+      if (descEl && descs[row.dataset.value] != null) descEl.textContent = descs[row.dataset.value];
       const on = row.dataset.value === value;
       row.classList.toggle("selected", on);
       row.setAttribute("aria-selected", on ? "true" : "false");
@@ -61,10 +67,11 @@ export function bindAgentComposer(deps) {
     }
   };
 
-  const bindPolicySelect = (selectId, descriptions, level) => {
+  const bindPolicySelect = (selectId, getDescriptions, level) => {
     const select = el(selectId);
     const wrap = select?.closest(".agctl");
     if (!select || !wrap || policySelects.some((item) => item.select === select)) return;
+    const descriptions = typeof getDescriptions === "function" ? getDescriptions() : (getDescriptions || {});
     const trigger = document.createElement("button");
     trigger.id = `${selectId}-trigger`;
     trigger.type = "button";
@@ -108,7 +115,7 @@ export function bindAgentComposer(deps) {
     wrap.append(trigger);
     document.body.append(menu);
     wrap.classList.add("agselect-ready");
-    const entry = { select, wrap, trigger, menu, level };
+    const entry = { select, wrap, trigger, menu, level, getDescriptions };
     policySelects.push(entry);
     trigger.onclick = (event) => {
       event.stopPropagation();
@@ -125,7 +132,7 @@ export function bindAgentComposer(deps) {
     };
     document.addEventListener("pointerdown", (event) => {
       if (!(event.target instanceof Element)) return;
-      if (event.target.closest(".agselect-menu") || event.target === trigger) return;
+      if (event.target.closest(".agselect-menu") || trigger.contains(event.target)) return;
       closePolicyMenus();
     }, true);
     document.addEventListener("keydown", (event) => {
@@ -223,6 +230,18 @@ export function bindAgentComposer(deps) {
     pop.style.bottom = `${(hr.bottom - ir.top) / scale + 6}px`;
   };
 
+  let slashLoadedAt = 0;
+  const ensureSlashCustom = () => {
+    const now = Date.now();
+    if (now - slashLoadedAt < 10000) return;
+    slashLoadedAt = now;
+    invoke("agent_slash_list").then((list) => {
+      custom = Array.isArray(list) ? list : [];
+      const pop = el("ag-cmd-hint");
+      if (pop && !pop.hidden) refreshSlash();
+    }).catch(() => {});
+  };
+
   const refreshSlash = () => {
     const pop = el("ag-cmd-hint");
     const input = el("ag-input");
@@ -233,6 +252,7 @@ export function bindAgentComposer(deps) {
       hideSlash();
       return;
     }
+    ensureSlashCustom();
     const query = body.toLowerCase();
     const all = [
       ...COMMANDS,
@@ -275,6 +295,7 @@ export function bindAgentComposer(deps) {
   };
 
   const handleKey = (event) => {
+    if (event.isComposing || event.keyCode === 229) return false;
     const pop = el("ag-cmd-hint");
     const open = pop && !pop.hidden && matches.length > 0;
     if (!open) return false;
@@ -329,20 +350,20 @@ export function bindAgentComposer(deps) {
   const init = () => {
     bindPolicySelect(
       "ag-perm",
-      {
+      () => ({
         read: l("不会执行写入、设备操作或烧录", "No writes, device actions or flashing"),
         ask: l("危险动作执行前先询问你", "Ask before risky actions"),
         auto: l("危险动作直接执行，不再逐条确认", "Run risky actions without step-by-step approval"),
-      },
+      }),
       (value) => value === "auto" ? "caution" : value === "ask" ? "warn" : "default",
     );
     bindPolicySelect(
       "ag-sandbox",
-      {
+      () => ({
         workspace: l("仅工作区文件，默认禁止网络", "Workspace files only; network blocked"),
         "workspace-net": l("限制文件访问，但允许联网", "Restrict files while allowing network"),
         trusted: l("可直接访问整台电脑和网络", "Direct access to the whole machine and network"),
-      },
+      }),
       (value) => value === "trusted" ? "caution" : value === "workspace-net" ? "warn" : "default",
     );
     el("ag-goal-text")?.addEventListener("input", () => {

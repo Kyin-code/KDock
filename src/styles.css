@@ -2889,6 +2889,9 @@ input.num.ag-token-input,
   width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%;
   background: hsl(var(--success)); box-shadow: 0 0 0 3px hsl(var(--success) / .12);
 }
+.navsub .sess .run.wait {
+  background: hsl(var(--warning)); box-shadow: 0 0 0 3px hsl(var(--warning) / .18);
+}
 
 /* 审批卡片 */
 .agapprove {

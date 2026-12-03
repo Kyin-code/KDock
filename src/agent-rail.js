@@ -36,19 +36,23 @@ export function decorateCodeBlocks(root) {
     button.textContent = english ? "Copy" : "复制";
     button.title = english ? "Copy code" : "复制代码";
     button.setAttribute("aria-label", button.title);
+    let resetTimer = 0;
     button.onclick = async (event) => {
       event.preventDefault();
       event.stopPropagation();
+      clearTimeout(resetTimer);
       try {
         await copyPlainText(pre.textContent || "");
+        button.classList.remove("failed");
         button.classList.add("copied");
         button.textContent = document.documentElement.dataset.lang === "en" ? "Copied" : "已复制";
         button.title = document.documentElement.dataset.lang === "en" ? "Copied" : "已复制";
       } catch (_) {
+        button.classList.remove("copied");
         button.classList.add("failed");
         button.textContent = document.documentElement.dataset.lang === "en" ? "Failed" : "失败";
       }
-      setTimeout(() => {
+      resetTimer = setTimeout(() => {
         if (!button.isConnected) return;
         button.classList.remove("copied", "failed");
         const isEnglish = document.documentElement.dataset.lang === "en";
@@ -63,6 +67,10 @@ export function decorateCodeBlocks(root) {
 export function buildAgentRail({ rail, box, users, userEvents }) {
   const host = rail.parentElement;
   if (!host) return;
+  if (typeof rail.__cleanup === "function") {
+    rail.__cleanup();
+    rail.__cleanup = null;
+  }
   rail.innerHTML = "";
   host.querySelectorAll(".agrailpreview").forEach((node) => node.remove());
 
@@ -192,6 +200,10 @@ export function buildAgentRail({ rail, box, users, userEvents }) {
       });
     }
   };
-  box.onscroll = updateActive;
+  box.addEventListener("scroll", updateActive, { passive: true });
+  rail.__cleanup = () => {
+    clearTimers();
+    box.removeEventListener("scroll", updateActive);
+  };
   requestAnimationFrame(updateActive);
 }

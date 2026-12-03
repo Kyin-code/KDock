@@ -212,6 +212,32 @@ function drawCartesian(config, width) {
     ? { left: 8, top: 8, plotW: Math.max(1, width - 16), plotH: Math.max(1, height - 16) }
     : axes(svg, config, width, height, min, max, step, labels);
   const count = Math.max(1, labels.length);
+  // Precompute numeric X domain for scatter charts (supports both series[].points and series[].values).
+  let scatterXMin = 0, scatterXMax = 1, hasScatterNumericX = false;
+  if (config.type === "scatter") {
+    const xs = [];
+    for (const item of config.series) {
+      if (item.points.length) {
+        item.points.forEach((pt, idx) => {
+          const xv = pt && typeof pt === "object" ? pt.x : idx;
+          if (typeof xv === "number" && Number.isFinite(xv)) xs.push(xv);
+        });
+      } else {
+        item.values.forEach((val, idx) => {
+          const pt = val && typeof val === "object" ? val : null;
+          const xv = pt?.x ?? labels[idx];
+          if (typeof xv === "number" && Number.isFinite(xv)) xs.push(xv);
+        });
+      }
+    }
+    if (xs.length) {
+      hasScatterNumericX = true;
+      scatterXMin = Math.min(...xs);
+      scatterXMax = Math.max(...xs);
+      if (scatterXMin === scatterXMax) { scatterXMin -= 1; scatterXMax += 1; }
+    }
+  }
+  const zeroY = yAt(Math.max(min, Math.min(max, 0)), min, max, area);
   config.series.forEach((item, seriesIndex) => {
     const stroke = color(item.color);
     if (config.type === "bar") {
@@ -220,24 +246,34 @@ function drawCartesian(config, width) {
       item.values.forEach((value, index) => {
         const x = area.left + groupW * index + groupW * 0.14 + barW * seriesIndex;
         const y = yAt(value, min, max, area);
+        const topY = Math.min(y, zeroY);
+        const barH = Math.max(0, Math.abs(zeroY - y));
         const bar = el("rect", {
-          x, y, width: barW, height: Math.max(0, area.top + area.plotH - y),
+          x, y: topY, width: barW, height: barH,
           rx: 2, fill: stroke, class: "agviz-mark",
         });
         bar.appendChild(el("title", {}, `${labels[index]} · ${item.name}: ${formatNumber(value)}${config.yUnit}`));
         svg.appendChild(bar);
       });
     } else if (config.type === "scatter") {
-      item.values.forEach((value, index) => {
-        const point = value && typeof value === "object" ? value : null;
-        const xValue = point?.x ?? labels[index] ?? index;
-        const x = typeof xValue === "number"
-          ? area.left + ((xValue - Math.min(...labels.map(number))) /
-            Math.max(1, Math.max(...labels.map(number)) - Math.min(...labels.map(number)))) * area.plotW
-          : xAt(index, item.values.length, area);
-        const y = yAt(point?.y ?? value, min, max, area);
+      const pts = item.points.length
+        ? item.points.map((pt, idx) => ({
+            x: pt && typeof pt === "object" ? pt.x : idx,
+            y: pt && typeof pt === "object" ? pt.y : pt,
+            label: pt?.label,
+          }))
+        : item.values.map((val, idx) => {
+            const pt = val && typeof val === "object" ? val : null;
+            return { x: pt?.x ?? labels[idx] ?? idx, y: pt?.y ?? val, label: pt?.label };
+          });
+      pts.forEach((pt, index) => {
+        const x = hasScatterNumericX && typeof pt.x === "number" && Number.isFinite(pt.x)
+          ? area.left + ((pt.x - scatterXMin) / (scatterXMax - scatterXMin)) * area.plotW
+          : xAt(index, pts.length, area);
+        const y = yAt(pt.y, min, max, area);
         const dot = el("circle", { cx: x, cy: y, r: 3.5, fill: stroke, class: "agviz-mark" });
-        dot.appendChild(el("title", {}, `${item.name}: ${formatNumber(point?.y ?? value)}${config.yUnit}`));
+        const tipX = pt.label != null ? pt.label : formatNumber(pt.x);
+        dot.appendChild(el("title", {}, `${item.name} (${tipX}, ${formatNumber(pt.y)}${config.yUnit})`));
         svg.appendChild(dot);
       });
     } else {
@@ -272,35 +308,56 @@ function drawHorizontalBars(config, width) {
   const values = config.series[0].values;
   const height = Math.max(config.height, labels.length * 30 + 24);
   const left = Math.min(150, Math.max(72, width * 0.28));
-  const right = 42;
-  const max = Math.max(1, ...values.map(number));
+  const right = 52;
+  const plotW = Math.max(20, width - left - right);
+  const nums = values.map(number);
+  const minVal = Math.min(0, ...nums);
+  const maxVal = Math.max(0, ...nums);
+  const span = Math.max(1e-9, maxVal - minVal) || 1;
+  const zeroX = left + ((0 - minVal) / span) * plotW;
   const svg = el("svg", {
     viewBox: `0 0 ${width} ${height}`, width, height,
     role: "img", "aria-label": config.title || "Ranking",
   });
   svg.appendChild(el("title", {}, config.title || "Ranking"));
+  if (minVal < 0) {
+    svg.appendChild(el("line", {
+      x1: zeroX, x2: zeroX, y1: 8, y2: height - 8, class: "agviz-axis",
+    }));
+  }
   values.forEach((value, index) => {
+    const n = number(value);
     const y = 12 + index * 30;
-    const barW = ((width - left - right) * number(value)) / max;
+    const endX = left + ((n - minVal) / span) * plotW;
+    const bx = Math.min(zeroX, endX);
+    const barW = Math.abs(endX - zeroX);
     svg.appendChild(el("text", {
       x: left - 8, y: y + 15, "text-anchor": "end", class: "agviz-tick",
     }, String(labels[index] ?? index + 1)));
     svg.appendChild(el("rect", {
-      x: left, y, width: Math.max(0, barW), height: 20, rx: 4,
+      x: bx, y, width: Math.max(0, barW), height: 20, rx: 4,
       fill: color(config.series[0].color), class: "agviz-mark",
     }));
     svg.appendChild(el("text", {
-      x: left + barW + 6, y: y + 14, class: "agviz-value",
+      x: Math.max(zeroX, endX) + 6, y: y + 14, class: "agviz-value",
     }, `${formatNumber(value)}${config.yUnit}`));
   });
   return svg;
 }
 
 function arcPath(cx, cy, radius, inner, start, end) {
+  const sweep = end - start;
+  if (sweep >= Math.PI * 2 - 1e-4) {
+    // Full-circle SVG arc: split into two 180° semicircles so start != end.
+    const outer = `M${cx},${cy - radius}A${radius},${radius} 0 1 1 ${cx},${cy + radius}A${radius},${radius} 0 1 1 ${cx},${cy - radius}Z`;
+    if (inner <= 0) return outer;
+    const hole = `M${cx},${cy - inner}A${inner},${inner} 0 1 0 ${cx},${cy + inner}A${inner},${inner} 0 1 0 ${cx},${cy - inner}Z`;
+    return `${outer}${hole}`;
+  }
   const p = (r, a) => [cx + r * Math.cos(a), cy + r * Math.sin(a)];
   const a0 = start - Math.PI / 2;
   const a1 = end - Math.PI / 2;
-  const large = end - start > Math.PI ? 1 : 0;
+  const large = sweep > Math.PI ? 1 : 0;
   const [x0, y0] = p(radius, a0);
   const [x1, y1] = p(radius, a1);
   if (inner <= 0) {
@@ -396,17 +453,21 @@ export function renderVisualizations(root = document) {
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "style", "data-lang"],
+      attributeFilter: ["data-theme", "data-lang"],
     });
   }
   if (!resizeObserver && typeof ResizeObserver === "function") {
     let queued = false;
+    const pendingTargets = new Set();
     resizeObserver = new ResizeObserver((entries) => {
+      entries.forEach(({ target }) => pendingTargets.add(target));
       if (queued) return;
       queued = true;
       requestAnimationFrame(() => {
         queued = false;
-        entries.forEach(({ target }) => {
+        const targets = [...pendingTargets];
+        pendingTargets.clear();
+        targets.forEach((target) => {
           if (target.isConnected && renderCache.has(target)) renderVisualization(target);
         });
       });

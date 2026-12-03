@@ -56,8 +56,12 @@ function eventTs(event) {
 function isFinalAnswerIndex(events, index) {
   if (!hasAssistantText(events[index])) return false;
   for (let i = index + 1; i < events.length; i += 1) {
-    const type = events[i]?.type;
-    if (type === "tool_call" || type === "tool_result" || type === "assistant") {
+    const ev = events[i];
+    const type = ev?.type;
+    if (type === "tool_call" || type === "tool_result") {
+      return false;
+    }
+    if (type === "assistant" && hasAssistantText(ev)) {
       return false;
     }
   }

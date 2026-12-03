@@ -9052,7 +9052,7 @@ function agPendingTake(sid, text) {
 
 function agRenderPending() {
   const rows = (agMeta && agPending.get(agMeta.id)) || [];
-  const busy = agPendingSending.has(agMeta.id);
+  const busy = agMeta ? agPendingSending.has(agMeta.id) : false;
   agComposerApi?.renderPending(rows, busy);
 }
 
@@ -9061,7 +9061,13 @@ function agRenderPending() {
  * 为什么不用 window.confirm / window.prompt：WebView2 里它们是**桩实现**，
  * confirm 恒返回 true、prompt 直接返回默认值 —— 表现出来就是"还没点确认，东西已经删了"。
  */
+let agDialogCleanup = null;
 function agDialog(opts) {
+  if (agDialogCleanup) {
+    const prev = agDialogCleanup;
+    agDialogCleanup = null;
+    prev({ ok: false, value: "" });
+  }
   return new Promise((resolve) => {
     const box = agEl("ag-dlg");
     const title = agEl("ag-dlg-title");
@@ -9079,14 +9085,20 @@ function agDialog(opts) {
     ok.className = "btn small " + (opts.danger ? "danger" : "primary");
     box.hidden = false;
     kbSyncSoon();
+    let settled = false;
     const finish = (v) => {
+      if (settled) return;
+      settled = true;
+      if (agDialogCleanup === finish) agDialogCleanup = null;
       box.hidden = true;
       kbSyncSoon();
       document.removeEventListener("keydown", onKey, true);
       ok.onclick = null; cancel.onclick = null; box.onclick = null;
       resolve(v);
     };
+    agDialogCleanup = finish;
     const onKey = (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape") { e.stopPropagation(); finish({ ok: false, value: "" }); }
       if (e.key === "Enter" && wantInput) { e.stopPropagation(); finish({ ok: true, value: input.value }); }
     };
@@ -9102,379 +9114,40 @@ const agConfirm = (text, title, danger) =>
 const agAsk = (text, def, title) =>
   agDialog({ text, title, input: true, def }).then((r) => (r.ok ? r.value : null));
 
-/**
- * 厂家预设：都是"OpenAI 兼容"的写法（能填 base_url 的服务）。
- * 不是 OpenAI 格式的（Anthropic / Gemini 官方）只能走网关，所以这里不假装支持。
- */
-const AG_PRESETS = [
-  { id: "deepseek", name: "DeepSeek（OpenAI 兼容）", endpoint: "https://api.deepseek.com", model: "deepseek-flash", ctx: 128000,
-    note: "DeepSeek 官方 OpenAI 兼容口（地址填 https://api.deepseek.com，会自动接 /v1/chat/completions）。可用模型：deepseek-flash / deepseek-v4-pro / deepseek-chat / deepseek-reasoner。" },
-  { id: "deepseek-anthropic", name: "DeepSeek（Anthropic 格式）", endpoint: "https://api.deepseek.com/anthropic", model: "deepseek-flash", ctx: 128000, kind: "anthropic",
-    note: "DeepSeek 的 Anthropic 兼容口：走 /v1/messages + x-api-key 那套。给只认 Anthropic 协议的工具用；本工具两种协议都支持。" },
-  { id: "openai", name: "OpenAI", endpoint: "https://api.openai.com/v1", model: "gpt-4o-mini", ctx: 128000,
-    note: "官方 API（国内直连不通，要代理）。" },
-  { id: "openrouter", name: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", model: "deepseek/deepseek-chat", ctx: 128000,
-    note: "一个 Key 调很多家模型，模型名带厂商前缀。" },
-  { id: "moonshot", name: "Moonshot (Kimi)", endpoint: "https://api.moonshot.cn/v1", model: "moonshot-v1-32k", ctx: 128000,
-    note: "月之暗面，OpenAI 兼容。" },
-  { id: "zhipu", name: "智谱 GLM", endpoint: "https://open.bigmodel.cn/api/paas/v4", model: "glm-4-plus", ctx: 128000,
-    note: "智谱 AI。注意地址是 /api/paas/v4，不是 /v1。" },
-  { id: "dashscope", name: "阿里通义 DashScope", endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1", model: "qwen-plus", ctx: 131072,
-    note: "必须用 compatible-mode 这个地址才是 OpenAI 兼容。" },
-  { id: "siliconflow", name: "硅基流动", endpoint: "https://api.siliconflow.cn/v1", model: "deepseek-ai/DeepSeek-V3", ctx: 65536,
-    note: "国内聚合，便宜；模型名要带厂商前缀。" },
-  { id: "volc", name: "火山方舟（豆包）", endpoint: "https://ark.cn-beijing.volces.com/api/v3", model: "doubao-pro-32k", ctx: 32000,
-    note: "模型名要填你自己的接入点 ID（ep-xxxxxxxx）。" },
-  { id: "groq", name: "Groq", endpoint: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", ctx: 128000,
-    note: "很快的推理服务，国内要代理。" },
-  { id: "xai", name: "xAI Grok", endpoint: "https://api.x.ai/v1", model: "grok-2-latest", ctx: 131072,
-    note: "国内要代理。" },
-  { id: "xiaomi-mimo-pro", name: "小米 MiMo V2.6 Pro（Token Plan）",
-    endpoint: "https://token-plan-cn.xiaomimimo.com/v1", model: "mimo-v2.6-pro", ctx: 1048576,
-    note: "小米 MiMo Token Plan 国内入口，OpenAI 兼容；1M 上下文、支持工具调用。" },
-  { id: "xiaomi-mimo-flash", name: "小米 MiMo V2.6 Flash（Token Plan）",
-    endpoint: "https://token-plan-cn.xiaomimimo.com/v1", model: "mimo-v2.6-flash", ctx: 1048576,
-    note: "小米 MiMo Token Plan 国内入口，OpenAI 兼容；1M 上下文、支持工具调用。" },
-  { id: "ollama", name: "Ollama（本机）", endpoint: "http://127.0.0.1:11434/v1", model: "qwen2.5:14b", ctx: 32768,
-    note: "本机跑模型：先 `ollama serve`；API Key 随便填一个（例如 ollama），本机不校验。" },
-  { id: "lmstudio", name: "LM Studio（本机）", endpoint: "http://127.0.0.1:1234/v1", model: "local-model", ctx: 32768,
-    note: "本机 LM Studio 的 OpenAI 兼容口；Key 随便填。" },
-  { id: "gateway", name: "自定义 / 自建网关", endpoint: "", model: "", ctx: 128000,
-    note: "OneAPI / NewAPI / vLLM / 企业内网网关：填它的 base_url（看到 /v1 为止）。Claude、Gemini 官方不是这个格式，也得走这类网关。" },
-];
-
-/** 预设卡片不能等配置接口回来才填，否则首次打开“添加模型”是空的。 */
-function agEnsurePresets() {
-  const grid = agEl("ag-preset-grid");
-  if (!grid || grid.dataset.ready === "1") return;
-  grid.dataset.ready = "1";
-  grid.innerHTML = "";
-  for (const p of AG_PRESETS) {
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = "presetcard";
-    card.dataset.preset = p.id;
-    const mark = document.createElement("span");
-    mark.className = "presetmark";
-    mark.textContent = (p.name.match(/[A-Za-z\u4e00-\u9fff]/) || ["M"])[0].toUpperCase();
-    const copy = document.createElement("span");
-    copy.className = "presetcopy";
-    const name = document.createElement("strong");
-    name.textContent = en(p.name);
-    const detail = document.createElement("small");
-    let host = p.endpoint;
-    try { host = p.endpoint ? new URL(p.endpoint).host : en("自定义地址"); } catch (_) {}
-    detail.textContent = `${host || en("自定义地址")} · ${p.model || en("模型稍后填写")}`;
-    copy.append(name, detail);
-    const kind = document.createElement("span");
-    kind.className = "presetkind";
-    kind.textContent = p.kind === "anthropic" ? "Anthropic" : (p.endpoint ? "OpenAI" : en("自定义"));
-    card.append(mark, copy, kind);
-    card.onclick = () => agPickPreset(p);
-    grid.appendChild(card);
-  }
-}
-
-/* ── models.dev 精简目录 ─────────────────────────────────────────────────────
-   这里不复制 opencode 的运行时模型实现，只读同一份公开目录：provider 的 api / npm
-   与模型的 context、output、tool_call、cost。KDock 目前只直连 OpenAI 兼容和
-   Anthropic Messages 两类协议，所以目录里只保留后端真正能调用的厂商。
-   原始 api.json 约 5.7MB；压缩成“文本 + 工具调用”模型后缓存到 localStorage。 */
-const MD_URL = "https://models.dev/api.json";
-const MD_CACHE_KEY = "kdock_modelsdev_catalog_v3";
-const MD_TTL = 24 * 60 * 60 * 1000;
-const MD_POPULAR = [
-  "deepseek", "anthropic", "openai", "moonshotai", "moonshotai-cn",
-  "zhipuai", "zai", "alibaba", "alibaba-cn", "minimax", "minimax-cn",
-  "xai", "groq", "xiaomi", "xiaomi-token-plan-cn", "openrouter", "siliconflow", "siliconflow-cn",
-  "volcengine", "mistral", "cerebras", "ollama-cloud", "lmstudio", "github-copilot",
-];
-/** 目录用英文名检索；中文界面下这些别名让“输入厂商中文名”也能搜到。 */
-const MD_ALIASES = {
-  deepseek: ["深度求索", "深度"],
-  anthropic: ["克劳德", "claude"],
-  openai: ["开放智能", "gpt"],
-  google: ["谷歌", "gemini", "双子座"],
-  moonshotai: ["月之暗面", "月暗", "kimi"],
-  "moonshotai-cn": ["月之暗面", "月暗", "kimi"],
-  zhipuai: ["智谱", "glm"],
-  zai: ["智谱", "glm"],
-  alibaba: ["阿里", "通义", "千问", "qwen"],
-  "alibaba-cn": ["阿里", "通义", "千问", "qwen"],
-  minimax: ["稀宇", "海螺"],
-  "minimax-cn": ["稀宇", "海螺"],
-  xai: ["马斯克", "grok"],
-  xiaomi: ["小米", "米", "mimo"],
-  "xiaomi-token-plan-cn": ["小米", "米", "mimo", "token plan"],
-  volcengine: ["火山", "豆包", "方舟"],
-  siliconflow: ["硅基流动"],
-  "siliconflow-cn": ["硅基流动"],
-};
-/** models.dev 对官方 SDK 供应商不给 api；补上 KDock 能直连的默认入口。 */
-const MD_DEFAULT_API = {
-  anthropic: "https://api.anthropic.com",
-  openai: "https://api.openai.com/v1",
-  xai: "https://api.x.ai/v1",
-  groq: "https://api.groq.com/openai/v1",
-  mistral: "https://api.mistral.ai/v1",
-  cerebras: "https://api.cerebras.ai/v1",
-  lmstudio: "http://127.0.0.1:1234/v1",
-};
-const MD_OPENAI_IDS = new Set([
-  ...MD_POPULAR, "deepinfra", "togetherai", "fireworks-ai", "perplexity",
-  "openrouter", "requesty", "novita-ai", "hyperbolic", "nebius", "sambanova",
-]);
-let mdCatalog = null;
-let mdLoading = false;
-let mdProviderId = "";
-let mdModelKey = "";
-let mdQuery = "";
-let mdShowAll = false;
-
-function mdKind(p) {
-  const npm = String(p.npm || "").toLowerCase();
-  if (npm.includes("anthropic")) return "anthropic";
-  if (npm.includes("openai") || MD_OPENAI_IDS.has(String(p.id))) return "openai";
-  return "";
-}
-
-function mdCached() {
-  try {
-    const c = JSON.parse(localStorage.getItem(MD_CACHE_KEY) || "null");
-    return c && Array.isArray(c.providers) && c.providers.length ? c : null;
-  } catch (_) { return null; }
-}
-
-function mdCompact(raw) {
-  const providers = [];
-  for (const p of Object.values(raw || {})) {
-    const kind = mdKind(p);
-    const api = p && (p.api || MD_DEFAULT_API[p.id]);
-    if (!kind || !api) continue;
-    const models = [];
-    for (const m of Object.values(p.models || {})) {
-      if (!m || !m.id || !m.tool_call) continue;
-      if (!(m.modalities && Array.isArray(m.modalities.output) && m.modalities.output.includes("text"))) continue;
-      const ctx = Number(m.limit && m.limit.context) || 0;
-      const out = Number(m.limit && m.limit.output) || 0;
-      if (!ctx) continue;
-      const c = m.cost || {};
-      models.push({
-        id: String(m.id),
-        name: String(m.name || m.id),
-        ctx,
-        out,
-        input: Number(c.input) || 0,
-        output: Number(c.output) || 0,
-        cache: Number(c.cache_read) || 0,
-        reasoning: !!m.reasoning,
-        status: m.status || "",
-        release: m.release_date || "",
-      });
-    }
-    if (!models.length) continue;
-    models.sort((a, b) =>
-      (a.status === "deprecated" ? 1 : 0) - (b.status === "deprecated" ? 1 : 0) ||
-      String(b.release).localeCompare(String(a.release)) || a.name.localeCompare(b.name));
-    providers.push({
-      id: String(p.id), name: String(p.name || p.id), api: String(api || ""),
-      doc: String(p.doc || ""), npm: String(p.npm || ""), kind, models,
+/* ── 供应商预设与 models.dev 目录（懒加载，减少首屏包体） ────────────────────── */
+let agCatalogImport = null;
+let agCatalogApi = null;
+function agEnsureCatalog() {
+  if (agCatalogApi) return Promise.resolve(agCatalogApi);
+  agCatalogImport ||= import("./agent-catalog.js").then(({ createAgentCatalog }) => {
+    agCatalogApi = createAgentCatalog({
+      en,
+      toast,
+      invoke,
+      getCfg: () => agCfg,
+      pickPreset: agPickPreset,
+      recommendedEfforts: agRecommendedEfforts,
+      loadConfig: agLoadConfig,
+      provTab: agProvTab,
     });
-  }
-  const rank = (id) => { const i = MD_POPULAR.indexOf(id); return i < 0 ? 999 : i; };
-  providers.sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
-  return providers;
+    return agCatalogApi;
+  });
+  return agCatalogImport;
 }
-
-async function mdEnsure(force) {
-  if (mdLoading) return;
-  const cached = mdCached();
-  if (!force && mdCatalog) { mdRender(); return; }
-  if (!force && cached && Date.now() - Number(cached.at || 0) < MD_TTL) {
-    mdCatalog = cached;
-    mdRender();
-    return;
-  }
-  mdLoading = true;
-  if (mdCatalog) mdRender();
-  if ($("md-state")) $("md-state").textContent = en("读取 models.dev…");
-  try {
-    const r = await fetch(MD_URL, { cache: "no-store" });
-    if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    const raw = await r.json();
-    const providers = mdCompact(raw);
-    if (!providers.length) throw new Error(en("目录里没有可用模型"));
-    mdCatalog = { at: Date.now(), providers };
-    try { localStorage.setItem(MD_CACHE_KEY, JSON.stringify(mdCatalog)); }
-    catch (_) {
-      // 配额不够就只缓存热门厂商，目录仍可在本次运行里用
-      const hot = providers.filter((p) => MD_POPULAR.includes(p.id));
-      try { localStorage.setItem(MD_CACHE_KEY, JSON.stringify({ at: Date.now(), providers: hot })); } catch (_) {}
-    }
-  } catch (e) {
-    if (cached) mdCatalog = cached;
-    if ($("md-state")) $("md-state").textContent = en("目录读取失败：") + String(e && e.message ? e.message : e);
-  } finally {
-    mdLoading = false;
-    mdRender();
-  }
+function agEnsurePresets() {
+  void agEnsureCatalog().then((api) => api.ensurePresets());
 }
-
-const mdTrim0 = (s) => String(s).includes(".") ? String(s).replace(/0+$/, "").replace(/\.$/, "") : String(s);
-const mdK = (n) => n >= 1e6 ? mdTrim0((n / 1e6).toFixed(n % 1e6 ? 1 : 0)) + "M"
-  : n >= 1000 ? mdTrim0((n / 1000).toFixed(n % 1000 ? 1 : 0)) + "K" : String(n || 0);
-const mdMoney = (n) => n > 0 ? "$" + mdTrim0(Number(n).toFixed(n < 1 ? 4 : 2)) : "—";
-
-function mdCurrent() {
-  return (mdCatalog && mdCatalog.providers || []).find((p) => p.id === mdProviderId) || null;
+function mdEnsure(force) {
+  return agEnsureCatalog().then((api) => api.ensure(force));
 }
-function mdCurrentModel() {
-  const p = mdCurrent();
-  return p ? p.models.find((m) => m.id === mdModelKey) || null : null;
-}
-
-function mdRender() {
-  const pbox = $("md-providers");
-  const mbox = $("md-models");
-  if (!pbox || !mbox) return;
-  const q = mdQuery.trim().toLowerCase();
-  const all = (mdCatalog && mdCatalog.providers) || [];
-  let ps = all.filter((p) => !q ||
-    `${p.name} ${p.id} ${(MD_ALIASES[p.id] || []).join(" ")}`.toLowerCase().includes(q) ||
-    p.models.some((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q)));
-  if (!q && !mdShowAll) ps = ps.filter((p) => MD_POPULAR.includes(p.id));
-  if (mdProviderId && !ps.some((p) => p.id === mdProviderId)) mdProviderId = "";
-  if (!mdProviderId && ps.length) mdProviderId = ps[0].id;
-  if (mdProviderId && !ps.some((p) => p.id === mdProviderId)) mdProviderId = ps.length ? ps[0].id : "";
-  pbox.textContent = "";
-  for (const p of ps) {
-    const b = document.createElement("button");
-    b.className = "mdprovider" + (p.id === mdProviderId ? " active" : "");
-    const n = document.createElement("span"); n.className = "n"; n.textContent = p.name;
-    const c = document.createElement("span"); c.className = "c";
-    c.textContent = `${p.models.length} ${en("个模型")}`;
-    b.append(n, c);
-    b.onclick = () => { mdProviderId = p.id; mdModelKey = ""; mdRender(); };
-    pbox.appendChild(b);
-  }
-  if (!q && !mdShowAll && all.length > ps.length) {
-    const more = document.createElement("button");
-    more.className = "mdprovider mdmore";
-    more.textContent = `${en("显示全部")} ${all.length} ${en("家供应商")}`;
-    more.onclick = () => { mdShowAll = true; mdRender(); };
-    pbox.appendChild(more);
-  } else if (!q && mdShowAll) {
-    const less = document.createElement("button");
-    less.className = "mdprovider mdmore";
-    less.textContent = en("只看常用");
-    less.onclick = () => { mdShowAll = false; mdRender(); };
-    pbox.appendChild(less);
-  }
-  if (!ps.length) pbox.appendChild(mdEmpty(en("没有匹配的供应商")));
-
-  const p = mdCurrent();
-  mbox.textContent = "";
-  if (!p) {
-    mbox.appendChild(mdEmpty(mdCatalog ? en("没有匹配的模型") : en("目录还没加载")));
-  } else {
-    const models = p.models.filter((m) => !q || m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
-    const MAX = 400;
-    for (const m of models.slice(0, MAX)) {
-      const b = document.createElement("button");
-      b.className = "mdmodel";
-      const n = document.createElement("span"); n.className = "mn"; n.textContent = m.name;
-      const meta = document.createElement("span"); meta.className = "mm";
-      meta.textContent = `${mdK(m.ctx)} ctx · ${mdMoney(m.input)}/${mdMoney(m.output)}`;
-      const id = document.createElement("span"); id.className = "mi"; id.textContent = m.id;
-      const tags = document.createElement("span"); tags.className = "mm";
-      tags.textContent = `${m.reasoning ? en("推理") + " · " : ""}${m.status === "deprecated" ? en("旧版") : en("工具")}`;
-      b.append(n, meta, id, tags);
-      b.onclick = () => {
-        mdModelKey = m.id;
-        mdRenderPick(true);
-        mdRender();
-      };
-      mbox.appendChild(b);
-    }
-    if (models.length > MAX) mbox.appendChild(mdEmpty(`${en("还有")} ${models.length - MAX} ${en("个，继续搜索缩小范围")}`));
-    if (!models.length) mbox.appendChild(mdEmpty(en("这个供应商下没有匹配模型")));
-  }
-  if ($("md-state")) {
-    $("md-state").textContent = mdCatalog
-      ? `${all.length} ${en("家供应商")} · ${all.reduce((n, x) => n + x.models.length, 0)} ${en("个模型")}`
-      : en("尚未加载");
-  }
-  mdRenderPick(false);
-}
-
-function mdEmpty(text) {
-  const d = document.createElement("div"); d.className = "mdempty"; d.textContent = text; return d;
-}
-
 function mdRenderPick(reset) {
-  const box = $("md-pick");
-  if (!box) return;
-  const p = mdCurrent(), m = mdCurrentModel();
-  box.hidden = !(p && m);
-  if (!p || !m) return;
-  if ($("md-pick-title")) $("md-pick-title").textContent = `${p.name} · ${m.name}`;
-  if ($("md-pick-badges")) {
-    const tags = [p.kind === "anthropic" ? "Anthropic" : "OpenAI", `${mdK(m.ctx)} ctx`, `${mdK(m.out)} out`];
-    if (m.reasoning) tags.push(en("推理"));
-    $("md-pick-badges").textContent = tags.join(" · ");
-  }
-  if ($("md-pick-meta")) {
-    $("md-pick-meta").textContent = `${m.id} · ${en("输入")} ${mdMoney(m.input)} / ${en("缓存命中")} ${mdMoney(m.cache)} / ${en("输出")} ${mdMoney(m.output)} · ${en("每百万 token，美元")}`;
-  }
-  if (reset) {
-    if ($("md-endpoint")) $("md-endpoint").value = p.api;
-    const id = ("md-" + p.id + "-" + m.id).toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 72);
-    if ($("md-id")) $("md-id").value = id;
-    if ($("md-key")) $("md-key").value = "";
-  }
-  const id = ($("md-id") && $("md-id").value || "").trim();
-  const exists = !!(agCfg && (agCfg.providers || []).some((x) => x.id === id));
-  const hasSecret = !!(agCfg && (agCfg.secrets || []).includes(id));
-  if ($("md-key")) $("md-key").placeholder = exists && hasSecret ? en("已保存，留空即可") : en("粘贴 Key");
-  if ($("md-pick-state")) $("md-pick-state").textContent = exists ? en("已有同名配置，保存会更新它") : "";
+  if (agCatalogApi) agCatalogApi.renderPick(reset);
 }
-
-async function mdAddModel() {
-  const p = mdCurrent(), m = mdCurrentModel();
-  if (!p || !m) return;
-  const id = ($("md-id") && $("md-id").value || "").trim();
-  const endpoint = ($("md-endpoint") && $("md-endpoint").value || "").trim();
-  if (!id) return toast(en("ID 不能空"));
-  if (!endpoint) return toast(en("地址不能空"));
-  const provider = {
-    id,
-    name: `${p.name} · ${m.name}`,
-    kind: p.kind,
-    endpoint,
-    model: m.id,
-    api_key_ref: id,
-    temperature: 0.2,
-    reasoning_efforts: agRecommendedEfforts(m.id, m.reasoning),
-    reasoning_effort: m.reasoning ? "medium" : "",
-    context_window: m.ctx,
-    max_output_tokens: Math.max(1024, Math.min(m.out || 32768, 65536)),
-    max_messages: 40,
-    supports_tools: true,
-    supports_stream: true,
-    pricing: {
-      currency: "USD", peak_enabled: false,
-      peak_hit: m.cache, peak_miss: m.input, peak_out: m.output,
-      offpeak_hit: m.cache, offpeak_miss: m.input, offpeak_out: m.output,
-    },
-  };
-  try {
-    await invoke("agent_provider_save", { provider, makeActive: true });
-    const key = ($("md-key") && $("md-key").value || "").trim();
-    if (key) await invoke("agent_secret_set", { name: id, value: key });
-    toast(en("已添加：") + m.name);
-    await agLoadConfig();
-    agProvTab("use");
-  } catch (e) { toast(String(e)); }
+function mdAddModel() {
+  return agEnsureCatalog().then((api) => api.addModel());
+}
+function mdSetQuery(value) {
+  void agEnsureCatalog().then((api) => api.setQuery(value));
 }
 
 function agEscape(s) {
@@ -9527,20 +9200,36 @@ function agMdTable(s) {
 /** 极简 markdown：代码块 / 表格 / 行内代码 / 粗体。其余按纯文本，绝不直接 innerHTML 模型输出 */
 function agMd(text) {
   const visuals = [];
-  text = String(text).replace(/```(?:visualize|kdock-viz)\s*\n([\s\S]*?)```/gi, (_m, config) => {
+  let src = String(text == null ? "" : text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  src = src.replace(/```(?:visualize|kdock-viz)\s*\n([\s\S]*?)```/gi, (_m, config) => {
     const index = visuals.push(config.trim()) - 1;
     return `\u0000V${index}\u0000`;
   });
-  let s = agEscape(text);
+  let s = agEscape(src);
   const blocks = [];
-  s = s.replace(/```[a-zA-Z0-9_+-]*\n?([\s\S]*?)```/g, (_m, code) => {
-    blocks.push(code.replace(/\n$/, ""));
+  s = s.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n?([\s\S]*?)```/g, (_m, lang, code) => {
+    blocks.push({ lang: lang || "", code: code.replace(/\n$/, "") });
     return "\u0000B" + (blocks.length - 1) + "\u0000";
   });
+  // 流式输出中未闭合的围栏代码块：先渲染成 <pre> 避免满屏裸反引号闪烁
+  s = s.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]+)$/, (_m, lang, code) => {
+    blocks.push({ lang: lang || "", code: code.replace(/\n$/, "") });
+    return "\u0000B" + (blocks.length - 1) + "\u0000";
+  });
+  // 先保护行内代码，再做表格切分与粗体替换（避免 `a|b` 拆裂表格、`**x**` 被误加粗）
+  const inlines = [];
+  s = s.replace(/`([^`\n]+)`/g, (_m, code) => {
+    inlines.push(code);
+    return "\u0000I" + (inlines.length - 1) + "\u0000";
+  });
   s = agMdTable(s);
-  s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>");
   s = s.replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>");
-  s = s.replace(/\u0000B(\d+)\u0000/g, (_m, i) => "<pre>" + blocks[Number(i)] + "</pre>");
+  s = s.replace(/\u0000I(\d+)\u0000/g, (_m, i) => "<code>" + inlines[Number(i)] + "</code>");
+  s = s.replace(/\u0000B(\d+)\u0000/g, (_m, i) => {
+    const b = blocks[Number(i)];
+    const attr = b.lang ? ` data-lang="${b.lang}"` : "";
+    return `<pre${attr}>${b.code}</pre>`;
+  });
   s = s.replace(/\u0000V(\d+)\u0000/g, (_m, i) =>
     `<div class="agvizmount" data-viz="${encodeURIComponent(visuals[Number(i)] || "")}"></div>`);
   return s;
@@ -9882,10 +9571,15 @@ function agParseTable(text) {
     if (!/^\s*\|?[\s:|-]+\|/.test(lines[i + 1]) || !lines[i + 1].includes("|")) continue;
     const head = lines[i].replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map((x) => x.trim());
     const rows = [];
-    for (let j = i + 2; j < lines.length && lines[j].includes("|"); j++) {
+    let j = i + 2;
+    for (; j < lines.length && lines[j].includes("|"); j++) {
       rows.push(lines[j].replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map((x) => x.trim()));
     }
-    if (head.length && rows.length) return { head, rows };
+    if (head.length && rows.length) {
+      const before = lines.slice(0, i).join("\n").trim();
+      const after = lines.slice(j).join("\n").trim();
+      return { head, rows, before, after };
+    }
   }
   return null;
 }
@@ -9952,6 +9646,11 @@ function agToolResult(text, forceOpen) {
   if (isDiff) {
     details.appendChild(agDiffNode(raw));
   } else if (table) {
+    if (table.before) {
+      const preB = document.createElement("pre");
+      preB.textContent = table.before;
+      details.appendChild(preB);
+    }
     const t = document.createElement("table");
     t.className = "agtable";
     const tr = document.createElement("tr");
@@ -9963,6 +9662,11 @@ function agToolResult(text, forceOpen) {
       t.appendChild(rr);
     }
     details.appendChild(t);
+    if (table.after) {
+      const preA = document.createElement("pre");
+      preA.textContent = table.after;
+      details.appendChild(preA);
+    }
   } else {
     const pre = document.createElement("pre");
     pre.textContent = raw;
@@ -10095,7 +9799,7 @@ function agActivityNode(events, title = "") {
 function agRenderableProcessParts(parts) {
   return (parts || []).filter((part) => {
     if (part.kind === "activity") return part.events && part.events.length;
-    return ["assistant", "tool_call", "tool_result", "note", "summary"]
+    return ["assistant", "tool_call", "tool_result", "note", "summary", "err"]
       .includes(part.event && part.event.type);
   });
 }
@@ -10211,6 +9915,118 @@ function agSyncWelcome() {
   }
 }
 
+// 待处理审批（按 session 分组保存，agRender() 或切换会话再切回时自动恢复卡片）
+const agApprovals = new Map();
+function agHasPendingApproval(sid) {
+  const list = agApprovals.get(sid);
+  return !!(list && list.some((a) => !a.resolved));
+}
+function agClearSessionApprovals(sid, statusText) {
+  const list = agApprovals.get(sid);
+  if (list) {
+    for (const item of list) {
+      if (!item.resolved) { item.resolved = true; item.statusText = statusText || en("已停止"); }
+    }
+    agApprovals.delete(sid);
+  }
+  agRenderTree();
+}
+function agBuildApprovalCard(item) {
+  const card = document.createElement("div");
+  card.className = "agapprove";
+  card.dataset.approvalId = item.id || "";
+  const ttl = document.createElement("div");
+  ttl.className = "ttl";
+  ttl.textContent = `${en("要执行")}「${item.tool}」，${en("允许吗？")}`;
+  const pre = document.createElement("pre");
+  const args = item.args || {};
+  const cmdStr = String(args.cmd || "").trim();
+  if (cmdStr && ["local_run", "workspace_run", "workspace_test", "ssh_run"].includes(item.tool)) {
+    const meta = [];
+    if (args.cwd) meta.push(`cwd: ${args.cwd}`);
+    if (args.timeout_ms) meta.push(`timeout: ${args.timeout_ms}ms`);
+    pre.textContent = (meta.length ? `# ${meta.join(" · ")}\n` : "") + `$ ${cmdStr}`;
+  } else {
+    pre.textContent = JSON.stringify(args, null, 2);
+  }
+  const acts = document.createElement("div");
+  acts.className = "acts";
+  if (item.resolved) {
+    const sp = document.createElement("span");
+    sp.className = "hint";
+    sp.textContent = item.statusText || en("已处理");
+    acts.appendChild(sp);
+  } else {
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "btn small primary"; yes.textContent = en("允许");
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "btn small danger"; no.textContent = en("拒绝");
+    const always = document.createElement("button");
+    always.type = "button";
+    always.className = "btn small";
+    always.textContent = en("本会话都允许");
+    always.title = `${en("这个会话里再遇到")}「${item.tool}」${en("就直接放行，不再问")}`;
+    const buttons = [yes, always, no];
+    const done = async (ok, alwaysValue) => {
+      if (item.busy || item.resolved) return;
+      item.busy = true;
+      buttons.forEach((b) => { b.disabled = true; });
+      try {
+        await invoke("agent_approval_result", {
+          id: item.id,
+          ok,
+          always: alwaysValue || null,
+          session: alwaysValue ? (item.session || (agMeta && agMeta.id) || null) : null,
+        });
+        item.resolved = true;
+        item.statusText = ok
+          ? (alwaysValue
+            ? `${en("已允许")}（${en("本会话内不再问")} ${String(alwaysValue).replace(/^cmd:/, en("命令") + " ")}）`
+            : en("已允许"))
+          : en("已拒绝");
+        acts.textContent = "";
+        const sp = document.createElement("span");
+        sp.className = "hint";
+        sp.textContent = item.statusText;
+        acts.appendChild(sp);
+        const list = agApprovals.get(item.session);
+        if (list) {
+          const rest = list.filter((x) => !x.resolved);
+          if (rest.length) agApprovals.set(item.session, rest);
+          else agApprovals.delete(item.session);
+        }
+        agRenderTree();
+        if (agMeta && item.session === agMeta.id && agRunning && !agStoppingSessions.has(item.session)) {
+          agPaintRunUi();
+        }
+      } catch (err) {
+        item.busy = false;
+        buttons.forEach((b) => { b.disabled = false; });
+        toast(en("审批提交失败：") + String(err));
+      }
+    };
+    yes.onclick = () => done(true, null);
+    always.onclick = () => done(true, item.tool);
+    no.onclick = () => done(false, null);
+    acts.appendChild(yes); acts.appendChild(always); acts.appendChild(no);
+    if (cmdStr && ["local_run", "workspace_run", "workspace_test", "ssh_run"].includes(item.tool)) {
+      const prefix = cmdStr.split(/\s+/).slice(0, 2).join(" ");
+      const cmdAlways = document.createElement("button");
+      cmdAlways.type = "button";
+      cmdAlways.className = "btn small";
+      cmdAlways.textContent = en("允许这类命令");
+      cmdAlways.title = `${en("本会话里以")}「${prefix}」${en("开头的命令不再问")}`;
+      cmdAlways.onclick = () => done(true, "cmd:" + prefix);
+      buttons.push(cmdAlways);
+      acts.appendChild(cmdAlways);
+    }
+  }
+  card.append(ttl, pre, acts);
+  return card;
+}
+
 function agRender() {
   const box = agEl("ag-chat");
   if (!box) return;
@@ -10228,6 +10044,11 @@ function agRender() {
     } else {
       agAppendEvent(part.event, false);
     }
+  }
+  // 恢复当前会话挂起中的审批卡片（避免 tool_call/agRender 重绘把审批卡片冲掉）
+  const pendingApprovals = agMeta ? (agApprovals.get(agMeta.id) || []).filter((a) => !a.resolved) : [];
+  for (const item of pendingApprovals) {
+    box.appendChild(agBuildApprovalCard(item));
   }
   agSyncWelcome();
   if (agCfg && !(agCfg.providers || []).length && agEvents.length) {
@@ -10282,6 +10103,7 @@ function agAppendEvent(ev, scroll = true, opts = {}) {
     else box.appendChild(node);
     agToolCards[ev.id] = node;
   } else if (t === "note") box.appendChild(agMsgNode("note", ev.text));
+  else if (t === "err") box.appendChild(agMsgNode("err", ev.text, ev, opts));
   else if (t === "summary") box.appendChild(agMsgNode("note", "（已压缩） " + ev.text));
   if (scroll) agScrollTail(false);
 }
@@ -10364,13 +10186,14 @@ function agRenderTree() {
     if (!open) continue;
     // 会话多的时候别一次性铺满 DOM（几百个按钮会明显拖慢切页/打字）——
     // 先渲染最近 40 个，剩下的点一下"还有 N 个"再放出来（参考 codex/opencode 的做法）
+    const kidIds = new Set(kids.map((s) => s.id));
     const byParent = new Map();
     for (const session of kids) {
-      if (!session.parent_session) continue;
+      if (!session.parent_session || !kidIds.has(session.parent_session)) continue;
       if (!byParent.has(session.parent_session)) byParent.set(session.parent_session, []);
       byParent.get(session.parent_session).push(session);
     }
-    const roots = kids.filter((session) => !session.parent_session);
+    const roots = kids.filter((session) => !session.parent_session || !kidIds.has(session.parent_session));
     const shownN = agSessShown[w.id] || 40;
     const renderSession = (x, depth) => {
       const b = document.createElement("button");
@@ -10379,8 +10202,8 @@ function agRenderTree() {
       b.style.paddingLeft = (24 + depth * 14) + "px";
       if (agRunSessions.has(x.id)) b.classList.add("running");
       const role = document.createElement("span");
-      role.className = "role " + (depth ? "sub" : "main");
-      role.textContent = depth
+      role.className = "role " + (depth || x.parent_session ? "sub" : "main");
+      role.textContent = (depth || x.parent_session)
         ? String(x.agent_role || "subagent").slice(0, 8).toUpperCase()
         : "MAIN";
       const tt = document.createElement("span");
@@ -10392,7 +10215,12 @@ function agRenderTree() {
         new Date(x.updated).toLocaleString(),
       ].filter(Boolean).join(" · ");
       b.append(role, tt);
-      if (agRunSessions.has(x.id)) {
+      if (agHasPendingApproval(x.id)) {
+        const wait = document.createElement("span");
+        wait.className = "run wait";
+        wait.title = en("等你批准…");
+        b.appendChild(wait);
+      } else if (agRunSessions.has(x.id)) {
         const run = document.createElement("span");
         run.className = "run";
         run.title = en("运行中");
@@ -10450,7 +10278,9 @@ async function agDeleteWorkspace(workspace) {
   }
 }
 
+let agWsMenuClose = null;
 function agWorkspaceMenu(workspace, x, y) {
+  if (agWsMenuClose) { agWsMenuClose(); agWsMenuClose = null; }
   document.querySelectorAll(".wsctxmenu").forEach((node) => node.remove());
   const menu = document.createElement("div");
   menu.className = "wsctxmenu";
@@ -10491,19 +10321,26 @@ function agWorkspaceMenu(workspace, x, y) {
     }, true);
   }
   document.body.appendChild(menu);
+  let closed = false;
   const close = () => {
+    if (closed) return;
+    closed = true;
+    if (agWsMenuClose === close) agWsMenuClose = null;
     menu.remove();
     document.removeEventListener("pointerdown", outside, true);
     document.removeEventListener("keydown", escape, true);
   };
+  agWsMenuClose = close;
   const outside = (event) => { if (!menu.contains(event.target)) close(); };
   const escape = (event) => { if (event.key === "Escape") close(); };
   requestAnimationFrame(() => {
+    if (closed) return;
     const r = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - r.width - 6))}px`;
     menu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - r.height - 6))}px`;
   });
   setTimeout(() => {
+    if (closed) return;
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("keydown", escape, true);
   }, 0);
@@ -10853,9 +10690,20 @@ async function agRefreshBalance(force) {
   agRenderInfo();
 }
 
+let agLoadSeq = 0;
+function agResetStreamState() {
+  agStreamNode = null;
+  agStreamText = "";
+  agThinkNode = null;
+  agReasonText = "";
+}
+
 async function agOpenSession(id) {
+  const seq = ++agLoadSeq;
   try {
     const data = await invoke("agent_session_load", { id });
+    if (seq !== agLoadSeq) return;
+    agResetStreamState();
     agSetMeta(data.meta, "open:" + String(id).slice(-6));
     agEvents = data.events || [];
     agToolCards = {};
@@ -10880,18 +10728,20 @@ async function agOpenSession(id) {
     agRefreshBalance();
     agRefreshPricing();
   } catch (e) {
-    toast(String(e));
+    if (seq === agLoadSeq) toast(String(e));
   }
 }
 
 async function agNewSession(wsId) {
   try {
     const ws = wsId || (agMeta && agMeta.ws) || (agWorkspaces[0] && agWorkspaces[0].id) || "default";
+    agResetStreamState();
     agSetMeta(await invoke("agent_session_new", {
       title: null, providerId: agCfg ? agCfg.activeId : null, wsId: ws,
     }), "new");
     agEvents = [];
     agToolCards = {};
+    agToolArgs = {};
     agRender();
     agOpenWs[ws] = true;
     await agLoadTree();
@@ -10929,9 +10779,17 @@ async function agBuildRail() {
 /* ── 斜杠命令（参考 codex）：/goal 等直接在本地处理，不走模型 ── */
 /** 权限切到"自动"时，后端会把正在等待的审批直接放行 —— 聊天里那几张卡片也要跟着改，
  *  否则它们还挂着"允许/拒绝"两个已经没人接的按钮（用户会以为还得再点一下）。 */
+function agMarkPendingApprovalsStopped(sid) {
+  agClearSessionApprovals(sid, en("已停止"));
+  document.querySelectorAll("#ag-chat .agapprove .acts").forEach((acts) => {
+    if (acts.querySelector("button")) acts.innerHTML = `<span class="hint">${agEscape(en("已停止"))}</span>`;
+  });
+}
+
 function agMarkPendingApprovalsAuto() {
+  if (agMeta) agClearSessionApprovals(agMeta.id, en("已自动放行（权限已切到「自动」）"));
   document.querySelectorAll("#ag-chat .agapprove .acts").forEach((a) => {
-    if (a.querySelector("button")) a.innerHTML = '<span class="hint">已自动放行（权限已切到「自动」）</span>';
+    if (a.querySelector("button")) a.innerHTML = `<span class="hint">${agEscape(en("已自动放行（权限已切到「自动」）"))}</span>`;
   });
 }
 
@@ -11215,7 +11073,8 @@ async function agSend(forcedText = null) {
   const text = String(fromInput ? (box.value || "") : forcedText).trim();
   if (!text) return toast("先写点东西");
   if (!agMeta) { await agNewSession(); if (!agMeta) return; }
-  if (agStoppingSessions.has(agMeta.id)) {
+  const sid = agMeta.id;
+  if (agStoppingSessions.has(sid)) {
     toast(en("正在停止…"));
     return;
   }
@@ -11225,13 +11084,13 @@ async function agSend(forcedText = null) {
     await agSlash(text);
     return;
   }
-  const runningNow = agRunSessions.has(agMeta.id);
+  const runningNow = agRunSessions.has(sid);
   const backup = fromInput ? box.value : "";
   if (fromInput) box.value = "";
   // 空闲发送时先乐观上屏，避免思考块抢在用户消息前面。
   // 运行中补充只进入输入框上方的待发送区；后端真正并入后才转成正式消息。
   if (runningNow) {
-    agPendingPush(agMeta.id, text);
+    agPendingPush(sid, text);
     agRenderPending();
   } else {
     const userEvent = { type: "user", text, ts: Date.now() };
@@ -11240,54 +11099,64 @@ async function agSend(forcedText = null) {
     agUpdateHeader();
   }
   try {
-    const r = await invoke("agent_send", { sessionId: agMeta.id, text, providerId: agCfg ? agCfg.activeId : null });
+    const r = await invoke("agent_send", { sessionId: sid, text, providerId: agCfg ? agCfg.activeId : null });
+    const sameView = !!(agMeta && agMeta.id === sid);
     if (r && r.queued) {
       if (!runningNow) {
         // 竞态：发送瞬间上一轮刚开始。撤回乐观消息，改放待发送区。
-        const i = agEvents.length - 1;
-        if (i >= 0 && agEvents[i].type === "user" && agEvents[i].text === text) {
-          agEvents.splice(i, 1);
+        if (sameView) {
+          const i = agEvents.length - 1;
+          if (i >= 0 && agEvents[i].type === "user" && agEvents[i].text === text) {
+            agEvents.splice(i, 1);
+          }
         }
-        agPendingEnsure(agMeta.id, text);
-        agRender();
+        agPendingEnsure(sid, text);
+        if (sameView) agRender();
       }
-      agRenderPending();
+      if (sameView) agRenderPending();
       return;
     }
     if (runningNow) {
       // 竞态：发送前一轮刚好结束。消息没有排队，转为正常发送。
-      agPendingTake(agMeta.id, text);
-      const userEvent = { type: "user", text, ts: Date.now() };
-      agEvents.push(userEvent);
-      agAppendEvent(userEvent);
-      agUpdateHeader();
-      agRenderPending();
+      agPendingTake(sid, text);
+      if (sameView) {
+        const userEvent = { type: "user", text, ts: Date.now() };
+        agEvents.push(userEvent);
+        agAppendEvent(userEvent);
+        agUpdateHeader();
+        agRenderPending();
+      }
     }
   } catch (e) {
-    agPendingTake(agMeta.id, text);
-    agRenderPending();
-    const i = agEvents.length - 1;
-    if (!runningNow && i >= 0 && agEvents[i].type === "user" && agEvents[i].text === text) {
-      agEvents.splice(i, 1);
+    const sameView = !!(agMeta && agMeta.id === sid);
+    agPendingTake(sid, text);
+    if (sameView) {
+      agRenderPending();
+      const i = agEvents.length - 1;
+      if (!runningNow && i >= 0 && agEvents[i].type === "user" && agEvents[i].text === text) {
+        agEvents.splice(i, 1);
+      }
+      agRender();
+      if (fromInput) box.value = backup;
+      agRunning = false;
+      agPaintRunUi();
     }
-    agRender();
-    if (fromInput) box.value = backup;
-    agRunning = false;
-    agPaintRunUi();
     agSyncRunning();
     toast(String(e));
     return;
   }
-  agStreamText = "";
-  agStreamNode = null;
-  agRunning = true;
-  if (agMeta) agRunSessions.add(agMeta.id);
-  agPaintRunUi();
-  agUpdateHeader();
+  agRunSessions.add(sid);
+  if (agMeta && agMeta.id === sid) {
+    agStreamText = "";
+    agStreamNode = null;
+    agRunning = true;
+    agPaintRunUi();
+    agUpdateHeader();
+  }
 }
 
 function agEnsureStreamNode() {
-  if (agStreamNode) return agStreamNode;
+  if (agStreamNode && agStreamNode.isConnected) return agStreamNode;
   const box = agEl("ag-chat");
   const node = agMsgNode("assistant", "");
   node.classList.add("streaming");
@@ -11330,8 +11199,9 @@ async function bindAgent() {
   agLoadTools();
   bindAgentPanes();
   bindQuickModels();
-  // 事件可能丢/可能晚到，这里做兜底：agent 页可见时每 1.5 秒跟后端对一次"在不在跑"
+  // 事件可能丢/可能晚到，这里做兜底：agent 页可见且窗口未隐藏时每 1.5 秒跟后端对一次"在不在跑"
   setInterval(() => {
+    if (document.hidden) return;
     const pane = document.querySelector('[data-work="agent"]');
     if (!pane || pane.hidden) return;
     agSyncRunning();
@@ -11432,8 +11302,18 @@ async function bindAgent() {
     agEl("ag-m-del").onclick = async () => {
       agEl("ag-more-pop").hidden = true;
       if (!agMeta || !(await agConfirm("删掉这个对话？", "删除对话", true))) return;
-      await invoke("agent_session_delete", { id: agMeta.id }).catch((e) => toast(String(e)));
-      agMeta = null; agEvents = []; agRender();
+      const delId = agMeta.id;
+      try {
+        await invoke("agent_session_delete", { id: delId });
+      } catch (e) {
+        toast(String(e));
+        return;
+      }
+      agClearSessionApprovals(delId, en("已删除"));
+      agResetStreamState();
+      agSetMeta(null, "deleted");
+      agEvents = [];
+      agRender();
       await agLoadTree();
     };
   }
@@ -11445,8 +11325,7 @@ async function bindAgent() {
       const sid = agMeta.id;
       agStoppingSessions.add(sid);
       agPaintRunUi();
-      const acts = document.querySelector("#ag-chat .agapprove .acts");
-      if (acts) acts.innerHTML = '<span class="hint">已停止</span>';
+      agMarkPendingApprovalsStopped(sid);
       try {
         await invoke("agent_stop", { session: sid });
         // agent_stop 同步置停止标志；这里再对一次后端事实。若进程树还在回收，
@@ -11475,6 +11354,7 @@ async function bindAgent() {
   }
   agEl("ag-input").addEventListener("input", agSyncWelcome);
   agEl("ag-input").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (agComposerApi?.handleKey(e)) return;
     if (e.key !== "Enter") return;
     // Enter 直接发（跟传输页、其它 agent 工具一致）；Shift+Enter 才是换行。
@@ -11498,7 +11378,7 @@ async function bindAgent() {
     };
   }
   if (agEl("md-search")) {
-    agEl("md-search").addEventListener("input", () => { mdQuery = agEl("md-search").value || ""; mdRender(); });
+    agEl("md-search").addEventListener("input", () => { mdSetQuery(agEl("md-search").value || ""); });
   }
   if (agEl("md-refresh")) agEl("md-refresh").onclick = () => mdEnsure(true);
   if (agEl("md-add")) agEl("md-add").onclick = () => mdAddModel();
@@ -11870,6 +11750,13 @@ function agNormalizedLimits() {
   return { context: limits.context, maxOutput: limits.maxOutput };
 }
 
+function agReadTemp() {
+  const raw = String((agEl("ag-p-temp") && agEl("ag-p-temp").value) ?? "").trim();
+  if (raw === "") return 0.2;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : 0.2;
+}
+
 function agFormProvider() {
   const limits = agNormalizedLimits();
   return {
@@ -11879,7 +11766,7 @@ function agFormProvider() {
     endpoint: agEl("ag-p-endpoint").value.trim(),
     model: agEl("ag-p-model").value.trim(),
     api_key_ref: (agEl("ag-p-id").value || "").trim(),
-    temperature: Number(agEl("ag-p-temp").value) || 0.2,
+    temperature: agReadTemp(),
     reasoning_efforts: agSelectedReasoningEfforts(),
     reasoning_effort: agEl("ag-p-reasoning") ? agEl("ag-p-reasoning").value : "",
     context_window: limits.context,
@@ -12005,7 +11892,7 @@ function agSetReasoningModes(modes, selected) {
     cb.value = value;
     cb.checked = chosen.has(value);
     cb.onchange = () => {
-      agSyncReasoningDefaultOptions(value);
+      agSyncReasoningDefaultOptions(null);
       agUpdateAdvancedSummary();
     };
     lb.append(cb, document.createTextNode(en(label)));
@@ -12097,6 +11984,7 @@ function bindQuickModels() {
   if (!sel) return;
   sel.onchange = async () => {
     if (sel.value === "__settings__") {
+      sel.value = (agCfg && (agCfg.activeId || (agCfg.providers[0] && agCfg.providers[0].id))) || "";
       openSettings("model");
       return;
     }
@@ -12162,7 +12050,7 @@ async function agSaveProvider() {
     endpoint: agEl("ag-p-endpoint").value.trim(),
     model: agEl("ag-p-model").value.trim(),
     api_key_ref: id,
-    temperature: Number(agEl("ag-p-temp").value) || 0.2,
+    temperature: agReadTemp(),
     reasoning_efforts: agSelectedReasoningEfforts(),
     reasoning_effort: agEl("ag-p-reasoning") ? agEl("ag-p-reasoning").value : "",
     context_window: limits.context,
@@ -12214,7 +12102,9 @@ function agProvRow(p, secrets) {
   meta.className = "provmeta";
   const hasKey = secrets.includes(p.api_key_ref || p.id);
   const reasoning = agReasoningName(p.reasoning_effort);
-  meta.textContent = `${p.model}${reasoning ? " · " + en(reasoning) : ""} · ${p.endpoint}${hasKey ? "" : " · " + en("⚠ 没密钥")}`;
+  const tested = agProvTest[p.id];
+  const testTxt = tested ? ` · ${tested.ok ? "✓" : "✕"} ${tested.text}` : "";
+  meta.textContent = `${p.model}${reasoning ? " · " + en(reasoning) : ""} · ${p.endpoint}${hasKey ? "" : " · " + en("⚠ 没密钥")}${testTxt}`;
   meta.title = meta.textContent;
   main.append(title, meta);
   const mk = (label, title, fn) => {
@@ -12226,8 +12116,15 @@ function agProvRow(p, secrets) {
   const actions = document.createElement("div");
   actions.className = "provrow-actions";
   actions.appendChild(mk("⚡", en("测一测"), async () => {
-    try { toast(await invoke("agent_ping_provider", { id: p.id })); }
-    catch (e) { toast(String(e)); }
+    try {
+      const res = await invoke("agent_ping_provider", { id: p.id });
+      agProvTest[p.id] = { ok: true, text: String(res || "OK").slice(0, 60) };
+      toast(res);
+    } catch (e) {
+      agProvTest[p.id] = { ok: false, text: String(e).slice(0, 60) };
+      toast(String(e));
+    }
+    agRenderProviders();
   }));
   actions.appendChild(mk("✎", en("在这条的基础上改"), () => {
     agNewProfile = false;
@@ -13522,6 +13419,7 @@ function bindAgentPanes() {
   if (agEl("ag-br-edit")) agEl("ag-br-edit").onclick = () => agBrowserShowEditor(true);
   if (agEl("ag-br-url")) {
     agEl("ag-br-url").addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Enter") { e.preventDefault(); agBrowserOpen(); }
       if (e.key === "Escape") agBrowserShowEditor(false);
     });
@@ -13909,7 +13807,7 @@ async function bindAgentEvents() {
   // 思考过程（推理模型会发）：往那个"思考块"里长，正文一开始它就收起来
   await agOn("agent://reason", (ev) => {
     const p = ev.payload || {};
-    if (agMeta && p.session !== agMeta.id) return;
+    if (!agMeta || p.session !== agMeta.id) return;
     agThinkEnsure();
     agReasonText += p.text || "";
     agThinkPaint();
@@ -13917,7 +13815,7 @@ async function bindAgentEvents() {
   });
   await agOn("agent://delta", (ev) => {
     const p = ev.payload || {};
-    if (agMeta && p.session !== agMeta.id) return;
+    if (!agMeta || p.session !== agMeta.id) return;
     if (agThinkNode) agThinkSettle();      // 正文开始了：把思考块收起来
     agStreamText += p.text || "";
     const node = agEnsureStreamNode();
@@ -13928,14 +13826,14 @@ async function bindAgentEvents() {
   });
   await agOn("agent://round", (ev) => {
     const p = ev.payload || {};
-    if (agMeta && p.session !== agMeta.id) return;
+    if (!agMeta || p.session !== agMeta.id) return;
     if (agRunning && !agStoppingSessions.has(p.session)) {
       agState(`思考中…（第 ${p.round} 轮）`, "ok");
     }
   });
   await agOn("agent://tool_call", (ev) => {
     const p = ev.payload || {};
-    if (agMeta && p.session !== agMeta.id) return;
+    if (!agMeta || p.session !== agMeta.id) return;
     if (agRunning && !agStoppingSessions.has(p.session)) {
       agState(`正在跑工具：${p.name}`, "ok");
     }
@@ -13953,7 +13851,7 @@ async function bindAgentEvents() {
   });
   await agOn("agent://tool_result", (ev) => {
     const p = ev.payload || {};
-    if (agMeta && p.session !== agMeta.id) return;
+    if (!agMeta || p.session !== agMeta.id) return;
     agEvents.push({
       type: "tool_result", id: p.id, name: p.name, ok: p.ok, text: p.text, ts: Date.now(),
     });
@@ -13961,20 +13859,24 @@ async function bindAgentEvents() {
   });
   await agOn("agent://note", (ev) => {
     const p = ev.payload || {};
-    if (agMeta && p.session !== agMeta.id) return;
-    agAppendEvent({ type: "note", text: p.text, ts: Date.now() });
+    if (!agMeta || p.session !== agMeta.id) return;
+    const item = { type: "note", text: p.text, ts: Date.now() };
+    agEvents.push(item);
+    agAppendEvent(item);
   });
   await agOn("agent://error", (ev) => {
     const p = ev.payload || {};
-    if (agMeta && p.session !== agMeta.id) return;
-    agAppendEvent({ type: "err", text: p.text });
+    if (!agMeta || p.session !== agMeta.id) return;
+    const item = { type: "err", text: p.text, ts: Date.now() };
+    agEvents.push(item);
+    agAppendEvent(item);
     if (!agStoppingSessions.has(p.session)) agState("出错", "err");
     if (!agWatching()) agUnreadBump();
   });
   await agOn("agent://usage", (ev) => {
     const p = ev.payload || {};
-    if (agMeta && p.session !== agMeta.id) return;
-    if (agMeta && Number(p.prompt) > 0) agMeta.last_tokens = Number(p.prompt);
+    if (!agMeta || p.session !== agMeta.id) return;
+    if (Number(p.prompt) > 0) agMeta.last_tokens = Number(p.prompt);
     const el = agEl("ag-usage");
     const cache = p.cacheHit || p.cacheMiss ? ` · ${en("缓存命中")} ${agK(p.cacheHit || 0)}` : "";
     if (el) el.textContent =
@@ -13999,8 +13901,8 @@ async function bindAgentEvents() {
   // 排队的那条真的并进对话了：把"排队中"的临时气泡换掉
   await agOn("agent://user", (ev) => {
     const p = ev.payload || {};
-    if (agMeta && p.session !== agMeta.id) return;
     agPendingTake(p.session, p.text);
+    if (!agMeta || p.session !== agMeta.id) return;
     agRenderPending();
     agEvents.push({ type: "user", text: p.text, ts: Date.now(), queued: !!p.queued });
     agRender();
@@ -14028,50 +13930,24 @@ async function bindAgentEvents() {
   await agOn("agent://host_call", (ev) => { agHostCall(ev.payload || {}); });
   await agOn("agent://approval", (ev) => {
     const p = ev.payload || {};
-    const box = agEl("ag-chat");
-    const card = document.createElement("div");
-    card.className = "agapprove";
-    const ttl = document.createElement("div");
-    ttl.className = "ttl";
-    ttl.textContent = `要执行「${p.tool}」，允许吗？`;
-    const pre = document.createElement("pre");
-    pre.textContent = JSON.stringify(p.args || {}, null, 2);
-    const acts = document.createElement("div");
-    acts.className = "acts";
-    const yes = document.createElement("button");
-    yes.className = "btn small primary"; yes.textContent = "允许";
-    const no = document.createElement("button");
-    no.className = "btn small danger"; no.textContent = "拒绝";
-    // 「本会话都允许」：一次任务里同一个工具能弹十几次，点烦了 —— 给一条"别再问了"的路
-    const always = document.createElement("button");
-    always.className = "btn small";
-    always.textContent = "本会话都允许";
-    always.title = `这个会话里再遇到「${p.tool}」就直接放行，不再问`;
-    const done = async (ok, alwaysValue) => {
-      acts.innerHTML = `<span class="hint">${ok ? (alwaysValue ? `已允许（本会话内不再问 ${alwaysValue.replace(/^cmd:/, "命令 ")}）` : "已允许") : "已拒绝"}</span>`;
-      await invoke("agent_approval_result", {
-        id: p.id, ok, always: alwaysValue || null, session: alwaysValue ? (p.session || (agMeta && agMeta.id) || null) : null,
-      }).catch(() => {});
-    };
-    yes.onclick = () => done(true, null);
-    always.onclick = () => done(true, p.tool);
-    no.onclick = () => done(false, null);
-    acts.appendChild(yes); acts.appendChild(always); acts.appendChild(no);
-    const cmd = String((p.args && p.args.cmd) || "").trim();
-    if (cmd && ["local_run", "workspace_run", "workspace_test", "ssh_run"].includes(p.tool)) {
-      const prefix = cmd.split(/\s+/).slice(0, 2).join(" ");
-      const cmdAlways = document.createElement("button");
-      cmdAlways.className = "btn small";
-      cmdAlways.textContent = "允许这类命令";
-      cmdAlways.title = `本会话里以「${prefix}」开头的命令不再问`;
-      cmdAlways.onclick = () => done(true, "cmd:" + prefix);
-      acts.appendChild(cmdAlways);
+    const sid = p.session || (agMeta && agMeta.id) || "";
+    const item = { id: p.id, session: sid, tool: p.tool || "", args: p.args || {}, resolved: false, busy: false, statusText: "" };
+    if (sid) {
+      const list = agApprovals.get(sid) || [];
+      if (!list.some((x) => x.id === item.id)) list.push(item);
+      agApprovals.set(sid, list);
+      agRenderTree();
     }
-    card.appendChild(ttl); card.appendChild(pre); card.appendChild(acts);
-    box.appendChild(card);
-    agScrollTail(true);
-    if (!agStoppingSessions.has(agMeta ? agMeta.id : "")) agState("等你批准…", "wait");
-    if (!agWatching()) agUnreadBump();
+    const mine = !!(agMeta && sid === agMeta.id);
+    if (mine) {
+      const box = agEl("ag-chat");
+      if (box) {
+        box.appendChild(agBuildApprovalCard(item));
+        agScrollTail(true);
+      }
+      if (!agStoppingSessions.has(sid)) agState("等你批准…", "wait");
+    }
+    if (!agWatching() || !mine) agUnreadBump();
   });
   await agOn("kb://active", async (ev) => {
     const page = String((ev.payload || {}).page || "");
@@ -14107,41 +13983,58 @@ async function bindAgentEvents() {
   });
   await agOn("agent://done", async (ev) => {
     const sid = ev.payload && ev.payload.session;
+    const wasStopped = !!(sid && agStoppingSessions.has(sid));
+    const mine = !!(agMeta && sid === agMeta.id);
     if (sid) {
       agResolveDone(sid);
       agRunSessions.delete(sid);
       agStoppingSessions.delete(sid);
+      agClearSessionApprovals(sid, wasStopped ? en("已停止") : en("已结束"));
+      // 主动停止时若还有排队未发的补充内容（且不是「全部立即发送」触发的中断），放回输入框避免丢失
+      const queuedRows = agPending.get(sid);
       agPending.delete(sid);
-      if (agMeta && sid === agMeta.id) agRenderPending();
-    }
-    if (agMeta && sid === agMeta.id) {
-      agSyncRunningSeq += 1; // 作废停止前发出、停止后才返回的轮询
-      agRunning = false;
-      agPaintRunUi();
-      agThinkSettle();
+      if (wasStopped && mine && queuedRows && queuedRows.length && !agPendingSending.has(sid)) {
+        const inp = agEl("ag-input");
+        if (inp) {
+          const restored = pendingBatchText(queuedRows);
+          inp.value = inp.value.trim() ? `${inp.value.trimEnd()}\n\n${restored}` : restored;
+        }
+      }
+      if (mine) agRenderPending();
     }
     if (!agWatching()) agUnreadBump();         // 没在看这一页 → 挂个"有未读"角标
-    if (agMeta && sid === agMeta.id) agSetSendDisabled(false);
-    if (agStreamNode) agStreamNode.classList.remove("streaming");
-    agStreamNode = null;
-    agFlushStream();
-    if (agMeta) {
-      // 收尾：按"落盘的事实"重画一遍（流式那棵树是临时的，跟会话文件对齐）
-      const data = await invoke("agent_session_load", { id: agMeta.id }).catch(() => null);
-      if (data && agMeta && data.meta.id === agMeta.id) { agSetMeta(data.meta, "done"); agEvents = data.events || []; }
-      agToolCards = {};
-      agToolArgs = {};
-      if (agEl("ag-stop")) agEl("ag-stop").hidden = true;
-      agRender();
+    if (!mine) {
       agLoadTree();
-      agRenderInfo();
-      agRefreshGit();
-      agRefreshBreakdown();
-      agRefreshBalance();
-      agRefreshPricing();
+      return;
     }
+    agSyncRunningSeq += 1; // 作废停止前发出、停止后才返回的轮询
+    agRunning = false;
+    agPaintRunUi();
+    agThinkSettle();
+    agSetSendDisabled(false);
+    if (agStreamNode) agStreamNode.classList.remove("streaming");
+    agFlushStream();
+    agStreamNode = null;
+    agStreamText = "";
+    // 收尾：按"落盘的事实"重画一遍（流式那棵树是临时的，跟会话文件对齐）
+    const doneSid = agMeta.id;
+    const data = await invoke("agent_session_load", { id: doneSid }).catch(() => null);
+    if (data && agMeta && data.meta.id === agMeta.id && agMeta.id === doneSid) {
+      agSetMeta(data.meta, "done");
+      agEvents = data.events || [];
+    }
+    agToolCards = {};
+    agToolArgs = {};
+    agRender();
+    agLoadTree();
+    agRenderInfo();
+    agRefreshGit();
+    agRefreshBreakdown();
+    agRefreshBalance();
+    agRefreshPricing();
   });
   setInterval(() => {
+    if (document.hidden) return;
     if (agMeta && agEl("ag-info") && !agEl("ag-info").hidden) agRefreshPricing(true);
   }, 30000);
   // 状态灯上的未读角标：点一下跳回对话；窗口重新获得焦点且正看着 agent 页时自动清掉

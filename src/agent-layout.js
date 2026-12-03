@@ -126,10 +126,11 @@ export function bindAgentResize(doc = document, storage = localStorage) {
     if (workpane.getBoundingClientRect().height <= 0) return;
     const availableHeight = box.getBoundingClientRect().height
       + inputPane.getBoundingClientRect().height;
-    const next = clampAgentInputHeight(
-      inputPane.getBoundingClientRect().height,
-      availableHeight,
-    );
+    const preferred = Number(storage.getItem(AGENT_INPUT_KEY) || 0);
+    const target = Number.isFinite(preferred) && preferred >= AGENT_INPUT_MIN
+      ? preferred
+      : inputPane.getBoundingClientRect().height;
+    const next = clampAgentInputHeight(target, availableHeight);
     apply(next);
   };
   window.addEventListener("resize", clampSaved);
