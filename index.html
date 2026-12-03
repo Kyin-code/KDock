@@ -994,6 +994,19 @@
                       </select>
                     </div>
                     <div class="mline">
+                      <label class="lb" for="rx-framing">接收分帧</label>
+                      <select id="rx-framing" class="tight" title="串口/TCP 可调；UDP 按数据报，SSH 按换行">
+                        <option value="auto">自动</option>
+                        <option value="line">按换行</option>
+                        <option value="idle">按空闲</option>
+                      </select>
+                      <select id="rx-gap" class="tight" title="接收空闲间隔">
+                        <option value="4">4 ms</option>
+                        <option value="20" selected>20 ms</option>
+                        <option value="50">50 ms</option>
+                      </select>
+                    </div>
+                    <div class="mline">
                       <label class="chk" title="新数据自动滚到底部"><input type="checkbox" id="autoscroll" checked /> 自动滚动</label>
                       <label class="chk" title="暂停刷新，后台继续接收"><input type="checkbox" id="pause" /> 暂停接收</label>
                       <label class="chk" title="只显示 RX"><input type="checkbox" id="rx-only" /> 仅 RX</label>

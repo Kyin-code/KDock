@@ -32,13 +32,13 @@ fn state(app: &AppHandle) -> Arc<DebugState> {
 /// 子进程输出 → 每行一个事件（gdb 的 MI 输出本来就是一行一条记录）
 fn spawn_reader<R: std::io::Read + Send + 'static>(app: AppHandle, r: R, event: &'static str) {
     std::thread::spawn(move || {
-        for line in BufReader::new(r).lines() {
-            match line {
-                Ok(l) => {
-                    let _ = app.emit(event, l);
-                }
-                Err(_) => break,
-            }
+        let mut reader = BufReader::new(r);
+        let mut buf = Vec::new();
+        while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+            let line = crate::shell::decode(&buf);
+            let trimmed = line.trim_end_matches(['\r', '\n']);
+            let _ = app.emit(event, trimmed);
+            buf.clear();
         }
         let _ = app.emit(event, "\n[kdock] 输出流结束（进程可能已退出）");
     });
@@ -113,10 +113,10 @@ pub fn debug_gdb_cmd(app: AppHandle, line: String) -> Result<(), String> {
             l.replace('\\', "\\\\").replace('"', "\\\"")
         )
     };
-    let _ = app.emit("debug://gdb", format!("(gdb) {l}"));
     let st = state(&app);
     let mut g = st.gdb.lock().expect("gdb mutex");
     let Some(p) = g.as_mut() else { return Err("gdb 还没起来（先点「启动 gdb」）".into()) };
+    let _ = app.emit("debug://gdb", format!("(gdb) {l}"));
     p.stdin
         .write_all(mi.as_bytes())
         .and_then(|_| p.stdin.write_all(b"\n"))
@@ -166,8 +166,7 @@ pub fn debug_server_start(
 pub fn debug_server_stop(app: AppHandle) -> Result<(), String> {
     let s = state(&app).server.lock().expect("server mutex").take();
     if let Some(mut c) = s {
-        let _ = c.kill();
-        let _ = c.wait();
+        crate::process_guard::terminate_tree(&mut c);
         let _ = app.emit("debug://server", "\n[kdock] GDB Server 已关闭");
     }
     Ok(())
@@ -177,7 +176,33 @@ pub fn debug_server_stop(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub fn debug_status(app: AppHandle) -> serde_json::Value {
     let st = state(&app);
-    let gdb = st.gdb.lock().map(|g| g.is_some()).unwrap_or(false);
-    let server = st.server.lock().map(|s| s.is_some()).unwrap_or(false);
+    let gdb = st
+        .gdb
+        .lock()
+        .map(|mut g| {
+            let alive = g
+                .as_mut()
+                .map(|p| matches!(p.child.try_wait(), Ok(None)))
+                .unwrap_or(false);
+            if !alive {
+                *g = None;
+            }
+            alive
+        })
+        .unwrap_or(false);
+    let server = st
+        .server
+        .lock()
+        .map(|mut s| {
+            let alive = s
+                .as_mut()
+                .map(|c| matches!(c.try_wait(), Ok(None)))
+                .unwrap_or(false);
+            if !alive {
+                *s = None;
+            }
+            alive
+        })
+        .unwrap_or(false);
     serde_json::json!({ "gdb": gdb, "server": server })
 }

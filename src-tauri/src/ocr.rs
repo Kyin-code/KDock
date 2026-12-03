@@ -68,9 +68,9 @@ pub fn ocr_image(path: &Path) -> Result<String, String> {
         let out = cmd
             .output()
             .map_err(|e| format!("启动 Windows OCR 失败: {e}"))?;
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let text = crate::shell::decode(&out.stdout).trim().to_string();
         if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            let err = crate::shell::decode(&out.stderr).trim().to_string();
             return Err(format!(
                 "Windows OCR 失败（退出码 {:?}）：{}",
                 out.status.code(),

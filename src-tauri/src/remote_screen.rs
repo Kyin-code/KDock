@@ -375,9 +375,10 @@ fn vnc_thread(
     let mut fb = vec![0u8; (w as usize) * (h as usize) * 4];
     let mut need_full = true;
     let frame_ms = (1000 / fps.max(1)) as u64;
-    let mut last_emit = Instant::now() - Duration::from_millis(frame_ms);
+    let now = Instant::now();
+    let mut last_emit = now.checked_sub(Duration::from_millis(frame_ms)).unwrap_or(now);
     // agent 的 screen_shot 用：最多 500ms 存一帧，别每帧都克隆一份原图
-    let mut last_store = Instant::now() - Duration::from_millis(1000);
+    let mut last_store = now.checked_sub(Duration::from_millis(1000)).unwrap_or(now);
     let mut frames = 0u32;
     let mut fps_t0 = Instant::now();
     let mut cur_fps = 0f32;
@@ -483,9 +484,14 @@ fn vnc_thread(
                                     }
                                 };
                                 let (dx, dy) = (rect.x as usize, rect.y as usize);
-                                for row in 0..rect.h as usize {
+                                let copy_rows: Vec<usize> = if dy > sy {
+                                    (0..rect.h as usize).rev().collect()
+                                } else {
+                                    (0..rect.h as usize).collect()
+                                };
+                                for row in copy_rows {
                                     if dy + row >= h as usize || sy + row >= h as usize {
-                                        break;
+                                        continue;
                                     }
                                     let n = (rect.w as usize).min((w as usize).saturating_sub(dx)).min((w as usize).saturating_sub(sx));
                                     if n == 0 {

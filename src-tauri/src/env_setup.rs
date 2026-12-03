@@ -1220,8 +1220,8 @@ fn run_out_status(prog: &str, args: &[&str]) -> Option<(i32, String)> {
     }
     let child = crate::process_guard::spawn(&mut c).ok()?;
     let out = child.wait_with_output().ok()?;
-    let mut s = String::from_utf8_lossy(&out.stdout).to_string();
-    s.push_str(&String::from_utf8_lossy(&out.stderr));
+    let mut s = crate::shell::decode(&out.stdout);
+    s.push_str(&crate::shell::decode(&out.stderr));
     Some((out.status.code().unwrap_or(-1), s))
 }
 
@@ -1429,10 +1429,13 @@ fn pnputil_infs() -> String {
 fn has_original_inf(infs: &str, name: &str) -> bool {
     let want = name.trim().to_ascii_lowercase();
     infs.lines().any(|line| {
-        line.to_ascii_lowercase()
+        let lower = line.to_ascii_lowercase();
+        let value = lower
             .split_once("original name:")
-            .map(|(_, value)| value.trim() == want)
-            .unwrap_or(false)
+            .or_else(|| line.split_once("原始名称:"))
+            .or_else(|| line.split_once("原始名称："))
+            .map(|(_, v)| v.trim().to_ascii_lowercase());
+        value.as_deref() == Some(want.as_str())
     })
 }
 
@@ -2495,7 +2498,7 @@ pub async fn env_install(
                 .or_else(|| {
                     run_out(
                         "python.exe",
-                        &["-3", &script.to_string_lossy(), &dec_src.to_string_lossy(), &dst.to_string_lossy()],
+                        &[&script.to_string_lossy(), &dec_src.to_string_lossy(), &dst.to_string_lossy()],
                     )
                 })
                 .ok_or_else(|| "需要 Python 3 来适配 DSView 解码器（环境配置里装 Python）".to_string())?;

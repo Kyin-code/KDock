@@ -837,6 +837,10 @@ export const EN = {
   "是另一套：": " is a separate scheme: ",
   // ============ 传输页「更多」面板 ============
   "更多 ⋯": "More ⋯", "显示": "Display", "编码": "Encoding",
+  "接收分帧": "RX framing", "自动": "Auto", "按换行": "By newline", "按空闲": "By idle",
+  "接收空闲间隔": "RX idle gap",
+  "串口/TCP 可调；UDP 按数据报，SSH 按换行":
+    "Configurable for serial/TCP; UDP uses datagrams, SSH uses newlines",
   "仅 RX": "RX only",
   "打开输出目录": "Open output folder",
   "退出 ASCII 交互": "Exit ASCII mode",

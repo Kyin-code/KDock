@@ -362,8 +362,10 @@ fn fetch_now(app: &AppHandle, force: bool, snapshot: String) -> Result<Value, St
 }
 
 #[tauri::command]
-pub fn netip_refresh(app: AppHandle) -> Result<Value, String> {
-    fetch_now(&app, true, network_snapshot())
+pub async fn netip_refresh(app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || fetch_now(&app, true, network_snapshot()))
+        .await
+        .map_err(|e| format!("刷新网络出口失败：{e}"))?
 }
 
 /// 网络监测分两层（参考 FlClash 的 connectivity 事件 + route epoch）：
@@ -443,9 +445,8 @@ pub fn start_monitor(app: AppHandle) {
                 let needs_value = s.last_snapshot != fingerprint || s.location.is_none();
                 let cooldown_done = now_ms() >= s.last_auto_failure_ms;
                 needs_value
-                    && s.last_attempt_snapshot != fingerprint
                     && s.requests < DAILY_LIMIT
-                    && cooldown_done
+                    && (s.last_attempt_snapshot != fingerprint || cooldown_done)
             };
             if !should_probe { continue; }
 

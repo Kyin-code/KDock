@@ -841,13 +841,13 @@ unsafe fn read_config_descriptor(hub: HANDLE, port: u32) -> Option<Value> {
         if blen < 2 || i + blen > total { break; }
         let dtype = data[i + 1];
         match dtype {
-            4 => { // interface
+            4 if blen >= 6 => { // interface
                 if let Some((n, alt, cls, eps)) = cur.take() {
                     ifaces.push(json!({ "number": n, "alt": alt, "class": cls, "endpoints": eps }));
                 }
                 cur = Some((data[i + 2], data[i + 3], data[i + 5], Vec::new()));
             }
-            5 => { // endpoint
+            5 if blen >= 7 => { // endpoint
                 if let Some((_, _, _, eps)) = cur.as_mut() {
                     let addr = data[i + 2];
                     let attr = data[i + 3];

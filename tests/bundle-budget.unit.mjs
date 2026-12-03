@@ -37,6 +37,9 @@ function addInitial(key) {
   for (const dependency of item.imports || []) addInitial(dependency);
 }
 addInitial("index.html");
+// The RX framing controls are imported during startup, so count that lazy
+// chunk as part of the initial transfer rather than hiding it from the budget.
+addInitial("src/rx-framing.js");
 const initialChunks = chunks.filter((chunk) => initialFiles.has(chunk.file));
 const initialBytes = initialChunks.reduce((total, chunk) => total + chunk.bytes, 0);
 const initialGzip = initialChunks.reduce((total, chunk) => total + chunk.gzip, 0);
@@ -69,7 +72,7 @@ assert.ok(
   entryChunk.bytes < chunks.reduce((total, chunk) => total + chunk.bytes, 0) * 0.75,
   "entry chunk still dominates all emitted JavaScript",
 );
-assert.ok(initialBytes <= 663 * 1000, `initial JavaScript is ${(initialBytes / 1000).toFixed(2)} kB, expected <= 663 kB`);
+assert.ok(initialBytes <= 665 * 1000, `initial JavaScript is ${(initialBytes / 1000).toFixed(2)} kB, expected <= 665 kB`);
 assert.ok(initialGzip <= 260 * 1000, `initial JavaScript gzip is ${(initialGzip / 1000).toFixed(2)} kB, expected <= 260 kB`);
 
 console.log(JSON.stringify({

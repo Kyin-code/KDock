@@ -189,6 +189,14 @@ let history = [];
 let rxBuffer = [];
 let rxMode = "text";
 let rxOnly = localStorage.getItem("kdock_rx_only") === "1";
+let rxFramingApply = () => Promise.resolve();
+const rxFramingReady = import("./rx-framing.js")
+  .then(({ rxFramingSync }) => {
+    rxFramingApply = rxFramingSync;
+    return rxFramingApply(mode);
+  })
+  .catch(() => {});
+const rxFramingSync = (save = false) => rxFramingReady.then(() => rxFramingApply(mode, save));
 let tailEntry = null;      // "正在长的半行"（设备还没发换行），渲染在最后一行、就地更新
 let rxEntryNo = 0;
 let rxRedrawDeferred = false;
@@ -501,6 +509,7 @@ function switchMode(next) {
   document.querySelectorAll("[data-mode]").forEach((el) => {
     el.hidden = el.dataset.mode !== next;
   });
+  void rxFramingSync();
   if (next === "ssh") {
     sshHistoryController().then((controller) => controller.bind()).catch(() => {});
   }
@@ -1045,6 +1054,7 @@ async function refreshStats() {
 
 async function doOpen() {
   try {
+    await rxFramingSync(true);
     const endpoint = buildEndpoint();
     const msg = await invoke("open_transport", { endpoint });
     toast(window.kdockTranslateText ? window.kdockTranslateText(msg) : msg);
@@ -14616,8 +14626,6 @@ async function main() {
       redrawRx();
     };
   }
-
-
   // 会话：保存/加载/导出 —— 都用系统原生对话框选路径（目录输入框只当"默认目录"）
   const sessFile = (name) => joinFile(
     $("sess-dir").value.trim()

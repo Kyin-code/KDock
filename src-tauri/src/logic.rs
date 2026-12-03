@@ -416,7 +416,17 @@ fn vcd_from_samples(path: &Path, rate: u64, channels: &[String], samples: &[u8],
     if rate == 0 || bps == 0 || channels.is_empty() {
         return Err("采样率 / 通道 / 位宽不合法".into());
     }
+    if channels.len() > bps * 8 {
+        return Err(format!(
+            "通道数（{}）超过每采样位宽上限（{}）",
+            channels.len(),
+            bps * 8
+        ));
+    }
     let n = (samples.len() / bps).min(2_000_000);
+    if n == 0 {
+        return Err("没有可解码的采样数据".into());
+    }
     let ids = ["!", "\"", "#", "$", "%", "&", "'", "(", ")", "*", "+", ",", "-", ".", "/", ":"];
     let mut s = String::with_capacity(n / 4 + 4096);
     s.push_str("$timescale 1ns $end\n$scope module logic $end\n");

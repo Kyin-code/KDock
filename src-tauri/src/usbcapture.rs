@@ -239,7 +239,9 @@ impl Parser {
                 self.buf[pos + 11],
             ]) as usize;
             if incl > 4 * 1024 * 1024 {
-                break;
+                // Corrupt/resynced PCAP length: drop buffer so parser doesn't stall and grow unbounded.
+                self.buf.clear();
+                return out;
             }
             let total = 16 + incl;
             if self.buf.len() < pos + total {
@@ -370,11 +372,12 @@ pub async fn usbpcap_start(
         let _ = std::fs::write(&c.stopfile, b"stop");
     }
     let cmd = find_cmd().ok_or_else(|| "没装 USBPcap —— 到「环境配置」里装一下".to_string())?;
+    let ps_esc = |s: &str| s.replace('\'', "''");
     let filter = devices.unwrap_or_default().trim().to_string();
-    let pick = if filter.is_empty() {
-        "-A".to_string()
+    let extra_args = if filter.is_empty() {
+        "'-A'".to_string()
     } else {
-        format!("--devices {filter}")
+        format!("'--devices','{}'", ps_esc(&filter))
     };
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -390,22 +393,22 @@ pub async fn usbpcap_start(
 
     let script = format!(
         "$ErrorActionPreference='Stop'\n\
-         $p = Start-Process -FilePath '{}' -ArgumentList '-d','{}','{}','-o','-' -PassThru -WindowStyle Hidden -RedirectStandardOutput '{}' -RedirectStandardError '{}'\n\
+         $p = Start-Process -FilePath '{}' -ArgumentList '-d','{}',{},'-o','-' -PassThru -WindowStyle Hidden -RedirectStandardOutput '{}' -RedirectStandardError '{}'\n\
          while (-not (Test-Path -LiteralPath '{}')) {{ Start-Sleep -Milliseconds 200 }}\n\
          if (-not $p.HasExited) {{ Stop-Process -Id $p.Id -Force }}\n\
          Remove-Item -LiteralPath '{}' -ErrorAction SilentlyContinue\n",
-        cmd.display(),
-        device,
-        pick,
-        pcap.display(),
-        errfile.display(),
-        stopfile.display(),
-        stopfile.display()
+        ps_esc(&cmd.display().to_string()),
+        ps_esc(&device),
+        extra_args,
+        ps_esc(&pcap.display().to_string()),
+        ps_esc(&errfile.display().to_string()),
+        ps_esc(&stopfile.display().to_string()),
+        ps_esc(&stopfile.display().to_string())
     );
     std::fs::write(&ps1, script).map_err(|e| format!("写提权脚本失败：{e}"))?;
     let ps = format!(
         "Start-Process -FilePath 'powershell.exe' -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','{}' -Verb RunAs -WindowStyle Hidden",
-        ps1.display()
+        ps_esc(&ps1.display().to_string())
     );
     let st = std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])

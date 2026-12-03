@@ -171,29 +171,30 @@ impl Ftp {
         let mut buf = [0u8; 1];
         // 逐行读：FTP 应答最多几行，且必须读到 "NNN " 才算结束
         loop {
-            let mut line = String::new();
+            let mut raw = Vec::new();
             loop {
                 let n = self.ctrl.read(&mut buf).map_err(|e| io_err("读应答", e))?;
                 if n == 0 {
-                    if line.is_empty() && out.is_empty() {
+                    if raw.is_empty() && out.is_empty() {
                         return Err("服务器把连接关了（没给应答）".into());
                     }
                     break;
                 }
-                line.push(buf[0] as char);
-                if line.ends_with("\n") {
-                    break;
-                }
-                if line.len() > 4096 {
+                raw.push(buf[0]);
+                if buf[0] == b'\n' || raw.len() > 4096 {
                     break;
                 }
             }
-            if line.is_empty() {
+            if raw.is_empty() {
                 break;
             }
+            let line = String::from_utf8_lossy(&raw);
             out.push_str(&line);
             let t = line.trim_end();
-            if t.len() >= 4 && t.as_bytes()[3] == b' ' {
+            if t.len() >= 4
+                && t.as_bytes()[0..3].iter().all(|b| b.is_ascii_digit())
+                && t.as_bytes()[3] == b' '
+            {
                 break;
             }
             if out.len() > 16 * 1024 {
@@ -252,7 +253,7 @@ impl Ftp {
         tcp.set_read_timeout(Some(IO_TIMEOUT)).ok();
         tcp.set_write_timeout(Some(IO_TIMEOUT)).ok();
         tcp.set_nodelay(true).ok();
-        let peer = addr.ip();
+        let peer = tcp.peer_addr().map(|a| a.ip()).unwrap_or_else(|_| addr.ip());
         let tls = tls_config(cfg.insecure);
         let mut me = Ftp {
             ctrl: if cfg.implicit {
@@ -333,7 +334,7 @@ impl Ftp {
                     .and_then(|s| s.split(')').next())
                     .ok_or_else(|| format!("看不懂 PASV 应答：{}", t.trim()))?;
                 let nums: Vec<u16> = inside.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-                if nums.len() < 6 {
+                if nums.len() < 6 || nums[4] > 255 || nums[5] > 255 {
                     return Err(format!("看不懂 PASV 应答：{}", t.trim()));
                 }
                 let port = nums[4] * 256 + nums[5];
@@ -531,10 +532,11 @@ fn parse_list(text: &str) -> Vec<Entry> {
             let is_dir = up.contains("<DIR>");
             let size = if is_dir { 0 } else { parts[2].replace(',', "").parse().unwrap_or(0) };
             let name = if is_dir {
-                match up.find("<DIR>") {
-                    Some(i) => line[i + 5..].trim().to_string(),
-                    None => String::new(),
-                }
+                line.as_bytes()
+                    .windows(5)
+                    .position(|w| w.eq_ignore_ascii_case(b"<DIR>"))
+                    .map(|i| line[i + 5..].trim().to_string())
+                    .unwrap_or_default()
             } else {
                 parts[3..].join(" ")
             };
@@ -792,7 +794,7 @@ pub fn tftp_send_from(
                         if let Some(b) = parse_bs(&buf[2..n]) {
                             blk = b;
                         }
-                        send_ack(&sock, peer, 0)?;
+                        // RFC 2347: WRQ OACK is acknowledged directly by DATA block 1, not ACK 0.
                         break;
                     }
                     TFTP_ACK => {
@@ -815,12 +817,15 @@ pub fn tftp_send_from(
         }
     }
 
-    // 一块一块发
-    let chunks: Vec<&[u8]> = if data.is_empty() {
+    // 一块一块发；RFC 1350 规定文件长度正好是 blk 整数倍时必须补发一个 0 字节结束包
+    let mut chunks: Vec<&[u8]> = if data.is_empty() {
         vec![&data[..0]]
     } else {
         data.chunks(blk).collect()
     };
+    if !data.is_empty() && data.len() % blk == 0 {
+        chunks.push(&data[..0]);
+    }
     let mut last = 0u16;
     for (i, c) in chunks.iter().enumerate() {
         let block = (i as u16).wrapping_add(1);
@@ -1084,18 +1089,29 @@ fn srv_log(app: &AppHandle, text: &str) {
     let _ = app.emit("tftp://log", json!({ "text": text, "ts": kdock_core::session::now_ms() }));
 }
 
-/// 把客户端给的路径收拾成"根目录里的一个相对路径"，顺手挡住 `..` 穿越
+/// 把客户端给的路径收拾成"根目录里的一个相对路径"，顺手挡住 `..` 与 Windows 盘符穿越
 fn safe_join(root: &str, remote: &str) -> Result<std::path::PathBuf, String> {
     let rel = remote.trim().trim_start_matches(['/', '\\']).replace('\\', "/");
     let mut out = std::path::PathBuf::from(root);
+    let mut pushed = false;
     for part in rel.split('/') {
         if part.is_empty() || part == "." {
             continue;
         }
-        if part == ".." {
-            return Err("路径里不能有 ..（只允许根目录下面）".into());
+        if part == ".." || part.contains(':') || part.contains('\0') {
+            return Err("路径非法（不允许 ..、盘符或空字节，只允许根目录下面）".into());
         }
-        out.push(part);
+        let mut comps = std::path::Path::new(part).components();
+        match (comps.next(), comps.next()) {
+            (Some(std::path::Component::Normal(_)), None) => {
+                out.push(part);
+                pushed = true;
+            }
+            _ => return Err("路径非法（只允许相对文件名）".into()),
+        }
+    }
+    if !pushed {
+        return Err("文件名不能为空".into());
     }
     Ok(out)
 }
@@ -1166,7 +1182,8 @@ fn srv_handle(
     let opts = &rest[name_end + 1..];
     let mut blk: usize = 512;
     let size_only = opts.windows(5).any(|w| w.eq_ignore_ascii_case(b"tsize"));
-    if let Some(b) = parse_bs(opts) {
+    let req_blk = parse_bs(opts);
+    if let Some(b) = req_blk {
         blk = b;
     }
     let path = safe_join(root, &remote)?;
@@ -1180,8 +1197,8 @@ fn srv_handle(
             let _ = send_err(&sock, from, 1, &format!("{remote}: {e}"));
             format!("读 {} 失败: {e}", path.display())
         })?;
-        // 选项应答（含 tsize：有些客户端要它才知道文件多大）
-        let oack = build_oack(blk, if size_only { Some(data.len() as u64) } else { None });
+        // 只在客户端显式协商了 blksize 或 tsize 时才回 OACK（避免破坏纯 RFC 1350 客户端）
+        let oack = build_oack(req_blk, if size_only { Some(data.len() as u64) } else { None });
         let mut ack = [0u8; 4];
         if let Some(o) = oack {
             sock.send_to(&o, from).map_err(|e| format!("发 OACK 失败: {e}"))?;
@@ -1190,7 +1207,10 @@ fn srv_handle(
                 return Err("没收到 ACK 0".into());
             }
         }
-        let chunks: Vec<&[u8]> = if data.is_empty() { vec![&data[..0]] } else { data.chunks(blk).collect() };
+        let mut chunks: Vec<&[u8]> = if data.is_empty() { vec![&data[..0]] } else { data.chunks(blk).collect() };
+        if !data.is_empty() && data.len() % blk == 0 {
+            chunks.push(&data[..0]);
+        }
         for (i, c) in chunks.iter().enumerate() {
             let block = (i as u16).wrapping_add(1);
             // 最后一块（短块）发出去就算了：客户端收完就直接写盘退出，
@@ -1239,9 +1259,11 @@ fn srv_handle(
     }
     let mut out: Vec<u8> = Vec::new();
     let mut oack_sent = false;
-    if let Some(o) = build_oack(blk, None) {
+    if let Some(o) = build_oack(req_blk, None) {
         sock.send_to(&o, from).map_err(|e| format!("发 OACK 失败: {e}"))?;
         oack_sent = true;
+    } else {
+        send_ack(&sock, from, 0)?;
     }
     let mut expect: u16 = 1;
     let mut buf = vec![0u8; 65536];
@@ -1282,7 +1304,7 @@ fn srv_handle(
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
-                break;
+                return Err("接收数据超时，已放弃未完整的文件".into());
             }
             Err(e) => return Err(format!("收数据失败: {e}")),
         }
@@ -1295,12 +1317,17 @@ fn srv_handle(
     Ok(())
 }
 
-fn build_oack(blk: usize, tsize: Option<u64>) -> Option<Vec<u8>> {
+fn build_oack(blk: Option<usize>, tsize: Option<u64>) -> Option<Vec<u8>> {
+    if blk.is_none() && tsize.is_none() {
+        return None;
+    }
     let mut o = Vec::new();
     o.extend_from_slice(&TFTP_OACK.to_be_bytes());
-    o.extend_from_slice(b"blksize\0");
-    o.extend_from_slice(blk.to_string().as_bytes());
-    o.push(0);
+    if let Some(b) = blk {
+        o.extend_from_slice(b"blksize\0");
+        o.extend_from_slice(b.to_string().as_bytes());
+        o.push(0);
+    }
     if let Some(t) = tsize {
         o.extend_from_slice(b"tsize\0");
         o.extend_from_slice(t.to_string().as_bytes());
@@ -1507,7 +1534,7 @@ mod tests {
             if op == TFTP_RRQ {
                 // 先 OACK（blksize），再一块块发
                 let blk = parse_bs(&buf[2..n]).unwrap_or(512);
-                let o = build_oack(blk, None).unwrap();
+                let o = build_oack(Some(blk), None).unwrap();
                 s.send_to(&o, from).unwrap();
                 let mut ack = [0u8; 4];
                 let _ = s.recv_from(&mut ack);
@@ -1523,7 +1550,7 @@ mod tests {
                 }
             } else {
                 let blk = parse_bs(&buf[2..n]).unwrap_or(512);
-                s.send_to(&build_oack(blk, None).unwrap(), from).unwrap();
+                s.send_to(&build_oack(Some(blk), None).unwrap(), from).unwrap();
                 let mut expect = 1u16;
                 let mut out: Vec<u8> = Vec::new();
                 loop {
@@ -1611,12 +1638,15 @@ mod tests {
         assert!(safe_join("C:\\tftp", "/fw/app.bin").is_ok());
         assert!(safe_join("C:\\tftp", "../windows/system32/x.dll").is_err());
         assert!(safe_join("C:\\tftp", "a/../../x").is_err());
+        assert!(safe_join("C:\\tftp", "C:/Windows/win.ini").is_err());
+        assert!(safe_join("C:\\tftp", "D:evil.bin").is_err());
     }
 
     #[test]
     fn tftp_oack_roundtrip_blksize() {
-        let o = build_oack(1468, Some(4096)).unwrap();
+        let o = build_oack(Some(1468), Some(4096)).unwrap();
         assert_eq!(u16::from_be_bytes([o[0], o[1]]), TFTP_OACK);
         assert_eq!(parse_bs(&o[2..]), Some(1468));
+        assert!(build_oack(None, None).is_none());
     }
 }

@@ -168,5 +168,24 @@ pub fn cache_delete(app: AppHandle, keys: Vec<String>) -> Result<Value, String> 
 /// 重启应用（删完缓存/改完配置之后用，保证内存里的旧状态不残留）
 #[tauri::command]
 pub fn app_restart(app: AppHandle) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // KDock sits inside a KILL_ON_JOB_CLOSE Job (with BREAKAWAY_OK).
+        // Break away so the relaunched instance survives the exiting process.
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        if let Ok(exe) = std::env::current_exe() {
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            if std::process::Command::new(exe)
+                .args(args)
+                .creation_flags(CREATE_BREAKAWAY_FROM_JOB)
+                .spawn()
+                .is_ok()
+            {
+                app.exit(0);
+                return;
+            }
+        }
+    }
     app.restart();
 }

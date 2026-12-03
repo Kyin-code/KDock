@@ -205,11 +205,14 @@ fn hostkey_get(host: &str, port: u16) -> Option<String> {
 }
 
 fn hostkey_put(host: &str, port: u16, fp: &str) {
-    let p = match HOSTKEY_FILE.lock().ok().and_then(|g| g.clone()) {
-        Some(p) => p,
-        None => return,
+    let guard = match HOSTKEY_FILE.lock() {
+        Ok(g) => g,
+        Err(_) => return,
     };
-    let mut lines: Vec<String> = std::fs::read_to_string(&p)
+    let Some(p) = guard.as_ref() else {
+        return;
+    };
+    let mut lines: Vec<String> = std::fs::read_to_string(p)
         .unwrap_or_default()
         .lines()
         .filter(|l| !l.trim().is_empty() && !l.starts_with(&format!("{host}:{port} ")))
@@ -219,7 +222,7 @@ fn hostkey_put(host: &str, port: u16, fp: &str) {
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).ok();
     }
-    let _ = std::fs::write(&p, lines.join("\n") + "\n");
+    let _ = std::fs::write(p, lines.join("\n") + "\n");
 }
 
 /// plink 遇到"没缓存过的主机"时，会在 -batch 模式下把指纹打印出来然后放弃 ——
@@ -280,13 +283,28 @@ fn plink_run(
         c.creation_flags(0x0800_0000);
     }
     let mut child = crate::process_guard::spawn(&mut c).ok()?;
+    let out_reader = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
     let t0 = std::time::Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(st)) => {
-                let out = child.wait_with_output().ok()?;
-                let mut s = String::from_utf8_lossy(&out.stdout).to_string();
-                s.push_str(&String::from_utf8_lossy(&out.stderr));
+                let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+                let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+                let mut s = crate::shell::decode(&stdout);
+                s.push_str(&crate::shell::decode(&stderr));
                 return Some((st.code().unwrap_or(-1), s));
             }
             Ok(None) => {
@@ -300,7 +318,10 @@ fn plink_run(
                 }
                 std::thread::sleep(Duration::from_millis(60));
             }
-            Err(_) => return None,
+            Err(_) => {
+                crate::process_guard::terminate_tree(&mut child);
+                return None;
+            }
         }
     }
 }
@@ -313,12 +334,19 @@ fn plink_ensure_hostkey(
     user: &str,
     password: &str,
     extra: &str,
+    key_path: Option<&str>,
     should_stop: &dyn Fn() -> bool,
 ) -> Option<String> {
     if let Some(k) = hostkey_get(host, port) {
         return Some(k);
     }
-    let args = plink_args(host, port, user, password, extra, None, Some("echo kdock-probe"));
+    let mut args = plink_args(host, port, user, password, extra, None, Some("echo kdock-probe"));
+    if let Some(k) = key_path {
+        if let Some(host_pos) = args.len().checked_sub(2) {
+            args.insert(host_pos, k.to_string());
+            args.insert(host_pos, "-i".into());
+        }
+    }
     let (_, text) = plink_run(exe, &args, Duration::from_secs(12), Some(should_stop))?;
     let fp = parse_plink_fingerprint(&text)?;
     hostkey_put(host, port, &fp);
@@ -343,18 +371,23 @@ pub fn ssh_run_once(
         return Err("要填主机".into());
     }
     let port = if port == 0 { 22 } else { port };
-    let mut extra = String::new();
-    if !key.trim().is_empty() {
-        extra = format!("-i {}", key.trim());
-    }
+    let key_trimmed = key.trim();
+    let key_opt = (!key_trimmed.is_empty()).then_some(key_trimmed);
     let mut c;
     if !password.is_empty() {
         let exe = find_plink().ok_or_else(|| {
             "密码登录要用 PuTTY 的 plink（Windows 自带的 ssh.exe 只在控制台里读密码，管道喂不进去）。到「环境配置 → PuTTY plink」一键安装。".to_string()
         })?;
-        let fp = plink_ensure_hostkey(&exe, host, port, user, password, &extra, should_stop);
+        let fp = plink_ensure_hostkey(&exe, host, port, user, password, "", key_opt, should_stop);
         c = Command::new(&exe);
-        c.args(plink_args(host, port, user, password, &extra, fp.as_deref(), Some(cmd)));
+        let mut args = plink_args(host, port, user, password, "", fp.as_deref(), Some(cmd));
+        if let Some(k) = key_opt {
+            if let Some(host_pos) = args.len().checked_sub(2) {
+                args.insert(host_pos, k.to_string());
+                args.insert(host_pos, "-i".into());
+            }
+        }
+        c.args(args);
     } else {
         let exe = find_ssh().ok_or_else(|| {
             "没找到 ssh.exe。到「环境配置 → OpenSSH 客户端」一键安装。".to_string()
@@ -364,8 +397,8 @@ pub fn ssh_run_once(
         c.args(["-o", "BatchMode=yes"]);
         c.args(["-o", "StrictHostKeyChecking=accept-new"]);
         c.args(["-o", "ConnectTimeout=10"]);
-        if !key.trim().is_empty() {
-            c.args(["-i", key.trim()]);
+        if let Some(k) = key_opt {
+            c.args(["-i", k]);
         }
         let target = if user.trim().is_empty() { host.to_string() } else { format!("{}@{host}", user.trim()) };
         c.arg(target);
@@ -380,13 +413,28 @@ pub fn ssh_run_once(
     }
     let mut child = crate::process_guard::spawn(&mut c)
         .map_err(|e| format!("起 ssh 进程失败: {e}"))?;
+    let out_reader = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
     let t0 = std::time::Instant::now();
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(st) => {
-                let out = child.wait_with_output().map_err(|e| e.to_string())?;
-                let mut s = String::from_utf8_lossy(&out.stdout).to_string();
-                let err = String::from_utf8_lossy(&out.stderr);
+                let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+                let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+                let mut s = crate::shell::decode(&stdout);
+                let err = crate::shell::decode(&stderr);
                 if !err.trim().is_empty() {
                     if !s.is_empty() && !s.ends_with('\n') {
                         s.push('\n');
@@ -417,7 +465,7 @@ struct SshInner {
     /// stdout / stderr 两条泵线都往这里塞，读的一方从这里取 ——
     /// 合成一路的好处：密码提示、指纹确认（走 stderr）和正文（stdout）在同一处按顺序显示
     rx: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
-    dead: AtomicBool,
+    dead: std::sync::Arc<AtomicBool>,
 }
 
 /// SSH 连接：一个 ssh.exe 进程 + 它的 stdin/stdout 管道
@@ -428,13 +476,14 @@ impl SshConn {
     /// 起一个 ssh 会话。password 非空时自动应答第一次密码提示。
     pub fn spawn(host: &str, port: u16, user: &str, password: &str, extra: &str) -> Result<SshConn, String> {
         use std::process::{Command, Stdio};
+        let host = host.trim();
+        let user = user.trim();
         let port = if port == 0 { 22 } else { port };
         let target = if user.is_empty() { host.to_string() } else { format!("{user}@{host}") };
-        let use_plink = !password.is_empty() && find_plink().is_some();
+        let plink_exe = if !password.is_empty() { find_plink() } else { None };
         let mut cmd;
-        if use_plink {
-            let exe = find_plink().expect("plink 在上面判断过存在");
-            let fp = plink_ensure_hostkey(&exe, host, port, user, password, extra, &|| false);
+        if let Some(exe) = plink_exe {
+            let fp = plink_ensure_hostkey(&exe, host, port, user, password, extra, None, &|| false);
             cmd = Command::new(&exe);
             cmd.args(plink_args(host, port, user, password, extra, fp.as_deref(), None));
         } else {
@@ -473,12 +522,20 @@ impl SshConn {
         let stderr: Option<Box<dyn Read + Send>> = child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
         let (stdin, stdout) = match (stdin, stdout) {
             (Some(i), Some(o)) => (i, o),
-            _ => return Err("ssh 的管道没建起来".into()),
+            _ => {
+                crate::process_guard::terminate_tree(&mut child);
+                return Err("ssh 的管道没建起来".into());
+            }
         };
         let rx: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>> =
             std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
-        for mut f in [Some(stdout), stderr].into_iter().flatten() {
+        let dead = std::sync::Arc::new(AtomicBool::new(false));
+        let pumps: Vec<Box<dyn Read + Send>> = [Some(stdout), stderr].into_iter().flatten().collect();
+        let active_pumps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(pumps.len()));
+        for mut f in pumps {
             let q = rx.clone();
+            let d = dead.clone();
+            let rem = active_pumps.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
                 loop {
@@ -494,20 +551,23 @@ impl SshConn {
                         }
                     }
                 }
+                if rem.fetch_sub(1, Ordering::AcqRel) == 1 {
+                    d.store(true, Ordering::Release);
+                }
             });
         }
         let inner = std::sync::Arc::new(SshInner {
             child: std::sync::Mutex::new(child),
             stdin: std::sync::Mutex::new(Some(stdin)),
             rx,
-            dead: AtomicBool::new(false),
+            dead,
         });
         Ok(SshConn(inner))
     }
 
     /// 结束这个会话（杀 ssh.exe；远端 shell 会跟着退）
     pub fn kill(&self) {
-        self.0.dead.store(true, Ordering::Relaxed);
+        self.0.dead.store(true, Ordering::Release);
         if let Ok(mut c) = self.0.child.lock() {
             let _ = c.kill();
         }
@@ -518,18 +578,17 @@ impl SshConn {
 
     /// 从合并后的接收队列里取数据；队列空就报"空闲超时"（上层按空闲处理，不会当成断开）
     fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if self.0.dead.load(Ordering::Relaxed) {
-            return Ok(0);
-        }
         if let Ok(mut q) = self.0.rx.lock() {
             if !q.is_empty() {
                 let n = buf.len().min(q.len());
-                for (i, slot) in buf.iter_mut().take(n).enumerate() {
-                    let _ = i;
+                for slot in buf.iter_mut().take(n) {
                     *slot = q.pop_front().unwrap_or(0);
                 }
                 return Ok(n);
             }
+        }
+        if self.0.dead.load(Ordering::Acquire) {
+            return Ok(0);
         }
         std::thread::sleep(Duration::from_millis(8)); // 别空转烧 CPU：约 120Hz 的轮询
         Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "ssh 空闲"))
@@ -577,6 +636,17 @@ impl Conn {
             Conn::Tcp(s) => s.read(buf),
             Conn::Udp(u) => u.recv_learn(buf).map_err(net_to_io),
             Conn::Ssh(s) => s.read(buf),
+        }
+    }
+
+    pub fn set_read_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
+        match self {
+            Conn::Serial(p) => p
+                .set_timeout(timeout)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+            Conn::Tcp(s) => s.set_read_timeout(Some(timeout)),
+            Conn::Udp(u) => u.set_read_timeout(timeout).map_err(net_to_io),
+            Conn::Ssh(_) => Ok(()),
         }
     }
 
@@ -659,6 +729,11 @@ impl Conn {
         !matches!(self, Conn::Udp(_))
     }
 
+    /// SSH 的换行由远端 PTY 决定，必须继续按终端语义处理。
+    pub fn is_ssh(&self) -> bool {
+        matches!(self, Conn::Ssh(_))
+    }
+
     /// UDP 端点（非 UDP 返回 `None`）。UI 可以据此显示真实绑定的端口。
     pub fn udp(&self) -> Option<&UdpEndpoint> {
         match self {
@@ -693,7 +768,8 @@ pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
             port,
             local_addr,
         } => {
-            if host.trim().is_empty() {
+            let host = host.trim();
+            if host.is_empty() {
                 return Err("TCP Client 没填目标地址".into());
             }
             if *port == 0 {
@@ -715,16 +791,18 @@ pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
             remote_host,
             remote_port,
         } => {
-            if (!remote_host.trim().is_empty()) != (*remote_port != 0) {
+            let remote = remote_host.trim();
+            if (!remote.is_empty()) != (*remote_port != 0) {
                 return Err("UDP 远端地址和端口要同时填写，或同时留空".into());
             }
             let local = local_addr
                 .as_deref()
+                .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("0.0.0.0");
             let ep = UdpEndpoint::bind_host(local, *local_port).map_err(|e| e.to_string())?;
-            if !remote_host.is_empty() && *remote_port != 0 {
-                ep.set_remote(remote_host, *remote_port)
+            if !remote.is_empty() && *remote_port != 0 {
+                ep.set_remote(remote, *remote_port)
                     .map_err(|e| e.to_string())?;
             }
             ep.set_read_timeout(POLL_TIMEOUT)

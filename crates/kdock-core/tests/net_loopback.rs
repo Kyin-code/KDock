@@ -202,8 +202,8 @@ fn ac7_connect_to_configured_host_port() {
     let err = connect_tcp("127.0.0.1", dead, Duration::from_millis(800)).expect_err("应当连不上");
     assert!(err.to_string().contains("连接"), "错误的可读性: {err}");
 
-    // 域名解析失败：同样是可读的 Err
-    let err = connect_tcp("no-such-host.invalid", 1234, Duration::from_millis(500))
+    // 域名解析失败：同样是可读的 Err（用带空格的非法主机名，避免本机 TUN/Fake-IP 代理劫持 .invalid DNS）
+    let err = connect_tcp("bad host name", 1234, Duration::from_millis(500))
         .expect_err("非法主机名应当失败");
     assert!(err.to_string().contains("无法解析"), "错误的可读性: {err}");
 }

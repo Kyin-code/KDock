@@ -536,12 +536,12 @@ impl Svc {
                 return Err("UDP 响应头不对".into());
             }
             let len = u16::from_be_bytes([buf[4], buf[5]]) as usize;
-            if len + 6 > n || len < 7 {
+            if len + 6 > n || len < 9 {
                 return Err(format!("UDP 响应长度不对: {len}"));
             }
             let body = &buf[6..6 + len];
             let plen = u16::from_be_bytes([body[2], body[3]]) as usize;
-            if plen + 7 != len || crc8(&body[0..6 + plen]) != body[6 + plen] {
+            if plen < 2 || plen + 7 != len || crc8(&body[0..6 + plen]) != body[6 + plen] {
                 return Err("UDP 响应 CRC/长度不对".into());
             }
             let rseq = u16::from_be_bytes([body[4], body[5]]);
@@ -560,13 +560,13 @@ impl Svc {
                 return Err("响应头不对".into());
             }
             let n = u16::from_be_bytes([hdr[4], hdr[5]]) as usize;
-            if !(7..=1201).contains(&n) {
+            if !(9..=1201).contains(&n) {
                 return Err(format!("响应长度不对: {}", n));
             }
             let mut body = vec![0u8; n];
             Svc::read_exact_conn(&mut self.io, &mut body)?;
             let plen = u16::from_be_bytes([body[2], body[3]]) as usize;
-            if plen + 7 != n || crc8(&body[0..6 + plen]) != body[6 + plen] {
+            if plen < 2 || plen + 7 != n || crc8(&body[0..6 + plen]) != body[6 + plen] {
                 return Err("响应 CRC/长度不对".into());
             }
             let rseq = u16::from_be_bytes([body[4], body[5]]);
@@ -580,10 +580,16 @@ impl Svc {
     }
 
     /// 用完把底层连接还回去(界面还要继续用它)。
-    /// TCP 的读超时要恢复成 reader 轮询用的 50ms，否则 reader 会沿着这里的 6s 超时跑。
+    /// TCP / UDP 的读超时都要恢复成 reader 轮询用的 50ms，否则 reader 会沿着这里的 6s 超时跑。
     pub fn into_conn(self) -> Conn {
-        if let Conn::Tcp(s) = &self.io {
-            let _ = s.set_read_timeout(Some(crate::transport::POLL_TIMEOUT));
+        match &self.io {
+            Conn::Tcp(s) => {
+                let _ = s.set_read_timeout(Some(crate::transport::POLL_TIMEOUT));
+            }
+            Conn::Udp(u) => {
+                let _ = u.set_read_timeout(crate::transport::POLL_TIMEOUT);
+            }
+            _ => {}
         }
         self.io
     }
@@ -1026,7 +1032,10 @@ fn serial_wait_text_acc(conn: &mut Conn, needle: &str, total: Duration, acc: &mu
                     return true;
                 }
                 if acc.len() > 8192 {
-                    let cut = acc.len() - 4096;
+                    let mut cut = acc.len() - 4096;
+                    while cut < acc.len() && !acc.is_char_boundary(cut) {
+                        cut += 1;
+                    }
                     acc.drain(..cut);
                 }
             }
@@ -1486,7 +1495,10 @@ fn wait_text(ctx: &mut Ctx, conn: &mut Conn, needles: &[&str], total: Duration) 
         if let Some(b) = read_byte_logged(ctx, conn, Duration::from_millis(300), true) {
             acc.push(b as char);
             if acc.len() > 4096 {
-                let cut = acc.len() - 2048;
+                let mut cut = acc.len() - 2048;
+                while cut < acc.len() && !acc.is_char_boundary(cut) {
+                    cut += 1;
+                }
                 acc.drain(..cut);
             }
             if needles.iter().any(|n| acc.contains(n)) {

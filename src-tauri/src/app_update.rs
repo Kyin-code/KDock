@@ -67,7 +67,18 @@ pub struct DownloadedUpdate {
 
 fn valid_release_url(url: &str, download: bool) -> bool {
     let prefix = if download { DOWNLOAD_PREFIX } else { RELEASE_PREFIX };
-    url.starts_with(prefix) && !url.contains('\0')
+    let Some(rest) = url.strip_prefix(prefix) else {
+        return false;
+    };
+    if rest.is_empty() || url.contains('\0') || rest.contains('\\') {
+        return false;
+    }
+    let path_only = rest.split(['?', '#']).next().unwrap_or("");
+    let lower = path_only.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return false;
+    }
+    !path_only.split('/').any(|seg| seg == "." || seg == "..")
 }
 
 fn update_available(
@@ -596,10 +607,14 @@ pub fn app_update_launch(
 
 /// Startup-only check. The frontend calls this once, outside the UI-ready path.
 #[tauri::command]
-pub fn app_update_check(app: AppHandle) -> Result<UpdateCheck, String> {
+pub async fn app_update_check(app: AppHandle) -> Result<UpdateCheck, String> {
     let current_version = app.package_info().version.to_string();
-    let current_build = env!("KDOCK_BUILD_ID");
-    check_manifest(&current_version, current_build, &fetch_manifest()?)
+    let current_build = env!("KDOCK_BUILD_ID").to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        check_manifest(&current_version, &current_build, &fetch_manifest()?)
+    })
+    .await
+    .map_err(|e| format!("检查更新任务失败：{e}"))?
 }
 
 #[cfg(test)]

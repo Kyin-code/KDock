@@ -32,7 +32,7 @@ mod webview2;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serialport::{SerialPortInfo, SerialPortType};
@@ -45,6 +45,67 @@ use kdock_core::session::{now_ms, Direction, LogLine, SessionLog};
 use transport::{Conn, Endpoint};
 
 const READ_CHUNK: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RxFramingMode {
+    Auto,
+    Line,
+    Idle,
+}
+
+impl RxFramingMode {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "line" => Self::Line,
+            "idle" => Self::Idle,
+            _ => Self::Auto,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Line => "line",
+            Self::Idle => "idle",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RxFramingConfig {
+    mode: RxFramingMode,
+    gap_ms: u64,
+}
+
+impl Default for RxFramingConfig {
+    fn default() -> Self {
+        Self {
+            mode: RxFramingMode::Auto,
+            gap_ms: 20,
+        }
+    }
+}
+
+impl RxFramingConfig {
+    fn sanitized(mode: RxFramingMode, gap_ms: u64) -> Self {
+        Self {
+            mode,
+            gap_ms: gap_ms.clamp(4, 1000),
+        }
+    }
+
+    /// Poll often enough to notice the configured idle gap, but never make
+    /// shutdown/close wait for a large user-selected timeout.
+    fn poll_timeout(self) -> Duration {
+        Duration::from_millis(self.gap_ms.clamp(4, 50))
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct RxFramingView {
+    mode: &'static str,
+    gap_ms: u64,
+}
 
 // ── 展示用结构 ────────────────────────────────────────────────
 
@@ -303,15 +364,17 @@ fn capture_stop() {
 // ── 烧录：直接跑外部烧录器（openocd / J-Link / STM32CubeProgrammer），输出流式回前端 ──
 static FLASH_CHILD: LazyLock<Mutex<Option<Arc<Mutex<std::process::Child>>>>> =
     LazyLock::new(|| Mutex::new(None));
+static FLASH_RUN_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[tauri::command]
 fn flash_run(app: AppHandle, exe: String, args: Vec<String>) -> Result<(), String> {
+    let run_id = FLASH_RUN_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     // 先收掉上一个
     {
         let mut g = FLASH_CHILD.lock().expect("flash mutex");
         if let Some(c) = g.take() {
             if let Ok(mut c) = c.lock() {
-                let _ = c.kill();
+                process_guard::terminate_tree(&mut c);
             }
         }
     }
@@ -328,24 +391,36 @@ fn flash_run(app: AppHandle, exe: String, args: Vec<String>) -> Result<(), Strin
         .map_err(|e| format!("启动 {exe} 失败: {e}"))?;
     let out = child.stdout.take();
     let err = child.stderr.take();
-    if let Some(o) = out {
+    let out_handle = out.map(|o| {
         let a = app.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
-            for line in std::io::BufReader::new(o).lines().map_while(Result::ok) {
-                let _ = a.emit("flash://log", format!("{line}\n"));
+            let mut reader = std::io::BufReader::new(o);
+            let mut buf = Vec::new();
+            while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+                let line = crate::shell::decode(&buf);
+                buf.clear();
+                if FLASH_RUN_SEQ.load(Ordering::SeqCst) == run_id {
+                    let _ = a.emit("flash://log", line);
+                }
             }
-        });
-    }
-    if let Some(e2) = err {
+        })
+    });
+    let err_handle = err.map(|e2| {
         let a = app.clone();
         std::thread::spawn(move || {
             use std::io::BufRead;
-            for line in std::io::BufReader::new(e2).lines().map_while(Result::ok) {
-                let _ = a.emit("flash://log", format!("{line}\n"));
+            let mut reader = std::io::BufReader::new(e2);
+            let mut buf = Vec::new();
+            while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+                let line = crate::shell::decode(&buf);
+                buf.clear();
+                if FLASH_RUN_SEQ.load(Ordering::SeqCst) == run_id {
+                    let _ = a.emit("flash://log", line);
+                }
             }
-        });
-    }
+        })
+    });
     let shared = Arc::new(Mutex::new(child));
     *FLASH_CHILD.lock().expect("flash mutex") = Some(shared.clone());
     let a2 = app.clone();
@@ -362,7 +437,15 @@ fn flash_run(app: AppHandle, exe: String, args: Vec<String>) -> Result<(), Strin
             }
         };
         if let Some(code) = done {
-            let _ = a2.emit("flash://done", code);
+            if let Some(h) = out_handle {
+                let _ = h.join();
+            }
+            if let Some(h) = err_handle {
+                let _ = h.join();
+            }
+            if FLASH_RUN_SEQ.load(Ordering::SeqCst) == run_id {
+                let _ = a2.emit("flash://done", code);
+            }
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(150));
@@ -970,6 +1053,7 @@ fn win_ctl(app: tauri::AppHandle, action: String) -> Result<(), String> {
 
 /// 跑个命令抓输出（带超时、不弹黑框）；用来取工具版本。
 fn run_capture(exe: &std::path::Path, args: &[&str], timeout_ms: u64) -> Option<String> {
+    use std::io::Read;
     let mut c = std::process::Command::new(exe);
     c.args(args)
         .stdin(std::process::Stdio::null())
@@ -981,12 +1065,29 @@ fn run_capture(exe: &std::path::Path, args: &[&str], timeout_ms: u64) -> Option<
         c.creation_flags(0x0800_0000);
     }
     let mut child = process_guard::spawn(&mut c).ok()?;
+    let out_reader = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
     let t0 = std::time::Instant::now();
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {}
-            Err(_) => return None,
+            Err(_) => {
+                crate::process_guard::terminate_tree(&mut child);
+                return None;
+            }
         }
         if t0.elapsed().as_millis() as u64 > timeout_ms {
             crate::process_guard::terminate_tree(&mut child);
@@ -994,9 +1095,10 @@ fn run_capture(exe: &std::path::Path, args: &[&str], timeout_ms: u64) -> Option<
         }
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
-    let out = child.wait_with_output().ok()?;
-    let mut s = String::from_utf8_lossy(&out.stdout).to_string();
-    s.push_str(&String::from_utf8_lossy(&out.stderr));
+    let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let mut s = crate::shell::decode(&stdout);
+    s.push_str(&crate::shell::decode(&stderr));
     Some(s)
 }
 
@@ -1105,17 +1207,27 @@ fn jlink_export_devices(exe: Option<std::path::PathBuf>) -> Result<std::path::Pa
     };
     let dir = std::env::temp_dir().join("kdock");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let out = dir.join("jlink-devices.xml");
-    let script = dir.join("expdevlist.jlink");
+    let stamp = format!("{}-{}", std::process::id(), now_ms());
+    let out = dir.join(format!("jlink-devices-{stamp}.xml"));
+    let script = dir.join(format!("expdevlist-{stamp}.jlink"));
     let _ = std::fs::remove_file(&out);
-    std::fs::write(&script, format!("ExpDevListXML {}\nexit\n", out.to_string_lossy()))
+    std::fs::write(&script, format!("ExpDevListXML \"{}\"\nexit\n", out.to_string_lossy()))
         .map_err(|e| e.to_string())?;
-    let st = std::process::Command::new(&exe)
-        .args(["-NoGui", "1", "-CommanderScript", &script.to_string_lossy()])
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(["-NoGui", "1", "-CommanderScript", &script.to_string_lossy()])
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("跑 JLink.exe 失败: {e}"))?;
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let st = process_guard::spawn(&mut cmd)
+        .map_err(|e| format!("跑 JLink.exe 失败: {e}"))?
+        .wait()
+        .map_err(|e| format!("等待 JLink.exe 失败: {e}"))?;
+    let _ = std::fs::remove_file(&script);
     if !out.is_file() {
         return Err(format!("JLink.exe 没有导出器件库（退出码 {:?}；没接 J-Link 时也可能失败）", st.code()));
     }
@@ -1904,12 +2016,16 @@ static FRIENDLY: LazyLock<Mutex<std::collections::HashMap<String, String>>> =
 
 #[cfg(windows)]
 fn refresh_friendly() {
+    use std::os::windows::process::CommandExt;
     let script = "Get-CimInstance Win32_PnPEntity | ForEach-Object { $_.Name } | \
                   Where-Object { $_ -match '\\(COM[0-9]+\\)' }";
-    let out = match std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-    {
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0800_0000);
+    let out = match cmd.output() {
         Ok(o) => o,
         Err(_) => return,
     };
@@ -2035,6 +2151,8 @@ pub struct AppState {
     counters: Mutex<(u64, u64)>,
     /// (tx_chars, rx_chars): 发出/收到的“字符数”
     char_counts: Mutex<(u64, u64)>,
+    /// 串口/TCP 的 RX 消息分帧。UDP 始终按数据报，SSH 始终按终端。
+    rx_framing: Mutex<RxFramingConfig>,
 }
 
 impl AppState {
@@ -2048,21 +2166,131 @@ impl AppState {
 
 // ── reader 线程 ───────────────────────────────────────────────
 
-/// Split stream reads into newline-delimited blocks, while datagram transports
-/// (UDP) preserve each read as its own record even when the payload has no `\n`.
-fn take_read_records(stream_like: bool, pending: &mut Vec<u8>, chunk: &[u8]) -> Vec<Vec<u8>> {
-    if !stream_like {
-        return if chunk.is_empty() {
-            Vec::new()
-        } else {
-            vec![chunk.to_vec()]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RxRecord {
+    data: Vec<u8>,
+    ts_ms: i64,
+}
+
+/// Accumulates stream bytes into RX messages without letting TX timing decide
+/// where a response starts or ends.
+#[derive(Debug, Default)]
+struct RxFramer {
+    pending: Vec<u8>,
+    last_ts: i64,
+    /// Auto starts in line-aware mode. After a message ends by idle time while
+    /// no newline was ever seen, it stays in idle mode for the connection.
+    auto_idle: bool,
+    auto_saw_line: bool,
+}
+
+impl RxFramer {
+    fn push(&mut self, chunk: &[u8], ts_ms: i64, mode: RxFramingMode) -> Vec<RxRecord> {
+        if chunk.is_empty() {
+            return Vec::new();
+        }
+        self.pending.extend_from_slice(chunk);
+        self.last_ts = ts_ms;
+        if mode == RxFramingMode::Idle || (mode == RxFramingMode::Auto && self.auto_idle) {
+            return Vec::new();
+        }
+        let Some(pos) = self.pending.iter().rposition(|&b| b == b'\n') else {
+            return Vec::new();
         };
+        if mode == RxFramingMode::Auto {
+            self.auto_saw_line = true;
+        }
+        vec![self.take_prefix(pos + 1)]
     }
-    pending.extend_from_slice(chunk);
-    let Some(pos) = pending.iter().rposition(|&b| b == b'\n') else {
-        return Vec::new();
+
+    /// A newline is retained inside the message for display. Only an observed
+    /// idle gap closes an idle-framed message.
+    fn take_idle(
+        &mut self,
+        mode: RxFramingMode,
+        idle_for: Duration,
+        gap: Duration,
+    ) -> Option<RxRecord> {
+        if self.pending.is_empty() || idle_for < gap {
+            return None;
+        }
+        match mode {
+            RxFramingMode::Line => None,
+            RxFramingMode::Auto => {
+                // Auto remains line-aware after seeing text, but still flushes
+                // a trailing prompt/no-newline fragment instead of stranding it.
+                if !self.auto_saw_line {
+                    self.auto_idle = true;
+                }
+                Some(self.take_all())
+            }
+            RxFramingMode::Idle => Some(self.take_all()),
+        }
+    }
+
+    fn take_oversize(&mut self, limit: usize) -> Option<RxRecord> {
+        if self.pending.len() <= limit {
+            return None;
+        }
+        let mut cut = limit;
+        // Back up at most 3 bytes if `limit` lands on a UTF-8 continuation byte
+        // so text streams are not split mid-codepoint into U+FFFD.
+        let floor = cut.saturating_sub(3);
+        while cut > floor && (self.pending[cut] & 0xC0) == 0x80 {
+            cut -= 1;
+        }
+        if cut == 0 {
+            cut = limit;
+        }
+        Some(self.take_prefix(cut))
+    }
+
+    fn take_all(&mut self) -> RxRecord {
+        self.take_prefix(self.pending.len())
+    }
+
+    fn take_prefix(&mut self, len: usize) -> RxRecord {
+        RxRecord {
+            data: self.pending.drain(..len).collect(),
+            ts_ms: self.last_ts,
+        }
+    }
+}
+
+fn log_rx(app: &AppHandle, data: &[u8], ts_ms: i64) {
+    if data.is_empty() {
+        return;
+    }
+    if let Some(state) = app.try_state::<Arc<AppState>>() {
+        let _order = state.log_order.lock().expect("log order mutex");
+        state
+            .log
+            .lock()
+            .expect("log mutex")
+            .push(ts_ms, Direction::Rx, data.to_vec());
+    }
+    let payload = Chunk {
+        ts_ms,
+        hex: hex::bytes_to_hex(data),
+        text: String::from_utf8_lossy(data).to_string(),
+        ascii: hex::ascii_column(data),
     };
-    vec![pending.drain(..=pos).collect()]
+    let _ = app.emit("link://data", payload);
+}
+
+fn emit_rx_tail(app: &AppHandle, framer: &RxFramer) {
+    let payload = if framer.pending.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(&Chunk {
+            ts_ms: framer.last_ts,
+            hex: hex::bytes_to_hex(&framer.pending),
+            text: String::from_utf8_lossy(&framer.pending).to_string(),
+            ascii: hex::ascii_column(&framer.pending),
+        })
+        .unwrap_or_default()
+    };
+    let _ = app.emit("link://tail", payload);
 }
 
 fn start_reader(
@@ -2074,7 +2302,17 @@ fn start_reader(
     startup_log: Option<String>,
 ) -> Result<(), String> {
     let mut reader = conn.try_clone()?;
-    let stream_like = conn.is_stream();
+    let is_datagram = !conn.is_stream();
+    let is_terminal = conn.is_ssh();
+    let initial_framing = *st.rx_framing.lock().expect("rx framing mutex");
+    let initial_poll = if is_datagram || is_terminal {
+        transport::POLL_TIMEOUT
+    } else {
+        initial_framing.poll_timeout()
+    };
+    reader
+        .set_read_timeout(initial_poll)
+        .map_err(|e| format!("设置读超时失败: {e}"))?;
     let reader_id;
     {
         let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
@@ -2102,54 +2340,15 @@ fn start_reader(
 
     let ep_for_reconnect = st.endpoint.lock().expect("endpoint mutex").clone();
     std::thread::spawn(move || {
-        // ── 行装配 ─────────────────────────────────────────────────────
-        // 一次 read() 常常只回来小半行；而且设备回显很慢(实测长命令每 1.6s 才补一段)。
-        // 所以分两种事件：
-        //   link://data —— 流式传输里已结束的整行，或 UDP 的一个完整数据报
-        //                  (落到会话日志、可保存/回放)
-        //   link://tail —— 仅流式传输里还没等到换行的半行，界面就地把它"长出来"
-        const FLUSH_IDLE: std::time::Duration = std::time::Duration::from_millis(60);
-        const MAX_PENDING: usize = 16384;
-
-        fn log_line(app: &AppHandle, data: &[u8], ts: i64) {
-            if data.is_empty() {
-                return;
-            }
-            if let Some(state) = app.try_state::<Arc<AppState>>() {
-                let _order = state.log_order.lock().expect("log order mutex");
-                state
-                    .log
-                    .lock()
-                    .expect("log mutex")
-                    .push(ts, Direction::Rx, data.to_vec());
-            }
-            let payload = Chunk {
-                ts_ms: ts,
-                hex: hex::bytes_to_hex(data),
-                text: String::from_utf8_lossy(data).to_string(),
-                ascii: hex::ascii_column(data),
-            };
-            let _ = app.emit("link://data", payload);
-        }
-
-        /// 一块数据按 \n 切成整行逐条发出（行尾字节保留），最后没换行的尾巴也算一条
-        fn log_lines(app: &AppHandle, block: &[u8], ts: i64) {
-            let mut start = 0usize;
-            for i in 0..block.len() {
-                if block[i] == b'\n' {
-                    log_line(app, &block[start..=i], ts);
-                    start = i + 1;
-                }
-            }
-            if start < block.len() {
-                log_line(app, &block[start..], ts);
-            }
-        }
-
+        // link://data is a completed RX message (multi-line text stays in one
+        // record); link://tail is only a live preview of the unfinished one.
+        const FLUSH_IDLE: Duration = Duration::from_millis(60);
+        const MAX_PENDING: usize = 64 * 1024;
         let mut buf = vec![0u8; READ_CHUNK];
-        let mut pending: Vec<u8> = Vec::new();
-        let mut last_rx_ts = now_ms();
-        let mut last_rx = std::time::Instant::now();
+        let mut framer = RxFramer::default();
+        let mut last_rx = Instant::now();
+        let mut last_tail_at = Instant::now();
+        let mut applied_poll = initial_poll;
         let mut read_error: Option<String> = None;
         loop {
             if stop.load(Ordering::Relaxed)
@@ -2158,9 +2357,23 @@ fn start_reader(
             {
                 break;
             }
+            let framing = *st.rx_framing.lock().expect("rx framing mutex");
+            let mode = if is_terminal {
+                RxFramingMode::Line
+            } else {
+                framing.mode
+            };
+            if !is_datagram && !is_terminal {
+                let wanted = framing.poll_timeout();
+                if wanted != applied_poll {
+                    if reader.set_read_timeout(wanted).is_ok() {
+                        applied_poll = wanted;
+                    }
+                }
+            }
             match reader.read(&mut buf) {
                 Ok(0) => {
-                    if stream_like {
+                    if !is_datagram {
                         break;
                     }
                 }
@@ -2173,35 +2386,58 @@ fn start_reader(
                     // The timestamp belongs to the read that completed the line,
                     // not an older byte still waiting in `pending`. Otherwise a
                     // fresh response can inherit a timestamp from minutes ago.
-                    last_rx_ts = now_ms();
+                    let read_ts = now_ms();
                     // 统计按"实际收到的字节"算，跟后面怎么分行无关
                     if let Some(state) = app.try_state::<Arc<AppState>>() {
                         state.counters.lock().expect("counters mutex").1 += n as u64;
                         state.char_counts.lock().expect("chars mutex").1 +=
                             String::from_utf8_lossy(&buf[..n]).chars().count() as u64;
                     }
-                    last_rx = std::time::Instant::now();
-                    for block in take_read_records(stream_like, &mut pending, &buf[..n]) {
-                        log_lines(&app, &block, last_rx_ts);
-                        let _ = app.emit("link://tail", "");   // 整行已落库，尾巴清空
-                    }
-                    while pending.len() >= MAX_PENDING {
-                        let block: Vec<u8> = pending.drain(..MAX_PENDING).collect();
-                        log_lines(&app, &block, last_rx_ts);
+                    last_rx = Instant::now();
+                    if is_datagram {
+                        // UDP is already message-framed by the socket.
+                        log_rx(&app, &buf[..n], read_ts);
                         let _ = app.emit("link://tail", "");
+                        last_tail_at = Instant::now();
+                        continue;
+                    }
+                    let records = framer.push(&buf[..n], read_ts, mode);
+                    let mut emitted = records.len();
+                    for record in records {
+                        log_rx(&app, &record.data, record.ts_ms);
+                    }
+                    while let Some(record) = framer.take_oversize(MAX_PENDING) {
+                        log_rx(&app, &record.data, record.ts_ms);
+                        emitted += 1;
+                    }
+                    if emitted > 0 {
+                        emit_rx_tail(&app, &framer);
+                        last_tail_at = Instant::now();
+                    } else if !framer.pending.is_empty()
+                        && last_tail_at.elapsed() >= FLUSH_IDLE
+                    {
+                        // A continuous no-gap stream must stay one message, but
+                        // the UI still needs a live snapshot while it grows.
+                        emit_rx_tail(&app, &framer);
+                        last_tail_at = Instant::now();
                     }
                 }
-                // 空闲（读超时 / 被打断 / 非阻塞无数据）不算错误；
-                // 把"正在长的半行"推给界面就地更新，不落日志
+                // 空闲（读超时 / 被打断 / 非阻塞无数据）不算错误。
+                // 串口/TCP 的自动/空闲模式在这里收口整条消息。
                 Err(ref e) if transport::is_idle_read_error(e) => {
-                    if !pending.is_empty() && last_rx.elapsed() >= FLUSH_IDLE {
-                        let tail = Chunk {
-                            ts_ms: last_rx_ts,
-                            hex: hex::bytes_to_hex(&pending),
-                            text: String::from_utf8_lossy(&pending).to_string(),
-                            ascii: hex::ascii_column(&pending),
-                        };
-                        let _ = app.emit("link://tail", serde_json::to_string(&tail).unwrap_or_default());
+                    if is_datagram {
+                        continue;
+                    }
+                    let gap = Duration::from_millis(framing.gap_ms);
+                    if let Some(record) = framer.take_idle(mode, last_rx.elapsed(), gap) {
+                        log_rx(&app, &record.data, record.ts_ms);
+                        emit_rx_tail(&app, &framer);
+                        last_tail_at = Instant::now();
+                    } else if !framer.pending.is_empty()
+                        && last_tail_at.elapsed() >= FLUSH_IDLE
+                    {
+                        emit_rx_tail(&app, &framer);
+                        last_tail_at = Instant::now();
                     }
                 }
                 Err(e) => {
@@ -2217,8 +2453,16 @@ fn start_reader(
             {
                 None
             } else {
-                if !pending.is_empty() {
-                    log_lines(&app, &pending, last_rx_ts);
+                if !framer.pending.is_empty() {
+                    let record = framer.take_all();
+                    log_rx(&app, &record.data, record.ts_ms);
+                    emit_rx_tail(&app, &framer);
+                }
+                let will_reconnect = AUTO_RECONNECT.load(Ordering::Relaxed)
+                    && matches!(ep_for_reconnect, Some(Endpoint::TcpClient { .. }));
+                if !will_reconnect {
+                    *st.endpoint.lock().expect("endpoint mutex") = None;
+                    *st.opened_at.lock().expect("opened mutex") = None;
                 }
                 st.link.lock().expect("link mutex").take()
             }
@@ -2473,6 +2717,7 @@ pub(crate) fn close_main(app: &AppHandle) -> Result<String, String> {
         return Err("当前没有连接".into());
     }
     let label = label.unwrap_or_else(|| "?".into());
+    let _ = app.emit("link://tail", "");
     let _order = st.log_order.lock().expect("log order mutex");
     st.log.lock().expect("log mutex").push(
         now_ms(),
@@ -2593,7 +2838,7 @@ pub(crate) fn local_ips() -> Vec<String> {
     use std::net::ToSocketAddrs;
     let mut out: Vec<String> = Vec::new();
     if let Ok(name) = std::env::var("COMPUTERNAME") {
-        if let Ok(list) = (format!("{name}:0"), 0u16).to_socket_addrs() {
+        if let Ok(list) = (name.as_str(), 0u16).to_socket_addrs() {
             for a in list {
                 if let std::net::IpAddr::V4(v4) = a.ip() {
                     let s = v4.to_string();
@@ -2674,9 +2919,12 @@ pub(crate) fn main_log_text(app: &AppHandle, tail: usize) -> String {
         };
         let text = String::from_utf8_lossy(&l.data);
         let clean = text.replace('\r', "");
-        let printable = !clean.trim().is_empty() && clean.chars().all(|c| !c.is_control());
+        let printable = !clean.trim().is_empty()
+            && clean
+                .chars()
+                .all(|c| !c.is_control() || matches!(c, '\n' | '\t'));
         let body = if printable {
-            clean.replace('\n', "↵")
+            clean.trim_end_matches('\n').replace('\n', "↵")
         } else {
             hex::bytes_to_hex(&l.data)
         };
@@ -2820,6 +3068,29 @@ fn replay_plan(state: State<'_, Arc<AppState>>, speed: f64) -> Vec<u64> {
 #[tauri::command]
 fn poll_timeout_ms() -> u64 {
     transport::POLL_TIMEOUT.as_millis() as u64
+}
+
+#[tauri::command]
+fn get_rx_framing(state: State<'_, Arc<AppState>>) -> RxFramingView {
+    let config = *state.rx_framing.lock().expect("rx framing mutex");
+    RxFramingView {
+        mode: config.mode.as_str(),
+        gap_ms: config.gap_ms,
+    }
+}
+
+#[tauri::command]
+fn set_rx_framing(
+    state: State<'_, Arc<AppState>>,
+    mode: String,
+    gap_ms: u64,
+) -> RxFramingView {
+    let config = RxFramingConfig::sanitized(RxFramingMode::parse(&mode), gap_ms);
+    *state.rx_framing.lock().expect("rx framing mutex") = config;
+    RxFramingView {
+        mode: config.mode.as_str(),
+        gap_ms: config.gap_ms,
+    }
 }
 
 // ── 入口 ──────────────────────────────────────────────────────
@@ -3541,6 +3812,12 @@ fn set_big_icon(window: &tauri::WebviewWindow, img: &tauri::image::Image<'_>) {
             hbm_color: color,
         };
         let hicon = CreateIconIndirect(&mut info);
+        // CreateIconIndirect copies both bitmaps; free the source HBITMAPs to avoid GDI leaks.
+        extern "system" {
+            fn DeleteObject(ho: isize) -> i32;
+        }
+        DeleteObject(color);
+        DeleteObject(mask);
         if hicon != 0 {
             if let Ok(hwnd) = window.hwnd() {
                 SendMessageW(hwnd.0 as isize, WM_SETICON, ICON_BIG, hicon);
@@ -3687,7 +3964,8 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> tauri::window::Color {
 
 #[cfg(test)]
 mod tests {
-    use super::{hsl_to_rgb, take_read_records};
+    use super::{hsl_to_rgb, RxFramer, RxFramingMode};
+    use std::time::Duration;
 
     /// 这两个值直接对应 splash.html 的底色：暗色 = hsl(205 24% 10%)（抓图实测就是 #131B20）、
     /// 亮色 = CSS 里写死的 hsl(220 43% 97%)。改了配色表就容易把这两处改脱钩，钉住。
@@ -3703,28 +3981,96 @@ mod tests {
     }
 
     #[test]
-    fn udp_reads_stay_separate_without_newlines() {
-        let mut pending = Vec::new();
-        assert_eq!(
-            take_read_records(false, &mut pending, b"A0000028D000"),
-            vec![b"A0000028D000".to_vec()]
-        );
-        assert_eq!(
-            take_read_records(false, &mut pending, b"A0000028D001"),
-            vec![b"A0000028D001".to_vec()]
-        );
-        assert!(pending.is_empty());
+    fn line_mode_keeps_newlines_inside_the_record_and_tail_pending() {
+        let mut framer = RxFramer::default();
+        assert!(framer
+            .push(b"partial", 10, RxFramingMode::Line)
+            .is_empty());
+        let records = framer.push(b" line\nnext", 20, RxFramingMode::Line);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].data, b"partial line\n");
+        assert_eq!(records[0].ts_ms, 20);
+        assert_eq!(framer.pending, b"next");
+        let records = framer.push(b" tail\n", 30, RxFramingMode::Line);
+        assert_eq!(records[0].data, b"next tail\n");
+        assert_eq!(records[0].ts_ms, 30);
+        assert!(framer.pending.is_empty());
     }
 
     #[test]
-    fn stream_reads_wait_for_newline_and_keep_the_tail() {
-        let mut pending = Vec::new();
-        assert!(take_read_records(true, &mut pending, b"partial").is_empty());
-        assert_eq!(
-            take_read_records(true, &mut pending, b" line\nnext"),
-            vec![b"partial line\n".to_vec()]
-        );
-        assert_eq!(pending, b"next");
+    fn idle_mode_closes_without_newline_but_not_before_the_gap() {
+        let mut framer = RxFramer::default();
+        assert!(framer
+            .push(b"A0000028D000", 30, RxFramingMode::Idle)
+            .is_empty());
+        assert!(framer
+            .take_idle(
+                RxFramingMode::Idle,
+                Duration::from_millis(19),
+                Duration::from_millis(20),
+            )
+            .is_none());
+        let record = framer
+            .take_idle(
+                RxFramingMode::Idle,
+                Duration::from_millis(20),
+                Duration::from_millis(20),
+            )
+            .expect("idle gap closes the message");
+        assert_eq!(record.data, b"A0000028D000");
+        assert_eq!(record.ts_ms, 30);
+        assert!(framer.pending.is_empty());
+    }
+
+    #[test]
+    fn auto_switches_to_idle_for_binary_and_keeps_continuous_stream_together() {
+        let mut framer = RxFramer::default();
+        assert!(framer
+            .push(b"A0000028", 40, RxFramingMode::Auto)
+            .is_empty());
+        let first = framer
+            .take_idle(
+                RxFramingMode::Auto,
+                Duration::from_millis(20),
+                Duration::from_millis(20),
+            )
+            .expect("first no-newline response closes by idle");
+        assert_eq!(first.data, b"A0000028");
+
+        assert!(framer
+            .push(b"D000", 41, RxFramingMode::Auto)
+            .is_empty());
+        assert!(framer
+            .push(b"04000102", 42, RxFramingMode::Auto)
+            .is_empty());
+        let second = framer
+            .take_idle(
+                RxFramingMode::Auto,
+                Duration::from_millis(20),
+                Duration::from_millis(20),
+            )
+            .expect("continuous chunks stay in one message until the stream idles");
+        assert_eq!(second.data, b"D00004000102");
+        assert_eq!(second.ts_ms, 42);
+    }
+
+    #[test]
+    fn auto_flushes_a_text_prompt_but_keeps_newline_awareness() {
+        let mut framer = RxFramer::default();
+        let lines = framer.push(b"ready\nprompt> ", 50, RxFramingMode::Auto);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].data, b"ready\n");
+        let prompt = framer
+            .take_idle(
+                RxFramingMode::Auto,
+                Duration::from_millis(20),
+                Duration::from_millis(20),
+            )
+            .expect("trailing prompt is not stranded");
+        assert_eq!(prompt.data, b"prompt> ");
+        let next = framer.push(b"done\n", 51, RxFramingMode::Auto);
+        assert_eq!(next[0].data, b"done\n");
+        assert!(!framer.auto_idle);
     }
 }
 
@@ -4095,6 +4441,8 @@ pub fn run() {
             export_csv,
             replay_plan,
             poll_timeout_ms,
+            get_rx_framing,
+            set_rx_framing,
             fw_info_local,
             fw_info_server,
             server_fw_list,

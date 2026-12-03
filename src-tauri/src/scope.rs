@@ -17,8 +17,10 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 static SCOPE: LazyLock<Mutex<Option<TcpStream>>> = LazyLock::new(|| Mutex::new(None));
-static LAST_IO: LazyLock<Mutex<Instant>> =
-    LazyLock::new(|| Mutex::new(Instant::now() - Duration::from_secs(5)));
+static LAST_IO: LazyLock<Mutex<Instant>> = LazyLock::new(|| {
+    let now = Instant::now();
+    Mutex::new(now.checked_sub(Duration::from_secs(5)).unwrap_or(now))
+});
 
 /// DS1000Z 判"测不到 / 超量程"用的哨兵值（9.9E37 = 约 +inf）
 pub const NO_VALUE: f64 = 9.9e37;
@@ -295,6 +297,9 @@ pub const MEAS_ITEMS: [(&str, &str); 13] = [
 
 fn canon_item(name: &str) -> Option<&'static str> {
     let up = name.trim().to_ascii_uppercase();
+    if up.is_empty() {
+        return None;
+    }
     MEAS_ITEMS
         .iter()
         .find(|(short, _)| *short == up || short.starts_with(&up))

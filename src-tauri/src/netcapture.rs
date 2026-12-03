@@ -135,8 +135,7 @@ pub fn tshark_stop() -> Result<(), String> {
             c.stop.store(true, Ordering::Relaxed);
             if let Ok(mut ch) = c.child.lock() {
                 if let Some(mut p) = ch.take() {
-                    let _ = p.kill();
-                    let _ = p.wait();
+                    crate::process_guard::terminate_tree(&mut p);
                 }
             }
         }

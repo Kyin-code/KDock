@@ -207,18 +207,18 @@ fn create_command_job() -> Result<HANDLE, String> {
     }
 }
 
-/// 应用退出时集中回收。Windows 优先终止 job；再对登记过的 PID 做一次兜底。
-/// 这里只处理本进程启动过的 PID，不会按名字误杀用户自己开的同名程序。
+/// 应用退出时集中回收。Windows 下 KDock 自身在 KILL_ON_JOB_CLOSE 的 Job 中：
+/// 不能在这里调用 `TerminateJobObject` 或 `CloseHandle`，否则会立即杀死 KDock 自身
+/// 导致退出码为 1 并中断后续收尾；进程正常退出时操作系统会自动关闭 Job 句柄并回收所有子进程。
+/// 这里只对 Job 未生效时登记过的 PID 做兜底清理，不会按名字误杀用户自己开的同名程序。
 pub fn cleanup_all() {
     #[cfg(windows)]
-    unsafe {
-        if let Ok(mut guard) = JOB_HANDLE.lock() {
-            if let Some(raw) = guard.take() {
-                let job = raw as HANDLE;
-                let _ = TerminateJobObject(job, 1);
-                CloseHandle(job);
-            }
-            JOB_ACTIVE.store(false, Ordering::Release);
+    {
+        // Intentionally keep JOB_HANDLE alive until process exit so Windows
+        // reaps child processes via JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE without
+        // terminating KDock mid-shutdown.
+        if JOB_ACTIVE.load(Ordering::Acquire) {
+            return;
         }
     }
 

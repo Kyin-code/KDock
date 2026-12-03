@@ -727,8 +727,6 @@ pub fn read_dom_json(kind: &str) -> Result<String, String> {
 
 fn read_dom_json_inner(kind: &str) -> Result<String, String> {
     wait_for_load(kind, Duration::from_secs(8))?;
-    let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-    let wv = map.get(kind).ok_or("共享浏览器还没有打开页面")?;
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let js = r#"
       (() => {
@@ -743,10 +741,14 @@ fn read_dom_json_inner(kind: &str) -> Result<String, String> {
         return JSON.stringify(page);
       })()
     "#;
-    wv.eval_with_callback(js, move |s| {
-        let _ = tx.send(s);
-    })
-    .map_err(|e| e.to_string())?;
+    {
+        let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
+        let wv = map.get(kind).ok_or("共享浏览器还没有打开页面")?;
+        wv.eval_with_callback(js, move |s| {
+            let _ = tx.send(s);
+        })
+        .map_err(|e| e.to_string())?;
+    }
     let raw = rx
         .recv_timeout(std::time::Duration::from_secs(8))
         .map_err(|e| format!("读取当前页超时：{e}"))?;
@@ -760,13 +762,15 @@ fn eval_json(kind: &str, js: String) -> Result<String, String> {
         .lock()
         .map_err(|_| "浏览器操作锁不可用".to_string())?;
     wait_for_load(kind, Duration::from_secs(8))?;
-    let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-    let wv = map.get(kind).ok_or("共享浏览器还没有打开页面")?;
     let (tx, rx) = std::sync::mpsc::channel::<String>();
-    wv.eval_with_callback(js, move |s| {
-        let _ = tx.send(s);
-    })
-    .map_err(|e| e.to_string())?;
+    {
+        let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
+        let wv = map.get(kind).ok_or("共享浏览器还没有打开页面")?;
+        wv.eval_with_callback(js, move |s| {
+            let _ = tx.send(s);
+        })
+        .map_err(|e| e.to_string())?;
+    }
     let raw = rx
         .recv_timeout(Duration::from_secs(8))
         .map_err(|e| format!("执行页面动作超时：{e}"))?;
