@@ -968,23 +968,37 @@ pub fn bind_server(endpoint: &Endpoint) -> Result<TcpServer, String> {
     }
 }
 
-/// 同一监听 socket 上**反复**收客户端：返回下一个连进来的 stream（每 50ms 检查一次停止开关）。
-/// 多客户端 TCP Server 用它，而不是"收一个就把监听丢掉"。
-pub fn accept_client(server: &TcpServer, stop: &AtomicBool) -> Option<TcpStream> {
+/// 同一监听 socket 上**反复**收客户端：返回下一个连进来的 stream（每 25ms 检查一次停止开关）。
+/// 瞬时握手错误（如 SYN-RST / ConnectionAborted / Interrupted）自动重试，不杀死监听；
+/// 仅在真正不可恢复的错误时返回 `Err`，停止开关置位时返回 `Ok(None)`。
+pub fn accept_client(server: &TcpServer, stop: &AtomicBool) -> Result<Option<TcpStream>, String> {
     let _ = server.set_nonblocking(true);
     loop {
         if stop.load(Ordering::Relaxed) {
-            return None;
+            return Ok(None);
         }
         match server.try_accept() {
             Ok(Some(stream)) => {
                 let _ = stream.set_read_timeout(Some(POLL_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
                 let _ = stream.set_nodelay(true);
-                return Some(stream);
+                return Ok(Some(stream));
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(_) => return None,
+            Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    Some(
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::ConnectionReset
+                            | std::io::ErrorKind::ConnectionAborted
+                    )
+                ) =>
+            {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => return Err(e.to_string()),
         }
     }
 }
@@ -1111,8 +1125,11 @@ mod tests {
 
         let accepting = server.clone();
         let stop_first = stop.clone();
-        let first_accept =
-            std::thread::spawn(move || accept_client(&accepting, &stop_first).expect("first client"));
+        let first_accept = std::thread::spawn(move || {
+            accept_client(&accepting, &stop_first)
+                .expect("accept ok")
+                .expect("first client")
+        });
         let first = kdock_core::net::connect_tcp("127.0.0.1", port, Duration::from_secs(2))
             .expect("connect first");
         let accepted_first = first_accept.join().expect("first accept thread");
@@ -1121,8 +1138,11 @@ mod tests {
 
         let accepting = server.clone();
         let stop_second = stop.clone();
-        let second_accept =
-            std::thread::spawn(move || accept_client(&accepting, &stop_second).expect("second client"));
+        let second_accept = std::thread::spawn(move || {
+            accept_client(&accepting, &stop_second)
+                .expect("accept ok")
+                .expect("second client")
+        });
         let second = kdock_core::net::connect_tcp("127.0.0.1", port, Duration::from_secs(2))
             .expect("connect second");
         let accepted_second = second_accept.join().expect("second accept thread");

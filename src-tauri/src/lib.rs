@@ -2154,6 +2154,8 @@ pub struct AppState {
     link: Mutex<Option<Conn>>,
     /// TCP Server 正在监听时的监听器。
     listener: Mutex<Option<kdock_core::net::TcpServer>>,
+    /// TCP Server accept 线程退出并释放监听 socket 后置为 true，避免 close 后立即重开同端口 EADDRINUSE。
+    listener_done: Mutex<Option<Arc<AtomicBool>>>,
     reader_stop: Mutex<Option<Arc<AtomicBool>>>,
     /// Logical connection generation. User open/close invalidate it; automatic
     /// reconnect keeps the same generation.
@@ -2522,7 +2524,8 @@ fn start_reader(
                 }
                 let will_reconnect = AUTO_RECONNECT.load(Ordering::Relaxed)
                     && matches!(ep_for_reconnect, Some(Endpoint::TcpClient { .. }));
-                if !will_reconnect {
+                let still_listening = st.listener.lock().expect("listener mutex").is_some();
+                if !will_reconnect && !still_listening {
                     *st.endpoint.lock().expect("endpoint mutex") = None;
                     *st.opened_at.lock().expect("opened mutex") = None;
                 }
@@ -2590,6 +2593,7 @@ fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String
         let server = transport::bind_server(&endpoint)?;
         let port = server.local_port();
         let stop = Arc::new(AtomicBool::new(false));
+        let listener_done = Arc::new(AtomicBool::new(false));
         let session;
         {
             let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
@@ -2608,6 +2612,7 @@ fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String
             *st.endpoint.lock().expect("endpoint mutex") = Some(endpoint.clone());
             *st.reader_stop.lock().expect("stop mutex") = Some(stop.clone());
             *st.listener.lock().expect("listener mutex") = Some(server.clone());
+            *st.listener_done.lock().expect("listener_done mutex") = Some(listener_done.clone());
             let _order = st.log_order.lock().expect("log order mutex");
             st.log.lock().expect("log mutex").push(
                 now_ms(),
@@ -2619,6 +2624,15 @@ fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String
         let handle = app.clone();
         let st2 = st.clone();
         std::thread::spawn(move || {
+            struct DoneGuard(Arc<AtomicBool>);
+            impl Drop for DoneGuard {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            // 字段顺序：先 drop server（关闭监听 socket），最后由 _done 标记退出完成
+            let _done = DoneGuard(listener_done);
+            let server = server;
             // 循环收：一个客户端断开后继续等下一个（设备重启/重连能自动接上），
             // 用户不用重新点"连接"。
             loop {
@@ -2628,8 +2642,26 @@ fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String
                     return;
                 }
                 let stream = match transport::accept_client(&server, &stop) {
-                    Some(s) => s,
-                    None => return,
+                    Ok(Some(s)) => s,
+                    Ok(None) => return,
+                    Err(err) => {
+                        let still_current = {
+                            let _lifecycle = st2.lifecycle.lock().expect("lifecycle mutex");
+                            if st2.link_session.load(Ordering::SeqCst) == session {
+                                *st2.listener.lock().expect("listener mutex") = None;
+                                *st2.endpoint.lock().expect("endpoint mutex") = None;
+                                *st2.opened_at.lock().expect("opened mutex") = None;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if still_current {
+                            let _ = handle.emit("link://error", format!("TCP 监听异常退出: {err}"));
+                            let _ = handle.emit("link://state", "closed");
+                        }
+                        return;
+                    }
                 };
                 if stop.load(Ordering::Relaxed)
                     || st2.link_session.load(Ordering::SeqCst) != session
@@ -2640,31 +2672,26 @@ fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String
                     .peer_addr()
                     .map(|a| a.to_string())
                     .unwrap_or_else(|_| "?".to_string());
-                let _order = st2.log_order.lock().expect("log order mutex");
-                st2.log.lock().expect("log mutex").push(
-                    now_ms(),
-                    Direction::Sys,
-                    format!("客户端接入 {addr}").into_bytes(),
-                );
-                drop(_order);
-                let _ = handle.emit("srv-client", format!("接入 {addr}"));
-                let _ = handle.emit("link://state", "connected");
+                // 先启动 reader 放入 st2.link，成功后再广播 connected，避免前端竞态读到 connected=false
                 if let Err(e) = start_reader(
                     handle.clone(),
                     st2.clone(),
                     Conn::Tcp(stream),
                     session,
                     stop.clone(),
-                    None,
+                    Some(format!("客户端接入 {addr}")),
                 ) {
                     let _ = handle.emit("link://error", e);
+                    continue;
                 }
-                // 等这条连接结束（reader 会在断开时把 link 清掉）
+                let _ = handle.emit("srv-client", format!("接入 {addr}"));
+                let _ = handle.emit("link://state", "connected");
+                // 等这条连接结束（reader 会在断开时把 link 清掉）；短轮询确保断开时及时释放监听 socket
                 while st2.link.lock().expect("link mutex").is_some()
                     && !stop.load(Ordering::Relaxed)
                     && st2.link_session.load(Ordering::SeqCst) == session
                 {
-                    std::thread::sleep(std::time::Duration::from_millis(200));
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
                 if stop.load(Ordering::Relaxed)
                     || st2.link_session.load(Ordering::SeqCst) != session
@@ -2740,6 +2767,7 @@ pub(crate) fn close_main(app: &AppHandle) -> Result<String, String> {
     }
     let had_link;
     let listening;
+    let listener_done;
     let label;
     {
         let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
@@ -2753,6 +2781,11 @@ pub(crate) fn close_main(app: &AppHandle) -> Result<String, String> {
             flag.store(true, Ordering::SeqCst);
         }
         listening = st.listener.lock().expect("listener mutex").take().is_some();
+        listener_done = st
+            .listener_done
+            .lock()
+            .expect("listener_done mutex")
+            .take();
         let mut link = st.link.lock().expect("link mutex").take();
         had_link = link.is_some();
         if let Some(conn) = link.as_mut() {
@@ -2768,9 +2801,14 @@ pub(crate) fn close_main(app: &AppHandle) -> Result<String, String> {
         *st.opened_at.lock().expect("opened mutex") = None;
     }
     let had_connection = had_link || listening || label.is_some();
-    if had_link || listening {
-        // Reader/listener poll every 50 ms. Wait for their clones to leave the
-        // OS handles before another open attempt can race the same COM/socket.
+    if let Some(done) = listener_done {
+        let deadline = Instant::now() + Duration::from_millis(250);
+        while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    } else if had_link || listening {
+        // Reader polls every 50 ms. Wait for its clone to leave the
+        // OS handle before another open attempt can race the same COM/socket.
         std::thread::sleep(std::time::Duration::from_millis(70));
     }
     st.closing.store(false, Ordering::SeqCst);
