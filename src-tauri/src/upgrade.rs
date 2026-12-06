@@ -795,8 +795,8 @@ fn serial_read_until(
 
 /// 跑一条 cshell 命令并收回显/输出
 pub fn serial_run(conn: &mut Conn, cmd: &str, total: Duration) -> Result<String, String> {
-    if let Conn::Serial(p) = conn {
-        let _ = p.set_timeout(Duration::from_millis(80));
+    if matches!(conn, Conn::Serial(_)) {
+        let _ = conn.set_read_timeout(Duration::from_millis(80));
     }
     let _ = conn_write(conn, format!("{}\r", cmd).as_bytes());
     std::thread::sleep(Duration::from_millis(20));
@@ -885,8 +885,8 @@ pub fn serial_pull(
     log(&format!("[文件] 串口取文件: {}\n", path));
     // 设备传完一定会打 "get: region crc32=..."；中途它主循环忙起来可能几秒不出字节，
     // 所以这里按"关键字 + 8 秒静默"收，而不是"安静 3 秒就收工"(那样大文件会被截断)。
-    if let Conn::Serial(p) = conn {
-        let _ = p.set_timeout(Duration::from_millis(80));
+    if matches!(conn, Conn::Serial(_)) {
+        let _ = conn.set_read_timeout(Duration::from_millis(80));
     }
     let _ = conn_write(conn, format!("get {} -t base64\r", path).as_bytes());
     let out = serial_read_until(
@@ -1053,8 +1053,8 @@ pub fn serial_upload(
     data: &[u8],
     mut log: impl FnMut(&str),
 ) -> Result<u32, String> {
-    if let Conn::Serial(p) = conn {
-        let _ = p.set_timeout(Duration::from_millis(80));
+    if matches!(conn, Conn::Serial(_)) {
+        let _ = conn.set_read_timeout(Duration::from_millis(80));
     }
     log(&format!("[文件] 串口发文件: {} ({} B)\n", path, data.len()));
     let _ = conn_write(
@@ -1462,8 +1462,8 @@ fn conn_write(conn: &mut Conn, data: &[u8]) -> Result<(), String> {
 }
 
 fn set_timeout(conn: &mut Conn, ms: u64) {
-    if let Conn::Serial(p) = conn {
-        let _ = p.set_timeout(Duration::from_millis(ms));
+    if matches!(conn, Conn::Serial(_)) {
+        let _ = conn.set_read_timeout(Duration::from_millis(ms));
     }
 }
 

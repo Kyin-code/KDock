@@ -1311,8 +1311,8 @@ fn line_ending(kind: &str) -> &'static [u8] {
 }
 
 fn set_timeout(conn: &mut Conn, ms: u64) {
-    if let Conn::Serial(p) = conn {
-        let _ = p.set_timeout(Duration::from_millis(ms));
+    if matches!(conn, Conn::Serial(_)) {
+        let _ = conn.set_read_timeout(Duration::from_millis(ms));
     }
 }
 

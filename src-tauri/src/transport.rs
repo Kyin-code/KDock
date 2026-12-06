@@ -146,9 +146,65 @@ fn net_to_io(e: NetError) -> std::io::Error {
     }
 }
 
+/// 平台串口句柄：Windows 直接用原生 `COMPort`，以便通过 `AsRawHandle` 单独设置读超时而不压低写超时。
+#[cfg(windows)]
+pub type PlatformSerial = serialport::COMPort;
+#[cfg(not(windows))]
+pub type PlatformSerial = Box<dyn SerialPort>;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WinCommTimeouts {
+    read_interval_timeout: u32,
+    read_total_timeout_multiplier: u32,
+    read_total_timeout_constant: u32,
+    write_total_timeout_multiplier: u32,
+    write_total_timeout_constant: u32,
+}
+
+fn clamp_win_timeout_ms(d: Duration) -> u32 {
+    u128::min(d.as_millis(), u32::MAX as u128 - 1) as u32
+}
+
+/// 构造 Windows `COMMTIMEOUTS`：读超时跟随分帧轮询周期（4~50ms），写超时固定维持 `WRITE_TIMEOUT`（5s）。
+/// 避免 `serialport::COMPort::set_timeout` 把共享句柄的 `WriteTotalTimeoutConstant` 一起压到 4~20ms，
+/// 导致低波特率或开启 RTS/CTS / XON/XOFF 流控时 `WriteFile` 提前返回 0 字节（`WriteZero`）。
+fn build_win_serial_timeouts(read_timeout: Duration, write_timeout: Duration) -> WinCommTimeouts {
+    WinCommTimeouts {
+        read_interval_timeout: u32::MAX,
+        read_total_timeout_multiplier: u32::MAX,
+        read_total_timeout_constant: clamp_win_timeout_ms(read_timeout),
+        write_total_timeout_multiplier: 0,
+        write_total_timeout_constant: clamp_win_timeout_ms(write_timeout),
+    }
+}
+
+#[cfg(windows)]
+fn set_serial_read_timeout(port: &mut PlatformSerial, read_timeout: Duration) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    extern "system" {
+        fn SetCommTimeouts(
+            hfile: *mut std::ffi::c_void,
+            lp_comm_timeouts: *const WinCommTimeouts,
+        ) -> i32;
+    }
+    let timeouts = build_win_serial_timeouts(read_timeout, WRITE_TIMEOUT);
+    let ok = unsafe { SetCommTimeouts(port.as_raw_handle(), &timeouts) };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn set_serial_read_timeout(port: &mut PlatformSerial, read_timeout: Duration) -> std::io::Result<()> {
+    port.set_timeout(read_timeout)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+}
+
 /// 一条已经建立的双向连接。
 pub enum Conn {
-    Serial(Box<dyn SerialPort>),
+    Serial(PlatformSerial),
     Tcp(TcpStream),
     Udp(UdpEndpoint),
     Ssh(SshConn),
@@ -617,6 +673,12 @@ impl Conn {
     /// 给 reader 线程用的复制品。UDP 是共享同一个 socket。
     pub fn try_clone(&self) -> Result<Conn, String> {
         match self {
+            #[cfg(windows)]
+            Conn::Serial(p) => p
+                .try_clone_native()
+                .map(Conn::Serial)
+                .map_err(|e| format!("克隆串口句柄失败: {e}")),
+            #[cfg(not(windows))]
             Conn::Serial(p) => p
                 .try_clone()
                 .map(Conn::Serial)
@@ -641,9 +703,7 @@ impl Conn {
 
     pub fn set_read_timeout(&mut self, timeout: Duration) -> std::io::Result<()> {
         match self {
-            Conn::Serial(p) => p
-                .set_timeout(timeout)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string())),
+            Conn::Serial(p) => set_serial_read_timeout(p, timeout),
             Conn::Tcp(s) => s.set_read_timeout(Some(timeout)),
             Conn::Udp(u) => u.set_read_timeout(timeout).map_err(net_to_io),
             Conn::Ssh(_) => Ok(()),
@@ -661,18 +721,40 @@ impl Conn {
 
     /// 写满整段：`write` 允许只写进去一部分（串口和 TCP 都会），
     /// 剩下的必须接着写，否则这一段数据就**悄悄丢**了。
-    /// 一次 0 字节（真写不进去）直接报错，避免在这儿死循环。
+    /// 串口遇到短时缓冲满/流控暂停返回 0 字节或 TimedOut 时，在 `WRITE_TIMEOUT` 内重试；
+    /// 超过总写超时仍无进展再报 `WriteZero`，避免死循环。
     pub fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        let is_serial = matches!(self, Conn::Serial(_));
         let mut off = 0usize;
+        let mut stall_since: Option<std::time::Instant> = None;
         while off < data.len() {
-            match self.write(&data[off..])? {
-                0 => {
+            match self.write(&data[off..]) {
+                Ok(0) => {
+                    if is_serial {
+                        let start = *stall_since.get_or_insert_with(std::time::Instant::now);
+                        if start.elapsed() < WRITE_TIMEOUT {
+                            std::thread::sleep(Duration::from_millis(2));
+                            continue;
+                        }
+                    }
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::WriteZero,
                         "写出去 0 字节",
-                    ))
+                    ));
                 }
-                n => off += n,
+                Ok(n) => {
+                    off += n;
+                    stall_since = None;
+                }
+                Err(e) if is_serial && matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {
+                    let start = *stall_since.get_or_insert_with(std::time::Instant::now);
+                    if start.elapsed() < WRITE_TIMEOUT {
+                        std::thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
             }
         }
         Ok(())
@@ -767,14 +849,22 @@ pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
             let params = config
                 .to_port_params()
                 .map_err(|e| format!("串口参数非法: {e}"))?;
-            let mut p = serialport::new(port, params.baud)
+            let builder = serialport::new(port, params.baud)
                 .data_bits(params.data_bits)
                 .stop_bits(params.stop_bits)
                 .parity(params.parity)
                 .flow_control(params.flow_control)
-                .timeout(POLL_TIMEOUT)
+                .timeout(POLL_TIMEOUT);
+            #[cfg(windows)]
+            let mut p = builder
+                .open_native()
+                .map_err(|e| format_serial_open_error(port, &e))?;
+            #[cfg(not(windows))]
+            let mut p = builder
                 .open()
                 .map_err(|e| format_serial_open_error(port, &e))?;
+            // 立刻把写超时恢复到 WRITE_TIMEOUT，避免 Windows 共享句柄的写超时跟着 POLL_TIMEOUT 一起缩小。
+            let _ = set_serial_read_timeout(&mut p, POLL_TIMEOUT);
             // Windows 下 serialport 默认不拉高 DTR：RP2350 / STM32 / ESP32-S3 等 USB CDC 固件
             // 依赖 DTR 判定主机就绪，未拉高会导致静默丢包或 WriteFile 信号量超时 (os error 121)。
             // 无硬件流控时同时拉高 RTS，与 pyserial / Xshell 一致（ESP32 自动下载电路下 DTR=1,RTS=1 为正常运行态）。
@@ -1096,5 +1186,17 @@ mod tests {
         let msg = format_serial_open_error("COM3", &err);
         assert!(msg.contains("COM3"));
         assert!(msg.contains("占用"));
+    }
+
+    #[test]
+    fn win_serial_timeouts_keep_write_timeout_independent_of_read_poll() {
+        let t = build_win_serial_timeouts(Duration::from_millis(4), WRITE_TIMEOUT);
+        assert_eq!(t.read_interval_timeout, u32::MAX);
+        assert_eq!(t.read_total_timeout_multiplier, u32::MAX);
+        assert_eq!(t.read_total_timeout_constant, 4);
+        assert_eq!(t.write_total_timeout_multiplier, 0);
+        assert_eq!(t.write_total_timeout_constant, 5000);
+        // 超大 Duration 也要夹紧到 u32::MAX - 1（Win32 SetCommTimeouts 拒绝 u32::MAX 作为 constant）
+        assert_eq!(clamp_win_timeout_ms(Duration::MAX), u32::MAX - 1);
     }
 }
