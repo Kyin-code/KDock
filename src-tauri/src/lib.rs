@@ -1753,6 +1753,7 @@ struct ExtraConn {
     label: String,
     conn: Conn,
     stop: Arc<AtomicBool>,
+    write_lock: Arc<Mutex<()>>,
 }
 
 static EXTRA_SEQ: AtomicU32 = AtomicU32::new(1);
@@ -1795,6 +1796,7 @@ fn extra_open(app: AppHandle, endpoint: Endpoint) -> Result<serde_json::Value, S
         label: label.clone(),
         conn,
         stop: stop.clone(),
+        write_lock: Arc::new(Mutex::new(())),
     });
     let app2 = app.clone();
     std::thread::spawn(move || {
@@ -1837,9 +1839,11 @@ fn extra_open(app: AppHandle, endpoint: Endpoint) -> Result<serde_json::Value, S
 
 #[tauri::command]
 fn extra_close(id: u32) {
-    let mut g = EXTRA.lock().expect("extra mutex");
-    if let Some(pos) = g.iter().position(|c| c.id == id) {
-        let mut conn = g.remove(pos);
+    let removed = {
+        let mut g = EXTRA.lock().expect("extra mutex");
+        g.iter().position(|c| c.id == id).map(|pos| g.remove(pos))
+    };
+    if let Some(mut conn) = removed {
         conn.stop.store(true, Ordering::SeqCst);
         conn.conn.shutdown();
     }
@@ -1855,7 +1859,8 @@ fn extra_list() -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// 中控：往指定那条连接写
+/// 中控：往指定那条连接写（释放全局 EXTRA 锁后再在阻塞线程池执行写 I/O，
+/// 避免慢写/挂死阻塞 extra_close、其他连接或 Tokio 异步工作线程）
 #[tauri::command]
 async fn extra_write(
     id: u32,
@@ -1868,15 +1873,27 @@ async fn extra_write(
     if bytes.is_empty() {
         return Err("没有可发送的内容".into());
     }
-    let mut g = EXTRA.lock().expect("extra mutex");
-    let c = g
-        .iter_mut()
-        .find(|c| c.id == id)
-        .ok_or_else(|| format!("连接 {id} 不存在（可能已断开）"))?;
-    c.conn
-        .write_paced(&bytes)
-        .map_err(|e| format!("发送失败: {e}"))?;
-    Ok(bytes.len())
+    let (mut writer, stop, write_lock) = {
+        let g = EXTRA.lock().expect("extra mutex");
+        let c = g
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or_else(|| format!("连接 {id} 不存在（可能已断开）"))?;
+        (c.conn.try_clone()?, c.stop.clone(), c.write_lock.clone())
+    };
+    let len = bytes.len();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _w = write_lock.lock().expect("extra write mutex");
+        if stop.load(Ordering::SeqCst) {
+            return Err(format!("连接 {id} 已断开"));
+        }
+        writer
+            .write_paced_until(&bytes, || stop.load(Ordering::SeqCst))
+            .map_err(|e| format!("发送失败: {e}"))?;
+        Ok(len)
+    })
+    .await
+    .map_err(|e| format!("发送任务异常: {e}"))?
 }
 
 /// 「关闭到托盘」开关：关窗时不退出，只把窗口藏起来（前端把这个偏好放到 localStorage 里，
@@ -2776,7 +2793,12 @@ async fn write_data(
     line_ending: String,
     raw: Option<bool>,
 ) -> Result<WriteAck, String> {
-    write_main(&app, &payload, &mode, &line_ending, raw.unwrap_or(false))
+    let is_raw = raw.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        write_main(&app, &payload, &mode, &line_ending, is_raw)
+    })
+    .await
+    .map_err(|e| format!("发送任务异常: {e}"))?
 }
 
 /// 主连接写数据的核心：前端"发送"按钮和 agent 的 `port_write` 工具共用这一条 ——
@@ -2803,18 +2825,28 @@ pub(crate) fn write_main(
         .try_lock()
         .map_err(|_| "当前有独占连接的操作正在进行，请等待完成".to_string())?;
     let session = state.link_session.load(Ordering::SeqCst);
-    let _order = state.log_order.lock().expect("log order mutex");
-    {
-        let mut guard = state.link.lock().expect("link mutex");
+    // 先短暂持有 state.link 克隆写句柄后立刻释放，绝不跨阻塞写 I/O 持有 state.link 或 log_order：
+    // 1) 避免 TCP 全双工收发时 log_rx 被 log_order 卡住导致死锁；
+    // 2) 避免串口慢写期间阻塞读线程引发高波特率 RX 丢字节；
+    // 3) 避免 SSH/TCP 写卡死时 close_main 拿不到 state.link 而无法 shutdown/kill。
+    let mut writer = {
+        let guard = state.link.lock().expect("link mutex");
         if state.link_session.load(Ordering::SeqCst) != session {
             return Err("连接已切换，本次发送已取消".into());
         }
         let conn = guard
-            .as_mut()
+            .as_ref()
             .ok_or("还没有连接（TCP Server 需要先等客户端接入）")?;
-        conn.write_paced(&bytes)
-            .map_err(|e| format!("发送失败: {e}"))?;
-    }
+        conn.try_clone()?
+    };
+    writer
+        .write_paced_until(&bytes, || {
+            state.link_session.load(Ordering::SeqCst) != session
+        })
+        .map_err(|e| format!("发送失败: {e}"))?;
+    drop(writer);
+
+    let _order = state.log_order.lock().expect("log order mutex");
     if state.link_session.load(Ordering::SeqCst) != session {
         return Err("连接已断开，本次发送未写入日志".into());
     }

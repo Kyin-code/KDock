@@ -764,7 +764,12 @@ impl Conn {
     /// 一次性灌几千字节会把它的接收缓冲冲掉(丢字节甚至丢命令)，
     /// 所以按 16 字节 / 2ms 的节奏喂 —— 大约 8KB/s，比 115200 的线速还低一点，
     /// 对长报文不会额外变慢，短报文也几乎无感(像人一个一个敲)。
-    pub fn write_paced(&mut self, data: &[u8]) -> std::io::Result<()> {
+    /// 分段发送串口数据时每块之间检查取消条件，断开或切换连接时可在 2ms 内中止发送并尽快释放克隆句柄。
+    pub fn write_paced_until(
+        &mut self,
+        data: &[u8],
+        should_stop: impl Fn() -> bool,
+    ) -> std::io::Result<()> {
         const CHUNK: usize = 16;
         const GAP_MS: u64 = 2;
         if !matches!(self, Conn::Serial(_)) {
@@ -773,11 +778,23 @@ impl Conn {
         }
         let mut off = 0;
         while off < data.len() {
+            if should_stop() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "连接已断开，发送中止",
+                ));
+            }
             let n = (data.len() - off).min(CHUNK);
             // 每一段都要写满：短写在这里同样会丢字节
             self.write_all(&data[off..off + n])?;
             off += n;
             if off < data.len() {
+                if should_stop() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "连接已断开，发送中止",
+                    ));
+                }
                 std::thread::sleep(std::time::Duration::from_millis(GAP_MS));
             }
         }
@@ -1198,5 +1215,40 @@ mod tests {
         assert_eq!(t.write_total_timeout_constant, 5000);
         // 超大 Duration 也要夹紧到 u32::MAX - 1（Win32 SetCommTimeouts 拒绝 u32::MAX 作为 constant）
         assert_eq!(clamp_win_timeout_ms(Duration::MAX), u32::MAX - 1);
+    }
+
+    #[test]
+    fn cloned_tcp_conn_writes_and_shuts_down_without_deadlock() {
+        let server = TcpServer::bind("127.0.0.1", 0).expect("bind server");
+        let port = server.local_addr().port();
+        let mut client = open_endpoint(&Endpoint::TcpClient {
+            host: "127.0.0.1".into(),
+            port,
+            local_addr: None,
+        })
+        .expect("connect");
+        let mut peer = loop {
+            if let Some(p) = server.try_accept().expect("accept") {
+                break p;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        let mut writer = client.try_clone().expect("clone writer");
+        let payload = vec![b'K'; 64 * 1024];
+        let reader_thread = std::thread::spawn(move || {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while got.len() < 64 * 1024 {
+                let n = peer.read(&mut buf).expect("peer read");
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+            got.len()
+        });
+        writer.write_paced_until(&payload, || false).expect("write");
+        assert_eq!(reader_thread.join().expect("join"), payload.len());
+        client.shutdown();
     }
 }
