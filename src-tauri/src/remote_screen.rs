@@ -47,6 +47,28 @@ struct RsSession {
     evt: Option<Sender<VncEvt>>,
     /// 最近一帧（agent 的 screen_shot 要用；界面那条路走 rs://frame 事件）
     last: Arc<Mutex<Option<LastFrame>>>,
+    /// FFmpeg 子进程句柄：rs_stop 时立刻终止子进程以解除 stdout read_exact 阻塞
+    child: Arc<Mutex<Option<std::process::Child>>>,
+}
+
+/// 线程退出守卫：无论正常停止还是握手/解码失败退出，都从全局 RS 表移除死会话释放 LastFrame 内存。
+struct RsSessionGuard {
+    id: u32,
+    stop: Arc<AtomicBool>,
+}
+
+impl Drop for RsSessionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut g) = RS.lock() {
+            let matches = g
+                .get(&self.id)
+                .map(|s| Arc::ptr_eq(&s.stop, &self.stop))
+                .unwrap_or(false);
+            if matches {
+                g.remove(&self.id);
+            }
+        }
+    }
 }
 
 /// 最近一帧的像素（RGB）。太大就压到 ~200 万像素以内再存，别让 4K 会话吃掉几十 MB。
@@ -259,6 +281,32 @@ fn msg_key(keysym: u32, down: bool) -> Vec<u8> {
     b
 }
 
+fn negotiate_rfb_version(minor: u32) -> &'static [u8] {
+    if minor <= 3 {
+        b"RFB 003.003\n"
+    } else if minor == 7 {
+        b"RFB 003.007\n"
+    } else {
+        b"RFB 003.008\n"
+    }
+}
+
+/// RFC 6143 §7.2.1/§7.2.2：VNCAuth(2) 在 3.3/3.7/3.8 都有 4 字节 SecurityResult；
+/// None(1) 仅在 RFB 3.8 发送 SecurityResult（3.3 和 3.7 不发）。
+fn rfb_expects_security_result(minor: u32, sec_type: u8) -> bool {
+    sec_type == 2 || (sec_type == 1 && minor >= 8)
+}
+
+fn drain_n(s: &mut TcpStream, mut n: usize) -> Result<(), String> {
+    let mut discard = [0u8; 4096];
+    while n > 0 {
+        let take = n.min(discard.len());
+        s.read_exact(&mut discard[..take]).map_err(|e| e.to_string())?;
+        n -= take;
+    }
+    Ok(())
+}
+
 fn vnc_handshake(s: &mut TcpStream, password: &str) -> Result<(u16, u16, String), String> {
     let ver = read_exact_n(s, 12)?;
     let vt = String::from_utf8_lossy(&ver).trim().to_string();
@@ -267,7 +315,7 @@ fn vnc_handshake(s: &mut TcpStream, password: &str) -> Result<(u16, u16, String)
     }
     // RFB 3.3 老协议：直接给 4 字节安全类型；3.7/3.8 给一个列表
     let minor: u32 = vt.rsplit('.').next().and_then(|x| x.parse().ok()).unwrap_or(8);
-    s.write_all(b"RFB 003.008\n").map_err(|e| e.to_string())?;
+    s.write_all(negotiate_rfb_version(minor)).map_err(|e| e.to_string())?;
     let sec_type: u8;
     if minor <= 3 {
         let t = read_u32(s)?;
@@ -306,7 +354,7 @@ fn vnc_handshake(s: &mut TcpStream, password: &str) -> Result<(u16, u16, String)
     } else if sec_type != 1 {
         return Err(format!("不支持的 VNC 安全类型 {sec_type}"));
     }
-    if minor >= 7 {
+    if rfb_expects_security_result(minor, sec_type) {
         let r = read_u32(s)?;
         match r {
             0 => {}
@@ -320,7 +368,11 @@ fn vnc_handshake(s: &mut TcpStream, password: &str) -> Result<(u16, u16, String)
     let h = read_u16(s)?;
     let _pf = read_exact_n(s, 16)?;
     let name_len = read_u32(s)? as usize;
-    let name = String::from_utf8_lossy(&read_exact_n(s, name_len.min(4096))?).to_string();
+    let keep = name_len.min(4096);
+    let name = String::from_utf8_lossy(&read_exact_n(s, keep)?).to_string();
+    if name_len > keep {
+        drain_n(s, name_len - keep)?;
+    }
     s.write_all(&msg_set_pixel_format()).map_err(|e| e.to_string())?;
     s.write_all(&msg_set_encodings(&[0, 1, -223])).map_err(|e| e.to_string())?; // RAW + CopyRect + DesktopSize
     Ok((w, h, name))
@@ -345,6 +397,7 @@ fn vnc_thread(
     last: Arc<Mutex<Option<LastFrame>>>,
     evt: Receiver<VncEvt>,
 ) {
+    let _rs_guard = RsSessionGuard { id: session, stop: stop.clone() };
     let addr = match (host.as_str(), port).to_socket_addrs().ok().and_then(|mut it| it.next()) {
         Some(a) => a,
         None => {
@@ -362,7 +415,10 @@ fn vnc_thread(
         }
     };
     tcp.set_nodelay(true).ok();
-    tcp.set_read_timeout(Some(Duration::from_millis(300))).ok();
+    // 握手阶段与消息体读取用 10s 超时，避免 1080p RAW 帧在弱网下被 300ms 截断或错位
+    const IDLE_POLL: Duration = Duration::from_millis(300);
+    const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+    tcp.set_read_timeout(Some(BODY_TIMEOUT)).ok();
     let (mut w, mut h, name) = match vnc_handshake(&mut tcp, &password) {
         Ok(v) => v,
         Err(e) => {
@@ -412,16 +468,42 @@ fn vnc_thread(
             break;
         }
         need_full = false;
-        // ③ 收消息（一次 framebuffer update 可能分几个 TCP 段；读超时就回去处理键鼠）
+        // ③ 收消息（仅在等消息头第一字节时用 300ms 短超时，收到消息头后切 10s 读完整载荷）
         loop {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
+            tcp.set_read_timeout(Some(IDLE_POLL)).ok();
             let mt = match read_u8(&mut tcp) {
                 Ok(v) => v,
                 Err(e) => {
                     let es = e.to_string();
                     if es.contains("timed out") || es.contains("WouldBlock") || es.contains("10060") {
+                        // 若上一帧因限频跳过而留有 dirty 像素，空闲轮询时务必补发最后一帧
+                        if dirty && last_emit.elapsed().as_millis() as u64 >= frame_ms {
+                            let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+                            for px in fb.chunks_exact(4) {
+                                rgb.push(px[2]);
+                                rgb.push(px[1]);
+                                rgb.push(px[0]);
+                            }
+                            let (rgb, tw, th) = maybe_scale(rgb, w as u32, h as u32, scale);
+                            if let Some(j) = encode_jpeg(&rgb, tw, th, quality) {
+                                frames += 1;
+                                if fps_t0.elapsed().as_millis() >= 500 {
+                                    cur_fps = frames as f32 * 1000.0 / fps_t0.elapsed().as_millis() as f32;
+                                    frames = 0;
+                                    fps_t0 = Instant::now();
+                                }
+                                emit_frame(&app, session, tw, th, j, cur_fps);
+                            }
+                            if last_store.elapsed().as_millis() >= 500 {
+                                store_last(&last, rgb, tw, th, w as u32, h as u32);
+                                last_store = Instant::now();
+                            }
+                            dirty = false;
+                            last_emit = Instant::now();
+                        }
                         break; // 空闲：回去发键鼠/再要一帧
                     }
                     emit_error(&app, session, &format!("连接断了：{es}"));
@@ -429,14 +511,21 @@ fn vnc_thread(
                     return;
                 }
             };
+            tcp.set_read_timeout(Some(BODY_TIMEOUT)).ok();
             match mt {
                 0 => {
                     if read_u8(&mut tcp).is_err() {
-                        break;
+                        emit_error(&app, session, "读画面更新头失败（连接断了？）");
+                        let _ = app.emit("rs://stopped", json!({ "session": session }));
+                        return;
                     }
                     let nrects = match read_u16(&mut tcp) {
                         Ok(v) => v,
-                        Err(_) => break,
+                        Err(_) => {
+                            emit_error(&app, session, "读画面矩形数失败（连接断了？）");
+                            let _ = app.emit("rs://stopped", json!({ "session": session }));
+                            return;
+                        }
                     };
                     for _ in 0..nrects {
                         let rect = match (read_u16(&mut tcp), read_u16(&mut tcp), read_u16(&mut tcp), read_u16(&mut tcp), read_i32(&mut tcp)) {
@@ -554,31 +643,57 @@ fn vnc_thread(
                     break; // 回去处理键鼠，再要下一帧
                 }
                 1 => {
-                    // SetColourMapEntries：读掉不理
+                    // SetColourMapEntries：必须完整读完，失败直接断开避免流错位
                     if read_u8(&mut tcp).is_err() {
-                        break;
+                        emit_error(&app, session, "读调色板消息失败");
+                        let _ = app.emit("rs://stopped", json!({ "session": session }));
+                        return;
                     }
                     let n = match (read_u16(&mut tcp), read_u16(&mut tcp)) {
                         (Ok(_), Ok(n)) => n as usize,
-                        _ => break,
+                        _ => {
+                            emit_error(&app, session, "读调色板长度失败");
+                            let _ = app.emit("rs://stopped", json!({ "session": session }));
+                            return;
+                        }
                     };
-                    let _ = read_exact_n(&mut tcp, n * 6);
+                    if drain_n(&mut tcp, n * 6).is_err() {
+                        emit_error(&app, session, "读调色板数据失败");
+                        let _ = app.emit("rs://stopped", json!({ "session": session }));
+                        return;
+                    }
                 }
                 2 => {
                     let _ = app.emit("rs://bell", json!({ "session": session }));
                 }
                 3 => {
                     if read_exact_n(&mut tcp, 3).is_err() {
-                        break;
+                        emit_error(&app, session, "读剪贴板消息头失败");
+                        let _ = app.emit("rs://stopped", json!({ "session": session }));
+                        return;
                     }
                     let n = match read_u32(&mut tcp) {
                         Ok(v) => v as usize,
-                        Err(_) => break,
+                        Err(_) => {
+                            emit_error(&app, session, "读剪贴板长度失败");
+                            let _ = app.emit("rs://stopped", json!({ "session": session }));
+                            return;
+                        }
                     };
-                    let txt = match read_exact_n(&mut tcp, n.min(1 << 20)) {
+                    let keep = n.min(1 << 20);
+                    let txt = match read_exact_n(&mut tcp, keep) {
                         Ok(v) => v,
-                        Err(_) => break,
+                        Err(_) => {
+                            emit_error(&app, session, "读剪贴板内容失败");
+                            let _ = app.emit("rs://stopped", json!({ "session": session }));
+                            return;
+                        }
                     };
+                    if n > keep && drain_n(&mut tcp, n - keep).is_err() {
+                        emit_error(&app, session, "排空超长剪贴板内容失败");
+                        let _ = app.emit("rs://stopped", json!({ "session": session }));
+                        return;
+                    }
                     let _ = app.emit("rs://clipboard", json!({ "session": session, "text": String::from_utf8_lossy(&txt) }));
                 }
                 other => {
@@ -636,7 +751,9 @@ fn ffmpeg_thread(
     fps: u32,
     quality: u8,
     last: Arc<Mutex<Option<LastFrame>>>,
+    child_slot: Arc<Mutex<Option<std::process::Child>>>,
 ) {
+    let _rs_guard = RsSessionGuard { id: session, stop: stop.clone() };
     let exe = match find_ffmpeg() {
         Some(p) => p,
         None => {
@@ -663,6 +780,15 @@ fn ffmpeg_thread(
     };
     let stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
+    // 立刻把 child 挂进会话槽位：用户点击停止时即使 read_exact 阻塞，rs_stop 也能立即杀进程解除阻塞
+    if stop.load(Ordering::Relaxed) {
+        crate::process_guard::terminate_tree(&mut child);
+        let _ = app.emit("rs://stopped", json!({ "session": session }));
+        return;
+    }
+    if let Ok(mut slot) = child_slot.lock() {
+        *slot = Some(child);
+    }
     let errs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     if let Some(mut e) = stderr.take() {
         let store = errs.clone();
@@ -695,7 +821,13 @@ fn ffmpeg_thread(
     let mut out = match stdout {
         Some(o) => o,
         None => {
+            if let Ok(mut slot) = child_slot.lock() {
+                if let Some(mut c) = slot.take() {
+                    crate::process_guard::terminate_tree(&mut c);
+                }
+            }
             emit_error(&app, session, "拿不到 ffmpeg 的输出管");
+            let _ = app.emit("rs://stopped", json!({ "session": session }));
             return;
         }
     };
@@ -736,7 +868,11 @@ fn ffmpeg_thread(
             std::thread::sleep(Duration::from_millis(frame_ms - used));
         }
     }
-    crate::process_guard::terminate_tree(&mut child);
+    if let Ok(mut slot) = child_slot.lock() {
+        if let Some(mut c) = slot.take() {
+            crate::process_guard::terminate_tree(&mut c);
+        }
+    }
     if let Ok(g) = errs.lock() {
         if !g.is_empty() {
             emit_error(&app, session, &format!("ffmpeg：{}", g.iter().rev().take(3).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join(" | ")));
@@ -782,8 +918,9 @@ pub fn rs_open(
             let (h2, pw, sc, vo) = (host.clone(), password.unwrap_or_default(), scale, view_only.unwrap_or(false));
             let last = Arc::new(Mutex::new(None));
             let last2 = last.clone();
+            let child = Arc::new(Mutex::new(None));
+            RS.lock().expect("rs mutex").insert(id, RsSession { stop: stop.clone(), kind: kind.clone(), label: format!("VNC {host}:{port}"), evt: Some(tx), last, child });
             std::thread::spawn(move || vnc_thread(a2, id, st2, h2, port, pw, fps, quality, sc, vo, last2, rx));
-            RS.lock().expect("rs mutex").insert(id, RsSession { stop, kind: kind.clone(), label: format!("VNC {host}:{port}"), evt: Some(tx), last });
             format!("VNC {host}:{port}")
         }
         "rtsp" | "rtmp" | "h264" | "ffmpeg" => {
@@ -797,8 +934,10 @@ pub fn rs_open(
             let (a2, st2, u2) = (app.clone(), stop.clone(), url.clone());
             let last = Arc::new(Mutex::new(None));
             let last2 = last.clone();
-            std::thread::spawn(move || ffmpeg_thread(a2, id, st2, u2, tr, w, h, fps, quality, last2));
-            RS.lock().expect("rs mutex").insert(id, RsSession { stop, kind: kind.clone(), label: format!("{} {url}", kind.to_uppercase()), evt: None, last });
+            let child = Arc::new(Mutex::new(None));
+            let child2 = child.clone();
+            RS.lock().expect("rs mutex").insert(id, RsSession { stop: stop.clone(), kind: kind.clone(), label: format!("{} {url}", kind.to_uppercase()), evt: None, last, child });
+            std::thread::spawn(move || ffmpeg_thread(a2, id, st2, u2, tr, w, h, fps, quality, last2, child2));
             format!("{kind} {url}")
         }
         other => return Err(format!("不认识的来源：{other}（vnc / rtsp / rtmp / h264）")),
@@ -811,17 +950,27 @@ pub fn rs_open(
 
 #[tauri::command]
 pub fn rs_stop(id: u32) {
-    let mut g = RS.lock().expect("rs mutex");
-    if let Some(s) = g.remove(&id) {
+    let removed = RS.lock().expect("rs mutex").remove(&id);
+    if let Some(s) = removed {
         s.stop.store(true, Ordering::Relaxed);
+        if let Ok(mut slot) = s.child.lock() {
+            if let Some(mut c) = slot.take() {
+                crate::process_guard::terminate_tree(&mut c);
+            }
+        }
     }
 }
 
 #[tauri::command]
 pub fn rs_stop_all() {
-    let mut g = RS.lock().expect("rs mutex");
-    for (_, s) in g.drain() {
+    let all: Vec<RsSession> = RS.lock().expect("rs mutex").drain().map(|(_, s)| s).collect();
+    for s in all {
         s.stop.store(true, Ordering::Relaxed);
+        if let Ok(mut slot) = s.child.lock() {
+            if let Some(mut c) = slot.take() {
+                crate::process_guard::terminate_tree(&mut c);
+            }
+        }
     }
 }
 
@@ -993,5 +1142,20 @@ mod tests {
         // auto 就不写，交给 ffmpeg 自己协商
         let d = ffmpeg_args("rtsp://x/y", "auto", 640, 360, 10).join(" ");
         assert!(!d.contains("-rtsp_transport"), "{d}");
+    }
+
+    #[test]
+    fn rfb_version_and_security_result_follow_rfc6143() {
+        assert_eq!(negotiate_rfb_version(3), b"RFB 003.003\n");
+        assert_eq!(negotiate_rfb_version(7), b"RFB 003.007\n");
+        assert_eq!(negotiate_rfb_version(8), b"RFB 003.008\n");
+        // VNCAuth(2) 永远期待 4 字节 SecurityResult（含 3.3）
+        assert!(rfb_expects_security_result(3, 2));
+        assert!(rfb_expects_security_result(7, 2));
+        assert!(rfb_expects_security_result(8, 2));
+        // None(1) 仅 RFB 3.8 期待 SecurityResult
+        assert!(!rfb_expects_security_result(3, 1));
+        assert!(!rfb_expects_security_result(7, 1));
+        assert!(rfb_expects_security_result(8, 1));
     }
 }
