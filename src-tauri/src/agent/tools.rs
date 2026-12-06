@@ -2430,6 +2430,37 @@ mod tests {
     }
 
     #[test]
+    fn ps1_write_bytes_prepend_utf8_bom_when_missing() {
+        let p = std::path::Path::new("D:/FPGA/extract.ps1");
+        let bytes = prepare_write_bytes(p, "Write-Output '中文路径'", false);
+        #[cfg(windows)]
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let already = prepare_write_bytes(p, "\u{FEFF}Write-Output '中文'", false);
+        assert_eq!(already.matches_bom_count(), 1);
+        let py = std::path::Path::new("D:/FPGA/main.py");
+        let py_bytes = prepare_write_bytes(py, "print('中文')", false);
+        assert!(!py_bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+    }
+
+    #[test]
+    fn local_run_appcontainer_dll_init_hint_mentions_trusted_sandbox() {
+        let h = sandbox_exit_hint(crate::agent::sandbox::SandboxMode::Workspace, -1073741502);
+        assert!(h.is_some());
+        assert!(h.unwrap().contains("完全访问"));
+        assert!(sandbox_exit_hint(crate::agent::sandbox::SandboxMode::Trusted, -1073741502).is_none());
+        assert!(sandbox_exit_hint(crate::agent::sandbox::SandboxMode::Workspace, 0).is_none());
+    }
+
+    trait BomCount {
+        fn matches_bom_count(&self) -> usize;
+    }
+    impl BomCount for [u8] {
+        fn matches_bom_count(&self) -> usize {
+            self.windows(3).filter(|w| *w == [0xEF, 0xBB, 0xBF]).count()
+        }
+    }
+
+    #[test]
     fn env_tools_are_registered_and_gated() {
         let names: Vec<&str> = catalog().iter().map(|d| d.name).collect();
         for n in ["env_scan", "env_install"] {
@@ -3434,6 +3465,39 @@ fn with_workspace_write_gate<T>(
     run()
 }
 
+fn sandbox_exit_hint(
+    mode: crate::agent::sandbox::SandboxMode,
+    code: i32,
+) -> Option<&'static str> {
+    // Windows AppContainer 下 PowerShell / 部分系统程序会报 STATUS_DLL_INIT_FAILED (0xC0000142 = -1073741502)
+    if mode == crate::agent::sandbox::SandboxMode::Workspace && code == -1073741502 {
+        Some(
+            "[沙箱诊断] 当前处于「工作区」AppContainer 沙箱，Windows 下部分系统程序（如 PowerShell / 安装器 / 系统工具）会因 DLL 初始化受限失败（0xC0000142）。如需探测系统环境或安装编译器/驱动，请直接提示用户点击左下角将沙箱切换为「完全访问」。\n",
+        )
+    } else {
+        None
+    }
+}
+
+fn prepare_write_bytes(path: &std::path::Path, content: &str, append: bool) -> Vec<u8> {
+    #[cfg(windows)]
+    {
+        let is_ps1 = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.eq_ignore_ascii_case("ps1"))
+            .unwrap_or(false);
+        if is_ps1 && !append && !content.starts_with('\u{FEFF}') {
+            let mut out = Vec::with_capacity(content.len() + 3);
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(content.as_bytes());
+            return out;
+        }
+    }
+    let _ = (path, append);
+    content.as_bytes().to_vec()
+}
+
 fn local_run(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let cmd = arg_str(args, "cmd").ok_or("缺少 cmd")?;
     let timeout = Duration::from_millis(arg_u64(args, "timeout_ms", 15_000));
@@ -3459,6 +3523,9 @@ fn local_run(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             "host"
         }
     );
+    if let Some(hint) = sandbox_exit_hint(mode, code) {
+        text.push_str(hint);
+    }
     if !stdout.trim().is_empty() {
         text.push_str(&format!("--- stdout ---\n{}\n", stdout.trim_end()));
     }
@@ -4757,7 +4824,8 @@ fn workspace_write(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             f.write_all(content.as_bytes())
                 .map_err(|e| format!("写失败: {e}"))?;
         } else {
-            std::fs::write(&path, content).map_err(|e| format!("写失败: {e}"))?;
+            let bytes = prepare_write_bytes(&path, &content, false);
+            std::fs::write(&path, bytes).map_err(|e| format!("写失败: {e}"))?;
         }
         out.push(format!("已写 {size} 字节 -> {}", path.display()));
     }
@@ -4895,7 +4963,8 @@ fn workspace_edit(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     }
     let mut out = Vec::new();
     for (_, (path, rel, before, after, count)) in files {
-        std::fs::write(&path, &after).map_err(|e| format!("写失败: {e}"))?;
+        let bytes = prepare_write_bytes(&path, &after, false);
+        std::fs::write(&path, bytes).map_err(|e| format!("写失败: {e}"))?;
         out.push(format!(
             "已改 {}（{} 处）\n{}",
             path.display(),

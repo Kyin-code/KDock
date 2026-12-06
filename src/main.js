@@ -9865,6 +9865,29 @@ function agActivityDuration(ms) {
   return `${minutes}m ${seconds % 60}s`;
 }
 
+let agLiveDurTimer = null;
+function agSyncLiveDurations() {
+  const nodes = document.querySelectorAll("#ag-chat .agactivity.live .gst[data-live-start]");
+  if (!agRunning || !nodes.length) {
+    if (agLiveDurTimer) {
+      clearInterval(agLiveDurTimer);
+      agLiveDurTimer = null;
+    }
+    return;
+  }
+  const now = Date.now();
+  for (const el of nodes) {
+    const start = Number(el.dataset.liveStart || 0);
+    const prefix = el.dataset.livePrefix || "";
+    if (!start) continue;
+    const dur = agActivityDuration(Math.max(0, now - start));
+    el.textContent = dur ? `${prefix} · ${dur}` : prefix;
+  }
+  if (!agLiveDurTimer) {
+    agLiveDurTimer = setInterval(agSyncLiveDurations, 1000);
+  }
+}
+
 /** One Codex-style activity block for a complete assistant turn. */
 function agActivityNode(events, title = "") {
   const items = buildActivityItems(events);
@@ -9872,7 +9895,7 @@ function agActivityNode(events, title = "") {
   const stats = summarizeActivity(items);
   const wrap = document.createElement("div");
   wrap.className = "agtoolgroup agactivity";
-  if (stats.pending) wrap.classList.add("live");
+  if (stats.pending && agRunning) wrap.classList.add("live");
   if (stats.failures) wrap.classList.add("bad");
   const head = document.createElement("div");
   head.className = "ghead";
@@ -9890,13 +9913,25 @@ function agActivityNode(events, title = "") {
     .join(" · ");
   const status = document.createElement("span");
   status.className = "gst" + (stats.failures ? " bad" : "");
-  const duration = agActivityDuration(stats.durationMs);
-  status.textContent = stats.pending
+  const livePrefix = stats.pending
     ? (agRunning ? `${en("进行中")} ${stats.pending}` : en("已中断"))
     : stats.failures
       ? `${stats.failures} ${en("个失败")}`
       : en("完成");
-  if (duration) status.textContent += ` · ${duration}`;
+  let firstTs = 0;
+  for (const it of items) {
+    const ts = Number(it.ts || it.callTs || 0);
+    if (ts > 0 && (!firstTs || ts < firstTs)) firstTs = ts;
+  }
+  const duration = stats.pending && agRunning && firstTs
+    ? agActivityDuration(Math.max(0, Date.now() - firstTs))
+    : agActivityDuration(stats.durationMs);
+  status.textContent = duration ? `${livePrefix} · ${duration}` : livePrefix;
+  if (stats.pending && agRunning && firstTs) {
+    status.dataset.liveStart = String(firstTs);
+    status.dataset.livePrefix = livePrefix;
+    queueMicrotask(agSyncLiveDurations);
+  }
   head.append(name, list, status);
   const body = document.createElement("div");
   body.className = "gbody";

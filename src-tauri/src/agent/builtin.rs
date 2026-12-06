@@ -71,7 +71,9 @@ pub static BLOCKS: &[Block] = &[
                workspace_edit(edits=[...]) 批量改、workspace_context 一次拿目录+搜索+文件、workspace_check 一次做 diff+测试；\n\
                这些工具比 local_run 里手写 grep/sed/git diff 更安全，也少烧模型轮次；\n\
                工作区模式可用绝对路径读取，但 write/edit/mkdir/run/test 固定在当前工作区；\n\
-               完全访问模式下 write/edit/mkdir 可直接用工作区外绝对路径，run/test 的 cwd 也可用绝对路径。",
+               完全访问模式下 write/edit/mkdir 可直接用工作区外绝对路径，run/test 的 cwd 也可用绝对路径；\n\
+               若在「工作区」沙箱遇到 0xC0000142 或需安装编译器/驱动/操作外部目录，直接引导用户把左下角沙箱切换为「完全访问」，不要直接让新手全手动折腾；\n\
+               临时探测脚本请放在 .kdock-tmp/ 并在结束后清理；遇需管理员 UAC 的图形安装器，不要用 local_run 长时间阻塞等待，先明确提示用户点 UAC 确认后再继续。",
     },
     Block {
         id: "visualize",
