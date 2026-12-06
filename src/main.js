@@ -357,10 +357,18 @@ function bindScrollFollow() {
 // ASCII 交互(终端)模式：直接在输出区敲键盘，收到的字节原样铺开
 let asciiMode = false;
 
-function toast(msg) {
-  $("toast").textContent = msg;
+function toast(msg, isErr) {
+  const el = $("toast");
+  if (!el) return;
+  const text = String(msg == null ? "" : msg);
+  const err = isErr === true || (isErr !== false && /(失败|错误|拒绝访问|Access is denied|PermissionDenied|os error|Error:|Failed)/i.test(text));
+  el.classList.toggle("err", err);
+  el.textContent = text;
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => ($("toast").textContent = ""), 6000);
+  toast._t = setTimeout(() => {
+    el.textContent = "";
+    el.classList.remove("err");
+  }, err ? 9000 : 6000);
 }
 
 function fillSelect(el, items, selected) {
@@ -1078,7 +1086,7 @@ async function doOpen() {
     }
     return true;
   } catch (e) {
-    toast(String(e));
+    toast(String(e), true);
     return false;
   }
 }
@@ -1144,7 +1152,7 @@ async function doSend() {
     return true;
   } catch (e) {
     cancelTxLog(txEntry);
-    toast(String(e));
+    toast(String(e), true);
     return false;
   }
 }
@@ -9884,7 +9892,7 @@ function agActivityNode(events, title = "") {
   status.className = "gst" + (stats.failures ? " bad" : "");
   const duration = agActivityDuration(stats.durationMs);
   status.textContent = stats.pending
-    ? `${en("进行中")} ${stats.pending}`
+    ? (agRunning ? `${en("进行中")} ${stats.pending}` : en("已中断"))
     : stats.failures
       ? `${stats.failures} ${en("个失败")}`
       : en("完成");
@@ -9950,7 +9958,7 @@ function agTurnProcessNode(turn) {
   const duration = agActivityDuration(turn.durationMs);
   status.textContent = [
     stats.failures ? `${stats.failures} ${en("个失败")}` : "",
-    stats.pending ? `${en("进行中")} ${stats.pending}` : "",
+    stats.pending ? (agRunning ? `${en("进行中")} ${stats.pending}` : en("已中断")) : "",
     duration,
   ].filter(Boolean).join(" · ") || en("已折叠");
   head.append(name, list, status);
@@ -10902,6 +10910,7 @@ async function agOpenSession(id) {
     agToolCards = {};
     agToolArgs = {};
     agRender();
+    requestAnimationFrame(() => agScrollTail(true));
     if (prevId !== agMeta.id) agUxApi?.restoreDraft(agMeta.id);
     if (agEl("ag-usage")) agEl("ag-usage").textContent = "";
     if (agEl("ag-perm")) agEl("ag-perm").value = agMeta.perm || "ask";
@@ -14557,7 +14566,18 @@ function bindTitleBar() {
   });
   $("win-min").onclick = () => tbCmd("min");
   $("win-max").onclick = () => tbCmd("toggle_max");
-  $("win-close").onclick = () => tbCmd("close");
+  $("win-close").onclick = async () => {
+    if (agRunning || agRunSessions.size > 0) {
+      const r = await agDialog({
+        title: en("确认退出"),
+        text: en("Agent 正在执行任务，现在关闭会中断当前操作，确定退出吗？"),
+        danger: true,
+        okText: en("仍要退出"),
+      });
+      if (!r.ok) return;
+    }
+    tbCmd("close");
+  };
   if ($("nav-settings")) $("nav-settings").addEventListener("click", (e) => { e.stopPropagation(); openSettings("general"); });
   if ($("tb-settings")) $("tb-settings").onclick = () => openSettings("theme");
   // 主题 / 翻译 / 帮助改由设置页和 F1 提供，右上角留给连接状态和 IP 归属地。

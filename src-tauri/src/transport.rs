@@ -743,6 +743,20 @@ impl Conn {
     }
 }
 
+fn format_serial_open_error(port: &str, err: &serialport::Error) -> String {
+    let msg = err.to_string();
+    let busy = matches!(
+        err.kind(),
+        serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied)
+    ) || msg.contains("Access is denied")
+        || msg.contains("拒绝访问");
+    if busy {
+        format!("打开 {port} 失败: {msg}（端口可能正被其他串口软件或 IDE 占用，请先关闭后重试）")
+    } else {
+        format!("打开 {port} 失败: {msg}")
+    }
+}
+
 /// 打开一个「立刻就有连接」的传输：串口 / TCP Client / UDP。
 pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
     match endpoint {
@@ -753,14 +767,21 @@ pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
             let params = config
                 .to_port_params()
                 .map_err(|e| format!("串口参数非法: {e}"))?;
-            let p = serialport::new(port, params.baud)
+            let mut p = serialport::new(port, params.baud)
                 .data_bits(params.data_bits)
                 .stop_bits(params.stop_bits)
                 .parity(params.parity)
                 .flow_control(params.flow_control)
                 .timeout(POLL_TIMEOUT)
                 .open()
-                .map_err(|e| format!("打开 {port} 失败: {e}"))?;
+                .map_err(|e| format_serial_open_error(port, &e))?;
+            // Windows 下 serialport 默认不拉高 DTR：RP2350 / STM32 / ESP32-S3 等 USB CDC 固件
+            // 依赖 DTR 判定主机就绪，未拉高会导致静默丢包或 WriteFile 信号量超时 (os error 121)。
+            // 无硬件流控时同时拉高 RTS，与 pyserial / Xshell 一致（ESP32 自动下载电路下 DTR=1,RTS=1 为正常运行态）。
+            let _ = p.write_data_terminal_ready(true);
+            if params.flow_control == serialport::FlowControl::None {
+                let _ = p.write_request_to_send(true);
+            }
             Ok(Conn::Serial(p))
         }
         Endpoint::TcpClient {
@@ -1064,5 +1085,16 @@ mod tests {
         read_until(&conn, "KDOCK_EDIT_AXB", Duration::from_secs(8));
 
         conn.kill();
+    }
+
+    #[test]
+    fn serial_open_permission_denied_mentions_port_busy() {
+        let err = serialport::Error::new(
+            serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied),
+            "Access is denied.",
+        );
+        let msg = format_serial_open_error("COM3", &err);
+        assert!(msg.contains("COM3"));
+        assert!(msg.contains("占用"));
     }
 }

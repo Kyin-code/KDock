@@ -2245,6 +2245,7 @@ mod tests {
         }
         assert!(is_core_tool("port_open"));
         assert!(is_core_tool("workspace_read"));
+        assert!(is_core_tool("local_run"));
         assert!(!is_core_tool("env_install"));
         assert_eq!(tool_category("runtime_graph_query"), "仪器与固件分析");
         assert_eq!(tool_category("workspace_edit"), "工作区与执行");
@@ -2397,6 +2398,7 @@ mod tests {
         assert!(!is_dangerous("net_local_ips"));
         assert!(is_dangerous("port_write"));
         assert!(is_dangerous("port_open") && is_dangerous("port_close"));
+        assert!(is_dangerous("link_open") && is_dangerous("link_close"));
         // 都是 Rust 侧实现（host=false）；标成 host 会走 agent://host_call 那条路，前端没有对应实现
         assert!(!is_host("port_write") && !is_host("port_read") && !is_host("port_list"));
         // port_open 的参数要覆盖：连接类型 / 串口 + 串口参数 / 本机地址 / 本机端口 / 远端地址 / 远端端口
@@ -2517,6 +2519,7 @@ pub fn is_core_tool(name: &str) -> bool {
             | "workspace_diff"
             | "workspace_search"
             | "workspace_context"
+            | "local_run"
             | "output_read"
             | "web_fetch"
             | "web_download"
@@ -2540,7 +2543,7 @@ pub fn is_dangerous(name: &str) -> bool {
         name,
         "link_send" | "device_push" | "firmware_upgrade" | "flash" | "local_run" | "workspace_run" | "workspace_test" | "workspace_check" | "subagent_spawn" | "port_write" | "flow_set" | "flow_add_node" | "flow_connect" | "flow_delete"
             | "web_download" | "browser_click" | "browser_fill" | "desktop_action"
-            | "port_open" | "port_close"
+            | "port_open" | "port_close" | "link_open" | "link_close"
             | "ssh_run"
             | "skill_create" | "skill_update"
             | "skill_delete" | "flow_run" | "capture_save"

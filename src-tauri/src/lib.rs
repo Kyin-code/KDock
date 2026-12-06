@@ -2203,6 +2203,35 @@ impl RxFramer {
         vec![self.take_prefix(pos + 1)]
     }
 
+    /// Returns the largest prefix length of `buf` that does not split a valid
+    /// trailing UTF-8 multi-byte sequence (backs up at most 3 bytes).
+    fn utf8_safe_len(buf: &[u8]) -> usize {
+        let len = buf.len();
+        if len == 0 {
+            return 0;
+        }
+        let back = len.min(3);
+        for i in 1..=back {
+            let b = buf[len - i];
+            if (b & 0x80) == 0 {
+                return len;
+            }
+            if (b & 0xC0) == 0xC0 {
+                let expected = if (b & 0xE0) == 0xC0 {
+                    2
+                } else if (b & 0xF0) == 0xE0 {
+                    3
+                } else if (b & 0xF8) == 0xF0 {
+                    4
+                } else {
+                    return len;
+                };
+                return if i < expected { len - i } else { len };
+            }
+        }
+        len
+    }
+
     /// A newline is retained inside the message for display. Only an observed
     /// idle gap closes an idle-framed message.
     fn take_idle(
@@ -2214,6 +2243,15 @@ impl RxFramer {
         if self.pending.is_empty() || idle_for < gap {
             return None;
         }
+        let flush_len = if idle_for >= gap.saturating_mul(4) {
+            self.pending.len()
+        } else {
+            let safe = Self::utf8_safe_len(&self.pending);
+            if safe == 0 {
+                return None;
+            }
+            safe
+        };
         match mode {
             RxFramingMode::Line => None,
             RxFramingMode::Auto => {
@@ -2222,9 +2260,9 @@ impl RxFramer {
                 if !self.auto_saw_line {
                     self.auto_idle = true;
                 }
-                Some(self.take_all())
+                Some(self.take_prefix(flush_len))
             }
-            RxFramingMode::Idle => Some(self.take_all()),
+            RxFramingMode::Idle => Some(self.take_prefix(flush_len)),
         }
     }
 
@@ -4071,6 +4109,32 @@ mod tests {
         let next = framer.push(b"done\n", 51, RxFramingMode::Auto);
         assert_eq!(next[0].data, b"done\n");
         assert!(!framer.auto_idle);
+    }
+
+    #[test]
+    fn idle_flush_holds_incomplete_utf8_until_next_chunk_or_long_gap() {
+        let mut framer = RxFramer::default();
+        let text = "配置来源 : /config.json";
+        let raw = text.as_bytes();
+        // Split right inside the second Chinese character (bytes 3..6 -> cut at 5)
+        let _ = framer.push(&raw[..5], 10, RxFramingMode::Idle);
+        let first = framer
+            .take_idle(
+                RxFramingMode::Idle,
+                Duration::from_millis(4),
+                Duration::from_millis(4),
+            )
+            .expect("complete first character flushes");
+        assert_eq!(std::str::from_utf8(&first.data).unwrap(), "配");
+        let _ = framer.push(&raw[5..], 12, RxFramingMode::Idle);
+        let rest = framer
+            .take_idle(
+                RxFramingMode::Idle,
+                Duration::from_millis(4),
+                Duration::from_millis(4),
+            )
+            .expect("remaining utf-8 completes cleanly");
+        assert_eq!(std::str::from_utf8(&rest.data).unwrap(), "置来源 : /config.json");
     }
 }
 

@@ -198,6 +198,7 @@ body {
 .status { color: hsl(var(--muted-foreground)); font-size: 12.5px; }
 .status.on { color: hsl(var(--success)); }
 .toast { color: hsl(var(--success)); font-size: 12.5px; }
+.toast.err { color: hsl(var(--destructive)); font-weight: 500; }
 .grow { flex: 1; min-width: 0; }
 
 /* 状态药丸 */
@@ -1492,6 +1493,7 @@ html.noparam[data-tab="agent"] .split {
 }
 .bottombar .status, .bottombar .toast { color: var(--bottombar-fg); font-size: 12px; }
 .bottombar .toast { color: hsl(var(--success)); }
+.bottombar .toast.err { color: hsl(var(--destructive)); font-weight: 500; }
 .bottombar .errbar { color: hsl(var(--destructive)); }
 
 /* ================= 自绘标题栏（无系统边框）+ 菜单栏 ================= */

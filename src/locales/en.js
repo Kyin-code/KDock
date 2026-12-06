@@ -2875,4 +2875,8 @@ export const EN = {
   "请到「固件升级」页或选择「网络设备 · SVC1 / .fw」使用。": "Use it on the Firmware page or select Network device · SVC1 / .fw.",
   "请在「固件升级」页或选择「网络设备 · SVC1 / .fw」使用。": "Use it on the Firmware page or select Network device · SVC1 / .fw.",
   "端到端流程": "End-to-end workflows",
+  "已中断": "Interrupted",
+  "确认退出": "Confirm exit",
+  "Agent 正在执行任务，现在关闭会中断当前操作，确定退出吗？": "The Agent is still running a task. Closing now will interrupt it. Exit anyway?",
+  "仍要退出": "Exit anyway",
 };
