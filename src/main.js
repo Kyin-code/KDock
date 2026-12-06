@@ -2781,10 +2781,19 @@ const FL_TOOLS = {
     exe: "STM32_Programmer_CLI",
     mk: (o) => {
       const a = ["-c", `port=${o.iface.toUpperCase()} mode=UR`];
-      if (o.action === "flash") a.push("-w", o.file);
-      else if (o.action === "erase") a.push("-e", "all");
-      else if (o.action === "verify") a.push("-v");
-      a.push(o.action === "flash" ? "-v" : "-rst");
+      const isBin = /\.bin$/i.test(o.file || "");
+      if (o.action === "flash") {
+        a.push("-w", o.file);
+        if (isBin) a.push(String(o.addr || "0x08000000").trim());
+        a.push("-v", "-rst");
+      } else if (o.action === "erase") {
+        a.push("-e", "all", "-rst");
+      } else if (o.action === "verify") {
+        a.push("-v", o.file);
+        if (isBin) a.push(String(o.addr || "0x08000000").trim());
+      } else if (o.action === "reset") {
+        a.push("-rst");
+      }
       return a;
     },
   },
@@ -2794,6 +2803,16 @@ const FL_TOOLS = {
       const isBin = /\.bin$/i.test(o.file || "");
       const target = (o.jlinkDev || o.target || "").trim();
       if (!target) throw new Error("pyOCD 需要目标芯片型号（fl-target）");
+      if (o.action === "erase") {
+        const a = ["erase", "-c", "-t", target];
+        if (o.probe) a.push("-u", o.probe);
+        return a;
+      }
+      if (o.action === "reset") {
+        const a = ["reset", "-t", target];
+        if (o.probe) a.push("-u", o.probe);
+        return a;
+      }
       const a = ["flash", "-t", target];
       if (o.probe) a.push("-u", o.probe);
       if (isBin) a.push("-a", o.addr || "0x08000000");
@@ -3139,17 +3158,23 @@ async function flashAction(action) {
     if (!o.file) return toast("先选 .fw 固件");
     if (!/\.fw$/i.test(o.file)) return toast("UDP 网络设备烧录只接受 .fw 包");
     if (!o.netHost) return toast("填目标 IP");
-    $("mode").value = "udp";
-    switchMode("udp");
-    $("udp-local-port").value = "0";
-    $("udp-remote-host").value = o.netHost;
-    $("udp-remote-port").value = String(o.netPort);
-    if ($("udp-iface") && o.netIface) $("udp-iface").value = o.netIface;
-    await doOpen();
-    const buf = await readFile(o.file);
-    const name = o.file.replace(/^.*[\\/]/, "");
-    pushSys(`[烧录] UDP 服务通道 ${o.netHost}:${o.netPort}，发送 ${name}`);
-    await invoke("start_upgrade", { source: "local", url: "", name, data: Array.from(buf) });
+    try {
+      $("mode").value = "udp";
+      switchMode("udp");
+      $("udp-local-port").value = "0";
+      $("udp-remote-host").value = o.netHost;
+      $("udp-remote-port").value = String(o.netPort);
+      if ($("udp-iface") && o.netIface) $("udp-iface").value = o.netIface;
+      const opened = await doOpen();
+      if (!opened) return;
+      const buf = await readFile(o.file);
+      const name = o.file.replace(/^.*[\\/]/, "");
+      pushSys(`[烧录] UDP 服务通道 ${o.netHost}:${o.netPort}，发送 ${name}`);
+      await invoke("start_upgrade", { source: "local", url: "", name, data: Array.from(buf) });
+    } catch (e) {
+      flashLog(`启动失败: ${e}\n`);
+      toast(String(e), true);
+    }
     return;
   }
   if ((action === "flash" || action === "verify") && !o.file) return toast("先选固件文件");
@@ -3181,7 +3206,7 @@ async function flashAction(action) {
 
 function bindFlash() {
   const on = () => flashSync();
-  ["fl-tool", "fl-swd-iface", "fl-speed", "fl-target", "fl-probe", "fl-path", "fl-addr", "fl-extra", "fl-rom-port", "fl-rom-baud"].forEach((id) => {
+  ["fl-tool", "fl-adapter", "fl-swd-iface", "fl-speed", "fl-target", "fl-probe", "fl-path", "fl-addr", "fl-extra", "fl-rom-port", "fl-rom-baud", "fl-netudp-host", "fl-netudp-port", "fl-netudp-iface"].forEach((id) => {
     const el = $(id);
     if (el) { el.onchange = on; el.oninput = on; }
   });
@@ -6592,7 +6617,13 @@ async function usbRefresh() {
   if (usbBusy) return;
   usbBusy = true;
   try {
-    usbData = await invoke("usb_diag");
+    const fresh = await invoke("usb_diag");
+    // 若用户之前通过 UAC「管理员读取」拿到了 Hub 端口拓扑，定期无权限轮询绝不能把 hubs 清空覆盖掉
+    if (usbData && usbData.admin && (!fresh.hubs || !fresh.hubs.length)) {
+      usbData = { ...fresh, admin: true, hubs: usbData.hubs };
+    } else {
+      usbData = fresh;
+    }
     usbRenderAll();
   } catch (e) {
     usbMsg(String(e && e.message ? e.message : e), true);
@@ -7134,7 +7165,7 @@ function usbOnShow() {
   if (!usbCapInit) { usbCapInit = true; usbCapInfo(); }
   if (usbAutoTimer) clearInterval(usbAutoTimer);
   usbAutoTimer = setInterval(() => {
-    if (document.documentElement.dataset.tab !== "usb") return;
+    if (document.hidden || document.documentElement.dataset.tab !== "usb") return;
     const auto = $("usb-auto");
     if (auto && !auto.checked) return;
     usbRefresh();

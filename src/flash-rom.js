@@ -30,6 +30,8 @@ function stm32Common(o) {
   const port = String(o.port || "").trim();
   if (o.tool === "stm32uart" && !port) throw new Error("STM32 UART ROM 需要选择串口");
   const args = ["-c", o.tool === "stm32dfu" ? "port=USB1" : `port=${port}`];
+  const baud = Number(o.baud) || 0;
+  if (o.tool === "stm32uart" && baud > 0) args.push(`br=${Math.trunc(baud)}`);
   const file = String(o.file || "").trim();
   const isBin = /\.bin$/i.test(file);
   if (o.action === "flash") {

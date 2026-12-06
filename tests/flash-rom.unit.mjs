@@ -49,6 +49,18 @@ assert.deepEqual(
 );
 
 assert.deepEqual(
+  FLASH_ROM_TOOLS.stm32uart.mk({
+    tool: "stm32uart",
+    action: "flash",
+    file: "D:\\fw\\app.bin",
+    port: "COM5",
+    baud: 230400,
+    addr: "0x08000000",
+  }),
+  ["-c", "port=COM5", "br=230400", "-w", "D:\\fw\\app.bin", "0x08000000", "-v", "-rst"],
+);
+
+assert.deepEqual(
   FLASH_ROM_TOOLS.esprom.mk({
     tool: "esprom",
     action: "flash",
