@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.42 -->
+## v0.3.42
+
+### 修复
+
+- fix(agent): diagnose AppContainer 0xC0000142, add UTF-8 BOM for .ps1, and tick live activity duration
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.41 -->
 ## v0.3.41
 
