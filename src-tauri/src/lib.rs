@@ -2222,33 +2222,29 @@ impl RxFramer {
         vec![self.take_prefix(pos + 1)]
     }
 
+    /// 控制字符判定：包含 NUL 或非文本 C0 控制符的数据流视为二进制，不做 UTF-8 尾部截留。
+    fn has_binary_ctrl(buf: &[u8]) -> bool {
+        buf.iter()
+            .any(|&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r' | 0x08 | 0x0C | 0x1B))
+    }
+
     /// Returns the largest prefix length of `buf` that does not split a valid
-    /// trailing UTF-8 multi-byte sequence (backs up at most 3 bytes).
+    /// trailing UTF-8 multi-byte sequence.
+    /// 仅当整段前缀本身是合法 UTF-8 文本（无二进制控制符）且末尾确为严格合法的不完整 UTF-8 引导序列
+    /// （`error_len().is_none()`）时才截留 1~3 字节；GBK 中文与二进制协议帧一律整包放行，绝不切碎。
     fn utf8_safe_len(buf: &[u8]) -> usize {
-        let len = buf.len();
-        if len == 0 {
-            return 0;
-        }
-        let back = len.min(3);
-        for i in 1..=back {
-            let b = buf[len - i];
-            if (b & 0x80) == 0 {
-                return len;
-            }
-            if (b & 0xC0) == 0xC0 {
-                let expected = if (b & 0xE0) == 0xC0 {
-                    2
-                } else if (b & 0xF0) == 0xE0 {
-                    3
-                } else if (b & 0xF8) == 0xF0 {
-                    4
-                } else {
-                    return len;
-                };
-                return if i < expected { len - i } else { len };
+        match std::str::from_utf8(buf) {
+            Ok(_) => buf.len(),
+            Err(e) => {
+                if e.error_len().is_none() {
+                    let safe = e.valid_up_to();
+                    if !Self::has_binary_ctrl(&buf[..safe]) {
+                        return safe;
+                    }
+                }
+                buf.len()
             }
         }
-        len
     }
 
     /// A newline is retained inside the message for display. Only an observed
@@ -2262,18 +2258,19 @@ impl RxFramer {
         if self.pending.is_empty() || idle_for < gap {
             return None;
         }
-        let flush_len = if idle_for >= gap.saturating_mul(4) {
-            self.pending.len()
-        } else {
-            let safe = Self::utf8_safe_len(&self.pending);
-            if safe == 0 {
-                return None;
-            }
-            safe
-        };
         match mode {
             RxFramingMode::Line => None,
+            RxFramingMode::Idle => Some(self.take_all()),
             RxFramingMode::Auto => {
+                let flush_len = if idle_for >= gap.saturating_mul(4) {
+                    self.pending.len()
+                } else {
+                    let safe = Self::utf8_safe_len(&self.pending);
+                    if safe == 0 {
+                        return None;
+                    }
+                    safe
+                };
                 // Auto remains line-aware after seeing text, but still flushes
                 // a trailing prompt/no-newline fragment instead of stranding it.
                 if !self.auto_saw_line {
@@ -2281,7 +2278,6 @@ impl RxFramer {
                 }
                 Some(self.take_prefix(flush_len))
             }
-            RxFramingMode::Idle => Some(self.take_prefix(flush_len)),
         }
     }
 
@@ -4141,29 +4137,70 @@ mod tests {
     }
 
     #[test]
-    fn idle_flush_holds_incomplete_utf8_until_next_chunk_or_long_gap() {
+    fn auto_idle_flush_holds_incomplete_utf8_until_next_chunk_or_long_gap() {
         let mut framer = RxFramer::default();
         let text = "配置来源 : /config.json";
         let raw = text.as_bytes();
         // Split right inside the second Chinese character (bytes 3..6 -> cut at 5)
-        let _ = framer.push(&raw[..5], 10, RxFramingMode::Idle);
+        let _ = framer.push(&raw[..5], 10, RxFramingMode::Auto);
         let first = framer
             .take_idle(
-                RxFramingMode::Idle,
+                RxFramingMode::Auto,
                 Duration::from_millis(4),
                 Duration::from_millis(4),
             )
             .expect("complete first character flushes");
         assert_eq!(std::str::from_utf8(&first.data).unwrap(), "配");
-        let _ = framer.push(&raw[5..], 12, RxFramingMode::Idle);
+        let _ = framer.push(&raw[5..], 12, RxFramingMode::Auto);
         let rest = framer
             .take_idle(
-                RxFramingMode::Idle,
+                RxFramingMode::Auto,
                 Duration::from_millis(4),
                 Duration::from_millis(4),
             )
             .expect("remaining utf-8 completes cleanly");
         assert_eq!(std::str::from_utf8(&rest.data).unwrap(), "置来源 : /config.json");
+        assert!(framer.pending.is_empty());
+    }
+
+    #[test]
+    fn binary_and_gbk_frames_are_never_sliced_by_utf8_holdback() {
+        // 1) Modbus RTU 二进制帧以 0xC4 结尾，在 Auto 和 Idle 下都必须完整输出
+        let modbus = [0x01u8, 0x03, 0x02, 0x00, 0x1A, 0xC4];
+        for mode in [RxFramingMode::Auto, RxFramingMode::Idle] {
+            let mut framer = RxFramer::default();
+            let _ = framer.push(&modbus, 10, mode);
+            let rec = framer
+                .take_idle(mode, Duration::from_millis(20), Duration::from_millis(20))
+                .expect("modbus frame flushes intact");
+            assert_eq!(rec.data, modbus);
+            assert!(framer.pending.is_empty());
+        }
+
+        // 2) GBK 编码 "中文" (D6 D0 CE C4)：前缀非 UTF-8，在 Auto/Idle 下绝不能在 0xC4 处腰斩
+        let gbk = [0xD6u8, 0xD0, 0xCE, 0xC4];
+        for mode in [RxFramingMode::Auto, RxFramingMode::Idle] {
+            let mut framer = RxFramer::default();
+            let _ = framer.push(&gbk, 20, mode);
+            let rec = framer
+                .take_idle(mode, Duration::from_millis(20), Duration::from_millis(20))
+                .expect("gbk frame flushes intact");
+            assert_eq!(rec.data, gbk);
+            assert!(framer.pending.is_empty());
+        }
+
+        // 3) 显式 Idle 模式下，即使前缀恰好是可见 ASCII + 尾字节 0xC4 也必须整帧输出
+        let ascii_tail_c4 = [0x41u8, 0x42, 0x43, 0xC4];
+        let mut framer = RxFramer::default();
+        let _ = framer.push(&ascii_tail_c4, 30, RxFramingMode::Idle);
+        let rec = framer
+            .take_idle(
+                RxFramingMode::Idle,
+                Duration::from_millis(20),
+                Duration::from_millis(20),
+            )
+            .expect("idle mode flushes raw bytes intact");
+        assert_eq!(rec.data, ascii_tail_c4);
     }
 }
 
