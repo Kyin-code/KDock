@@ -405,11 +405,11 @@ const CRC8_TABLE: [u8; 256] = [
 static SVC_SEQ: AtomicU16 = AtomicU16::new(0x2000);
 
 fn next_seq() -> u16 {
-    let v = SVC_SEQ.fetch_add(1, Ordering::Relaxed);
-    if v == 0 {
-        1
-    } else {
-        v
+    loop {
+        let v = SVC_SEQ.fetch_add(1, Ordering::Relaxed);
+        if v != 0 {
+            return v;
+        }
     }
 }
 
@@ -529,27 +529,38 @@ impl Svc {
         out.extend_from_slice(&frame);
         if let Some(udp) = self.io.udp() {
             let udp = udp.clone();
+            let expected_ip = udp.remote().map(|a| a.ip());
             udp.send(&out).map_err(|e| format!("UDP 发送失败: {e}"))?;
             let mut buf = vec![0u8; 4096];
-            let (n, _) = udp.recv(&mut buf).map_err(|e| format!("UDP 收响应失败: {e}"))?;
-            if n < 6 || buf[0..4] != SVC_RSP_MAGIC {
-                return Err("UDP 响应头不对".into());
+            for _ in 0..4 {
+                let (n, from) = udp
+                    .recv(&mut buf)
+                    .map_err(|e| format!("UDP 收响应失败: {e}"))?;
+                if let Some(ip) = expected_ip {
+                    if from.ip() != ip {
+                        continue;
+                    }
+                }
+                if n < 6 || buf[0..4] != SVC_RSP_MAGIC {
+                    continue;
+                }
+                let len = u16::from_be_bytes([buf[4], buf[5]]) as usize;
+                if len + 6 > n || len < 9 {
+                    return Err(format!("UDP 响应长度不对: {len}"));
+                }
+                let body = &buf[6..6 + len];
+                let plen = u16::from_be_bytes([body[2], body[3]]) as usize;
+                if plen < 2 || plen + 7 != len || crc8(&body[0..6 + plen]) != body[6 + plen] {
+                    return Err("UDP 响应 CRC/长度不对".into());
+                }
+                let rseq = u16::from_be_bytes([body[4], body[5]]);
+                if rseq != seq {
+                    continue; // 跳过旧响应帧，避免一次乱序就判死整次请求
+                }
+                let status = u16::from_be_bytes([body[6], body[7]]);
+                return Ok((status, body[8..6 + plen].to_vec()));
             }
-            let len = u16::from_be_bytes([buf[4], buf[5]]) as usize;
-            if len + 6 > n || len < 9 {
-                return Err(format!("UDP 响应长度不对: {len}"));
-            }
-            let body = &buf[6..6 + len];
-            let plen = u16::from_be_bytes([body[2], body[3]]) as usize;
-            if plen < 2 || plen + 7 != len || crc8(&body[0..6 + plen]) != body[6 + plen] {
-                return Err("UDP 响应 CRC/长度不对".into());
-            }
-            let rseq = u16::from_be_bytes([body[4], body[5]]);
-            if rseq != seq {
-                return Err(format!("UDP 响应序列号不匹配: {rseq} != {seq}"));
-            }
-            let status = u16::from_be_bytes([body[6], body[7]]);
-            return Ok((status, body[8..6 + plen].to_vec()));
+            return Err("UDP 响应序列号一直对不上".into());
         }
         Svc::write_conn(&mut self.io, &out)?;
         // 最多容忍几条"不是这次的"响应(桥漏下来的上一条/重复帧)
@@ -889,7 +900,7 @@ pub fn serial_pull(
         let _ = conn.set_read_timeout(Duration::from_millis(80));
     }
     let _ = conn_write(conn, format!("get {} -t base64\r", path).as_bytes());
-    let out = serial_read_until(
+    let mut out = serial_read_until(
         conn,
         &[
             "get: region crc32=",
@@ -900,6 +911,17 @@ pub fn serial_pull(
         Duration::from_secs(900),
         Duration::from_secs(8),
     );
+    // serial_read_until 匹配到 `get: region crc32=` 的最后一个 `=` 就会停，
+    // 必须继续把该行剩余的 8 位十六进制 CRC 和换行读完整，否则 dev_crc 永远为 None。
+    if out.contains("get: region crc32=") && !out.ends_with('\n') {
+        let tail = serial_read_until(
+            conn,
+            &["\n", "\r"],
+            Duration::from_secs(2),
+            Duration::from_millis(400),
+        );
+        out.push_str(&tail);
+    }
     if crate::agent::stop_requested() {
         return Err("用户停止了这次取文件（设备侧可能还在传，等一下再操作）".into());
     }
@@ -1158,42 +1180,55 @@ pub fn svc_pull(
     mut log: impl FnMut(&str),
 ) -> Result<PullResult, String> {
     let h = svc.open_read(path)?;
-    let mut f = std::fs::File::create(save_to)
-        .map_err(|e| format!("建不了本地文件 {}: {}", save_to, e))?;
+    let part = format!("{save_to}.part");
+    let mut f = match std::fs::File::create(&part) {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = svc.close_handle(h);
+            return Err(format!("建不了本地文件 {}: {}", save_to, e));
+        }
+    };
     let mut crc = Crc32::new();
     let mut off: u32 = 0;
     let mut total: u64 = 0;
     let mut last_report = Instant::now();
-    loop {
-        if crate::agent::stop_requested() {
-            let _ = svc.close_handle(h);
-            return Err("用户停止了这次取文件".into());
-        }
-        let chunk = match svc.read_at(h, off, 1000) {
-            Ok(c) => c,
-            Err(e) => {
-                let _ = svc.close_handle(h);
-                return Err(e);
+    let res: Result<(), String> = (|| {
+        loop {
+            if crate::agent::stop_requested() {
+                return Err("用户停止了这次取文件".into());
             }
-        };
-        if chunk.is_empty() {
-            break;
+            let chunk = svc.read_at(h, off, 1000)?;
+            if chunk.is_empty() {
+                break;
+            }
+            let n = chunk.len();
+            crc.update(&chunk);
+            f.write_all(&chunk)
+                .map_err(|e| format!("写本地文件失败: {}", e))?;
+            off += n as u32;
+            total += n as u64;
+            if last_report.elapsed().as_millis() >= 200 {
+                log(&format!("[文件] 已收 {} 字节 ...\n", total));
+                last_report = Instant::now();
+            }
+            if n < 1000 {
+                break;
+            }
         }
-        let n = chunk.len();
-        crc.update(&chunk);
-        f.write_all(&chunk).map_err(|e| format!("写本地文件失败: {}", e))?;
-        off += n as u32;
-        total += n as u64;
-        if last_report.elapsed().as_millis() >= 200 {
-            log(&format!("[文件] 已收 {} 字节 ...\n", total));
-            last_report = Instant::now();
-        }
-        if n < 1000 {
-            break;
-        }
-    }
+        f.flush().map_err(|e| format!("落盘失败: {}", e))?;
+        Ok(())
+    })();
     let _ = svc.close_handle(h);
-    f.flush().map_err(|e| format!("落盘失败: {}", e))?;
+    drop(f);
+    if let Err(e) = res {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    let _ = std::fs::remove_file(save_to);
+    std::fs::rename(&part, save_to).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        format!("保存目标文件失败: {e}")
+    })?;
     Ok(PullResult { bytes: total, crc32: crc.finish() })
 }
 
@@ -1202,15 +1237,20 @@ pub fn svc_pull(
 struct Session {
     host: String,
     port: u16,
+    is_udp: bool,
     svc: Option<Svc>,
 }
 
 impl Session {
     fn new(host: &str, port: u16, svc: Svc) -> Session {
-        Session { host: host.to_string(), port, svc: Some(svc) }
+        let is_udp = svc.io.udp().is_some();
+        Session { host: host.to_string(), port, is_udp, svc: Some(svc) }
     }
 
     fn req(&mut self, ctx: &mut Ctx, cmd: u8, payload: &[u8], retries: u32) -> Result<(u16, Vec<u8>), String> {
+        if self.svc.is_none() {
+            self.reconnect(ctx)?;
+        }
         let r = self.svc.as_mut().expect("svc").request(cmd, payload, retries);
         match r {
             Ok(v) => Ok(v),
@@ -1222,12 +1262,23 @@ impl Session {
         }
     }
 
-    /// 不重连的版本(等设备回来时用: 断了说明还没起来, 属正常)
+    /// 复位后轮询探活：UDP 直接复用原 socket 发 PING；TCP 断线后每轮尝试一次短超时重连。
     fn req0(&mut self, _ctx: &mut Ctx, cmd: u8) -> Result<u16, String> {
-        match self.svc.as_mut() {
+        if !self.is_udp && self.svc.is_none() {
+            if let Ok(mut s) = Svc::connect(&self.host, self.port) {
+                s.set_read_timeout(3);
+                self.svc = Some(s);
+            }
+        }
+        let res = match self.svc.as_mut() {
             Some(s) => s.request(cmd, &[], 0).map(|(st, _)| st),
             None => Err("no link".into()),
+        };
+        if res.is_err() && !self.is_udp {
+            // 设备重启后会断开旧 TCP socket，置空以便下轮重新 connect
+            self.svc = None;
         }
+        res
     }
 
     fn set_read_timeout(&mut self, secs: u64) {
@@ -1237,6 +1288,11 @@ impl Session {
     }
 
     fn reconnect(&mut self, ctx: &mut Ctx) -> Result<(), String> {
+        if self.is_udp {
+            // UDP 是无连接数据报，绝不能丢掉 UDP socket 改去连 TCP
+            std::thread::sleep(Duration::from_millis(200));
+            return Ok(());
+        }
         ctx.line("重新连接设备 ...");
         self.svc = None;
         std::thread::sleep(Duration::from_millis(800));
@@ -1295,8 +1351,15 @@ pub fn net_upgrade_conn(
         p.extend_from_slice(&handle.to_be_bytes());
         p.extend_from_slice(&(off as u32).to_be_bytes());
         p.extend_from_slice(&data[off..end]);
-        let (status, rd) = session.req(ctx, SVC_WRITE, &p, 4)?;
+        let (status, rd) = match session.req(ctx, SVC_WRITE, &p, 4) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = session.req(ctx, SVC_CLOSE, &handle.to_be_bytes(), 1);
+                return Err(e);
+            }
+        };
         if status != 0 {
+            let _ = session.req(ctx, SVC_CLOSE, &handle.to_be_bytes(), 1);
             return Err(format!("写入失败 @{}: {}", off, svc_status_text(status)));
         }
         let n = if rd.len() >= 4 {
@@ -1305,6 +1368,7 @@ pub fn net_upgrade_conn(
             0
         };
         if n == 0 {
+            let _ = session.req(ctx, SVC_CLOSE, &handle.to_be_bytes(), 1);
             return Err(format!("设备写了 0 字节 @{}", off));
         }
         off += n;
@@ -1436,15 +1500,43 @@ fn crc16(data: &[u8]) -> u16 {
     crc
 }
 
-fn ymodem_block(seq: u8, payload: &[u8], size: usize) -> Vec<u8> {
+/// 构造一个 YMODEM 块：`pad` 对块 0（文件头/结束块）必须为 `0x00`，对数据块为 `0x1A`。
+fn ymodem_block(seq: u8, payload: &[u8], size: usize, pad: u8) -> Vec<u8> {
     let mut body = payload.to_vec();
-    body.resize(size, 0x1A);
+    body.resize(size, pad);
     let c = crc16(&body);
     let mut out = vec![if size == 1024 { STX } else { SOH }, seq, 0xFF - seq];
     out.extend_from_slice(&body);
     out.push((c >> 8) as u8);
     out.push((c & 0xFF) as u8);
     out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum YmodemResp {
+    Ack,
+    Nak,
+    Cancel,
+    Timeout,
+}
+
+/// 在给定时间内等待设备对当前 YMODEM 块的应答（ACK / NAK / CAN），
+/// 自动忽略线路上残留的 `'C'` 或杂字符，防止误触发立刻叠发整包。
+fn wait_ymodem_resp(ctx: &mut Ctx, conn: &mut Conn, timeout: Duration) -> YmodemResp {
+    let end = Instant::now() + timeout;
+    while Instant::now() < end {
+        let rem = end.saturating_duration_since(Instant::now());
+        let step = rem.min(Duration::from_millis(200));
+        if let Some(b) = read_byte_logged(ctx, conn, step, false) {
+            match b {
+                ACK => return YmodemResp::Ack,
+                NAK => return YmodemResp::Nak,
+                CAN => return YmodemResp::Cancel,
+                _ => continue,
+            }
+        }
+    }
+    YmodemResp::Timeout
 }
 
 /// Conn 没实现 std::io::Write, 这里做"写满"
@@ -1534,23 +1626,29 @@ fn send_ymodem(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8], base: f6
     if !got {
         return Err("没等到设备的 YMODEM 握手(C)".into());
     }
-    // 2) 块0: 文件名 + 长度
+    // 2) 块0: 文件名 + 长度（按 YMODEM 规范必须用 0x00 填充；超 128B 自动切 1024B STX）
     let mut b0 = name.as_bytes().to_vec();
     b0.push(0);
     b0.extend_from_slice(total.to_string().as_bytes());
     b0.push(0);
-    let pkt0 = ymodem_block(0, &b0, 128);
+    let b0_size = if b0.len() <= 128 {
+        128
+    } else if b0.len() <= 1024 {
+        1024
+    } else {
+        return Err("固件文件名过长，超出 YMODEM 块 0 上限 (1024 B)".into());
+    };
+    let pkt0 = ymodem_block(0, &b0, b0_size, 0x00);
     let mut ok = false;
     for _ in 0..10 {
         conn_write(conn, &pkt0)?;
-        if let Some(b) = read_byte_logged(ctx, conn, Duration::from_secs(3), false) {
-            if b == ACK {
+        match wait_ymodem_resp(ctx, conn, Duration::from_secs(3)) {
+            YmodemResp::Ack => {
                 ok = true;
                 break;
             }
-            if b == CAN {
-                return Err("设备取消了传输".into());
-            }
+            YmodemResp::Cancel => return Err("设备取消了传输".into()),
+            YmodemResp::Nak | YmodemResp::Timeout => continue,
         }
     }
     if !ok {
@@ -1558,12 +1656,20 @@ fn send_ymodem(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8], base: f6
     }
     // 3) 等 'C' 再发数据块
     let end = Instant::now() + Duration::from_secs(10);
+    let mut got_c = false;
     while Instant::now() < end {
         if let Some(b) = read_byte_logged(ctx, conn, Duration::from_millis(300), true) {
             if b == CRC_C {
+                got_c = true;
                 break;
             }
+            if b == CAN {
+                return Err("设备取消了传输".into());
+            }
         }
+    }
+    if !got_c {
+        return Err("块0 已应答，但未等到设备的数据阶段握手(C)".into());
     }
     let mut off = 0usize;
     let mut seq: u8 = 1;
@@ -1577,17 +1683,17 @@ fn send_ymodem(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8], base: f6
             return Err("用户停止了这次串口升级（已发 CAN 中止）".into());
         }
         let end = (off + 1024).min(total);
-        let pkt = ymodem_block(seq, &data[off..end], 1024);
+        let pkt = ymodem_block(seq, &data[off..end], 1024, 0x1A);
         let mut acked = false;
         for _ in 0..10 {
             conn_write(conn, &pkt)?;
-            match read_byte_logged(ctx, conn, Duration::from_secs(10), false) {
-                Some(ACK) => {
+            match wait_ymodem_resp(ctx, conn, Duration::from_secs(10)) {
+                YmodemResp::Ack => {
                     acked = true;
                     break;
                 }
-                Some(CAN) => return Err("设备取消了传输".into()),
-                _ => continue,
+                YmodemResp::Cancel => return Err("设备取消了传输".into()),
+                YmodemResp::Nak | YmodemResp::Timeout => continue,
             }
         }
         if !acked {
@@ -1607,17 +1713,40 @@ fn send_ymodem(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8], base: f6
             ));
         }
     }
-    // 4) 两个 EOT + 结束块
+    // 4) EOT 握手：兼容单 EOT(首 EOT 直接回 ACK) 与双 EOT(首 EOT 回 NAK、次 EOT 回 ACK)
+    let mut eot_acked = false;
+    let mut need_second_eot = false;
     for _ in 0..10 {
         conn_write(conn, &[EOT])?;
-        if let Some(b) = read_byte_logged(ctx, conn, Duration::from_secs(3), false) {
-            if b == NAK {
+        match wait_ymodem_resp(ctx, conn, Duration::from_secs(3)) {
+            YmodemResp::Ack => {
+                eot_acked = true;
                 break;
+            }
+            YmodemResp::Nak => {
+                need_second_eot = true;
+                break;
+            }
+            YmodemResp::Cancel => return Err("设备取消了传输".into()),
+            YmodemResp::Timeout => continue,
+        }
+    }
+    if need_second_eot {
+        for _ in 0..10 {
+            conn_write(conn, &[EOT])?;
+            match wait_ymodem_resp(ctx, conn, Duration::from_secs(3)) {
+                YmodemResp::Ack => {
+                    eot_acked = true;
+                    break;
+                }
+                YmodemResp::Cancel => return Err("设备取消了传输".into()),
+                YmodemResp::Nak | YmodemResp::Timeout => continue,
             }
         }
     }
-    conn_write(conn, &[EOT])?;
-    let _ = read_byte_logged(ctx, conn, Duration::from_secs(3), false);
+    if !eot_acked {
+        return Err("EOT 结束握手未被设备应答".into());
+    }
     let end = Instant::now() + Duration::from_secs(5);
     while Instant::now() < end {
         if let Some(b) = read_byte_logged(ctx, conn, Duration::from_millis(300), true) {
@@ -1626,8 +1755,23 @@ fn send_ymodem(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8], base: f6
             }
         }
     }
-    conn_write(conn, &ymodem_block(0, &[0u8], 128))?;
-    let _ = read_byte_logged(ctx, conn, Duration::from_secs(3), false);
+    // 结束批处理块 0 必须全 0x00 填充（128 个 0x00）
+    let end_pkt = ymodem_block(0, &[], 128, 0x00);
+    let mut end_acked = false;
+    for _ in 0..5 {
+        conn_write(conn, &end_pkt)?;
+        match wait_ymodem_resp(ctx, conn, Duration::from_secs(3)) {
+            YmodemResp::Ack => {
+                end_acked = true;
+                break;
+            }
+            YmodemResp::Cancel => return Err("设备取消了传输".into()),
+            YmodemResp::Nak | YmodemResp::Timeout => continue,
+        }
+    }
+    if !end_acked {
+        return Err("YMODEM 结束块 0 未被设备应答".into());
+    }
     Ok(())
 }
 
@@ -1682,4 +1826,38 @@ pub fn serial_upgrade(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8]) -
     }
     ctx.prog(100.0);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ymodem_block0_pads_with_nul_and_data_pads_with_sub() {
+        let end_pkt = ymodem_block(0, &[], 128, 0x00);
+        assert_eq!(end_pkt.len(), 3 + 128 + 2);
+        assert_eq!(end_pkt[0], SOH);
+        assert_eq!(end_pkt[1], 0);
+        assert_eq!(end_pkt[2], 0xFF);
+        assert!(end_pkt[3..131].iter().all(|&b| b == 0x00));
+
+        let hdr = ymodem_block(0, b"fw.fw\01024\0", 128, 0x00);
+        assert!(hdr[3 + 11..131].iter().all(|&b| b == 0x00));
+
+        let data = ymodem_block(1, b"ABC", 1024, 0x1A);
+        assert_eq!(data[0], STX);
+        assert_eq!(&data[3..6], b"ABC");
+        assert!(data[6..1027].iter().all(|&b| b == 0x1A));
+    }
+
+    #[test]
+    fn next_seq_never_duplicates_around_zero_wraparound() {
+        SVC_SEQ.store(0xFFFF, Ordering::Relaxed);
+        let a = next_seq();
+        let b = next_seq();
+        let c = next_seq();
+        assert_eq!(a, 0xFFFF);
+        assert_eq!(b, 1);
+        assert_eq!(c, 2);
+    }
 }
