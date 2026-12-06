@@ -86,6 +86,9 @@ function feed(text) {
   assert.equal(terminalKeySequence({ key: " ", ctrlKey: true }), "\u0000");
   assert.equal(terminalKeySequence({ key: "[", ctrlKey: true }), "\u001b");
   assert.equal(terminalKeySequence({ key: "x", altKey: true }), "\u001bx");
+  assert.equal(terminalKeySequence({ key: "1", ctrlKey: true, altKey: true }), "", "Ctrl+Alt+digit belongs to app shortcuts, not terminal");
+  assert.equal(terminalKeySequence({ key: "l", ctrlKey: true, altKey: true }), "", "Ctrl+Alt+letter belongs to app shortcuts, not terminal");
+  assert.equal(terminalKeySequence({ key: "@", ctrlKey: true, altKey: true }), "@", "AltGr symbol still passes through");
   assert.equal(terminalKeySequence({ key: "F5" }), "\u001b[15~");
   assert.equal(terminalPastePayload("a\rb", { bracketedPaste: true }), "\u001b[200~a\rb\u001b[201~");
 }

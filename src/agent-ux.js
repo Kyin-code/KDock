@@ -412,7 +412,8 @@ export function createAgentUx(deps) {
     if (!approvalKeyBound) {
       approvalKeyBound = true;
       document.addEventListener("keydown", (e) => {
-        if (!isAgentVisible() || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+        if (!isAgentVisible() || e.ctrlKey || e.metaKey || e.altKey || e.isComposing || e.keyCode === 229) return;
+        if (document.querySelector(".modal:not([hidden]), .kdmodal")) return;
         const t = e.target;
         if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
         const key = String(e.key || "").toLowerCase();

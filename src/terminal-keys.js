@@ -84,8 +84,14 @@ export function terminalKeySequence(event, modes = {}) {
 
   if (key.length !== 1) return "";
 
-  // On Windows, AltGr sets both ctrlKey and altKey while delivering a single printable character (e.g. @, \, €, {, }).
-  if (ctrlKey && altKey) return key;
+  // On Windows, AltGr sets both ctrlKey and altKey while delivering a non-alphanumeric symbol (e.g. @, \, €, {, }).
+  // Standard Ctrl+Alt+<letter/digit> chords (KDock's global shortcuts like Ctrl+Alt+1..8 / Ctrl+Alt+L)
+  // must NOT be swallowed as raw characters unless AltGraph is explicitly active.
+  if (ctrlKey && altKey) {
+    const isAltGr = typeof event.getModifierState === "function" && event.getModifierState("AltGraph");
+    if (!isAltGr && /^[a-z0-9]$/i.test(key)) return "";
+    return key;
+  }
 
   let out = key;
   if (ctrlKey) {

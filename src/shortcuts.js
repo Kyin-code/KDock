@@ -177,11 +177,11 @@ export function isValidShortcut(value) {
   const parts = normalized.split("+");
   const key = parts.at(-1);
   if (!key || MODIFIERS.includes(key)) return false;
-  const hasModifier = parts.some((part) => MODIFIERS.includes(part));
+  // 单独 Shift+字母/数字或裸导航键（Home/End/Escape 等）会劫持正常输入与终端按键，
+  // 必须至少带 Ctrl 或 Alt，或者使用功能键 F1~F24。
+  const hasPrimaryModifier = parts.some((part) => part === "Ctrl" || part === "Alt");
   const functionKey = /^F(?:[1-9]|1[0-9]|2[0-4])$/.test(key);
-  const safeNavigationKey = /^(?:Escape|Insert|Home|End|PageUp|PageDown)$/.test(key);
-  // 普通字母/数字以及 Enter/Space/Tab/方向键/Backspace/Delete 必须带修饰键，避免抢占常规交互与输入。
-  return hasModifier || functionKey || safeNavigationKey;
+  return hasPrimaryModifier || functionKey;
 }
 
 export function shortcutCanRunInText(value) {
@@ -298,7 +298,7 @@ export function createShortcutManager(options = {}) {
       return true;
     },
     handleEvent(event) {
-      if (suspended || event?.isComposing || event?.repeat) return false;
+      if (suspended || event?.isComposing || event?.keyCode === 229 || event?.repeat) return false;
       const chord = eventToShortcut(event);
       if (!chord) return false;
       const def = SHORTCUT_DEFS.find((item) => {

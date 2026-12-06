@@ -1473,7 +1473,7 @@ $("upg-url").onchange = () => {
   localStorage.setItem("kdock_upg_url", $("upg-url").value.trim());
   readVersions();
 };
-$("upg-url").onkeydown = (e) => { if (e.key === "Enter") readVersions(); };
+$("upg-url").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") readVersions(); };
 
 // ── 升级 ──
 $("upg-go").onclick = async () => {
@@ -1889,7 +1889,7 @@ $("fl-send").onclick = async () => {
 $("fl-list").onclick = flList;
 $("fl-pull").onclick = flPull;
 $("fl-items").ondblclick = flPull;
-$("fl-dir").onkeydown = (e) => { if (e.key === "Enter") flList(); };
+$("fl-dir").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") flList(); };
 $("fl-up").onclick = () => {
   const d = ($("fl-dir").value.trim() || "/").replace(/\/+$/, "");
   const i = d.lastIndexOf("/");
@@ -2525,6 +2525,7 @@ function bindKb() {
   $("kb-open").onclick = () => open().catch((e) => toast(String(e)));
   $("kb-location")?.addEventListener("click", () => kbShowAddressEditor(true));
   urlIn.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") { e.preventDefault(); $("kb-open").click(); }
     if (e.key === "Escape") {
       kbShowAddressEditor(false);
@@ -4616,7 +4617,7 @@ function bindAdb() {
       adbLog(`（退出码 ${r.code}）`);
     } catch (e) { adbLog("执行失败：" + e); }
   };
-  $("adb-cmd").onkeydown = (e) => { if (e.key === "Enter") $("adb-run").click(); };
+  $("adb-cmd").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") $("adb-run").click(); };
   $("adb-clear").onclick = () => { $("adb-log").textContent = ""; };
   $("adb-key-back").onclick = () => adbKey(4);
   $("adb-key-home").onclick = () => adbKey(3);
@@ -4628,7 +4629,7 @@ function bindAdb() {
     try { await invoke("adb_input", { serial: adbSerial(), kind: "text", text: t }); adbLog(`input text ${t}`); }
     catch (e) { adbLog("输入失败：" + e); }
   };
-  $("adb-text").onkeydown = (e) => { if (e.key === "Enter") $("adb-text-send").click(); };
+  $("adb-text").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") $("adb-text-send").click(); };
   // 传文件
   $("adb-pick").onclick = async () => {
     const p = await dlgOpen({ title: en("选要推到设备的文件"), multiple: false, directory: false });
@@ -7874,6 +7875,7 @@ function bindUiScale() {
       };
       custom.onchange = () => commitCustom(false);
       custom.onkeydown = (e) => {
+        if (e.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter") {
           e.preventDefault();
           commitCustom(false);
@@ -8141,6 +8143,7 @@ function bindDebug() {
     await send(v);
   };
   if ($("dbg-in")) $("dbg-in").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("dbg-send").click(); }
   });
   if ($("dbg-clear")) $("dbg-clear").onclick = () => { $("dbg-out").textContent = ""; };
@@ -8196,6 +8199,8 @@ function bindAsciiMode() {
   let writeChain = Promise.resolve();
 
   const lineEnding = () => {
+    // SSH 远端 PTY 会自行把 CR 映射成换行；发 \r\n 会导致双回车（重复提示符 / 跳过确认）
+    if (mode === "ssh") return "\r";
     const le = $("line-ending").value;
     return le === "crlf" ? "\r\n" : le === "lf" ? "\n" : "\r";
   };
@@ -8221,8 +8226,9 @@ function bindAsciiMode() {
     commandHistory.reset();
   };
   const replaceAsciiLine = (next) => {
+    const len = [...asciiLine].length;
     const end = terminalKeys?.terminalKeySequence({ key: "End" }, currentTermModes) || "\u001b[F";
-    const erase = end + "\b".repeat([...asciiLine].length);
+    const erase = len > 0 ? end + "\b".repeat(len) : "";
     asciiLine = next;
     asciiCursor = [...next].length;
     asciiLineKnown = true;
@@ -8274,8 +8280,10 @@ function bindAsciiMode() {
       return;
     }
     await ensureTerminalKeys();
-    const erase = terminalKeys.terminalKeySequence({ key: "End" }, currentTermModes)
-      + "\b".repeat([...asciiLine].length);
+    const len = [...asciiLine].length;
+    const erase = len > 0
+      ? terminalKeys.terminalKeySequence({ key: "End" }, currentTermModes) + "\b".repeat(len)
+      : "";
     queueRaw(erase + last + lineEnding());
     asciiLine = "";
     asciiCursor = 0;
@@ -8297,25 +8305,29 @@ function bindAsciiMode() {
     if (ev.target.closest("input, textarea, button, select")) return;
     $("rx").focus();
   });
-  $("rx").addEventListener("keydown", async (ev) => {
-    if (!asciiMode || ev.isComposing) return;
-    if (!terminalKeys) await ensureTerminalKeys();
+  $("rx").addEventListener("keydown", (ev) => {
+    if (!asciiMode || ev.isComposing || ev.keyCode === 229) return;
+    if (!terminalKeys) { void ensureTerminalKeys(); return; }
     const key = ev.key;
+    const lowerKey = key.toLowerCase();
 
-    // Ctrl+Shift+C is copy, matching mainstream terminal clients.
-    if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && key.toLowerCase() === "c") {
+    // Ctrl+Shift+C 或有文本选区时按 Ctrl+C 复制，避免复制输出时误向设备发 0x03 中断信号
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && lowerKey === "c") {
       const selected = window.getSelection()?.toString() || "";
-      if (selected) {
-        ev.preventDefault();
-        navigator.clipboard?.writeText(selected).then(
-          () => toast(`已复制 ${selected.length} 字符`),
-          () => toast("复制失败"),
-        );
+      if (ev.shiftKey || selected) {
+        if (selected) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          navigator.clipboard?.writeText(selected).then(
+            () => toast(`已复制 ${selected.length} 字符`),
+            () => toast("复制失败"),
+          );
+        }
+        return;
       }
-      return;
     }
     // Leave paste to the browser so the paste event can apply bracketed mode.
-    if ((ev.ctrlKey || ev.metaKey) && key.toLowerCase() === "v") return;
+    if ((ev.ctrlKey || ev.metaKey) && lowerKey === "v") return;
 
     // Local history is explicit; plain Up/Down go to the remote terminal.
     if (ev.ctrlKey && !ev.altKey && (key === "ArrowUp" || key === "ArrowDown")) {
@@ -8339,7 +8351,7 @@ function bindAsciiMode() {
     ev.preventDefault();
     ev.stopPropagation();
 
-    if (key === "c" && ev.ctrlKey && !ev.altKey) {
+    if (lowerKey === "c" && ev.ctrlKey && !ev.altKey) {
       queueRaw(sequence);
       resetAsciiLine();
       return;
@@ -8727,6 +8739,7 @@ function bindHelp() {
   if (search) {
     search.addEventListener("input", () => helpFilterNav(search.value));
     search.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape" && search.value) {
         e.preventDefault();
         e.stopPropagation();
@@ -8845,6 +8858,8 @@ function bindShortcuts() {
       "browser.reload": () => globalThis.__kdockBrowserReload?.(),
     },
     canRun: (id) => {
+      // 任何模态弹窗打开时禁止背后触发全局快捷键（避免在设置/退出确认下误清日志或切页）
+      if (document.querySelector(".modal:not([hidden]), .kdmodal")) return false;
       const tab = shortcutCurrentTab();
       if (id === "transfer.clear") return tab === "link";
       if (id === "batch.nextDiff" || id === "batch.prevDiff") {
