@@ -2907,7 +2907,7 @@ input.num.ag-token-input,
   margin: 0; max-height: 160px; overflow: auto; font-size: 11px;
   background: var(--surface-0); border: 1px solid var(--surface-line); border-radius: 7px; padding: 6px 8px;
 }
-.agapprove .acts { display: flex; gap: 8px; }
+.agapprove .acts { display: flex; flex-wrap: wrap; gap: 8px; }
 /* ==========================================================================
    第四轮：工作区树、对话头、消息导航竖条
    ========================================================================== */

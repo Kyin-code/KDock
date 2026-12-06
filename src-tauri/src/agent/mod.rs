@@ -202,6 +202,22 @@ impl AgentState {
             .or_insert_with(|| Arc::new(Mutex::new(Link::default())))
             .clone())
     }
+    /// 删除会话时关闭并释放该会话通过 `link_open` 持有的串口/网络句柄，避免句柄泄漏到程序退出。
+    pub fn link_close_session(&self, session: &str) {
+        let removed = self
+            .links
+            .lock()
+            .ok()
+            .and_then(|mut g| g.remove(session));
+        if let Some(slot) = removed {
+            if let Ok(mut link) = slot.lock() {
+                if let Some(mut conn) = link.conn.take() {
+                    conn.shutdown();
+                }
+                link.label.clear();
+            }
+        }
+    }
     pub fn cache_get(&self, session: &str, tool: &str, args: &Value) -> Option<String> {
         let key = format!("{session}|{tool}|{args}");
         let mut g = self.read_cache.lock().ok()?;
@@ -1044,6 +1060,10 @@ pub fn agent_session_load(app: AppHandle, id: String) -> Result<Value, String> {
 #[tauri::command]
 pub fn agent_session_delete(app: AppHandle, id: String) -> Result<Value, String> {
     let _ = agent_stop(app.clone(), Some(id.clone()));
+    if let Some(st) = app.try_state::<Arc<AgentState>>() {
+        st.link_close_session(&id);
+        st.cache_clear(&id);
+    }
     store::session_delete(&app, &id)?;
     Ok(json!({ "ok": true }))
 }

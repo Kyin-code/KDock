@@ -481,11 +481,33 @@ function applyEndpointToUi(ep) {
       if (o) s.value = String(v);
     };
     if (t === "serial") {
-      setSel("ports", ep.port || "");
-      if (ep.config && ep.config.baud) {
-        const b = Number(ep.config.baud);
-        if (b > 0) currentBaud = b;
-        setSel("baud", ep.config.baud);
+      const port = ep.port || "";
+      const portSel = $("ports");
+      if (port && portSel && ![...portSel.options].some((x) => x.value === port)) {
+        const opt = document.createElement("option");
+        opt.value = port;
+        opt.textContent = port;
+        portSel.appendChild(opt);
+      }
+      setSel("ports", port);
+      if (ep.config) {
+        if (ep.config.baud) {
+          const b = Number(ep.config.baud);
+          if (b > 0) currentBaud = b;
+          const baudSel = $("baud");
+          const hasStd = baudSel && [...baudSel.options].some((x) => x.value === String(ep.config.baud));
+          if (hasStd) {
+            baudSel.value = String(ep.config.baud);
+            if ($("baud-custom-chk")) { $("baud-custom-chk").checked = false; $("baud-custom-chk").dispatchEvent(new Event("change")); }
+          } else if (b > 0 && $("baud-custom")) {
+            $("baud-custom").value = String(b);
+            if ($("baud-custom-chk")) { $("baud-custom-chk").checked = true; $("baud-custom-chk").dispatchEvent(new Event("change")); }
+          }
+        }
+        if (ep.config.data_bits) setSel("data-bits", ep.config.data_bits);
+        if (ep.config.stop_bits) setSel("stop-bits", ep.config.stop_bits);
+        if (ep.config.parity) setSel("parity", ep.config.parity);
+        if (ep.config.flow_control) setSel("flow", ep.config.flow_control);
       }
     } else if (t === "tcp_client") {
       $("tcp-client-host").value = ep.host || "";
@@ -9546,8 +9568,10 @@ function agState(text, cls) {
 
 function agPaintRunUi() {
   const stopping = !!(agMeta && agStoppingSessions.has(agMeta.id));
+  const waitingApproval = !stopping && agRunning && !!(agMeta && agHasPendingApproval(agMeta.id));
   const ui = agentRunPresentation({ running: agRunning, stopping });
-  agState(ui.text, ui.kind);
+  if (waitingApproval) agState("等你批准…", "wait");
+  else agState(ui.text, ui.kind);
   const stop = agEl("ag-stop");
   if (stop) {
     stop.hidden = !ui.stopVisible;
@@ -10282,23 +10306,32 @@ function agBuildApprovalCard(item) {
       item.busy = true;
       buttons.forEach((b) => { b.disabled = true; });
       try {
-        await invoke("agent_approval_result", {
+        const res = await invoke("agent_approval_result", {
           id: item.id,
           ok,
           always: alwaysValue || null,
           session: alwaysValue ? (item.session || (agMeta && agMeta.id) || null) : null,
         });
         item.resolved = true;
-        item.statusText = ok
-          ? (alwaysValue
-            ? `${en("已允许")}（${en("本会话内不再问")} ${String(alwaysValue).replace(/^cmd:/, en("命令") + " ")}）`
-            : en("已允许"))
-          : en("已拒绝");
-        acts.textContent = "";
-        const sp = document.createElement("span");
-        sp.className = "hint";
-        sp.textContent = item.statusText;
-        acts.appendChild(sp);
+        if (res && res.ok === false) {
+          item.statusText = res.reason ? en(res.reason) : en("这条审批已失效");
+        } else {
+          item.statusText = ok
+            ? (alwaysValue
+              ? `${en("已允许")}（${en("本会话内不再问")} ${String(alwaysValue).replace(/^cmd:/, en("命令") + " ")}）`
+              : en("已允许"))
+            : en("已拒绝");
+        }
+        const liveActs = acts.isConnected
+          ? acts
+          : document.querySelector(`#ag-chat .agapprove[data-approval-id="${CSS.escape(item.id || "")}"] .acts`);
+        if (liveActs) {
+          liveActs.textContent = "";
+          const sp = document.createElement("span");
+          sp.className = "hint";
+          sp.textContent = item.statusText;
+          liveActs.appendChild(sp);
+        }
         const list = agApprovals.get(item.session);
         if (list) {
           const rest = list.filter((x) => !x.resolved);
@@ -10312,7 +10345,7 @@ function agBuildApprovalCard(item) {
       } catch (err) {
         item.busy = false;
         buttons.forEach((b) => { b.disabled = false; });
-        toast(en("审批提交失败：") + String(err));
+        toast(en("审批提交失败：") + String(err), true);
       }
     };
     yes.onclick = () => done(true, null);
@@ -10330,6 +10363,7 @@ function agBuildApprovalCard(item) {
       buttons.push(cmdAlways);
       acts.appendChild(cmdAlways);
     }
+    if (item.busy) buttons.forEach((b) => { b.disabled = true; });
   }
   card.append(ttl, pre, acts);
   return card;
@@ -15243,6 +15277,8 @@ async function main() {
     const p = ev.payload || {};
     if (p.by !== "agent" || !p.endpoint) return;
     applyEndpointToUi(p.endpoint);
+    const desc = p.endpoint.port ? `${p.endpoint.mode} ${p.endpoint.port}` : (p.endpoint.mode || "");
+    pushSys(`[Agent] 已打开主连接：${desc}`);
     toast(en("agent 连上了主连接：") + (p.endpoint.mode || ""));
   });
   // agent 用 port_write 往"主连接"里发的东西：也补一条 TX 行进用户的日志（不然用户不知道它发了啥）
