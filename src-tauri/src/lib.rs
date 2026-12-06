@@ -1767,14 +1767,16 @@ fn encode_payload(
     if raw {
         return Ok(payload.as_bytes().to_vec());
     }
-    let le = LineEnding::parse(line_ending).ok_or_else(|| format!("未知行尾: {line_ending}"))?;
     match mode {
-        "hex" => {
-            let mut v = hex::hex_to_bytes(payload).map_err(|e| format!("HEX 解析失败: {e}"))?;
-            v.extend_from_slice(le.bytes());
-            Ok(v)
+        // HEX 发送代表精确的原始字节序列，绝不能悄悄追加 CRLF/LF 行尾破坏协议帧或 CRC。
+        "hex" => hex::hex_to_bytes(payload).map_err(|e| format!("HEX 解析失败: {e}")),
+        // 行尾完全由"行尾"设置决定：末尾的换行会先被剥掉，
+        // 中间换行保留（`encode` 里有单测）
+        "text" => {
+            let le = LineEnding::parse(line_ending)
+                .ok_or_else(|| format!("未知行尾: {line_ending}"))?;
+            Ok(le.encode(payload))
         }
-        "text" => Ok(le.encode(payload)),
         other => Err(format!("未知发送模式: {other}")),
     }
 }
@@ -2791,24 +2793,7 @@ pub(crate) fn write_main(
     // 关键是"不剥末尾换行"：终端里敲回车本来就只发一个 "\r"，
     // 如果交给 `LineEnding::encode`，它会把末尾换行当成"用户多打的回车"剥掉，
     // 结果编码成空串，设备永远收不到回车（ASCII 模式下敲不动的根因）。
-    let bytes: Vec<u8> = if raw {
-        payload.as_bytes().to_vec()
-    } else {
-        let le =
-            LineEnding::parse(line_ending).ok_or_else(|| format!("未知行尾: {line_ending}"))?;
-        match mode {
-            "hex" => {
-                let mut v =
-                    hex::hex_to_bytes(payload).map_err(|e| format!("HEX 解析失败: {e}"))?;
-                v.extend_from_slice(le.bytes());
-                v
-            }
-            // 行尾完全由"行尾"设置决定：末尾的换行会先被剥掉，
-            // 中间换行保留（`encode` 里有单测）
-            "text" => le.encode(payload),
-            other => return Err(format!("未知发送模式: {other}")),
-        }
-    };
+    let bytes: Vec<u8> = encode_payload(payload, mode, line_ending, raw)?;
 
     if bytes.is_empty() {
         return Err("没有可发送的内容".into());
@@ -4002,8 +3987,20 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> tauri::window::Color {
 
 #[cfg(test)]
 mod tests {
-    use super::{hsl_to_rgb, RxFramer, RxFramingMode};
+    use super::{encode_payload, hsl_to_rgb, RxFramer, RxFramingMode};
     use std::time::Duration;
+
+    #[test]
+    fn encode_payload_hex_never_appends_line_ending() {
+        let modbus = encode_payload("01 03 00 00 00 0A C5 CD", "hex", "crlf", false).unwrap();
+        assert_eq!(modbus, vec![0x01, 0x03, 0x00, 0x00, 0x00, 0x0A, 0xC5, 0xCD]);
+        let at = encode_payload("41 54 0D 0A", "hex", "lf", false).unwrap();
+        assert_eq!(at, vec![0x41, 0x54, 0x0D, 0x0A]);
+        let text = encode_payload("AT", "text", "crlf", false).unwrap();
+        assert_eq!(text, b"AT\r\n");
+        let raw = encode_payload("\r", "text", "crlf", true).unwrap();
+        assert_eq!(raw, b"\r");
+    }
 
     /// 这两个值直接对应 splash.html 的底色：暗色 = hsl(205 24% 10%)（抓图实测就是 #131B20）、
     /// 亮色 = CSS 里写死的 hsl(220 43% 97%)。改了配色表就容易把这两处改脱钩，钉住。

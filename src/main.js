@@ -1135,7 +1135,7 @@ function cancelTxLog(entry) {
 async function doSend() {
   const payload = $("tx").value;
   const txm = txMode();
-  const le = $("line-ending").value;
+  const le = txm === "hex" ? "none" : $("line-ending").value;
   if (!payload.trim()) return toast(en("没有可发送的内容"));
   const txEntry = beginTxLog(payload);
   try {
@@ -5734,7 +5734,7 @@ async function sqResolveConn(n) {
   return n.conn || "main";
 }
 function sqSendBy(id, payload, mode) {
-  const lineEnding = $("line-ending").value;
+  const lineEnding = mode === "hex" ? "none" : $("line-ending").value;
   if (id === "main") return invoke("write_data", { payload, mode, lineEnding });
   return invoke("extra_write", { id: Number(id), payload, mode, lineEnding });
 }
@@ -6321,7 +6321,7 @@ async function sendPayload(payload, hex) {
   if (!payload) return;
   const txEntry = beginTxLog(payload);
   try {
-    const le = $("line-ending").value;
+    const le = hex ? "none" : $("line-ending").value;
     const ack = await invoke("write_data", { payload, mode: hex ? "hex" : "text", lineEnding: le });
     finishTxLog(txEntry, ack);
     if ($("history") && !hex && history[0] !== payload) {
@@ -6331,7 +6331,7 @@ async function sendPayload(payload, hex) {
     }
   } catch (e) {
     cancelTxLog(txEntry);
-    toast(String(e));
+    toast(String(e), true);
   }
 }
 
@@ -14869,6 +14869,7 @@ async function main() {
       if ($("tx")) $("tx").placeholder = rxMode === "hex"
         ? en("HEX 输入：41 54 0D 0A")
         : en("输入文本");
+      if ($("line-ending")) $("line-ending").disabled = rxMode === "hex";
     })
   );
   if ($("rx-only")) {
