@@ -131,6 +131,17 @@ impl Write for Chan {
     }
 }
 
+impl Chan {
+    /// 正常关闭数据通道：TLS 通道先发 close_notify 再关闭 TCP，
+    /// 避免严苛的 FTPS 服务端把无 close_notify 的 EOF 判为 426 传输截断。
+    fn finish(self) {
+        if let Chan::Tls(mut s) = self {
+            s.conn.send_close_notify();
+            let _ = s.conn.complete_io(&mut s.sock);
+        }
+    }
+}
+
 /* ───────────────────────── FTP ───────────────────────── */
 
 #[derive(Debug, Clone)]
@@ -169,7 +180,8 @@ impl Ftp {
     fn read_reply(&mut self) -> Result<(u16, String), String> {
         let mut out = String::new();
         let mut buf = [0u8; 1];
-        // 逐行读：FTP 应答最多几行，且必须读到 "NNN " 才算结束
+        let mut expected_code: Option<[u8; 3]> = None;
+        // 逐行读：FTP 应答必须读到与首行同状态码的 "NNN " 才算结束（只剥 \r\n，不剥末尾空格）
         loop {
             let mut raw = Vec::new();
             loop {
@@ -190,12 +202,17 @@ impl Ftp {
             }
             let line = String::from_utf8_lossy(&raw);
             out.push_str(&line);
-            let t = line.trim_end();
-            if t.len() >= 4
-                && t.as_bytes()[0..3].iter().all(|b| b.is_ascii_digit())
-                && t.as_bytes()[3] == b' '
-            {
-                break;
+            let t = line.trim_end_matches(&['\r', '\n'][..]);
+            let tb = t.as_bytes();
+            let has_code = tb.len() >= 3 && tb[0..3].iter().all(|b| b.is_ascii_digit());
+            if expected_code.is_none() && has_code {
+                expected_code = Some([tb[0], tb[1], tb[2]]);
+            }
+            if let Some(code_bytes) = expected_code {
+                let matches_code = has_code && tb[0..3] == code_bytes;
+                if matches_code && (tb.len() == 3 || tb[3] == b' ') {
+                    break;
+                }
             }
             if out.len() > 16 * 1024 {
                 break;
@@ -286,6 +303,9 @@ impl Ftp {
             };
             let cfg2 = me.cfg.clone();
             me.ctrl = Chan::Tls(Box::new(tls_wrap(&cfg2, plain, host)?));
+        }
+        // 无论显式还是隐式 FTPS，RFC 4217 都要求发送 PBSZ 0 + PROT P 开启数据通道 TLS
+        if cfg.explicit || cfg.implicit {
             me.must("PBSZ 0", &[200])?;
             if data_tls {
                 me.must("PROT P", &[200])?;
@@ -428,7 +448,7 @@ impl Ftp {
             }
         }
         data.flush().ok();
-        drop(data);                        // 关数据连接 = 告诉服务器"发完了"
+        data.finish();                     // TLS 先发 close_notify 再关连接 = 告诉服务器"发完了"
         let (c2, t2) = self.read_reply()?;
         if c2 != 226 && c2 != 250 {
             return Err(format!("传输没正常结束：{}", t2.trim()));
@@ -650,6 +670,7 @@ pub fn tftp_recv_from(
 
     let mut peer = server;
     let mut expect: u16 = 1;
+    let mut received_any = false;
     let mut blk: usize = 512;
     let mut total: u64 = 0;
     let mut buf = vec![0u8; 2048 + 4];
@@ -676,6 +697,7 @@ pub fn tftp_recv_from(
                         if let Some(b) = parse_bs(&buf[2..n]) {
                             blk = b;
                         }
+                        received_any = true;
                         send_ack(&sock, peer, 0)?;
                         retry = 0;
                     }
@@ -689,6 +711,7 @@ pub fn tftp_recv_from(
                         if b != expect {
                             return Err(format!("块号乱序：等到 {expect}，收到 {b}"));
                         }
+                        received_any = true;
                         let payload = &buf[4..n];
                         sink.write_all(payload).map_err(|e| format!("写本地文件失败: {e}"))?;
                         total += payload.len() as u64;
@@ -707,9 +730,9 @@ pub fn tftp_recv_from(
                 if retry > 6 {
                     return Err(format!("收数据超时（{total} B 后没动静了）"));
                 }
-                // ACK 丢了就重发上一个 ACK / 重发 RRQ
-                if expect > 1 {
-                    send_ack(&sock, peer, expect - 1)?;
+                // 收到过 OACK 或任意数据块后（含 16 位块号回绕到 0/1），超时都应重发上一个 ACK，不能重发新 RRQ
+                if received_any {
+                    send_ack(&sock, peer, expect.wrapping_sub(1))?;
                 } else {
                     sock.send_to(&req, server).map_err(|e2| format!("重发 RRQ 失败: {e2}"))?;
                 }
@@ -978,17 +1001,29 @@ pub fn session_get(
 ) -> Result<u64, String> {
     let tmp = format!("{save_to}.part");
     let mut f = std::fs::File::create(&tmp).map_err(|e| format!("建文件 {} 失败: {e}", tmp))?;
-    let bytes = if let Some((h, p, local)) = tftp {
-        let n = tftp_recv_from(local, h, p, path.trim_start_matches('/'), &mut f)?;
-        on_progress(n);
-        n
+    let res = if let Some((h, p, local)) = tftp {
+        tftp_recv_from(local, h, p, path.trim_start_matches('/'), &mut f).map(|n| {
+            on_progress(n);
+            n
+        })
     } else {
         let mut g = NETFS.lock().expect("netfs mutex");
         let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?;
-        s.retr(path, &mut f, &mut on_progress)?
+        s.retr(path, &mut f, &mut on_progress)
     };
     drop(f);
-    std::fs::rename(&tmp, save_to).map_err(|e| format!("改名到 {save_to} 失败: {e}"))?;
+    let bytes = match res {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    let _ = std::fs::remove_file(save_to);
+    std::fs::rename(&tmp, save_to).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("改名到 {save_to} 失败: {e}")
+    })?;
     Ok(bytes)
 }
 
@@ -1078,6 +1113,7 @@ pub fn netfs_rename(id: u32, from: String, to: String) -> Result<(), String> {
 
 struct TftpSrv {
     stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
     root: String,
     port: u16,
     allow_write: bool,
@@ -1130,22 +1166,22 @@ pub fn tftp_server_start(app: AppHandle, root: String, port: Option<u16>, allow_
         format!("监听 UDP {port} 失败: {e}（69 端口要管理员权限；换个 1024 以上的端口，或者用管理员启动 KDock）")
     })?;
     let stop = Arc::new(AtomicBool::new(false));
-    *TFTP_SRV.lock().expect("tftp mutex") = Some(TftpSrv { stop: stop.clone(), root: root.clone(), port, allow_write });
     let app2 = app.clone();
     let root_for_emit = root.clone();
     let root_for_loop = root.clone();
-    std::thread::spawn(move || {
+    let stop_for_loop = stop.clone();
+    let handle = std::thread::spawn(move || {
         let _ = app2.emit("tftp://state", json!({ "running": true, "port": port, "root": root_for_emit, "allowWrite": allow_write }));
         sock.set_read_timeout(Some(Duration::from_millis(300))).ok();
         let mut buf = vec![0u8; 2048];
-        while !stop.load(Ordering::Relaxed) {
+        while !stop_for_loop.load(Ordering::Relaxed) {
             match sock.recv_from(&mut buf) {
                 Ok((n, from)) => {
                     if n < 4 {
                         continue;
                     }
                     let pkt = buf[..n].to_vec();
-                    let st = stop.clone();
+                    let st = stop_for_loop.clone();
                     let root2 = root_for_loop.clone();
                     let app3 = app2.clone();
                     std::thread::spawn(move || {
@@ -1158,7 +1194,17 @@ pub fn tftp_server_start(app: AppHandle, root: String, port: Option<u16>, allow_
                 Err(_) => break,
             }
         }
-        let _ = app2.emit("tftp://state", json!({ "running": false }));
+        // 只有当前仍是停止态时才广播 running:false，避免旧线程退出时覆盖新启动的服务状态
+        if TFTP_SRV.lock().map(|g| g.is_none()).unwrap_or(true) {
+            let _ = app2.emit("tftp://state", json!({ "running": false }));
+        }
+    });
+    *TFTP_SRV.lock().expect("tftp mutex") = Some(TftpSrv {
+        stop,
+        handle: Some(handle),
+        root: root.clone(),
+        port,
+        allow_write,
     });
     Ok(json!({ "running": true, "port": port, "root": root }))
 }
@@ -1258,10 +1304,8 @@ fn srv_handle(
         return Err("写请求被拒（没开写入开关）".into());
     }
     let mut out: Vec<u8> = Vec::new();
-    let mut oack_sent = false;
     if let Some(o) = build_oack(req_blk, None) {
         sock.send_to(&o, from).map_err(|e| format!("发 OACK 失败: {e}"))?;
-        oack_sent = true;
     } else {
         send_ack(&sock, from, 0)?;
     }
@@ -1278,9 +1322,6 @@ fn srv_handle(
                     continue;
                 }
                 let b = u16::from_be_bytes([buf[2], buf[3]]);
-                if !oack_sent && b == 0 {
-                    continue; // 客户端对我们的 OACK 回的第 0 块不算数据
-                }
                 if b != expect {
                     // 重复块：重发上一个 ACK
                     let a = expect.wrapping_sub(1);
@@ -1292,7 +1333,6 @@ fn srv_handle(
                 }
                 let payload = &buf[4..n];
                 out.extend_from_slice(payload);
-                oack_sent = false;
                 let mut p = Vec::new();
                 p.extend_from_slice(&TFTP_ACK.to_be_bytes());
                 p.extend_from_slice(&b.to_be_bytes());
@@ -1348,8 +1388,12 @@ fn send_err(sock: &UdpSocket, to: SocketAddr, code: u16, msg: &str) -> Result<()
 
 #[tauri::command]
 pub fn tftp_server_stop() {
-    if let Some(s) = TFTP_SRV.lock().expect("tftp mutex").take() {
+    let old = TFTP_SRV.lock().expect("tftp mutex").take();
+    if let Some(mut s) = old {
         s.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = s.handle.take() {
+            let _ = h.join();
+        }
     }
 }
 
