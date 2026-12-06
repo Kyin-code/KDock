@@ -10143,7 +10143,15 @@ function agTurnNode(turn) {
         "assistant",
         turn.finalEvent.text,
         turn.finalEvent,
-        { running: false, durationMs: turn.durationMs },
+        { running: false, durationMs: turn.durationMs, retryPrompt: turn.user?.text || "" },
+      ));
+    }
+    if (turn.errorEvent) {
+      wrap.appendChild(agMsgNode(
+        "err",
+        turn.errorEvent.text,
+        turn.errorEvent,
+        { running: false, retryPrompt: turn.user?.text || "" },
       ));
     }
   } else {

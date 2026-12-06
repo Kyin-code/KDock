@@ -258,7 +258,7 @@ export function createAgentUx(deps) {
         retryBtn.onclick = (e) => {
           e.stopPropagation();
           if (isRunning()) return toast(en("当前仍在运行中"));
-          const prompt = lastUserTextBefore(ev);
+          const prompt = String(opts.retryPrompt || "").trim() || lastUserTextBefore(ev);
           if (!prompt) return toast(en("没有可重发的用户消息"));
           sendText(prompt);
         };
@@ -280,7 +280,7 @@ export function createAgentUx(deps) {
       retryBtn.onclick = (e) => {
         e.stopPropagation();
         if (isRunning()) return toast(en("当前仍在运行中"));
-        const prompt = lastUserTextBefore(ev);
+        const prompt = String(opts.retryPrompt || "").trim() || lastUserTextBefore(ev);
         if (!prompt) return toast(en("没有可重发的用户消息"));
         sendText(prompt);
       };

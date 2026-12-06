@@ -87,6 +87,15 @@ assert.equal(interruptedTurn[0].durationMs, 30);
 assert.ok(interruptedTurn[0].processParts.some((part) =>
   part.kind === "event" && part.event.text === "我先看一下项目结构"));
 
+const failedTurn = partitionAgentTurns([
+  { type: "user", text: "帮我看下串口", ts: 10 },
+  { type: "note", text: "出错: 401 unauthorized api key", ts: 0 },
+], false);
+assert.equal(failedTurn[0].finalEvent, null);
+assert.equal(failedTurn[0].errorEvent?.type, "err");
+assert.equal(failedTurn[0].errorEvent?.text, "401 unauthorized api key");
+assert.equal(failedTurn[0].processEvents.length, 0);
+
 const longCommand = summarizeToolArgs("workspace_run", {
   cmd: "arm-none-eabi-gcc -c src/main.c -o build/main.o\r\narm-none-eabi-gcc -c src/next.c -o build/next.o",
   cwd: "build",

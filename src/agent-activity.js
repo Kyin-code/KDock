@@ -76,6 +76,12 @@ function isFinalAnswerIndex(events, index) {
  * returned as `processEvents`, so the UI can fold the whole turn into one
  * compact "process" block without losing the evidence.
  */
+function isTurnErrorEvent(event) {
+  if (!event) return false;
+  if (event.type === "err") return true;
+  return event.type === "note" && /^出错:\s*/.test(String(event.text || ""));
+}
+
 export function partitionAgentTurns(events, runningLast = false) {
   const input = Array.isArray(events) ? events : [];
   const parts = [];
@@ -90,6 +96,7 @@ export function partitionAgentTurns(events, runningLast = false) {
         user: turn.user,
         complete: false,
         finalEvent: null,
+        errorEvent: null,
         processEvents: turnEvents.slice(),
         processParts: partitionAgentEvents(turnEvents),
         durationMs: 0,
@@ -104,9 +111,26 @@ export function partitionAgentTurns(events, runningLast = false) {
         break;
       }
     }
+    let errorIndex = -1;
+    if (finalIndex < 0) {
+      for (let i = turnEvents.length - 1; i >= 0; i -= 1) {
+        if (turnEvents[i]?.type === "state") continue;
+        if (isTurnErrorEvent(turnEvents[i])) errorIndex = i;
+        break;
+      }
+    }
     const finalEvent = finalIndex >= 0 ? turnEvents[finalIndex] : null;
-    const processEvents = finalIndex >= 0
-      ? turnEvents.filter((_, i) => i !== finalIndex)
+    const rawError = errorIndex >= 0 ? turnEvents[errorIndex] : null;
+    const errorEvent = rawError
+      ? {
+          ...rawError,
+          type: "err",
+          text: String(rawError.text || "").replace(/^出错:\s*/, ""),
+        }
+      : null;
+    const excludedIndex = finalIndex >= 0 ? finalIndex : errorIndex;
+    const processEvents = excludedIndex >= 0
+      ? turnEvents.filter((_, i) => i !== excludedIndex)
       : turnEvents.slice();
     if (finalEvent && String(finalEvent.reasoning || "").trim()) {
       processEvents.splice(
@@ -133,6 +157,7 @@ export function partitionAgentTurns(events, runningLast = false) {
       user: turn.user,
       complete,
       finalEvent: finalEvent ? { ...finalEvent, reasoning: "" } : null,
+      errorEvent,
       processEvents,
       processParts: partitionAgentEvents(processEvents),
       durationMs,
