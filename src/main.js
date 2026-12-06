@@ -716,65 +716,58 @@ function pushAsciiTx(text, ack) {
   pushEntry(entry);
 }
 
-/* 本地回显 / 设备回显会**互相打架**：设备有时候先回显、有时候后回显(慢的时候好几秒)。
- *  所以两边都做"去重"：谁先到就先显示，后来那一个只在时间窗内被当成重复吃掉。
- *  按字符 + 时间戳配对，重复字符(比如连打两个 l)也不会被误吃。 */
-const ECHO_WIN_MS = 3000;
+/* 本地回显与设备回显的严格前缀去重：
+ *  - 默认关闭 local-echo 时，完全绕过去重逻辑，零额外分配直接送入终端状态机；
+ *  - 开启 local-echo 时，仅当紧随其后的 RX 开头严格按顺序匹配刚发出的字符（ECHO_WIN_MS 内）
+ *    才视为重复回显并吃掉；一旦遇到不匹配字符即判定为设备真实响应，立即清空待匹配队列，
+ *    绝不会从后续真实输出中间（例如 `file_list.txt`）乱吃字母。 */
+const ECHO_WIN_MS = 500;
 
-/** 设备回显过滤：把我们自己已经显示过的那些字符吃掉；剩下的是真·设备输出 */
-function filterDevEcho(text, ts, mine, devSeen) {
-  prune(devSeen, ts);
-  let out = "";
-  for (let i = 0; i < text.length; i++) {
+function stripLeadingEcho(text, ts, mine) {
+  let start = mine.head;
+  while (start < mine.items.length && ts - mine.items[start].ts > ECHO_WIN_MS) start++;
+  mine.head = start;
+  if (start >= mine.items.length) {
+    mine.items.length = 0;
+    mine.head = 0;
+    return text;
+  }
+  let i = 0;
+  while (i < text.length && mine.head < mine.items.length) {
     const ch = text[i];
-    if (ch === "\u001b") {                     // 转义序列原样留着（含私有 CSI、OSC、两字节 ESC）
-      const rest = text.slice(i);
-      const m = /^\u001b(?:\[[0-9;?><!]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/.exec(rest);
-      if (m) { out += m[0]; i += m[0].length - 1; }
-      else out += ch;
+    if (ch === mine.items[mine.head].ch && ts - mine.items[mine.head].ts <= ECHO_WIN_MS) {
+      mine.head++;
+      i++;
       continue;
     }
-    const k = mine.findIndex((x) => x.ch === ch && ts - x.ts < ECHO_WIN_MS);
-    if (k >= 0) { mine.splice(k, 1); continue; }   // 本地已经显示过了，别重复
-    out += ch;
-    devSeen.push({ ch, ts: ts + i });              // 记下来：万一 TX 那边还没记
+    // 首字符已与发送内容不符：说明设备正在输出真实响应而非回显，停止去重避免误吞正文
+    mine.items.length = 0;
+    mine.head = 0;
+    break;
   }
-  return out;
-}
-
-/** 本地回显过滤：设备那边已经把同样的字符回显出来了，就别再显示一遍 */
-function filterLocalEcho(text, ts, devSeen) {
-  prune(devSeen, ts);
-  let out = "";
-  for (const ch of text) {
-    const k = devSeen.findIndex((x) => x.ch === ch && ts - x.ts < ECHO_WIN_MS);
-    if (k >= 0) { devSeen.splice(k, 1); continue; }
-    out += ch;
+  if (mine.head >= mine.items.length) {
+    mine.items.length = 0;
+    mine.head = 0;
   }
-  return out;
-}
-
-function prune(q, ts) {
-  while (q.length && ts - q[0].ts > ECHO_WIN_MS) q.shift();
+  return i > 0 ? text.slice(i) : text;
 }
 
 /** 把整段日志重放成一块终端屏（RX 原样，SYS 补一个换行） */
 function termRender() {
   const st = termNew();
-  const mine = [];          // 本地回显里"设备还没回显"的字符
-  const devSeen = [];       // 设备回显里"可能是我们自己敲的"字符
+  const localEcho = !!$("local-echo")?.checked;
+  const mine = localEcho ? { items: [], head: 0 } : null;
   for (const e of visibleEntries(rxBuffer)) {
     const t = displayEntryText(e);
-    const ts = e.ts_ms || 0;
     if (e.dir === "TX") {
-      if (!$("local-echo")?.checked) continue;   // Remote echo is authoritative.
-      const kept = filterLocalEcho(t, ts, devSeen);
-      termFeed(st, kept);
-      for (const ch of kept) mine.push({ ch, ts });
+      if (!localEcho) continue;                  // Remote echo is authoritative.
+      const ts = e.ts_ms || 0;
+      termFeed(st, t);
+      for (const ch of t) mine.items.push({ ch, ts });
       continue;
     }
     if (e.dir === "RX") {
-      termFeed(st, filterDevEcho(t, ts, mine, devSeen));
+      termFeed(st, localEcho ? stripLeadingEcho(t, e.ts_ms || 0, mine) : t);
       continue;
     }
     termFeed(st, t);
