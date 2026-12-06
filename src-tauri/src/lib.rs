@@ -3327,6 +3327,22 @@ fn with_link<T>(
     if st.link_session.load(Ordering::SeqCst) == session {
         let stop = Arc::new(AtomicBool::new(false));
         if let Err(e) = start_reader(app.clone(), st.clone(), back, session, stop, None) {
+            let cleared = {
+                let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
+                if st.link_session.load(Ordering::SeqCst) == session
+                    && st.link.lock().expect("link mutex").is_none()
+                    && st.listener.lock().expect("listener mutex").is_none()
+                {
+                    *st.endpoint.lock().expect("endpoint mutex") = None;
+                    *st.opened_at.lock().expect("opened mutex") = None;
+                    true
+                } else {
+                    false
+                }
+            };
+            if cleared {
+                let _ = app.emit("link://state", "closed");
+            }
             return Err(format!("用完把连接还回去失败: {e}"));
         }
     }
@@ -3666,6 +3682,7 @@ fn start_upgrade(
             progress: &mut prog,
         };
 
+        let mut link_taken = false;
         let result: Result<(), String> = (|| {
             // 1) 取固件(本地 or 服务器)
             let (fw_name, bytes) = if source == "server" {
@@ -3719,7 +3736,7 @@ fn start_upgrade(
             // 2) 按当前连接方式升级。两种方式都要独占"当前连接":
             //    串口 -> 停 reader 拿串口; 网口 -> 停 reader 复用那条 TCP
             //    (F4 只有一条服务 socket, 再开第二条会被静默丢掉)
-            let take_link = |st: &Arc<AppState>| -> Result<Option<Conn>, String> {
+            let mut take_link = |st: &Arc<AppState>| -> Result<Option<Conn>, String> {
                 {
                     let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
                     if st.link_session.load(Ordering::SeqCst) != session {
@@ -3735,6 +3752,7 @@ fn start_upgrade(
                 if st.link_session.load(Ordering::SeqCst) != session {
                     return Err("连接已断开，升级已取消".into());
                 }
+                link_taken = true;
                 Ok(st.link.lock().expect("link mutex").take())
             };
 
@@ -3802,8 +3820,9 @@ fn start_upgrade(
             }
         })();
 
-        // 升级(或失败)之后把连接还给界面: 按原 Endpoint 重连一次
-        {
+        // 仅在真正接管过当前连接（link_taken=true）后才需要把连接重连还给界面；
+        // 提前失败（如包格式错误、下载失败、不支持的端点）绝不能重复打开原连接或抢占串口。
+        if link_taken {
             let ep = {
                 let g = st.endpoint.lock().expect("endpoint mutex");
                 g.clone()
@@ -3813,19 +3832,42 @@ fn start_upgrade(
             if st.link_session.load(Ordering::SeqCst) == session {
                 if let Some(ep) = ep {
                     std::thread::sleep(std::time::Duration::from_millis(400));
-                    match transport::open_endpoint(&ep) {
+                    let restored = match transport::open_endpoint(&ep) {
                         Ok(conn) => {
                             let stop = Arc::new(AtomicBool::new(false));
-                            if let Err(e) =
-                                start_reader(app.clone(), st.clone(), conn, session, stop, None)
-                            {
-                                upg_log(&app, &format!("[升级] 提示: 升级后自动重连失败({}), 请手动连接\n", e));
+                            match start_reader(app.clone(), st.clone(), conn, session, stop, None) {
+                                Ok(()) => true,
+                                Err(e) => {
+                                    upg_log(&app, &format!("[升级] 提示: 升级后自动重连失败({}), 请手动连接\n", e));
+                                    false
+                                }
                             }
                         }
-                        Err(e) => upg_log(
-                            &app,
-                            &format!("[升级] 提示: 升级后自动重连失败({}), 请手动点【连接】\n", e),
-                        ),
+                        Err(e) => {
+                            upg_log(
+                                &app,
+                                &format!("[升级] 提示: 升级后自动重连失败({}), 请手动点【连接】\n", e),
+                            );
+                            false
+                        }
+                    };
+                    if !restored {
+                        let cleared = {
+                            let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
+                            if st.link_session.load(Ordering::SeqCst) == session
+                                && st.link.lock().expect("link mutex").is_none()
+                                && st.listener.lock().expect("listener mutex").is_none()
+                            {
+                                *st.endpoint.lock().expect("endpoint mutex") = None;
+                                *st.opened_at.lock().expect("opened mutex") = None;
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if cleared {
+                            let _ = app.emit("link://state", "closed");
+                        }
                     }
                 }
             }
