@@ -301,6 +301,43 @@ fn parse_plink_fingerprint(text: &str) -> Option<String> {
     None
 }
 
+/// 支持引号的参数切分（不把 Windows 路径里的反斜杠当转义符），
+/// 确保 `-i "C:\Users\John Doe\.ssh\id_ed25519"` 这类含空格路径完整传入。
+fn split_cli_args(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    let mut in_token = false;
+    for ch in input.chars() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+            in_token = true;
+            continue;
+        }
+        if ch.is_whitespace() {
+            if in_token {
+                out.push(std::mem::take(&mut cur));
+                in_token = false;
+            }
+            continue;
+        }
+        cur.push(ch);
+        in_token = true;
+    }
+    if in_token {
+        out.push(cur);
+    }
+    out
+}
+
 fn plink_args(host: &str, port: u16, user: &str, password: &str, extra: &str, hostkey: Option<&str>, cmd: Option<&str>) -> Vec<String> {
     let mut a: Vec<String> = vec!["-ssh".into(), "-P".into(), port.to_string()];
     if !user.is_empty() {
@@ -310,12 +347,16 @@ fn plink_args(host: &str, port: u16, user: &str, password: &str, extra: &str, ho
     a.push("-pw".into());
     a.push(password.to_string());
     a.push("-batch".into());
+    // 交互式会话（cmd=None）必须显式加 -t，否则 plink 检测到管道 stdin 会默认关闭 PTY
+    if cmd.is_none() {
+        a.push("-t".into());
+    }
     if let Some(k) = hostkey {
         a.push("-hostkey".into());
         a.push(k.to_string());
     }
-    for x in extra.split_whitespace() {
-        a.push(x.to_string());
+    for x in split_cli_args(extra) {
+        a.push(x);
     }
     a.push(host.to_string());
     if let Some(c) = cmd {
@@ -559,7 +600,7 @@ impl SshConn {
             cmd.args(["-o", "ServerAliveInterval=30"]);
             cmd.args(["-o", "ServerAliveCountMax=4"]);
             cmd.args(["-o", "StrictHostKeyChecking=accept-new"]);
-            for a in extra.split_whitespace() {
+            for a in split_cli_args(extra) {
                 cmd.arg(a);
             }
             cmd.arg(&target);
@@ -1270,5 +1311,27 @@ mod tests {
         writer.write_paced_until(&payload, || false).expect("write");
         assert_eq!(reader_thread.join().expect("join"), payload.len());
         client.shutdown();
+    }
+
+    #[test]
+    fn plink_interactive_enables_pty_and_preserves_quoted_key_paths() {
+        let extra = r#"-i "C:\Users\John Doe\.ssh\id_ed25519" -o 'ServerAliveInterval=15'"#;
+        let args = split_cli_args(extra);
+        assert_eq!(
+            args,
+            vec![
+                "-i",
+                r"C:\Users\John Doe\.ssh\id_ed25519",
+                "-o",
+                "ServerAliveInterval=15"
+            ]
+        );
+        let interactive = plink_args("10.0.0.1", 22, "root", "pw", extra, None, None);
+        assert!(interactive.iter().any(|a| a == "-t"));
+        assert!(interactive
+            .iter()
+            .any(|a| a == r"C:\Users\John Doe\.ssh\id_ed25519"));
+        let oneshot = plink_args("10.0.0.1", 22, "root", "pw", "", None, Some("uname -a"));
+        assert!(!oneshot.iter().any(|a| a == "-t"));
     }
 }

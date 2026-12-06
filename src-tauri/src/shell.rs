@@ -147,14 +147,10 @@ fn spawn_with_path(
     let mut c = {
         use std::os::windows::process::CommandExt;
         let mut c = std::process::Command::new("cmd");
-        let trimmed = cmd.trim();
-        // 当命令首尾都带引号（例如 `"C:\Program Files\tool.exe" "arg"`）时，
-        // `cmd /C` 会剥掉首尾引号导致语法错误；用 `/S /C "..."` 可完整保留内层引号。
-        if trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2 {
-            c.raw_arg("/S /C \"").raw_arg(trimmed).raw_arg("\"");
-        } else {
-            c.raw_arg("/C ").raw_arg(cmd);
-        }
+        // Windows `cmd /C` 在命令以 `"` 开头且后面还有引号时（即使末尾不是 `"`，
+        // 如 `"C:\Program Files\python.exe" -c "print(1)" -u`）会按 Rule 2 剥掉首尾一对引号导致语法损坏。
+        // 统一使用 `/S /C "<cmd>"` 让 cmd 仅剥离最外层包装引号，完整保留内层所有引号。
+        c.raw_arg("/S").raw_arg("/C").raw_arg(format!("\"{cmd}\""));
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         c
     };
@@ -507,5 +503,15 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn quoted_exe_with_quoted_and_unquoted_args_runs_cleanly() {
+        let cmd = r#""C:\Windows\System32\cmd.exe" /C "echo hello_world" && echo tail_ok"#;
+        let (code, out, err) = run(cmd, 8_000, &|| false).expect("quoted command should run");
+        assert_eq!(code, 0, "stderr={err}");
+        assert!(out.contains("hello_world"), "stdout={out}");
+        assert!(out.contains("tail_ok"), "stdout={out}");
     }
 }
