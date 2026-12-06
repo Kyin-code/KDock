@@ -98,7 +98,10 @@ export function buildAgentRail({ rail, box, users, userEvents }) {
   const jump = (index) => {
     const dom = users[index];
     if (!dom) return;
-    const top = dom.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+    const scale = Number(typeof window !== "undefined" && typeof window.kdockUiScale === "function"
+      ? window.kdockUiScale()
+      : 1) || 1;
+    const top = (dom.getBoundingClientRect().top - box.getBoundingClientRect().top) / scale + box.scrollTop;
     box.scrollTo({ top: Math.max(0, top - box.clientHeight / 3), behavior: "smooth" });
     dom.classList.add("hl");
     setTimeout(() => dom.classList.remove("hl"), 1200);

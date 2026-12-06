@@ -2332,7 +2332,7 @@ async function kbOpenUrl(url, page = kbActivePage) {
   }
 }
 
-/** 浏览器页现在露着吗（还得不是在弹窗后面 —— 子视图是原生层，会盖住弹窗） */
+/** 浏览器页现在露着吗（还得不是在弹窗或菜单浮层后面 —— 子视图是原生层，会盖住浮层） */
 function kbVisible() {
   const pane = document.querySelector('[data-work="kb"]');
   if (!pane || pane.hidden) return false;
@@ -2344,7 +2344,24 @@ function kbVisible() {
   if (agdlg && !agdlg.hidden) return false;
   const updDlg = document.getElementById("app-update-dlg");
   if (updDlg && !updDlg.hidden) return false;
+  if (document.querySelector(".tb-menu-pop, .wsctxmenu, .kdmodal, .agselect-menu:not([hidden])")) {
+    return false;
+  }
   return true;
+}
+
+// 顶部菜单 / 右键菜单 / .kdmodal 挂到 body 时，立刻同步隐藏原生 WebView2 防止遮挡浮层
+if (typeof MutationObserver === "function" && document.body) {
+  const KB_OVERLAY_SEL = ".tb-menu-pop, .wsctxmenu, .kdmodal, .agselect-menu";
+  const hasOverlay = (nodes) => [...nodes].some(
+    (n) => n.nodeType === 1 && (n.matches?.(KB_OVERLAY_SEL) || n.querySelector?.(KB_OVERLAY_SEL)),
+  );
+  new MutationObserver((records) => {
+    if (!kbWasCreated) return;
+    if (records.some((r) => hasOverlay(r.addedNodes) || hasOverlay(r.removedNodes))) {
+      void kbSync(false);
+    }
+  }).observe(document.body, { childList: true });
 }
 
 /** 占位区（那块要被子视图盖住的矩形）在窗口客户区里的位置，CSS 像素 */
@@ -13902,9 +13919,12 @@ function agShowText(title, text) {
   if (agEl("ag-tx-name")) agEl("ag-tx-name").value = title || "";
   if (agEl("ag-tx-body")) agEl("ag-tx-body").value = text || "";
   if (agEl("ag-tx-hint")) agEl("ag-tx-hint").textContent = title ? ("来自 agent：" + title) : "";
-  const layout = document.querySelector(".layout");
-  if (layout && layout.classList.contains("noparam")) {
-    layout.classList.remove("noparam");
+  if (document.documentElement.classList.contains("noparam")) {
+    setNoParam(false, false);
+    if (document.documentElement.dataset.tab === "agent") {
+      agParamsManualOpen = true;
+      agAutoParamsCollapsed = false;
+    }
   }
   agShowPane("text");
 }

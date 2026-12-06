@@ -3,6 +3,7 @@ import {
   AGENT_CHAT_MIN,
   AGENT_INPUT_MIN,
   clampAgentInputHeight,
+  unscaledHeight,
 } from "../src/agent-layout.js";
 import { logNumberColumnWidth } from "../src/log-gutter.js";
 
@@ -29,5 +30,13 @@ assert.equal(
 assert.equal(logNumberColumnWidth(9), "calc(3ch + 1.6rem)");
 assert.equal(logNumberColumnWidth(1500), "calc(4ch + 1.6rem)");
 assert.equal(logNumberColumnWidth(1234567), "calc(7ch + 1.6rem)");
+
+globalThis.window = { kdockUiScale: () => 1.4 };
+assert.equal(
+  Math.round(unscaledHeight({ getBoundingClientRect: () => ({ height: 448 }) })),
+  320,
+  "unscaledHeight must divide zoom-scaled rect height by kdockUiScale to avoid feedback loops",
+);
+delete globalThis.window;
 
 console.log(JSON.stringify({ ok: true, suite: "agent-layout" }));

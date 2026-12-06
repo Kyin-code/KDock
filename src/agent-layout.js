@@ -5,6 +5,17 @@ export const AGENT_INPUT_DEFAULT = 320;
 const AGENT_INPUT_KEY = "kdock_agent_input_h";
 const LEGACY_CHAT_KEY = "kdock_agent_chat_h";
 
+function uiZoomScale() {
+  const s = Number(typeof window !== "undefined" && typeof window.kdockUiScale === "function"
+    ? window.kdockUiScale()
+    : 1);
+  return Number.isFinite(s) && s > 0 ? s : 1;
+}
+
+export function unscaledHeight(el) {
+  return (el?.getBoundingClientRect().height || 0) / uiZoomScale();
+}
+
 export function clampAgentInputHeight(inputHeight, availableHeight) {
   const max = Math.max(AGENT_INPUT_MIN, availableHeight - AGENT_CHAT_MIN);
   return Math.round(Math.max(AGENT_INPUT_MIN, Math.min(inputHeight, max)));
@@ -47,7 +58,7 @@ export function restoreAgentChatAnchor(anchor, doc = document) {
     chat.scrollTop = anchor.scrollTop;
     return;
   }
-  const delta = element.getBoundingClientRect().top - anchor.top;
+  const delta = (element.getBoundingClientRect().top - anchor.top) / uiZoomScale();
   if (Math.abs(delta) > 0.5) chat.scrollTop += delta;
 }
 
@@ -86,7 +97,7 @@ export function bindAgentResize(doc = document, storage = localStorage) {
   grip.addEventListener("pointerdown", (event) => {
     if (event.button != null && event.button !== 0) return;
     startY = event.clientY;
-    startInput = inputPane.getBoundingClientRect().height;
+    startInput = unscaledHeight(inputPane);
     active = true;
     grip.classList.add("dragging");
     try {
@@ -98,9 +109,9 @@ export function bindAgentResize(doc = document, storage = localStorage) {
   });
   grip.addEventListener("pointermove", (event) => {
     if (!active) return;
-    const availableHeight = box.getBoundingClientRect().height
-      + inputPane.getBoundingClientRect().height;
-    const wanted = startInput - (event.clientY - startY);
+    const scale = uiZoomScale();
+    const availableHeight = unscaledHeight(box) + unscaledHeight(inputPane);
+    const wanted = startInput - (event.clientY - startY) / scale;
     apply(clampAgentInputHeight(wanted, availableHeight));
     event.preventDefault();
   });
@@ -110,7 +121,7 @@ export function bindAgentResize(doc = document, storage = localStorage) {
     grip.classList.remove("dragging");
     storage.setItem(
       AGENT_INPUT_KEY,
-      String(Math.round(inputPane.getBoundingClientRect().height)),
+      String(Math.round(unscaledHeight(inputPane))),
     );
   };
   grip.addEventListener("pointerup", stop);
@@ -123,13 +134,12 @@ export function bindAgentResize(doc = document, storage = localStorage) {
   });
 
   const clampSaved = () => {
-    if (workpane.getBoundingClientRect().height <= 0) return;
-    const availableHeight = box.getBoundingClientRect().height
-      + inputPane.getBoundingClientRect().height;
+    if (unscaledHeight(workpane) <= 0) return;
+    const availableHeight = unscaledHeight(box) + unscaledHeight(inputPane);
     const preferred = Number(storage.getItem(AGENT_INPUT_KEY) || 0);
     const target = Number.isFinite(preferred) && preferred >= AGENT_INPUT_MIN
       ? preferred
-      : inputPane.getBoundingClientRect().height;
+      : unscaledHeight(inputPane);
     const next = clampAgentInputHeight(target, availableHeight);
     apply(next);
   };
