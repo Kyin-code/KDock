@@ -22,10 +22,10 @@ impl std::fmt::Display for HexError {
 
 impl std::error::Error for HexError {}
 
-/// 允许的分隔符：空白、逗号、下划线。
+/// 允许的词间分隔符：空白、逗号。下划线 `_` 可用于字节内分组（如 `0x48_65`）。
 #[inline]
-fn is_separator(c: char) -> bool {
-    c.is_whitespace() || c == ',' || c == '_'
+fn is_token_separator(c: char) -> bool {
+    c.is_whitespace() || c == ','
 }
 
 #[inline]
@@ -33,42 +33,77 @@ fn nibble(c: char) -> Option<u8> {
     c.to_digit(16).map(|d| d as u8)
 }
 
+fn flush_bare_digits(bare: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<(), HexError> {
+    if bare.len() % 2 != 0 {
+        return Err(HexError::OddLength(bare.len()));
+    }
+    for pair in bare.chunks_exact(2) {
+        out.push((pair[0] << 4) | pair[1]);
+    }
+    bare.clear();
+    Ok(())
+}
+
 /// 把 HEX 字符串解析成字节。
 ///
 /// * 分隔符（空白 / 逗号 / 下划线）会被忽略，`"48 65"`、`"48,65"`、`"4865"` 等价。
-/// * 支持 `0x` / `0X` 前缀：`"0x48 0x65"`。
+/// * 支持词首 `0x` / `0X` 前缀：`"0x48 0x65"`；单词单数字如 `"0x1, 0x2"` 解析为 `[0x01, 0x02]`，
+///   词中非法 `0x`（如 `"10x2"`）或孤立 `"0x"` 会报错而非静默拼字节。
 /// * 空串、或只由分隔符组成的串，解析为空字节序列（**不是错误**）。
 pub fn hex_to_bytes(input: &str) -> Result<Vec<u8>, HexError> {
-    let chars: Vec<char> = input.chars().collect();
-    let mut digits: Vec<u8> = Vec::with_capacity(chars.len());
+    let mut out = Vec::with_capacity(input.len() / 2);
+    let mut bare: Vec<u8> = Vec::new();
 
-    let mut i = 0usize;
-    while i < chars.len() {
-        let c = chars[i];
-        // 跳过 0x / 0X 前缀
-        if c == '0' && i + 1 < chars.len() && (chars[i + 1] == 'x' || chars[i + 1] == 'X') {
-            i += 2;
+    for token in input.split(is_token_separator) {
+        if token.is_empty() {
             continue;
         }
-        if is_separator(c) {
-            i += 1;
-            continue;
+        let prefixed = if let Some(rest) = token.strip_prefix("0x") {
+            Some(('x', rest))
+        } else if let Some(rest) = token.strip_prefix("0X") {
+            Some(('X', rest))
+        } else {
+            None
+        };
+
+        if let Some((x_ch, rest)) = prefixed {
+            flush_bare_digits(&mut bare, &mut out)?;
+            let mut digits: Vec<u8> = Vec::with_capacity(rest.len());
+            for c in rest.chars() {
+                if c == '_' {
+                    continue;
+                }
+                match nibble(c) {
+                    Some(d) => digits.push(d),
+                    None => return Err(HexError::InvalidChar(c)),
+                }
+            }
+            if digits.is_empty() {
+                return Err(HexError::InvalidChar(x_ch));
+            }
+            if digits.len() == 1 {
+                out.push(digits[0]);
+            } else if digits.len() % 2 != 0 {
+                return Err(HexError::OddLength(digits.len()));
+            } else {
+                for pair in digits.chunks_exact(2) {
+                    out.push((pair[0] << 4) | pair[1]);
+                }
+            }
+        } else {
+            for c in token.chars() {
+                if c == '_' {
+                    continue;
+                }
+                match nibble(c) {
+                    Some(d) => bare.push(d),
+                    None => return Err(HexError::InvalidChar(c)),
+                }
+            }
         }
-        match nibble(c) {
-            Some(d) => digits.push(d),
-            None => return Err(HexError::InvalidChar(c)),
-        }
-        i += 1;
     }
 
-    if digits.len() % 2 != 0 {
-        return Err(HexError::OddLength(digits.len()));
-    }
-
-    let mut out = Vec::with_capacity(digits.len() / 2);
-    for pair in digits.chunks_exact(2) {
-        out.push((pair[0] << 4) | pair[1]);
-    }
+    flush_bare_digits(&mut bare, &mut out)?;
     Ok(out)
 }
 
@@ -144,6 +179,18 @@ mod tests {
     fn invalid_char_is_rejected() {
         assert_eq!(hex_to_bytes("48 6G"), Err(HexError::InvalidChar('G')));
         assert_eq!(hex_to_bytes("zz"), Err(HexError::InvalidChar('z')));
+        assert_eq!(hex_to_bytes("10x2"), Err(HexError::InvalidChar('x')));
+        assert_eq!(hex_to_bytes("A0xB"), Err(HexError::InvalidChar('x')));
+        assert_eq!(hex_to_bytes("48 0x 65"), Err(HexError::InvalidChar('x')));
+        assert_eq!(hex_to_bytes("0X"), Err(HexError::InvalidChar('X')));
+    }
+
+    #[test]
+    fn prefixed_tokens_respect_boundaries() {
+        assert_eq!(hex_to_bytes("0x1, 0x2").unwrap(), vec![0x01, 0x02]);
+        assert_eq!(hex_to_bytes("0xA 0x0B 0xC").unwrap(), vec![0x0A, 0x0B, 0x0C]);
+        assert_eq!(hex_to_bytes("0x48_65").unwrap(), vec![0x48, 0x65]);
+        assert_eq!(hex_to_bytes("0x123"), Err(HexError::OddLength(3)));
     }
 
     #[test]
