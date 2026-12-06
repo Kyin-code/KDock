@@ -532,8 +532,35 @@ pub fn cmsis_probe_detail() -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{pyocd_probe_line, wch_link_status_from_devices};
+    use super::{
+        build_elevated_dump_ps, hub_device_path, pyocd_probe_line, wch_link_status_from_devices,
+    };
     use serde_json::json;
+
+    #[test]
+    fn hub_device_path_adds_win32_prefix_for_nested_hubs() {
+        assert_eq!(
+            hub_device_path("USB#VID_1A40&PID_0101#5&1234#{f18a0e88-c30c-11d0-8815-00a0c906bed8}"),
+            r"\\.\USB#VID_1A40&PID_0101#5&1234#{f18a0e88-c30c-11d0-8815-00a0c906bed8}"
+        );
+        assert_eq!(
+            hub_device_path(r"\\.\USB#ROOT_HUB30#4&1"),
+            r"\\.\USB#ROOT_HUB30#4&1"
+        );
+        assert_eq!(
+            hub_device_path(r"\\?\USB#ROOT_HUB30#4&1"),
+            r"\\?\USB#ROOT_HUB30#4&1"
+        );
+    }
+
+    #[test]
+    fn elevated_dump_ps_quotes_spaces_and_escapes_single_quotes() {
+        let exe = std::path::Path::new(r"C:\Program Files\O'Reilly\kdock.exe");
+        let out = std::path::Path::new(r"C:\Users\John Doe\AppData\Local\Temp\kdock-usb-1.json");
+        let ps = build_elevated_dump_ps(exe, out);
+        assert!(ps.contains(r"-FilePath 'C:\Program Files\O''Reilly\kdock.exe'"));
+        assert!(ps.contains(r#"'--usb-dump','\"C:\Users\John Doe\AppData\Local\Temp\kdock-usb-1.json\"'"#));
+    }
 
     #[test]
     fn pyocd_probe_table_is_parsed_without_vendor_hardcoding() {
@@ -811,9 +838,10 @@ unsafe fn read_config_descriptor(hub: HANDLE, port: u32) -> Option<Value> {
     (*req).SetupPacket.bRequest = 0x06; // GET_DESCRIPTOR
     (*req).SetupPacket.wValue = (CFG as u16) << 8;
     (*req).SetupPacket.wIndex = 0;
-    (*req).SetupPacket.wLength = 4096;
-    let mut ret = 0u32;
     let data_off = std::mem::size_of::<USB_DESCRIPTOR_REQUEST>() - 1;
+    // OutputBufferLength 必须 >= data_off + wLength，否则 usbhub 驱动直接拒绝该 IOCTL
+    (*req).SetupPacket.wLength = (buf.len() - data_off) as u16;
+    let mut ret = 0u32;
     let ok = DeviceIoControl(
         hub,
         IOCTL_USB_GET_DESCRIPTOR_FROM_NODE_CONNECTION,
@@ -980,7 +1008,8 @@ unsafe fn read_hub(inst: &str, path: &str, depth: u32, budget: &mut u32) -> Resu
                 let units: Vec<u16> = (0..n).map(|i| *wp.add(i)).collect();
                 let name = String::from_utf16_lossy(&units);
                 if !name.is_empty() {
-                    if let Ok(sub) = read_hub("", &name, depth + 1, budget) {
+                    let sub_path = hub_device_path(&name);
+                    if let Ok(sub) = read_hub("", &sub_path, depth + 1, budget) {
                         entry["hub"] = sub;
                     }
                 }
@@ -1037,6 +1066,28 @@ pub async fn usb_diag() -> Result<Value, String> {
         .map_err(|e| format!("后台任务失败：{e}"))
 }
 
+fn hub_device_path(name: &str) -> String {
+    if name.starts_with(r"\\.\") || name.starts_with(r"\\?\") {
+        name.to_string()
+    } else {
+        format!(r"\\.\{name}")
+    }
+}
+
+fn build_elevated_dump_ps(exe: &std::path::Path, out: &std::path::Path) -> String {
+    let exe_esc = exe.display().to_string().replace('\'', "''");
+    let out_esc = out
+        .display()
+        .to_string()
+        .replace('\'', "''")
+        .replace('"', r#"\""#);
+    // Start-Process -ArgumentList 会用空格拼数组但不自动加引号；给路径套上转义双引号，
+    // 确保带空格的用户名目录（如 C:\Users\John Doe\AppData\Local\Temp\...）完整传入。
+    format!(
+        "$p = Start-Process -FilePath '{exe_esc}' -ArgumentList '--usb-dump','\\\"{out_esc}\\\"' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode"
+    )
+}
+
 /// 提权读取：拉起自己（--usb-dump），弹一次 UAC，把带端口/描述符的 JSON 读回来
 #[tauri::command]
 pub async fn usb_diag_elevated() -> Result<Value, String> {
@@ -1044,11 +1095,7 @@ pub async fn usb_diag_elevated() -> Result<Value, String> {
         let exe = std::env::current_exe().map_err(|e| format!("取 exe 路径失败：{e}"))?;
         let out = std::env::temp_dir().join(format!("kdock-usb-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&out);
-        let ps = format!(
-            "$p = Start-Process -FilePath '{}' -ArgumentList '--usb-dump','{}' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode",
-            exe.display(),
-            out.display()
-        );
+        let ps = build_elevated_dump_ps(&exe, &out);
         let st = std::process::Command::new("powershell.exe")
             .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
             .status()
