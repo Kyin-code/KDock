@@ -76,19 +76,28 @@ impl fmt::Display for NetError {
 
 impl std::error::Error for NetError {}
 
-/// 解析 `host:port` 中的第一个地址。
-pub fn resolve(host: &str, port: u16) -> Result<SocketAddr, NetError> {
+/// 解析 `host:port` 的全部地址。
+pub fn resolve_all(host: &str, port: u16) -> Result<Vec<SocketAddr>, NetError> {
     let text = format!("{host}:{port}");
-    let mut addrs = (host, port)
+    let addrs: Vec<SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|e| NetError::BadAddress {
             text: text.clone(),
             msg: e.to_string(),
-        })?;
-    addrs.next().ok_or(NetError::BadAddress {
-        text,
-        msg: "解析不到任何地址".into(),
-    })
+        })?
+        .collect();
+    if addrs.is_empty() {
+        return Err(NetError::BadAddress {
+            text,
+            msg: "解析不到任何地址".into(),
+        });
+    }
+    Ok(addrs)
+}
+
+/// 解析 `host:port` 中的第一个地址。
+pub fn resolve(host: &str, port: u16) -> Result<SocketAddr, NetError> {
+    Ok(resolve_all(host, port)?[0])
 }
 
 /// TCP 监听端。
@@ -148,12 +157,23 @@ impl TcpServer {
 }
 
 /// 作为客户端连接指定的 `host:port`。
+/// 双栈主机名（如 `localhost` -> `[::1], 127.0.0.1`）会按解析结果依次尝试，
+/// 避免 Windows 优先返回 `[::1]` 时连不上 IPv4-only 服务端。
 pub fn connect_tcp(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, NetError> {
-    let addr = resolve(host, port)?;
-    TcpStream::connect_timeout(&addr, timeout).map_err(|e| NetError::Connect {
-        addr: addr.to_string(),
-        msg: e.to_string(),
-    })
+    let addrs = resolve_all(host, port)?;
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => {
+                last_err = Some(NetError::Connect {
+                    addr: addr.to_string(),
+                    msg: e.to_string(),
+                });
+            }
+        }
+    }
+    Err(last_err.expect("resolve_all returns non-empty"))
 }
 
 /// 从指定本机网卡地址发起 TCP 连接。`local_host` 为空时按系统路由选择。
@@ -240,6 +260,12 @@ impl UdpEndpoint {
             addr: addr.to_string(),
             msg: e.to_string(),
         })?;
+        // 允许向 255.255.255.255 / 网段广播地址发送 UDP 调试包
+        let _ = socket.set_broadcast(true);
+        // Windows 默认开启 SIO_UDP_CONNRESET：向未监听端口发包收到 ICMP Port Unreachable 后，
+        // 下一次 recv_from 会报 WSAECONNRESET (10054) 杀死整个 UDP 监听。显式关闭。
+        #[cfg(windows)]
+        disable_udp_connreset(&socket);
         let local = socket
             .local_addr()
             .map_err(|e| NetError::from_io(&e, "读取本地地址失败"))?;
@@ -263,7 +289,18 @@ impl UdpEndpoint {
     }
 
     pub fn set_remote(&self, host: &str, port: u16) -> Result<(), NetError> {
-        let addr = resolve(host, port)?;
+        let want_v4 = self.local.is_ipv4();
+        let addr = resolve_all(host, port)?
+            .into_iter()
+            .find(|a| a.is_ipv4() == want_v4)
+            .ok_or_else(|| NetError::BadAddress {
+                text: format!("{host}:{port}"),
+                msg: format!(
+                    "没有与本机 UDP 地址 {} 同族（{}）的目标地址",
+                    self.local,
+                    if want_v4 { "IPv4" } else { "IPv6" }
+                ),
+            })?;
         *self.remote.lock().expect("remote mutex") = Some(addr);
         Ok(())
     }
@@ -311,9 +348,96 @@ impl UdpEndpoint {
     }
 }
 
+#[cfg(windows)]
+fn disable_udp_connreset(socket: &UdpSocket) {
+    use std::os::windows::io::AsRawSocket;
+    const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
+    extern "system" {
+        fn WSAIoctl(
+            s: usize,
+            dw_io_control_code: u32,
+            lpv_in_buffer: *mut std::ffi::c_void,
+            cb_in_buffer: u32,
+            lpv_out_buffer: *mut std::ffi::c_void,
+            cb_out_buffer: u32,
+            lpcb_bytes_returned: *mut u32,
+            lp_overlapped: *mut std::ffi::c_void,
+            lp_completion_routine: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    let mut flag: u32 = 0; // FALSE
+    let mut returned: u32 = 0;
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as usize,
+            SIO_UDP_CONNRESET,
+            (&mut flag as *mut u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut returned,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connect_tcp_localhost_reaches_ipv4_only_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("local addr").port();
+        let accept = std::thread::spawn(move || listener.accept().expect("accept"));
+        let client = connect_tcp("localhost", port, Duration::from_secs(2))
+            .expect("localhost should fall back to 127.0.0.1");
+        let (server, _) = accept.join().expect("accept thread");
+        assert!(client.peer_addr().unwrap().is_ipv4());
+        drop(server);
+    }
+
+    #[test]
+    fn udp_localhost_matches_ipv4_family_and_roundtrips_large_datagram() {
+        let recv_ep = UdpEndpoint::bind_host("127.0.0.1", 0).expect("bind recv");
+        recv_ep
+            .set_read_timeout(Duration::from_millis(500))
+            .expect("timeout");
+        let send_ep = UdpEndpoint::bind(0).expect("bind send");
+        send_ep
+            .set_remote("localhost", recv_ep.local_port())
+            .expect("set_remote localhost");
+        assert!(send_ep.remote().unwrap().is_ipv4());
+        // 8 KB > 4096 B：验证大包不被截断或报 WSAEMSGSIZE
+        let big = vec![0x5Au8; 8192];
+        assert_eq!(send_ep.send(&big).expect("send 8KB"), big.len());
+        let mut buf = vec![0u8; 65_535];
+        let (n, _) = recv_ep.recv(&mut buf).expect("recv 8KB");
+        assert_eq!(&buf[..n], &big[..]);
+    }
+
+    #[test]
+    fn udp_survives_sending_to_closed_port() {
+        // 先绑定一个临时端口然后立刻释放，确保该端口无人监听
+        let unused_port = UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let ep = UdpEndpoint::bind(0).expect("bind");
+        ep.set_read_timeout(Duration::from_millis(60)).expect("timeout");
+        ep.set_remote("127.0.0.1", unused_port).expect("remote");
+        let _ = ep.send(b"ping");
+        let mut buf = [0u8; 1024];
+        match ep.recv(&mut buf) {
+            Err(e) => assert!(
+                e.is_idle(),
+                "expected idle timeout after ICMP unreachable, got {e:?}"
+            ),
+            Ok(_) => {}
+        }
+    }
 
     #[test]
     fn tcp_client_can_bind_to_a_selected_local_address() {

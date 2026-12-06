@@ -1800,7 +1800,8 @@ fn extra_open(app: AppHandle, endpoint: Endpoint) -> Result<serde_json::Value, S
     });
     let app2 = app.clone();
     std::thread::spawn(move || {
-        let mut buf = vec![0u8; 4096];
+        // UDP 单包上限 65,507 B，4096 B 缓冲在 Windows 下收大包会触发 WSAEMSGSIZE (10040) 断线
+        let mut buf = vec![0u8; if stream_like { 4096 } else { 65_535 }];
         loop {
             if stop.load(Ordering::Relaxed) {
                 break;
@@ -1823,6 +1824,7 @@ fn extra_open(app: AppHandle, endpoint: Endpoint) -> Result<serde_json::Value, S
                     );
                 }
                 Err(ref e) if transport::is_idle_read_error(e) => {}
+                Err(ref e) if !stream_like && e.kind() == std::io::ErrorKind::ConnectionReset => {}
                 Err(_) => break,
             }
         }
@@ -2397,7 +2399,8 @@ fn start_reader(
         // record); link://tail is only a live preview of the unfinished one.
         const FLUSH_IDLE: Duration = Duration::from_millis(60);
         const MAX_PENDING: usize = 64 * 1024;
-        let mut buf = vec![0u8; READ_CHUNK];
+        // UDP 数据报最大 65,507 B；用 4096 B 缓冲会导致 Windows 下收到 >4KB 报文直接报 WSAEMSGSIZE 断线
+        let mut buf = vec![0u8; if is_datagram { 65_535 } else { READ_CHUNK }];
         let mut framer = RxFramer::default();
         let mut last_rx = Instant::now();
         let mut last_tail_at = Instant::now();
@@ -2492,6 +2495,12 @@ fn start_reader(
                         emit_rx_tail(&app, &framer);
                         last_tail_at = Instant::now();
                     }
+                }
+                // UDP 收到 ICMP Port Unreachable 时 Windows 可能返回 ConnectionReset，不中断监听
+                Err(ref e)
+                    if is_datagram && e.kind() == std::io::ErrorKind::ConnectionReset =>
+                {
+                    continue;
                 }
                 Err(e) => {
                     read_error = Some(e.to_string());
