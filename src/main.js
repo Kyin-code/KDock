@@ -237,15 +237,21 @@ const MAX_RX = 2000;
 const RX_FLUSH_MS = 16;
 let rxPending = [];
 let rxTimer = null;
+let rxRaf = null;
+let rxDirty = false;
 
 function flushRxPending() {
   if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
-  if (!rxPending.length) return;
-  for (const x of rxPending) rxBuffer.push(x);
-  rxPending = [];
-  if (rxBuffer.length > MAX_RX) {
-    rxBuffer = rxBuffer.slice(-MAX_RX);
-    if (tailEntry && !rxBuffer.includes(tailEntry)) tailEntry = null;
+  if (rxRaf !== null) { cancelAnimationFrame(rxRaf); rxRaf = null; }
+  if (!rxPending.length && !rxDirty) return;
+  rxDirty = false;
+  if (rxPending.length) {
+    for (const x of rxPending) rxBuffer.push(x);
+    rxPending = [];
+    if (rxBuffer.length > MAX_RX) {
+      rxBuffer = rxBuffer.slice(-MAX_RX);
+      if (tailEntry && !rxBuffer.includes(tailEntry)) tailEntry = null;
+    }
   }
   redrawRx();
 }
@@ -255,7 +261,7 @@ function scheduleRxFlush() {
   // 攒 ~16ms 一帧再重绘；窗口被遮挡/最小化时浏览器不给 rAF，
   // 所以 setTimeout 兜底，rAF 抢先在可见时更跟手。
   rxTimer = setTimeout(flushRxPending, RX_FLUSH_MS);
-  requestAnimationFrame(flushRxPending);
+  rxRaf = requestAnimationFrame(flushRxPending);
 }
 
 function pushEntry(e) {
@@ -271,7 +277,9 @@ function isStaleRxEvent(ts) {
 }
 
 function setRxTail(payload) {
-  if (payload && (rxPaused || isStaleRxEvent(payload.ts_ms))) return;
+  if (rxPaused) return;
+  if (!payload && !tailEntry) return;
+  if (payload && isStaleRxEvent(payload.ts_ms)) return;
   tailEntry = updateTransferTail({
     pending: rxPending,
     buffer: rxBuffer,
@@ -284,8 +292,8 @@ function setRxTail(payload) {
     } : null,
     nextNo: () => ++rxEntryNo,
   });
+  rxDirty = true;
   scheduleRxFlush();
-  redrawRx();
 }
 
 function clearRxView() {
@@ -293,6 +301,11 @@ function clearRxView() {
     clearTimeout(rxTimer);
     rxTimer = null;
   }
+  if (rxRaf !== null) {
+    cancelAnimationFrame(rxRaf);
+    rxRaf = null;
+  }
+  rxDirty = false;
   clearTransferEntries(rxPending, rxBuffer);
   tailEntry = null;
   rxEntryNo = 0;
@@ -690,12 +703,14 @@ function pushAsciiTx(text, ack) {
   const pendingTail = rxPending[rxPending.length - 1];
   if (pendingTail && openAsciiTx(rxPending)) {
     appendAsciiTxEntry(rxPending, entry);
-    redrawRx();
+    rxDirty = true;
+    scheduleRxFlush();
     return;
   }
   if (!pendingTail && rxBuffer.length && openAsciiTx(rxBuffer)) {
     appendAsciiTxEntry(rxBuffer, entry);
-    redrawRx();
+    rxDirty = true;
+    scheduleRxFlush();
     return;
   }
   pushEntry(entry);
@@ -15087,8 +15102,8 @@ async function main() {
     if (tailEntry) {
       completeTransferTail({ pending: rxPending, buffer: rxBuffer, tail: tailEntry, entry });
       tailEntry = null;
+      rxDirty = true;
       scheduleRxFlush();
-      redrawRx();
     } else {
       pushEntry(entry);
     }
