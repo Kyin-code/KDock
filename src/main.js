@@ -534,6 +534,7 @@ async function ensureTerminalKeys() {
 }
 
 function switchMode(next) {
+  if (mode !== next) stopLoop();
   mode = next;
   document.querySelectorAll("[data-mode]").forEach((el) => {
     el.hidden = el.dataset.mode !== next;
@@ -1033,9 +1034,24 @@ function bindNetip() {
 async function bindNetipEvents() {
   await listen("netip://changed", (ev) => netipPaint(ev.payload || null));
 }
+let statsSeq = 0;
+let linkBusyOp = false;
+function setMainLinkButtonsDisabled(disabled) {
+  for (const id of ["open", "close", "upg-open", "upg-close"]) {
+    const el = $(id);
+    if (el) el.disabled = disabled;
+  }
+  if (!flIsNet()) {
+    if ($("fl-open")) $("fl-open").disabled = disabled;
+    if ($("fl-close")) $("fl-close").disabled = disabled;
+  }
+}
+
 async function refreshStats() {
+  const seq = ++statsSeq;
   try {
     const s = await invoke("get_stats");
+    if (seq !== statsSeq) return;
     const reconnectLabel = LANG === "en"
       ? `Reconnecting ${s.reconnect_attempt || 0}/20`
       : `重连中 ${s.reconnect_attempt || 0}/20`;
@@ -1064,23 +1080,35 @@ async function refreshStats() {
     $("fl-link").className = "dot" + (s.connected ? " ok" : s.reconnecting ? " warn" : "");
     // 「连接」按钮跟着**真实状态**走：连上（不管谁连的：用户点的还是 agent 的 port_open）就变成
     // 「已连接」并点不动，断开之后才回到「连接」。
+    const busy = !!(s.connected || s.listening || s.reconnecting);
+    const label = s.connected ? "已连接" : s.reconnecting ? "重连中" : s.listening ? "监听中" : "连接";
     const openBtn = $("open");
     if (openBtn) {
-      const busy = !!(s.connected || s.listening || s.reconnecting);
-      const label = s.connected ? "已连接" : s.reconnecting ? "重连中" : s.listening ? "监听中" : "连接";
       if (openBtn.textContent !== en(label)) openBtn.textContent = en(label);
       openBtn.className = busy ? "btn connected" : "btn primary";
-      openBtn.disabled = busy;
+      openBtn.disabled = busy || linkBusyOp;
       openBtn.title = busy ? en("已连上，要换连接先点「断开」") : "";
     }
     const closeBtn = $("close");
-    if (closeBtn) closeBtn.disabled = !(s.connected || s.listening || s.reconnecting);
+    if (closeBtn) closeBtn.disabled = !busy || linkBusyOp;
+    if ($("upg-open")) $("upg-open").disabled = busy || linkBusyOp;
+    if ($("upg-close")) $("upg-close").disabled = !busy || linkBusyOp;
+    if (!flIsNet()) {
+      if ($("fl-open")) $("fl-open").disabled = busy || linkBusyOp;
+      if ($("fl-close")) $("fl-close").disabled = !busy || linkBusyOp;
+    } else {
+      if ($("fl-open")) $("fl-open").disabled = !!flNetOpening;
+      if ($("fl-close")) $("fl-close").disabled = !flNetId || !!flNetOpening;
+    }
   } catch (_) {
     /* 还没连接时拿不到，忽略 */
   }
 }
 
 async function doOpen() {
+  if (linkBusyOp) return false;
+  linkBusyOp = true;
+  setMainLinkButtonsDisabled(true);
   try {
     await rxFramingSync(true);
     const endpoint = buildEndpoint();
@@ -1096,16 +1124,26 @@ async function doOpen() {
   } catch (e) {
     toast(String(e), true);
     return false;
+  } finally {
+    linkBusyOp = false;
+    await refreshStats();
   }
 }
 
 async function doClose() {
+  if (linkBusyOp) return;
+  stopLoop();
+  linkBusyOp = true;
+  setMainLinkButtonsDisabled(true);
   try {
     const msg = await invoke("close_transport");
     toast(window.kdockTranslateText ? window.kdockTranslateText(msg) : msg);
     pushSys(msg);
   } catch (e) {
-    toast(String(e));
+    toast(String(e), true);
+  } finally {
+    linkBusyOp = false;
+    await refreshStats();
   }
 }
 
@@ -1166,7 +1204,9 @@ async function doSend() {
 }
 
 let loopBusy = false;
+let loopGen = 0;
 function stopLoop() {
+  loopGen++;
   if (loopTimer) {
     clearInterval(loopTimer);
     loopTimer = null;
@@ -1175,19 +1215,20 @@ function stopLoop() {
   if ($("loop")) $("loop").checked = false;
 }
 function toggleLoop() {
+  loopGen++;
   if (loopTimer) {
     clearInterval(loopTimer);
     loopTimer = null;
   }
-  loopBusy = false;
   if ($("loop").checked) {
+    const gen = loopGen;
     const ms = Math.max(10, Number($("loop-ms").value) || 1000);
     loopTimer = setInterval(async () => {
-      if (loopBusy) return;
+      if (gen !== loopGen || loopBusy) return;
       loopBusy = true;
       try {
         const ok = await doSend();
-        if (!ok) stopLoop();
+        if (gen === loopGen && !ok) stopLoop();
       } finally {
         loopBusy = false;
       }
@@ -1267,8 +1308,10 @@ function switchPaneMode(pfx, m) {
 }
 /** 传输页 -> 这个页：切到该标签时同步一次，让用户看到当前连接参数 */
 function syncPaneCtl(pfx) {
+  const sel = $(`${pfx}-mode`);
   const cur = $("mode").value;
-  const m = ["serial", "tcp_client", "tcp_server", "udp"].includes(cur) ? cur : "serial";
+  const supported = sel && [...sel.options].some((o) => o.value === cur);
+  const m = supported ? cur : "serial";
   switchPaneMode(pfx, m);
   if (m === "serial") {
     if ($("ports").value) $(`${pfx}-ports`).value = $("ports").value;
@@ -1609,11 +1652,17 @@ async function flListNet(dir) {
   }));
 }
 
+let flNetOpening = false;
 async function flOpenNet() {
+  if (flNetOpening) return;
+  flNetOpening = true;
+  if ($("fl-open")) $("fl-open").disabled = true;
+  if ($("fl-close")) $("fl-close").disabled = true;
   const proto = flNetProto();
   const label = en("连接") + " " + proto.toUpperCase();
   flState(label + " …");
   try {
+    if (flNetId) await flCloseNet(true);
     const r = await invoke("netfs_open", {
       proto,
       host: $("fl-net-host").value.trim(),
@@ -1641,17 +1690,22 @@ async function flOpenNet() {
     flNetId = 0;
     flState(en("失败: ") + e, "err");
     pushSys(`[文件] ${proto.toUpperCase()} 连接失败: ${e}`);
-    toast(String(e));
+    toast(String(e), true);
+  } finally {
+    flNetOpening = false;
+    void refreshStats();
   }
 }
 
 async function flCloseNet(silent) {
   if (flNetId) {
-    await invoke("netfs_close", { id: flNetId }).catch(() => {});
-    if (!silent) pushSys(`[文件] 已断开 ${flNetProto().toUpperCase()}（#${flNetId}）`);
+    const oldId = flNetId;
     flNetId = 0;
+    await invoke("netfs_close", { id: oldId }).catch(() => {});
+    if (!silent) pushSys(`[文件] 已断开 ${flNetProto().toUpperCase()}（#${oldId}）`);
   }
   flState(en("未连接"));
+  if (!silent) void refreshStats();
 }
 
 /** 内置 TFTP 服务端：把本机当 TFTP 服务器（设备来取固件 / 把日志写回来） */
@@ -1711,7 +1765,16 @@ async function flConnect() {
   await doOpen();
 }
 
-$("fl-mode").onchange = () => switchPaneMode("fl", $("fl-mode").value);
+$("fl-mode").onchange = () => {
+  const next = $("fl-mode").value;
+  if (!FL_NET_MODES.includes(next) && flNetId) {
+    void flCloseNet(true);
+    flEntries = [];
+    if ($("fl-items")) $("fl-items").innerHTML = "";
+  }
+  switchPaneMode("fl", next);
+  void refreshStats();
+};
 $("fl-open").onclick = flConnect;
 $("fl-close").onclick = async () => {
   if (flIsNet()) await flCloseNet();
@@ -15134,17 +15197,22 @@ async function main() {
     refreshStats();
   });
   await listen("link://error", (ev) => {
+    stopLoop();
     const message = String(ev.payload);
-    toast(window.kdockTranslateText ? window.kdockTranslateText(message) : message);
+    toast(window.kdockTranslateText ? window.kdockTranslateText(message) : message, true);
     pushSys(String(ev.payload));
+    refreshStats();
   });
   await listen("link://state", (ev) => {
     const s = String(ev.payload);
     if (s === "connected") pushSys("TCP 客户端已接入");
-    else if (s === "closed") pushSys("对端已断开");
-    else if (s === "reconnect-failed") {
+    else if (s === "closed") {
+      stopLoop();
+      pushSys("对端已断开");
+    } else if (s === "reconnect-failed") {
+      stopLoop();
       pushSys("[链路] 自动重连失败，请手动重连");
-      toast(en("自动重连失败，请手动重连"));
+      toast(en("自动重连失败，请手动重连"), true);
     }
     else pushSys(`[链路] ${s}`);
     refreshStats();

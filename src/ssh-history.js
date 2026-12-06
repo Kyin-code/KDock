@@ -158,7 +158,12 @@ export function createSshHistoryController({ doOpen, toast, translate }) {
         const pass = document.getElementById("ssh-pass");
         if (pass) pass.value = password;
       }
-      await doOpen();
+      const opened = await doOpen();
+      if (opened === false && profile.auth === "password") {
+        const pass = document.getElementById("ssh-pass");
+        if (pass) pass.value = "";
+        return false;
+      }
       return true;
     } finally {
       connecting = false;
