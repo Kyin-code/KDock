@@ -90,8 +90,10 @@ export function createAgentCatalog({ en, toast, invoke, getCfg, pickPreset, reco
 
   function ensurePresets() {
     const grid = $("ag-preset-grid");
-    if (!grid || grid.dataset.ready === "1") return;
+    const langTag = document.documentElement.dataset.lang || "";
+    if (!grid || (grid.dataset.ready === "1" && grid.dataset.lang === langTag)) return;
     grid.dataset.ready = "1";
+    grid.dataset.lang = langTag;
     grid.innerHTML = "";
     for (const p of AG_PRESETS) {
       const card = document.createElement("button");

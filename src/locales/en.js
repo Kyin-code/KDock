@@ -2842,6 +2842,7 @@ export const EN = {
   "就直接放行，不再问": "in this session without asking",
   "本会话内不再问": "auto-allowed in this session for",
   "审批提交失败：": "Approval submission failed: ",
+  "这条审批已失效": "This approval has expired",
   "允许这类命令": "Allow similar commands",
   "本会话里以": "Auto-allow commands starting with",
   "开头的命令不再问": "in this session",

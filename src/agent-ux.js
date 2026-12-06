@@ -155,12 +155,16 @@ export function createAgentUx(deps) {
     sub.textContent = en("把目标说出来，KDock 会和你一起推进。");
     welcome.append(title, sub);
 
-    const cfg = getCfg();
-    const providers = (cfg && cfg.providers) || [];
-    const active = providers.find((p) => p.id === (cfg && cfg.activeId)) || providers[0] || null;
-    const secrets = (cfg && cfg.secrets) || [];
-    const isLocal = !!(active && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(active.endpoint || ""));
-    const missingKey = !!(active && !isLocal && !secrets.includes(active.api_key_ref || active.id));
+    const modelReadyState = () => {
+      const cfg = getCfg();
+      const providers = (cfg && cfg.providers) || [];
+      const active = providers.find((p) => p.id === (cfg && cfg.activeId)) || providers[0] || null;
+      const secrets = (cfg && cfg.secrets) || [];
+      const isLocal = !!(active && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(active.endpoint || ""));
+      const missingKey = !!(active && !isLocal && !secrets.includes(active.api_key_ref || active.id));
+      return { cfg, providers, missingKey };
+    };
+    const { cfg, providers, missingKey } = modelReadyState();
 
     if (cfg && (!providers.length || missingKey)) {
       const card = document.createElement("div");
@@ -190,7 +194,9 @@ export function createAgentUx(deps) {
       chip.onclick = () => {
         const prompt = isEn() ? item.enPrompt : item.zhPrompt;
         const inp = document.getElementById("ag-input");
-        if (!providers.length || missingKey) {
+        // 动态重查当前模型配置：用户刚配完模型关掉设置后点击示例按钮可直接发送
+        const cur = modelReadyState();
+        if (!cur.providers.length || cur.missingKey) {
           if (inp) { inp.value = prompt; inp.focus(); }
           openSettings("model");
           return;

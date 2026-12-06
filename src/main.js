@@ -11607,7 +11607,13 @@ async function bindAgent() {
       agRenderPending();
       agUxApi?.syncLabels();
       agRenderTree();
-      if (!agEvents.length) agRender();
+      agSyncPolicyUI();
+      agUpdateHeader();
+      agPaintRunUi();
+      agSyncReasoningControl();
+      agEnsurePresets();
+      void agLoadQuickModels();
+      if (!agRunning) agRender();
     });
   }
   agInitReasoningModes();
@@ -11962,6 +11968,8 @@ async function agLoadConfig() {
     agFillProvider(agCfg.activeId || (sel && sel.value) || agCfg.providers[0].id);
   }
   if (agMeta) agRenderInfo();
+  // 首次配完模型后立即刷新欢迎页，收起「先在设置里选择一个模型」横幅
+  if (!agEvents.length) agRender();
 }
 
 let agNewProfile = false;
@@ -14621,6 +14629,7 @@ function applyLang(lang) {
     safe(() => syncSettingsHeader(document.querySelector(".modaltab.active")?.dataset.set || "general"), "syncSettingsHeader");
     safe(refreshUiFontOptions, "refreshUiFontOptions");
     safe(agRenderProviders, "agRenderProviders");
+    safe(agRenderAbout, "agRenderAbout");
     safe(agUpdateAdvancedSummary, "agUpdateAdvancedSummary");
     safe(refreshHistory, "refreshHistory");
     safe(() => redrawRx(true), "redrawRx");
