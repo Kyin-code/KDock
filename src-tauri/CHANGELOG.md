@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.41 -->
+## v0.3.41
+
+### 修复
+
+- fix(serial,agent): assert DTR/RTS, protect UTF-8 RX boundaries, gate link_open, and polish UX
+
+### Dependencies
+
+- Update kdock-core to 0.3.41.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.40 -->
 ## v0.3.40
 
