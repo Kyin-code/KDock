@@ -559,7 +559,8 @@ mod tests {
         let out = std::path::Path::new(r"C:\Users\John Doe\AppData\Local\Temp\kdock-usb-1.json");
         let ps = build_elevated_dump_ps(exe, out);
         assert!(ps.contains(r"-FilePath 'C:\Program Files\O''Reilly\kdock.exe'"));
-        assert!(ps.contains(r#"'--usb-dump','\"C:\Users\John Doe\AppData\Local\Temp\kdock-usb-1.json\"'"#));
+        assert!(ps.contains(r#"-ArgumentList '--usb-dump','"C:\Users\John Doe\AppData\Local\Temp\kdock-usb-1.json"'"#));
+        assert!(!ps.contains(r#"'\"C:\Users"#), "PowerShell single quotes treat \\ literally and would break CommandLineToArgvW: {ps}");
     }
 
     #[test]
@@ -1081,10 +1082,11 @@ fn build_elevated_dump_ps(exe: &std::path::Path, out: &std::path::Path) -> Strin
         .to_string()
         .replace('\'', "''")
         .replace('"', r#"\""#);
-    // Start-Process -ArgumentList 会用空格拼数组但不自动加引号；给路径套上转义双引号，
-    // 确保带空格的用户名目录（如 C:\Users\John Doe\AppData\Local\Temp\...）完整传入。
+    // Start-Process -ArgumentList 用空格拼参数数组但不自动加引号；在 PowerShell 单引号内
+    // 直接写普通双引号（不要写 \"，单引号内反斜杠是字面量），让 Win32 CommandLineToArgvW
+    // 正确解析含空格的路径。
     format!(
-        "$p = Start-Process -FilePath '{exe_esc}' -ArgumentList '--usb-dump','\\\"{out_esc}\\\"' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode"
+        "$p = Start-Process -FilePath '{exe_esc}' -ArgumentList '--usb-dump','\"{out_esc}\"' -Verb RunAs -Wait -WindowStyle Hidden -PassThru; exit $p.ExitCode"
     )
 }
 
