@@ -1100,11 +1100,15 @@ try {
     const permissionMenu = document.getElementById("ag-perm-menu");
     const policyMenuUi = {
       selectMenuVisible: !!permissionMenu && !permissionMenu.hidden,
+      selectMenuInUiRoot: !!permissionMenu && !!permissionMenu.closest("#ui-root"),
       selectOptions: permissionMenu ? permissionMenu.querySelectorAll(".agselect-option").length : 0,
       selectSelected: permissionMenu?.querySelector(".agselect-option.selected b")?.textContent || "",
       selectMenuPosition: permissionMenu ? getComputedStyle(permissionMenu).position : "",
       selectMenuBorderAlpha: permissionMenu ? alphaOf(getComputedStyle(permissionMenu).borderColor) : 1,
     };
+    const chatBox = document.getElementById("ag-chat");
+    chatBox?.dispatchEvent(new Event("scroll", { bubbles: false }));
+    policyMenuUi.stayedOpenOnChatScroll = !!permissionMenu && !permissionMenu.hidden;
     permTrigger.click();
     const longPending = "这是一段很长的待发送文本，用于检查单行截断、右侧渐隐和按钮同排布局。".repeat(6);
     api.renderPending(["第一条待发送", longPending], false);
@@ -1193,7 +1197,8 @@ try {
       || !composerUi.attachChromeTransparent || !composerUi.modelChromeTransparent
       || !composerUi.reasoningChromeTransparent
       || !composerUi.policyWrapperNeutral
-      || !composerUi.selectMenuVisible || composerUi.selectOptions !== 3
+      || !composerUi.selectMenuVisible || !composerUi.selectMenuInUiRoot || !composerUi.stayedOpenOnChatScroll
+      || composerUi.selectOptions !== 3
       || composerUi.selectSelected !== "需要批准" || composerUi.selectMenuPosition !== "fixed"
       || composerUi.selectMenuBorderAlpha > 0.12
       || !composerUi.pendingSingleLine || !composerUi.pendingSummary?.startsWith("待发送")

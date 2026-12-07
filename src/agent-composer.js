@@ -113,7 +113,7 @@ export function bindAgentComposer(deps) {
       menu.appendChild(row);
     }
     wrap.append(trigger);
-    document.body.append(menu);
+    (el("ui-root") || document.body).append(menu);
     wrap.classList.add("agselect-ready");
     const entry = { select, wrap, trigger, menu, level, getDescriptions };
     policySelects.push(entry);
@@ -125,10 +125,14 @@ export function bindAgentComposer(deps) {
       trigger.setAttribute("aria-expanded", open ? "true" : "false");
       if (!open) return;
       const rect = trigger.getBoundingClientRect();
-      const width = Math.min(270, window.innerWidth - 16);
+      const host = el("ui-root");
+      const scale = host ? (uiScale?.() || 1) : 1;
+      const hr = host ? host.getBoundingClientRect() : { left: 0, bottom: window.innerHeight, width: window.innerWidth };
+      const vw = hr.width / scale;
+      const width = Math.min(270, vw - 16);
       menu.style.width = width + "px";
-      menu.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)) + "px";
-      menu.style.bottom = window.innerHeight - rect.top + 6 + "px";
+      menu.style.left = Math.max(8, Math.min((rect.left - hr.left) / scale, vw - width - 8)) + "px";
+      menu.style.bottom = (hr.bottom - rect.top) / scale + 6 + "px";
     };
     document.addEventListener("pointerdown", (event) => {
       if (!(event.target instanceof Element)) return;
@@ -418,8 +422,15 @@ export function bindAgentComposer(deps) {
       closePolicyMenus();
     });
     window.addEventListener("scroll", (event) => {
-      if (event.target instanceof Element && event.target.closest(".agselect-menu")) return;
-      closePolicyMenus();
+      const target = event.target;
+      if (target instanceof Element && target.closest(".agselect-menu")) return;
+      for (const entry of policySelects) {
+        if (entry.menu.hidden) continue;
+        if (target === document || target === window || (target instanceof Node && target.contains(entry.trigger))) {
+          entry.menu.hidden = true;
+          entry.trigger.setAttribute("aria-expanded", "false");
+        }
+      }
     }, true);
     syncGoal();
     syncPolicy();

@@ -2062,10 +2062,16 @@ function syncBrowserParamsAuto(tab) {
   }
 }
 
-function showPane(tab) {
+function closeTransientPopovers() {
+  document.querySelectorAll("details[data-popover][open]").forEach((d) => { d.open = false; });
   document.querySelectorAll(".agselect-menu").forEach((el) => { el.hidden = true; });
+  document.querySelectorAll(".agselect-trigger[aria-expanded='true']").forEach((el) => el.setAttribute("aria-expanded", "false"));
   const morePop = document.getElementById("ag-more-pop");
   if (morePop) morePop.hidden = true;
+}
+
+function showPane(tab) {
+  closeTransientPopovers();
   const btn = document.querySelector(`.navitem[data-tab="${tab}"]`);
   if (btn) document.querySelectorAll(".navitem").forEach((b) => b.classList.toggle("active", b === btn));
   const advToggle = document.getElementById("nav-advanced-toggle");
@@ -2415,18 +2421,21 @@ function kbVisible() {
   return true;
 }
 
-// 顶部菜单 / 右键菜单 / .kdmodal 挂到 body 时，立刻同步隐藏原生 WebView2 防止遮挡浮层
+// 顶部菜单 / 右键菜单 / .kdmodal / 策略菜单出现或隐藏时，立刻同步隐藏原生 WebView2 防止遮挡浮层
 if (typeof MutationObserver === "function" && document.body) {
   const KB_OVERLAY_SEL = ".tb-menu-pop, .wsctxmenu, .kdmodal, .agselect-menu";
   const hasOverlay = (nodes) => [...nodes].some(
     (n) => n.nodeType === 1 && (n.matches?.(KB_OVERLAY_SEL) || n.querySelector?.(KB_OVERLAY_SEL)),
   );
-  new MutationObserver((records) => {
+  const obs = new MutationObserver((records) => {
     if (!kbWasCreated) return;
     if (records.some((r) => hasOverlay(r.addedNodes) || hasOverlay(r.removedNodes))) {
       void kbSync(false);
     }
-  }).observe(document.body, { childList: true });
+  });
+  obs.observe(document.body, { childList: true });
+  const tbMenu = document.getElementById("tb-menu");
+  if (tbMenu) obs.observe(tbMenu, { childList: true, subtree: true });
 }
 
 /** 占位区（那块要被子视图盖住的矩形）在窗口客户区里的位置，CSS 像素 */
@@ -8860,6 +8869,7 @@ async function showHelpItem(id, focusAnchor = true) {
 async function openHelp(anchor) {
   const m = $("help-modal");
   if (!m) return;
+  closeTransientPopovers();
   const sm = $("settings-modal");
   const settingsPane = sm && !sm.hidden
     ? (sm.querySelector(".modaltab.active")?.dataset.set || "general")
@@ -9062,6 +9072,7 @@ function syncSettingsHeader(section) {
 function openSettings(section) {
   const m = document.getElementById("settings-modal");
   if (!m) return;
+  closeTransientPopovers();
   m.hidden = false;
   if (section) {
     document.querySelectorAll(".modaltab").forEach((b) => b.classList.toggle("active", b.dataset.set === section));
@@ -9180,7 +9191,7 @@ function bindSettings() {
   m.addEventListener("click", (e) => { if (e.target === m) closeSettings(); });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !m.hidden && !document.querySelector(".kdmodal")
-      && (!$("helpmodal") || $("helpmodal").hidden)) {
+      && (!$("help-modal") || $("help-modal").hidden)) {
       e.preventDefault();
       closeSettings();
     }
@@ -14769,8 +14780,10 @@ const TB_PAGES = [["link", "传输"], ["cmds", "命令表"], ["upgrade", "固件
 const TB_THEME_NAME = { dark: "暗色", light: "亮色", auto: "跟随系统" };
 function tbCmd(action) { return invoke("win_ctl", { action }).catch((e) => toast("窗口操作失败: " + e)); }
 function tbCloseMenus() {
+  const had = document.querySelectorAll(".tb-menu-pop").length > 0;
   document.querySelectorAll(".tb-menu-pop").forEach((p) => p.remove());
   document.querySelectorAll(".tb-menu-btn").forEach((b) => b.classList.remove("active"));
+  if (had && kbWasCreated) void kbSync(false);
 }
 function tbShow(page) { const b = document.querySelector(`.navitem[data-tab="${page}"]`); if (b) b.click(); }
 function tbToggle(id) {
@@ -14952,6 +14965,7 @@ function bindTitleBar() {
       pop.className = "tb-menu-pop";
       fillItems(pop, sec.items);
       root.appendChild(pop);
+      if (kbWasCreated) void kbSync(false);
       openIdx = idx;
     };
     btn.onclick = (e) => { e.stopPropagation(); if (btn.classList.contains("active")) { tbCloseMenus(); openIdx = -1; } else open(); };
@@ -14983,6 +14997,7 @@ function bindTitleBar() {
         pop.appendChild(g);
       });
       root.appendChild(pop);
+      if (kbWasCreated) void kbSync(false);
       openIdx = menu.length;
     };
     btn.onclick = (e) => { e.stopPropagation(); if (btn.classList.contains("active")) { tbCloseMenus(); openIdx = -1; } else open(); };

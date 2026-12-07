@@ -4,9 +4,16 @@
  */
 export function bindPopoverDismissal(root = document, selector = "details.more[open]") {
   const openPopovers = () => [...root.querySelectorAll(selector)];
+  const visiblePopovers = () => {
+    const topModal = root.querySelector(".kdmodal, .modal:not([hidden])");
+    return openPopovers().filter((p) => {
+      if (p.closest("[hidden]") || p.getClientRects().length === 0) return false;
+      return !topModal || topModal.contains(p);
+    });
+  };
   const closeAll = () => {
     let closed = false;
-    for (const popover of openPopovers()) {
+    for (const popover of visiblePopovers()) {
       popover.open = false;
       closed = true;
     }
