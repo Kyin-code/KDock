@@ -2110,6 +2110,34 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   background: var(--surface-2); color: hsl(var(--foreground));
   font: 11.5px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.agviz-ic-shell {
+  fill: var(--surface-2); stroke: hsl(var(--muted-foreground) / .62); stroke-width: 1.4;
+}
+.agviz-ic-inner {
+  fill: none; stroke: hsl(var(--muted-foreground) / .24); stroke-width: .9;
+}
+.agviz-ic-ep {
+  fill: hsl(var(--muted-foreground) / .14); stroke: hsl(var(--muted-foreground) / .52);
+  stroke-width: 1; stroke-dasharray: 4 3;
+}
+.agviz-ic-title {
+  fill: hsl(var(--foreground)); font-family: var(--font-ui); font-weight: 650;
+}
+.agviz-ic-sub {
+  fill: hsl(var(--muted-foreground)); font-family: var(--font-mono);
+}
+.agviz-pin-txt {
+  fill: hsl(var(--foreground) / .88); font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.agviz-pin-txt.is-pin1 { font-weight: 700; fill: hsl(var(--primary)); }
+.agviz-dim-line { stroke: hsl(var(--muted-foreground) / .52); stroke-width: .9; }
+.agviz-dim-text {
+  fill: hsl(var(--muted-foreground)); font-family: var(--font-mono); font-size: 10px;
+}
+.agviz-bga-lbl {
+  fill: var(--surface-0); font-family: var(--font-mono); font-weight: 650; pointer-events: none;
+}
 .agviz-grid { stroke: hsl(var(--muted-foreground) / .14); stroke-width: 1; }
 .agviz-axis { stroke: hsl(var(--muted-foreground) / .32); stroke-width: 1; }
 .agviz-tick {

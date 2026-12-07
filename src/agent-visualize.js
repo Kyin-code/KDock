@@ -1,7 +1,8 @@
 import { sanitizeSvgToElement, serializeSvgForExport } from "./agent-visualize-svg.js";
+import { drawPinout } from "./agent-visualize-pinout.js";
 
 const CHART_TYPES = new Set([
-  "line", "area", "bar", "barh", "scatter", "pie", "donut", "sparkline", "svg",
+  "line", "area", "bar", "barh", "scatter", "pie", "donut", "sparkline", "svg", "pinout", "package",
 ]);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -109,6 +110,17 @@ export function normalize(config) {
       ...config,
       type: "svg",
       svg,
+      title: String(config.title || ""),
+      subtitle: String(config.subtitle || ""),
+      hasExplicitHeight,
+      height,
+    };
+  }
+  if (type === "pinout" || type === "package") {
+    const height = Math.max(240, Math.min(820, hasExplicitHeight ? Number(config.height) : 620));
+    return {
+      ...config,
+      type: "pinout",
       title: String(config.title || ""),
       subtitle: String(config.subtitle || ""),
       hasExplicitHeight,
@@ -352,12 +364,10 @@ function chartHeader(config) {
   return head;
 }
 
-function chartLegend(config) {
-  if (!config.series?.length || config.series.length <= 1 || ["pie", "donut", "barh", "svg"].includes(config.type)) {
-    return null;
-  }
+function renderLegendItems(items) {
+  if (!items?.length) return null;
   const legend = html("div", "agviz-legend");
-  config.series.forEach((item, index) => {
+  items.forEach((item, index) => {
     const row = html("span", "agviz-legend-item");
     const dot = html("i", "");
     dot.style.background = color(item.color || paletteKey(index));
@@ -365,6 +375,13 @@ function chartLegend(config) {
     legend.appendChild(row);
   });
   return legend;
+}
+
+function chartLegend(config) {
+  if (!config.series?.length || config.series.length <= 1 || ["pie", "donut", "barh", "svg", "pinout"].includes(config.type)) {
+    return null;
+  }
+  return renderLegendItems(config.series);
 }
 
 async function copyPlainText(text) {
@@ -966,6 +983,7 @@ export function renderVisualization(mount, configOverride) {
   const width = Math.max(300, Math.min(860, Math.round(mount.clientWidth || 720)));
   let svgEl = null;
   let sanitizedMarkup = "";
+  let extraLegend = null;
   try {
     if (config.type === "svg") {
       const result = sanitizeSvgToElement(config.svg, {
@@ -974,6 +992,11 @@ export function renderVisualization(mount, configOverride) {
       });
       svgEl = result.svg;
       sanitizedMarkup = new XMLSerializer().serializeToString(svgEl);
+    } else if (config.type === "pinout") {
+      const result = drawPinout(config, { color, isEnglish: isEnglish() });
+      svgEl = result.svg;
+      svgEl.style.maxHeight = `${config.height}px`;
+      extraLegend = result.legendItems;
     } else if (["pie", "donut"].includes(config.type)) {
       svgEl = drawPie(config, width);
     } else if (config.type === "barh") {
@@ -1016,7 +1039,7 @@ export function renderVisualization(mount, configOverride) {
   bindTooltip(canvas);
   if (["pie", "donut"].includes(config.type)) canvas.appendChild(pieLegend(config));
   mount.appendChild(canvas);
-  const legend = chartLegend(config);
+  const legend = extraLegend ? renderLegendItems(extraLegend) : chartLegend(config);
   if (legend) mount.appendChild(legend);
   renderCache.set(mount, config);
 }

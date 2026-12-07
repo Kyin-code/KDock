@@ -356,7 +356,14 @@ export function serializeSvgForExport(svgEl) {
     `.agviz-axis{stroke:${muted};stroke-opacity:0.38;stroke-width:1;}`,
     `.agviz-tick,.agviz-label{fill:${muted};font-family:${fontUi};font-size:10.5px;}`,
     `.agviz-value{fill:${fg};font-family:${fontUi};font-size:10.5px;}`,
-    `.agviz-pt-label{fill:${fg};font-family:${fontMono};font-size:9.5px;}`,
+    `.agviz-pt-label,.agviz-pin-txt{fill:${fg};font-family:${fontMono};}`,
+    `.agviz-ic-shell{fill:${readVar("--surface-2", "#222b38")};stroke:${muted};stroke-width:1.4;}`,
+    `.agviz-ic-inner{fill:none;stroke:${muted};stroke-opacity:0.25;stroke-width:0.9;}`,
+    `.agviz-ic-ep{fill:${muted};fill-opacity:0.16;stroke:${muted};stroke-opacity:0.5;stroke-dasharray:4 3;stroke-width:1;}`,
+    `.agviz-ic-title{fill:${fg};font-family:${fontUi};font-weight:650;}`,
+    `.agviz-ic-sub,.agviz-dim-text{fill:${muted};font-family:${fontMono};font-size:10px;}`,
+    `.agviz-dim-line{stroke:${muted};stroke-opacity:0.55;stroke-width:0.9;}`,
+    `.agviz-bga-lbl{fill:${bg};font-family:${fontMono};font-weight:600;}`,
   ].join("");
   clone.insertBefore(exportStyle, clone.firstChild);
 
