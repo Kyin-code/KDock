@@ -171,9 +171,8 @@ fn spawn_reconnect(
     already_marked: bool,
 ) {
     if st.link_session.load(Ordering::SeqCst) != session {
-        if already_marked {
-            st.reconnecting.store(false, Ordering::SeqCst);
-        }
+        // 切换/断开路径已在 lifecycle 锁内清掉旧会话的 reconnecting；
+        // 这里绝不能再清，否则会误清后续新会话的 reconnecting。
         return;
     }
     if !already_marked && st.reconnecting.swap(true, Ordering::SeqCst) {
@@ -182,12 +181,23 @@ fn spawn_reconnect(
     st.reconnect_attempt.store(0, Ordering::SeqCst);
     std::thread::spawn(move || {
         let mut connected = false;
-        for i in 1..=20u32 {
+        let mut i = 0u32;
+        while i < 20 {
             if st.link_session.load(Ordering::SeqCst) != session
                 || !AUTO_RECONNECT.load(Ordering::Relaxed)
             {
                 break;
             }
+            // 有独占连接操作（如固件升级）持有 LINK_OP 时暂停重连，不消耗重试次数也不清 endpoint
+            if LINK_OP.try_lock().is_err() {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                continue;
+            }
+            if st.link.lock().expect("link mutex").is_some() {
+                connected = true;
+                break;
+            }
+            i += 1;
             st.reconnect_attempt.store(i, Ordering::SeqCst);
             let _ = app.emit("link://reconnecting", i);
             std::thread::sleep(std::time::Duration::from_millis(1500));
@@ -243,17 +253,19 @@ fn spawn_reconnect(
         }
         if !connected {
             let should_emit_failed = {
+                let op_guard = LINK_OP.try_lock().ok();
                 let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
                 if st.link_session.load(Ordering::SeqCst) == session {
                     st.reconnecting.store(false, Ordering::SeqCst);
                     st.reconnect_attempt.store(0, Ordering::SeqCst);
-                    if st.link.lock().expect("link mutex").is_none()
+                    if op_guard.is_some()
+                        && st.link.lock().expect("link mutex").is_none()
                         && st.listener.lock().expect("listener mutex").is_none()
                     {
                         *st.endpoint.lock().expect("endpoint mutex") = None;
                         *st.opened_at.lock().expect("opened mutex") = None;
                     }
-                    AUTO_RECONNECT.load(Ordering::Relaxed)
+                    op_guard.is_some() && AUTO_RECONNECT.load(Ordering::Relaxed)
                 } else {
                     false
                 }
@@ -1910,7 +1922,9 @@ fn extra_open(app: AppHandle, endpoint: Endpoint) -> Result<serde_json::Value, S
                 }
                 Err(ref e) if !stream_like && e.kind() == std::io::ErrorKind::ConnectionReset => {}
                 Err(e) => {
-                    read_error = Some(e.to_string());
+                    if !stop.load(Ordering::SeqCst) {
+                        read_error = Some(e.to_string());
+                    }
                     break;
                 }
             }
@@ -2275,6 +2289,8 @@ pub struct AppState {
     /// Serialize TX logging with reader RX logging so an echo cannot be
     /// recorded before the write that caused it.
     log_order: Mutex<()>,
+    /// 串行化主连接发送，避免并发写互相报错，也不阻塞 close/reconnect 或占有全局 LINK_OP。
+    write_lock: Mutex<()>,
     endpoint: Mutex<Option<Endpoint>>,
     opened_at: Mutex<Option<Instant>>,
     counters: Mutex<(u64, u64)>,
@@ -2600,7 +2616,7 @@ fn start_reader(
                 // 串口/TCP 的自动/空闲模式在这里收口整条消息。
                 Err(ref e) if transport::is_idle_read_error(e) => {
                     if is_serial
-                        && applied_poll >= Duration::from_millis(10)
+                        && applied_poll >= Duration::from_millis(4)
                         && read_started.elapsed() < Duration::from_millis(2)
                     {
                         fast_idle_streak = fast_idle_streak.saturating_add(1);
@@ -2640,7 +2656,9 @@ fn start_reader(
                     continue;
                 }
                 Err(e) => {
-                    read_error = Some(e.to_string());
+                    if !stop.load(Ordering::SeqCst) {
+                        read_error = Some(e.to_string());
+                    }
                     break;
                 }
             }
@@ -2675,9 +2693,6 @@ fn start_reader(
         };
 
         if st.link_session.load(Ordering::SeqCst) != session {
-            if will_reconnect {
-                st.reconnecting.store(false, Ordering::SeqCst);
-            }
             return;
         }
         if let Some(error) = read_error {
@@ -2825,7 +2840,11 @@ fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String
                     stop.clone(),
                     Some(format!("客户端接入 {addr}")),
                 ) {
-                    let _ = handle.emit("link://error", e);
+                    if !stop.load(Ordering::Relaxed)
+                        && st2.link_session.load(Ordering::SeqCst) == session
+                    {
+                        let _ = handle.emit("link://error", e);
+                    }
                     continue;
                 }
                 let _ = handle.emit("srv-client", format!("接入 {addr}"));
@@ -3008,9 +3027,14 @@ pub(crate) fn write_main(
         return Err("没有可发送的内容".into());
     }
 
-    let _write_guard = LINK_OP
-        .try_lock()
-        .map_err(|_| "当前有独占连接的操作正在进行，请等待完成".to_string())?;
+    let _write_guard = state.write_lock.lock().expect("write mutex");
+    // 仅短探 LINK_OP（立即释放）：有独占升级/文件操作时不抢写，也不跨阻塞写持有全局 LINK_OP
+    // 以免并发写误报忙碌或阻塞断开后立刻重连。
+    {
+        let _op_probe = LINK_OP
+            .try_lock()
+            .map_err(|_| "当前有独占连接的操作正在进行，请等待完成".to_string())?;
+    }
     let session = state.link_session.load(Ordering::SeqCst);
     // 先短暂持有 state.link 克隆写句柄后立刻释放，绝不跨阻塞写 I/O 持有 state.link 或 log_order：
     // 1) 避免 TCP 全双工收发时 log_rx 被 log_order 卡住导致死锁；
