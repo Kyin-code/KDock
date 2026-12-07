@@ -239,6 +239,7 @@ let rxPending = [];
 let rxTimer = null;
 let rxRaf = null;
 let rxDirty = false;
+let rxTrimmed = false;
 
 function flushRxPending() {
   if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
@@ -250,6 +251,7 @@ function flushRxPending() {
     rxPending = [];
     if (rxBuffer.length > MAX_RX) {
       rxBuffer = rxBuffer.slice(-MAX_RX);
+      rxTrimmed = true;
       if (tailEntry && !rxBuffer.includes(tailEntry)) tailEntry = null;
     }
   }
@@ -297,6 +299,7 @@ function setRxTail(payload) {
 }
 
 function clearRxView() {
+  stopReplay();
   if (rxTimer !== null) {
     clearTimeout(rxTimer);
     rxTimer = null;
@@ -847,6 +850,20 @@ function redrawRx(force = false) {
   const keepTop = box.scrollTop;
   const wasBottom = stickBottom || keepTop + box.clientHeight >= box.scrollHeight - 8;
   const shown = visibleEntries(rxBuffer);
+  let trimPx = 0;
+  if (rxTrimmed) {
+    rxTrimmed = false;
+    if (!wasBottom && !asciiMode && keepTop > 0 && shown.length && box.firstElementChild) {
+      const firstNo = String(shown[0].no);
+      const baseTop = box.firstElementChild.offsetTop;
+      for (const row of box.children) {
+        if (row.firstChild && row.firstChild.textContent === firstNo) {
+          trimPx = Math.max(0, row.offsetTop - baseTop);
+          break;
+        }
+      }
+    }
+  }
   box.classList.toggle("with-no", logNoOn());            // 只管左边那一列显不显示
   const maxNo = Math.max(rxEntryNo, ...shown.map((e) => Number(e.no) || 0));
   applyLogNoWidth(box, maxNo);
@@ -855,7 +872,7 @@ function redrawRx(force = false) {
   if (wasBottom && $("autoscroll").checked) {
     box.scrollTop = box.scrollHeight;
   } else {
-    box.scrollTop = keepTop;                              // 用户在上翻：原地不动，别跟人抢
+    box.scrollTop = Math.max(0, keepTop - trimPx);        // 用户在上翻：扣除前段裁切高度，稳住视野
   }
 }
 
@@ -1156,6 +1173,7 @@ async function doOpen() {
 async function doClose() {
   if (linkBusyOp) return;
   stopLoop();
+  stopReplay();
   linkBusyOp = true;
   setMainLinkButtonsDisabled(true);
   try {
@@ -1281,22 +1299,35 @@ async function reloadFromBackend() {
   redrawRx();
 }
 
-async function doReplay() {
-  const speed = Number($("speed").value) || 1;
-  const gaps = await invoke("replay_plan", { speed });
-  const snapshot = rxBuffer.slice();
+let replayTimer = null, replayGen = 0;
+function stopReplay() {
+  replayGen++;
+  if (replayTimer !== null) { clearTimeout(replayTimer); replayTimer = null; }
+}
+
+function doReplay() {
+  stopReplay();
+  const speed = Math.max(0.1, Number($("speed").value) || 1);
+  const snapshot = visibleEntries(rxBuffer).slice();
+  if (!snapshot.length) return;
+  const gen = replayGen;
+  const box = $("rx");
   let i = 0;
-  $("rx").innerHTML = "";
+  box.innerHTML = "";
   const step = () => {
+    if (gen !== replayGen) return;
     if (i >= snapshot.length) {
+      replayTimer = null;
       toast("回放结束");
       return;
     }
-    $("rx").innerHTML += lineRows(snapshot[i]);
-    if ($("autoscroll").checked) $("rx").scrollTop = $("rx").scrollHeight;
-    const delay = gaps[i] ?? 0;
+    box.insertAdjacentHTML("beforeend", lineRows(snapshot[i]));
+    if (stickBottom && $("autoscroll").checked) box.scrollTop = box.scrollHeight;
+    const curTs = Number(snapshot[i].ts_ms) || 0;
+    const nextTs = i + 1 < snapshot.length ? (Number(snapshot[i + 1].ts_ms) || curTs) : curTs;
+    const delay = i + 1 < snapshot.length ? Math.min(3000, Math.max(0, nextTs - curTs)) / speed : 0;
     i += 1;
-    setTimeout(step, delay);
+    replayTimer = setTimeout(step, delay);
   };
   toast(`回放 ${snapshot.length} 行，速度 x${speed}`);
   step();
@@ -6968,7 +6999,7 @@ function usbCapRedraw() {
   const onlyCtl = $("usb-ctl-only") && $("usb-ctl-only").checked;
   const list = usbCapRecords.filter((r) => !onlyCtl || r.xfer === "ctl");
   for (const r of list.slice(-2000)) box.appendChild(usbCapRow(r));
-  box.scrollTop = box.scrollHeight;
+  if ($("usb-autoscroll") && $("usb-autoscroll").checked) box.scrollTop = box.scrollHeight;
 }
 
 async function usbCapInfo() {
@@ -7238,6 +7269,16 @@ function bindUsb() {
   if ($("net-start")) $("net-start").onclick = () => netStart();
   if ($("net-stop")) $("net-stop").onclick = () => netStop();
   document.querySelectorAll('#mon-mode input').forEach((i) => { i.onchange = () => monSetMode(i.value); });
+  for (const id of ["usb-trace", "net-trace"]) {
+    const el = $(id);
+    if (!el) continue;
+    el.addEventListener("wheel", (e) => {
+      const chk = $("usb-autoscroll");
+      if (!chk) return;
+      if (e.deltaY < 0 && chk.checked) chk.checked = false;
+      else if (e.deltaY > 0 && !chk.checked && el.scrollTop + el.clientHeight >= el.scrollHeight - 40) chk.checked = true;
+    }, { passive: true });
+  }
   monSetMode("local");
   listen("usb://cap", (ev) => {
     const list = (ev.payload && ev.payload.records) || [];
@@ -15131,8 +15172,6 @@ async function main() {
     upgBuf = "";
     if (!one) return;
     pushSys(one);
-    if (!rxPaused) redrawRx();
-    $("rx").scrollTop = $("rx").scrollHeight;
   };
   await listen("upgrade://log", (ev) => {
     upgBuf += String(ev.payload);
