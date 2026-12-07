@@ -5777,11 +5777,15 @@ html[data-tab="usb"] .params {
 }
 .seqpop,
 .rtfilterpop {
+  left: 0;
+  right: auto;
+  width: auto;
   min-width: 156px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   padding: 8px 10px;
+  z-index: 30;
 }
 .seqpop > .btn {
   width: 100%;

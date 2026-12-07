@@ -6097,12 +6097,13 @@ function bindSeq() {
       sqLog("连接已建立 #" + r.id + " " + r.label);
     } catch (e) { toast("添加连接失败: " + e); }
   };
+  const closeSeqPop = (el) => { const d = el?.closest?.("details[data-popover]"); if (d) d.open = false; };
   document.querySelectorAll("[data-add]").forEach((b) => {
-    b.onclick = () => { const s2 = sqFreeSpot(); sqAddNode(b.dataset.add, s2.x, s2.y); };
+    b.onclick = () => { closeSeqPop(b); const s2 = sqFreeSpot(); sqAddNode(b.dataset.add, s2.x, s2.y); };
   });
-  $("sq-example").onclick = sqLoadExample;
-  $("sq-fit").onclick = sqFit;
-  $("sq-tidy").onclick = sqAutoLayout;
+  $("sq-example").onclick = (e) => { closeSeqPop(e.currentTarget); sqLoadExample(); };
+  $("sq-fit").onclick = (e) => { closeSeqPop(e.currentTarget); sqFit(); };
+  $("sq-tidy").onclick = (e) => { closeSeqPop(e.currentTarget); sqAutoLayout(); };
   $("sq-run").onclick = sqRunGraph;
   $("sq-stop").onclick = () => { sqStop = true; sqLog("收到停止请求"); };
   $("sq-clear-log").onclick = () => { $("sq-log").innerHTML = ""; sqLogNo = 0; };

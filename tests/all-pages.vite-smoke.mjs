@@ -1288,6 +1288,46 @@ try {
       matrixResults.push({ profile: profile.name, ...state });
     }
   }
+  const toolbarPopovers = await page.evaluate(() => {
+    const check = (tab, detailsSelector, itemSelector) => {
+      window.__showAllPagesPage(tab);
+      const work = document.querySelector(`[data-work="${tab}"]`);
+      const details = work?.querySelector(detailsSelector);
+      const box = details?.querySelector(".morebox");
+      if (!work || !details || !box) return { tab, missing: true };
+      details.open = true;
+      const w = work.getBoundingClientRect();
+      const r = box.getBoundingClientRect();
+      const items = [...box.querySelectorAll(itemSelector)].map((el) => {
+        const cr = el.getBoundingClientRect();
+        const hit = document.elementFromPoint(cr.left + cr.width / 2, cr.top + cr.height / 2);
+        return {
+          inWork: cr.left >= w.left - 1 && cr.right <= w.right + 1 && cr.left >= 0 && cr.right <= innerWidth,
+          clickable: !!hit && (el.contains(hit) || hit.contains(el)),
+        };
+      });
+      details.open = false;
+      const scale = Number(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale")) || 1;
+      return {
+        tab,
+        width: Math.round(r.width / scale),
+        inWork: r.left >= w.left - 1 && r.right <= w.right + 1 && r.left >= 0 && r.right <= innerWidth,
+        itemCount: items.length,
+        allClickable: items.length > 0 && items.every((i) => i.inWork && i.clickable),
+      };
+    };
+    return [
+      check("seq", "details.more:nth-of-type(1)", "button"),
+      check("seq", "details.more:nth-of-type(2)", "button"),
+      check("runtime", "details.more", "label.chk"),
+    ];
+  });
+  for (const pop of toolbarPopovers) {
+    if (pop.missing || !pop.inWork || !pop.allClickable || pop.width > 300) {
+      throw new Error(`Toolbar popover clipped or occluded: ${JSON.stringify(pop)}`);
+    }
+  }
+
   await page.evaluate(() => localStorage.removeItem("kdock_nav_advanced_open"));
   await page.reload();
   await page.waitForFunction(() => document.documentElement.dataset.allPagesReady === "1");
