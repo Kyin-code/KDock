@@ -1332,7 +1332,7 @@ html.noparam[data-tab="agent"] .split {
 }
 .seqport.in { top: -9px; left: calc(50% - 7.5px); }
 .seqport.out { bottom: -9px; }
-.seqport-lb { position: absolute; bottom: -24px; font-size: 9.5px; color: hsl(var(--muted-foreground)); white-space: nowrap; }
+.seqport-lb { position: absolute; bottom: -24px; transform: translateX(-50%); font-size: 9.5px; color: hsl(var(--muted-foreground)); white-space: nowrap; pointer-events: none; }
 .seqhint {
   position: absolute; left: 10px; bottom: 8px; right: 10px;
   font-size: 10.5px; color: hsl(var(--muted-foreground) / 0.85); pointer-events: none;
@@ -1439,11 +1439,12 @@ html.noparam[data-tab="agent"] .split {
 .devitem .badge.openocd { background: hsl(var(--primary) / 0.22); }
 .flashlog { flex: 0 0 auto; min-height: 90px; max-height: 240px; }
 
-/* 节点右下角的"被调用次数 / 出线条数"小标 */
+/* 节点标题栏右侧的"被调用次数 / 出线条数"小标，避免与底部出口标签重叠 */
 .seqnode .ncount {
-  position: absolute; right: 6px; bottom: -16px;
-  font-size: 9.5px; color: hsl(var(--muted-foreground) / 0.9); white-space: nowrap;
+  margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  font-size: 9.5px; font-weight: 400; color: hsl(var(--muted-foreground) / 0.9); white-space: nowrap;
 }
+.seqnode .nhd .ncount + .nseq { margin-left: 2px; flex: 0 0 auto; }
 /* 连线：正向用中性色，失败/超时用暖色，悬停加粗 */
 .seqedge { transition: stroke-width .12s ease; }
 .seqedge:hover { stroke-width: 3.4; }

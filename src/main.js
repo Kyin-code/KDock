@@ -5390,11 +5390,11 @@ function sqNodeEl(n) {
     const into = sqEdgesInto(n.id).length;
     const outN = sqGraph.edges.filter((e) => e.from === n.id).length;
     if (into > 1 || outN > 1 || n.type === "step" || n.type === "delay" || n.type === "branch") {
-      const c = document.createElement("div");
+      const c = document.createElement("span");
       c.className = "ncount";
       c.textContent = (into > 1 ? en("调用 ×") + into : "") +
         (outN > 1 ? (into > 1 ? " · " : "") + en("出线 ×") + outN : "");
-      if (c.textContent) el.appendChild(c);
+      if (c.textContent) hd.insertBefore(c, n.type === "step" ? seqn : null);
     }
   }
   const outs = sqOuts(n);
@@ -5403,12 +5403,11 @@ function sqNodeEl(n) {
     const p = document.createElement("div");
     p.className = "seqport out" + (o[0] === "err" || o[0] === "timeout" ? " warn" : "");
     p.dataset.port = o[0];
-    p.style.left = "calc(" + left + "% - 5px)";
+    p.style.left = "calc(" + left + "% - 7.5px)";
     el.appendChild(p);
     const lb = document.createElement("div");
     lb.className = "seqport-lb";
-    lb.style.left = "calc(" + left + "% - 30px)";
-    lb.style.width = "60px"; lb.style.textAlign = "center";
+    lb.style.left = left + "%";
     lb.textContent = o[1];
     el.appendChild(lb);
   });
