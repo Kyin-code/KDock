@@ -859,37 +859,46 @@ pub fn tftp_send_from(
         pkt.extend_from_slice(&TFTP_DATA.to_be_bytes());
         pkt.extend_from_slice(&block.to_be_bytes());
         pkt.extend_from_slice(c);
-        // RFC 1123 §4.2.3.1 (Sorcerer's Apprentice): 仅在发送本块或超时时发 DATA，
-        // 收到重复旧 ACK 只忽略继续等，绝不立刻重发以免引发指数重传风暴。
+        // RFC 1123 §4.2.3.1 (Sorcerer's Apprentice): 仅在发送本块或壁钟超时时发 DATA，
+        // 收到重复旧 ACK 只忽略继续等，且绝不重置 3s 重传截止时间。
+        let retry_interval = Duration::from_secs(3);
         sock.send_to(&pkt, peer).map_err(|e| format!("发数据失败: {e}"))?;
+        let mut deadline = std::time::Instant::now() + retry_interval;
         let mut tries = 0;
         loop {
-            match sock.recv_from(&mut buf) {
-                Ok((n, from)) => {
-                    if from != peer || n < 4 {
-                        continue;
-                    }
-                    let op = u16::from_be_bytes([buf[0], buf[1]]);
-                    if op == TFTP_ERROR {
-                        let code = u16::from_be_bytes([buf[2], buf[3]]);
-                        let msg = String::from_utf8_lossy(&buf[4..n.saturating_sub(1)]).to_string();
-                        return Err(tftp_err_text(code, &msg));
-                    }
-                    if op == TFTP_ACK {
-                        let b = u16::from_be_bytes([buf[2], buf[3]]);
-                        if b == block {
-                            break;
+            let now = std::time::Instant::now();
+            let timed_out = if now >= deadline {
+                true
+            } else {
+                let _ = sock.set_read_timeout(Some((deadline - now).min(Duration::from_millis(500))));
+                match sock.recv_from(&mut buf) {
+                    Ok((n, from)) => {
+                        if from == peer && n >= 4 {
+                            let op = u16::from_be_bytes([buf[0], buf[1]]);
+                            if op == TFTP_ERROR {
+                                let code = u16::from_be_bytes([buf[2], buf[3]]);
+                                let msg = String::from_utf8_lossy(&buf[4..n.saturating_sub(1)]).to_string();
+                                return Err(tftp_err_text(code, &msg));
+                            }
+                            if op == TFTP_ACK && u16::from_be_bytes([buf[2], buf[3]]) == block {
+                                break;
+                            }
                         }
+                        false
                     }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
-                    tries += 1;
-                    if tries > 6 {
-                        return Err(format!("第 {block} 块没等到 ACK"));
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                        std::time::Instant::now() >= deadline
                     }
-                    sock.send_to(&pkt, peer).map_err(|e2| format!("重发数据失败: {e2}"))?;
+                    Err(e) => return Err(format!("收 ACK 失败: {e}")),
                 }
-                Err(e) => return Err(format!("收 ACK 失败: {e}")),
+            };
+            if timed_out {
+                tries += 1;
+                if tries > 6 {
+                    return Err(format!("第 {block} 块没等到 ACK"));
+                }
+                sock.send_to(&pkt, peer).map_err(|e2| format!("重发数据失败: {e2}"))?;
+                deadline = std::time::Instant::now() + retry_interval;
             }
         }
     }
@@ -1271,32 +1280,45 @@ fn srv_handle(
             p.extend_from_slice(c);
             let mut tries = 0;
             let max_tries = if last { 1 } else { 5 };
-            // RFC 1123 §4.2.3.1: 仅首次发送与超时时重传 DATA，收到重复旧 ACK 不立即重发
+            // RFC 1123 §4.2.3.1: 仅首次发送与壁钟超时时重传 DATA，收到重复旧 ACK 不立即重发也不重置超时
+            let retry_interval = Duration::from_secs(3);
             sock.send_to(&p, from).map_err(|e| format!("发数据失败: {e}"))?;
+            let mut deadline = std::time::Instant::now() + retry_interval;
             loop {
                 if stop.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                match sock.recv_from(&mut ack) {
-                    Ok((n, peer)) if peer == from && n >= 4 => {
-                        if u16::from_be_bytes([ack[0], ack[1]]) == TFTP_ACK
-                            && u16::from_be_bytes([ack[2], ack[3]]) == block
-                        {
-                            break;
-                        }
-                    }
-                    Ok(_) => {}
-                    Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
-                        tries += 1;
-                        if tries >= max_tries {
-                            if last {
-                                break;      // 最后一块：没等到就没等到
+                let now = std::time::Instant::now();
+                let timed_out = if now >= deadline {
+                    true
+                } else {
+                    let _ = sock.set_read_timeout(Some((deadline - now).min(Duration::from_millis(500))));
+                    match sock.recv_from(&mut ack) {
+                        Ok((n, peer)) if peer == from && n >= 4 => {
+                            if u16::from_be_bytes([ack[0], ack[1]]) == TFTP_ACK
+                                && u16::from_be_bytes([ack[2], ack[3]]) == block
+                            {
+                                break;
                             }
-                            return Err(format!("第 {block} 块没等到 ACK"));
+                            false
                         }
-                        sock.send_to(&p, from).map_err(|e2| format!("重发数据失败: {e2}"))?;
+                        Ok(_) => false,
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                            std::time::Instant::now() >= deadline
+                        }
+                        Err(e) => return Err(format!("等 ACK 失败: {e}")),
                     }
-                    Err(e) => return Err(format!("等 ACK 失败: {e}")),
+                };
+                if timed_out {
+                    tries += 1;
+                    if tries >= max_tries {
+                        if last {
+                            break;      // 最后一块：没等到就没等到
+                        }
+                        return Err(format!("第 {block} 块没等到 ACK"));
+                    }
+                    sock.send_to(&p, from).map_err(|e2| format!("重发数据失败: {e2}"))?;
+                    deadline = std::time::Instant::now() + retry_interval;
                 }
             }
         }
@@ -1312,9 +1334,11 @@ fn srv_handle(
     if let Some(d) = path.parent() {
         std::fs::create_dir_all(d).ok();
     }
+    static TFTP_PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let tmp_path = {
+        let seq = TFTP_PART_SEQ.fetch_add(1, Ordering::Relaxed);
         let mut s = path.as_os_str().to_os_string();
-        s.push(".kdock.part");
+        s.push(format!(".kdock.{seq}.part"));
         std::path::PathBuf::from(s)
     };
     let tmp_file = std::fs::File::create(&tmp_path)
@@ -1384,12 +1408,11 @@ fn srv_handle(
         }
         return Err(e);
     }
-    writer
-        .flush()
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp_path);
-            format!("刷新 {} 失败: {e}", tmp_path.display())
-        })?;
+    if let Err(e) = writer.flush() {
+        drop(writer);
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("刷新 {} 失败: {e}", tmp_path.display()));
+    }
     drop(writer);
     if path.exists() {
         let _ = std::fs::remove_file(&path);
@@ -1729,6 +1752,51 @@ mod tests {
         assert!(safe_join("C:\\tftp", "a/../../x").is_err());
         assert!(safe_join("C:\\tftp", "C:/Windows/win.ini").is_err());
         assert!(safe_join("C:\\tftp", "D:evil.bin").is_err());
+    }
+
+    #[test]
+    fn tftp_send_retransmits_despite_duplicate_old_acks() {
+        let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        let port = sock.local_addr().unwrap().port();
+        let got: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let got2 = got.clone();
+        let srv = std::thread::spawn(move || {
+            sock.set_read_timeout(Some(Duration::from_secs(8))).ok();
+            let mut buf = vec![0u8; 2048];
+            let (n, from) = sock.recv_from(&mut buf).expect("WRQ");
+            let blk = parse_bs(&buf[2..n]).unwrap_or(512);
+            let tid = UdpSocket::bind("127.0.0.1:0").unwrap();
+            tid.set_read_timeout(Some(Duration::from_millis(400))).ok();
+            tid.send_to(&build_oack(Some(blk), None).unwrap(), from).unwrap();
+            // 故意丢掉首次 DATA 1，并在等待期间每隔 400ms 不断发重复 ACK 0；
+            // 若发送端被重复 ACK 重置了 SO_RCVTIMEO，则永远不会重传 DATA 1。
+            let mut dropped_first = false;
+            for _ in 0..20 {
+                match tid.recv_from(&mut buf) {
+                    Ok((n2, _)) if n2 >= 4 && u16::from_be_bytes([buf[0], buf[1]]) == TFTP_DATA => {
+                        let b = u16::from_be_bytes([buf[2], buf[3]]);
+                        if b == 1 && !dropped_first {
+                            dropped_first = true;
+                            let _ = send_ack(&tid, from, 0);
+                            continue;
+                        }
+                        if b == 1 {
+                            *got2.lock().unwrap() = buf[4..n2].to_vec();
+                            let _ = send_ack(&tid, from, 1);
+                            break;
+                        }
+                    }
+                    _ => {
+                        let _ = send_ack(&tid, from, 0);
+                    }
+                }
+            }
+        });
+        let payload = b"retransmit-ok".to_vec();
+        let sent = tftp_send("127.0.0.1", port, "retry.bin", &payload).expect("retransmit succeeds");
+        assert_eq!(sent as usize, payload.len());
+        srv.join().unwrap();
+        assert_eq!(*got.lock().unwrap(), payload);
     }
 
     #[test]
