@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.44 -->
+## v0.3.44
+
+### 修复
+
+- test(visualize): add unit and Playwright smoke tests for charts, SVG sanitizer, and hardware diagrams
+
+### Dependencies
+
+- Update kdock-core to 0.3.44.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.43 -->
 ## v0.3.43
 
