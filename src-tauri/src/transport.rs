@@ -423,7 +423,30 @@ fn plink_run(
     }
 }
 
-/// 首次连接先探一次主机指纹（拿不到就返回 None，让上层照原样跑）
+const HOSTKEY_REGISTRY_SENTINEL: &str = "putty-registry";
+
+#[cfg(windows)]
+fn putty_registry_has_hostkey(host: &str, port: u16) -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(key) = hkcu.open_subkey(r"Software\SimonTatham\PuTTY\SshHostKeys") else {
+        return false;
+    };
+    let suffix = format!("@{port}:{}", host.trim().to_ascii_lowercase());
+    key.enum_values().flatten().any(|(name, _)| {
+        let lower = name.to_ascii_lowercase();
+        lower.ends_with(&suffix) && lower.contains('@')
+    })
+}
+
+#[cfg(not(windows))]
+fn putty_registry_has_hostkey(_host: &str, _port: u16) -> bool {
+    false
+}
+
+/// 首次连接先探一次主机指纹（拿不到就返回 None，让上层照原样跑）；
+/// 若 PuTTY 注册表或本机缓存已记住该主机，直接跳过探测，避免每次连接都多跑一次 `echo kdock-probe`。
 fn plink_ensure_hostkey(
     exe: &PathBuf,
     host: &str,
@@ -435,7 +458,10 @@ fn plink_ensure_hostkey(
     should_stop: &dyn Fn() -> bool,
 ) -> Option<String> {
     if let Some(k) = hostkey_get(host, port) {
-        return Some(k);
+        return (k != HOSTKEY_REGISTRY_SENTINEL).then_some(k);
+    }
+    if putty_registry_has_hostkey(host, port) {
+        return None;
     }
     let mut args = plink_args(host, port, user, password, extra, None, Some("echo kdock-probe"));
     if let Some(k) = key_path {
@@ -444,10 +470,16 @@ fn plink_ensure_hostkey(
             args.insert(host_pos, "-i".into());
         }
     }
-    let (_, text) = plink_run(exe, &args, Duration::from_secs(12), Some(should_stop))?;
-    let fp = parse_plink_fingerprint(&text)?;
-    hostkey_put(host, port, &fp);
-    Some(fp)
+    let (code, text) = plink_run(exe, &args, Duration::from_secs(12), Some(should_stop))?;
+    if let Some(fp) = parse_plink_fingerprint(&text) {
+        hostkey_put(host, port, &fp);
+        return Some(fp);
+    }
+    // 探测进程直接成功返回 0，说明 PuTTY 已认可主机密钥；写入哨兵标记避免下次重复探测
+    if code == 0 {
+        hostkey_put(host, port, HOSTKEY_REGISTRY_SENTINEL);
+    }
+    None
 }
 
 /// 一次性在远程跑一条命令（不进交互 shell）—— 给 agent 的 `ssh_run` 用。
