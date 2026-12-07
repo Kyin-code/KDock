@@ -797,15 +797,32 @@ impl Conn {
     /// 串口遇到短时缓冲满/流控暂停返回 0 字节或 TimedOut 时，在 `WRITE_TIMEOUT` 内重试；
     /// 超过总写超时仍无进展再报 `WriteZero`，避免死循环。
     pub fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.write_all_until(data, &|| false)
+    }
+
+    fn write_all_until(
+        &mut self,
+        data: &[u8],
+        should_stop: &impl Fn() -> bool,
+    ) -> std::io::Result<()> {
         let is_serial = matches!(self, Conn::Serial(_));
         let mut off = 0usize;
         let mut stall_since: Option<std::time::Instant> = None;
         while off < data.len() {
+            if should_stop() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "连接已断开，发送中止",
+                ));
+            }
+            // 在阻塞写之前记录本轮开始时间：若 Windows WriteFile 本身卡满 WRITE_TIMEOUT 返回
+            // Ok(0)/TimedOut，不再额外再等一轮 5s（避免超时翻倍成 10s）。
+            let attempt_start = std::time::Instant::now();
             match self.write(&data[off..]) {
                 Ok(0) => {
                     if is_serial {
-                        let start = *stall_since.get_or_insert_with(std::time::Instant::now);
-                        if start.elapsed() < WRITE_TIMEOUT {
+                        let start = *stall_since.get_or_insert(attempt_start);
+                        if !should_stop() && start.elapsed() < WRITE_TIMEOUT {
                             std::thread::sleep(Duration::from_millis(2));
                             continue;
                         }
@@ -820,8 +837,8 @@ impl Conn {
                     stall_since = None;
                 }
                 Err(e) if is_serial && matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {
-                    let start = *stall_since.get_or_insert_with(std::time::Instant::now);
-                    if start.elapsed() < WRITE_TIMEOUT {
+                    let start = *stall_since.get_or_insert(attempt_start);
+                    if !should_stop() && start.elapsed() < WRITE_TIMEOUT {
                         std::thread::sleep(Duration::from_millis(2));
                         continue;
                     }
@@ -846,7 +863,7 @@ impl Conn {
         const CHUNK: usize = 16;
         const GAP_MS: u64 = 2;
         if !matches!(self, Conn::Serial(_)) {
-            self.write_all(data)?;
+            self.write_all_until(data, &should_stop)?;
             return self.flush();
         }
         let mut off = 0;
@@ -859,7 +876,7 @@ impl Conn {
             }
             let n = (data.len() - off).min(CHUNK);
             // 每一段都要写满：短写在这里同样会丢字节
-            self.write_all(&data[off..off + n])?;
+            self.write_all_until(&data[off..off + n], &should_stop)?;
             off += n;
             if off < data.len() {
                 if should_stop() {
@@ -1065,6 +1082,9 @@ pub fn accept_client(server: &TcpServer, stop: &AtomicBool) -> Result<Option<Tcp
         }
         match server.try_accept() {
             Ok(Some(stream)) => {
+                // Windows Winsock 会把监听 socket 的非阻塞模式继承给 accept 出来的 TcpStream；
+                // 必须显式切回阻塞模式，否则 read() 会以 0ms WouldBlock 跑满单核且 write() 缓冲满即报错。
+                let _ = stream.set_nonblocking(false);
                 let _ = stream.set_read_timeout(Some(POLL_TIMEOUT));
                 let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
                 let _ = stream.set_nodelay(true);
@@ -1378,5 +1398,25 @@ mod tests {
             .any(|a| a == r"C:\Users\John Doe\.ssh\id_ed25519"));
         let oneshot = plink_args("10.0.0.1", 22, "root", "pw", "", None, Some("uname -a"));
         assert!(!oneshot.iter().any(|a| a == "-t"));
+    }
+
+    #[test]
+    fn accepted_tcp_stream_is_blocking_and_honors_read_timeout() {
+        let server = TcpServer::bind("127.0.0.1", 0).expect("bind");
+        let port = server.local_addr().port();
+        let _client = std::net::TcpStream::connect(("127.0.0.1", port)).expect("connect");
+        let stop = AtomicBool::new(false);
+        let mut stream = accept_client(&server, &stop)
+            .expect("accept ok")
+            .expect("accepted stream");
+        let mut buf = [0u8; 16];
+        let started = std::time::Instant::now();
+        let err = stream.read(&mut buf).expect_err("idle read must time out");
+        assert!(is_idle_read_error(&err), "unexpected error: {err:?}");
+        assert!(
+            started.elapsed() >= Duration::from_millis(25),
+            "accepted stream stayed non-blocking and returned in {:?}",
+            started.elapsed()
+        );
     }
 }
