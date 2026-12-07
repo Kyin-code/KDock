@@ -7059,17 +7059,19 @@ async function usbCapStart() {
   const dev = usbCapDevices[0];
   if (!dev) return toast(T("没有可抓包的根 Hub"));
   if (usbCapRunning) return;
+  usbCapRunning = true;
+  if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
   usbCapState("off", T("正在启动抓包…"));
   try {
     const target = $("usb-cap-target") && $("usb-cap-target").value;
     await invoke("usbpcap_start", { device: dev, devices: target || null });
-    usbCapRunning = true;
     const nextFilter = target || "";
     if (nextFilter !== usbCapFilter) { usbCapFilter = nextFilter; usbCapRedraw(); }
     usbCapState("on", T("抓包中 · 实时"));
     usbTraceMark(T("—— 开始抓包 ") + dev + " ——");
   } catch (e) {
     usbCapRunning = false;
+    if ($("usb-cap-start")) $("usb-cap-start").disabled = false;
     usbCapState("bad", String(e && e.message ? e.message : e));
     toast(String(e && e.message ? e.message : e));
   }
@@ -7078,6 +7080,7 @@ async function usbCapStart() {
 async function usbCapStop() {
   if (!usbCapRunning) return;
   usbCapRunning = false;
+  if ($("usb-cap-start")) $("usb-cap-start").disabled = false;
   usbCapState("off", T("正在停止…"));
   if (usbCapStopTimer) clearTimeout(usbCapStopTimer);
   usbCapStopTimer = setTimeout(() => {
@@ -7221,19 +7224,27 @@ async function netInfo() {
   }
 }
 
+let netRunning = false;
 async function netStart() {
+  if (netRunning) return;
   const dev = $("net-iface") && $("net-iface").value;
   if (!dev) return toast(T("没有网卡"));
+  netRunning = true;
+  if ($("net-start")) $("net-start").disabled = true;
   try {
     await invoke("tshark_start", { iface: dev });
     netState("on", T("抓包中"));
   } catch (e) {
+    netRunning = false;
+    if ($("net-start")) $("net-start").disabled = false;
     netState("bad", String(e && e.message ? e.message : e));
     toast(String(e && e.message ? e.message : e));
   }
 }
 
 async function netStop() {
+  netRunning = false;
+  if ($("net-start")) $("net-start").disabled = false;
   try { await invoke("tshark_stop"); } catch (_) {}
   netState("off", T("未抓包"));
 }
@@ -7265,7 +7276,6 @@ window.__usbRefresh = () => usbRefresh();
 window.__usbTimer = () => usbAutoTimer;
 
 function bindUsb() {
-  if ($("usb-refresh")) $("usb-refresh").onclick = () => usbRefresh();
   if ($("usb-rescan2")) $("usb-rescan2").onclick = () => usbRefresh();
   if ($("usb-elev2")) $("usb-elev2").onclick = () => usbElevate();
   if ($("usb-cap-start")) $("usb-cap-start").onclick = () => usbCapStart();
@@ -7304,6 +7314,7 @@ function bindUsb() {
     if (usbCapStopTimer) clearTimeout(usbCapStopTimer);
     usbCapStopTimer = null;
     usbCapRunning = false;
+    if ($("usb-cap-start")) $("usb-cap-start").disabled = !usbCapDevices.length;
     const err = ev.payload && ev.payload.error;
     if (err) {
       usbCapState("bad", String(err));
@@ -7316,7 +7327,11 @@ function bindUsb() {
     const r = ev.payload && ev.payload.record;
     if (r) netAdd(r);
   });
-  listen("net://cap-end", () => netState("off", T("未抓包")));
+  listen("net://cap-end", () => {
+    netRunning = false;
+    if ($("net-start")) $("net-start").disabled = false;
+    netState("off", T("未抓包"));
+  });
 }
 
 /* ══════════ 环境配置：驱动 / 工具链 的检测与一键安装 ══════════
@@ -7664,7 +7679,6 @@ function bindEnv() {
   envSyncDirInputs();
   const setDir = (v) => { localStorage.setItem("kdock_env_dir", v || ""); envSyncDirInputs(); };
   if ($("env-scan")) $("env-scan").onclick = async () => { envLog(en("开始扫描本机…")); await envRefresh(true); envLog(en("扫描完成")); };
-  if ($("env-rescan")) $("env-rescan").onclick = () => envRefresh(true);
   if ($("env-fix-required")) $("env-fix-required").onclick = async () => {
     const miss = (envData ? envData.items || [] : []).filter((x) => x.required && !x.installed && x.autoInstall);
     if (!miss.length) return toast(en("必需项没有能一键装的（点卡片上的官网入口自己去装）"));
@@ -9045,6 +9059,7 @@ function openSettings(section) {
 }
 
 function closeSettings() {
+  agNewProfile = false;
   if (shortcutSettingsUi && shortcutSettingsUi.stopRecording) shortcutSettingsUi.stopRecording();
   const m = document.getElementById("settings-modal");
   if (m) m.hidden = true;
@@ -10711,6 +10726,7 @@ async function agDeleteWorkspace(workspace) {
   ))) return;
   try {
     await invoke("agent_workspace_delete", { id: workspace.id });
+    agWsList = [];
     await agLoadTree();
     if (agMeta) await agOpenSession(agMeta.id);
   } catch (error) {
@@ -10792,6 +10808,7 @@ async function agNewWorkspace() {
   if (!path0) return;
   try {
     const w = await invoke("agent_workspace_new", { path: path0, name: null });
+    agWsList = [];
     agOpenWs[w.id] = true;
     await agLoadTree();
     toast("工作区已建好：" + w.name);
@@ -11299,6 +11316,26 @@ async function agScheduleNote(note) {
   }).join("\n"));
 }
 
+async function agStopCurrent() {
+  // 后端除了置停止标志，还会把"等你点允许"的审批直接判成拒绝 —— 否则这一轮要等到
+  // 5 分钟审批超时才动，用户看到的就是"点了停止没反应"
+  if (!agMeta) return;
+  const sid = agMeta.id;
+  agStoppingSessions.add(sid);
+  agPaintRunUi();
+  agMarkPendingApprovalsStopped(sid);
+  try {
+    await invoke("agent_stop", { session: sid });
+    // agent_stop 同步置停止标志；这里再对一次后端事实。若进程树还在回收，
+    // stopping 集合会继续压住"思考中"和输入框，直到 done / idle 确认。
+    await agSyncRunning();
+  } catch (e) {
+    agStoppingSessions.delete(sid);
+    await agSyncRunning();
+    toast(en("停止失败：") + String(e));
+  }
+}
+
 async function agSlash(text) {
   const [cmd, ...rest] = text.slice(1).trim().split(/\s+/);
   const arg = rest.join(" ").trim();
@@ -11341,7 +11378,7 @@ async function agSlash(text) {
       return true;
     }
     case "stop":
-      await invoke("agent_stop", { session: agMeta ? agMeta.id : null }).catch(() => {});
+      await agStopCurrent();
       note("已请求停止这一轮。");
       return true;
     case "model": {
@@ -11837,27 +11874,7 @@ async function bindAgent() {
       await agLoadTree();
     };
   }
-  if (agEl("ag-stop")) {
-    agEl("ag-stop").onclick = async () => {
-      // 后端除了置停止标志，还会把"等你点允许"的审批直接判成拒绝 —— 否则这一轮要等到
-      // 5 分钟审批超时才动，用户看到的就是"点了停止没反应"
-      if (!agMeta) return;
-      const sid = agMeta.id;
-      agStoppingSessions.add(sid);
-      agPaintRunUi();
-      agMarkPendingApprovalsStopped(sid);
-      try {
-        await invoke("agent_stop", { session: sid });
-        // agent_stop 同步置停止标志；这里再对一次后端事实。若进程树还在回收，
-        // stopping 集合会继续压住"思考中"和输入框，直到 done / idle 确认。
-        await agSyncRunning();
-      } catch (e) {
-        agStoppingSessions.delete(sid);
-        await agSyncRunning();
-        toast(en("停止失败：") + String(e));
-      }
-    };
-  }
+  if (agEl("ag-stop")) agEl("ag-stop").onclick = agStopCurrent;
   if (agEl("ag-stop-all")) {
     agEl("ag-stop-all").onclick = async () => {
       if (!agMeta) return;
@@ -12117,6 +12134,7 @@ function agPickPreset(p) {
 }
 
 function agProvTab(name) {
+  if (name === "use") agNewProfile = false;
   const tabName = name === "catalog" ? "new" : name;
   document.querySelectorAll("#ag-prov-tabs .segtab").forEach((b) =>
     b.classList.toggle("active", b.dataset.provtab === tabName));
@@ -15109,7 +15127,10 @@ async function main() {
   };
 
   $("history").onchange = (e) => {
-    if (e.target.value !== "") $("tx").value = history[Number(e.target.value)] ?? "";
+    if (e.target.value !== "") {
+      $("tx").value = history[Number(e.target.value)] ?? "";
+      e.target.value = "";
+    }
   };
 
   // Enter 发送 / Shift+Enter 换行（和主流串口工具一致；Ctrl/Meta+Enter 由 bindSendShortcut 处理，避免重复发两次）
