@@ -795,6 +795,170 @@ try {
       || visualizeState.overflow > 2) {
     throw new Error(`Agent visualize chart regression: ${JSON.stringify(visualizeState)}`);
   }
+  const visualizeExtendedState = await page.evaluate(async () => {
+    const chat = document.getElementById("ag-chat");
+    chat.innerHTML = "";
+    document.documentElement.dataset.theme = "dark";
+    const root = document.createElement("div");
+    const scatterEq = {
+      type: "scatter",
+      title: "Equal Aspect Geometry",
+      aspect: "equal",
+      x_label: "X",
+      x_unit: "mm",
+      y_label: "Y",
+      y_unit: "mm",
+      series: [
+        { name: "S1", points: [{ x: -5, y: -5 }, { x: 5, y: 5 }] },
+        { name: "S2", points: [{ x: -5, y: 5 }] },
+        { name: "S3", points: [{ x: 5, y: -5 }] },
+        { name: "S4", points: [{ x: 0, y: 5 }] },
+        { name: "S5", points: [{ x: 0, y: -5 }] },
+        { name: "S6", points: [{ x: 0, y: 0, label: "Origin", show_label: true }] },
+      ],
+    };
+    const svgDirty1 = {
+      type: "svg",
+      title: "Sanitized Block Diagram",
+      svg: `<svg viewBox="0 0 320 120"><defs><linearGradient id="g1"><stop offset="0%" stop-color="currentColor"/></linearGradient></defs><script>window.__svgXss=1</script><foreignObject width="100" height="50"><div>bad</div></foreignObject><rect x="10" y="10" width="100" height="60" fill="url(#g1)" onclick="alert(1)"/><rect x="120" y="10" width="80" height="60" fill="url(https://evil.test/a.svg#x)"/><use href="https://evil.test/x.svg#y"/><text x="60" y="45" text-anchor="middle">MCU</text></svg>`,
+    };
+    const svgDirty2 = {
+      type: "svg",
+      svg: `<svg viewBox="0 0 200 80"><defs><linearGradient id="g1"><stop offset="0%" stop-color="red"/></linearGradient></defs><rect x="5" y="5" width="90" height="50" fill="url(#g1)"/></svg>`,
+    };
+    const pinout = {
+      type: "pinout",
+      title: "LQFP-100 Pinout",
+      package: "LQFP-100",
+      land_pattern: true,
+    };
+    const bitfield = {
+      type: "bitfield",
+      title: "SPI_CR1",
+      bits: 32,
+      fields: [
+        { msb: 31, lsb: 16, name: "EXT", access: "RW", reset: "0x0000" },
+        { msb: 5, lsb: 3, name: "BR", access: "RW", reset: "000", desc: "Baud prescaler" },
+        { bit: 0, name: "EN", access: "RW", reset: 0, desc: "Enable" },
+      ],
+    };
+    const timing = {
+      type: "timing",
+      title: "SPI Mode 0",
+      signals: [
+        { name: "CS#", wave: "10......1" },
+        { name: "SCK", wave: "0.P.....0" },
+        { name: "MOSI", wave: "x.=.=.=.x", data: ["CMD", "A0", "D0"] },
+      ],
+    };
+    root.innerHTML = [scatterEq, svgDirty1, svgDirty2, pinout, bitfield, timing]
+      .map((item) => `<div class="agvizmount" data-viz="${encodeURIComponent(JSON.stringify(item))}"></div>`)
+      .join("");
+    const message = document.createElement("div");
+    message.className = "agmsg assistant";
+    const bubble = document.createElement("div");
+    bubble.className = "bubble";
+    bubble.appendChild(root);
+    message.appendChild(bubble);
+    chat.appendChild(message);
+    const { renderVisualizations } = await import("/src/agent-visualize.js");
+    renderVisualizations(root);
+
+    const mounts = [...root.querySelectorAll(".agvizmount")];
+    // 1. Scatter equal aspect & numeric X ticks & 6 distinct legend colors
+    const scatterXTicks = [...mounts[0].querySelectorAll("text.agviz-xtick")].map((n) => n.textContent);
+    const scatterDots = [...mounts[0].querySelectorAll("circle.agviz-mark")];
+    const p0 = scatterDots[0].getBoundingClientRect();
+    const p1 = scatterDots[1].getBoundingClientRect();
+    const scatterDx = Math.abs(p1.left - p0.left);
+    const scatterDy = Math.abs(p1.top - p0.top);
+    const legendColors = [...mounts[0].querySelectorAll(".agviz-legend-item i")].map((i) => i.style.background);
+    const pointLabels = [...mounts[0].querySelectorAll(".agviz-pt-label")].map((n) => n.textContent);
+
+    // 2. SVG sanitization & unique ID scoping + code toggle
+    const svg1 = mounts[1].querySelector("svg");
+    const svg2 = mounts[2].querySelector("svg");
+    const gradId1 = svg1?.querySelector("linearGradient")?.getAttribute("id") || "";
+    const gradId2 = svg2?.querySelector("linearGradient")?.getAttribute("id") || "";
+    const badRectFill = svg1?.querySelectorAll("rect")[1]?.getAttribute("fill");
+    const badUseHref = svg1?.querySelector("use")?.getAttribute("href");
+    const onclickAttr = svg1?.querySelector("rect")?.getAttribute("onclick");
+    const codeBtn = [...mounts[1].querySelectorAll(".agviz-btn")].find((b) => b.textContent === "源码" || b.textContent === "Code");
+    codeBtn?.click();
+    const sourceVisibleAfterToggle = !mounts[1].querySelector(".agviz-source")?.hidden;
+    codeBtn?.click();
+
+    // 3. Pinout LQFP-100: 100 leads, non-overlapping left pin labels, zoom control
+    const leads = mounts[3].querySelectorAll(".agviz-pin-lead").length;
+    const pinTexts = [...mounts[3].querySelectorAll(".agviz-pin-txt")];
+    let leftPinOverlaps = 0;
+    for (let i = 1; i < 25; i++) {
+      const prev = pinTexts[i - 1].getBoundingClientRect();
+      const cur = pinTexts[i].getBoundingClientRect();
+      if (cur.top < prev.bottom - 1) leftPinOverlaps += 1;
+    }
+    const zoomInBtn = [...mounts[3].querySelectorAll(".agviz-btn")].find((b) => b.textContent === "+");
+    const zoomResetBtn = mounts[3].querySelector(".agviz-btn-zoom");
+    zoomInBtn?.click();
+    const zoomedLabel = zoomResetBtn?.textContent || "";
+    const zoomedClass = mounts[3].querySelector(".agviz-stage")?.classList.contains("is-zoomed") || false;
+    zoomResetBtn?.click();
+
+    // 4. Bitfield & Timing
+    const bitfieldPatterns = mounts[4].querySelectorAll("pattern").length;
+    const bitfieldNames = [...mounts[4].querySelectorAll(".agviz-bf-name")].map((n) => n.textContent);
+    const timingDataLabels = [...mounts[5].querySelectorAll(".agviz-timing-data")].map((n) => n.textContent);
+    const timingTraces = mounts[5].querySelectorAll(".agviz-timing-trace").length;
+
+    return {
+      scatterXTicks,
+      scatterAspectDelta: Number(Math.abs(scatterDx - scatterDy).toFixed(2)),
+      scatterDistinctColors: new Set(legendColors).size,
+      pointLabels,
+      svgXssFlag: Boolean(window.__svgXss),
+      svgScripts: mounts[1].querySelectorAll("script").length,
+      svgForeignObjects: mounts[1].querySelectorAll("foreignObject").length,
+      gradIdsDistinct: Boolean(gradId1 && gradId2 && gradId1 !== gradId2),
+      badRectFill,
+      badUseHref,
+      onclickAttr,
+      sourceVisibleAfterToggle,
+      leads,
+      pinTextCount: pinTexts.length,
+      leftPinOverlaps,
+      zoomedLabel,
+      zoomedClass,
+      bitfieldPatterns,
+      bitfieldNames,
+      timingDataLabels,
+      timingTraces,
+      overflow: root.scrollWidth - root.clientWidth,
+    };
+  });
+  if (visualizeExtendedState.scatterXTicks.length < 3
+      || visualizeExtendedState.scatterAspectDelta > 2
+      || visualizeExtendedState.scatterDistinctColors !== 6
+      || !visualizeExtendedState.pointLabels.includes("Origin")
+      || visualizeExtendedState.svgXssFlag
+      || visualizeExtendedState.svgScripts !== 0
+      || visualizeExtendedState.svgForeignObjects !== 0
+      || !visualizeExtendedState.gradIdsDistinct
+      || visualizeExtendedState.badRectFill !== null
+      || visualizeExtendedState.badUseHref !== null
+      || visualizeExtendedState.onclickAttr !== null
+      || !visualizeExtendedState.sourceVisibleAfterToggle
+      || visualizeExtendedState.leads !== 100
+      || visualizeExtendedState.pinTextCount !== 100
+      || visualizeExtendedState.leftPinOverlaps !== 0
+      || visualizeExtendedState.zoomedLabel !== "125%"
+      || !visualizeExtendedState.zoomedClass
+      || visualizeExtendedState.bitfieldPatterns !== 1
+      || !visualizeExtendedState.bitfieldNames.includes("BR")
+      || !visualizeExtendedState.timingDataLabels.includes("CMD")
+      || visualizeExtendedState.timingTraces < 4
+      || visualizeExtendedState.overflow > 2) {
+    throw new Error(`Agent visualize extended regression: ${JSON.stringify(visualizeExtendedState)}`);
+  }
   await page.evaluate(() => {
     document.getElementById("ag-chat").innerHTML = "";
     document.documentElement.dataset.theme = "dark";
@@ -1382,6 +1546,7 @@ try {
     codeCopyState,
     codeCopyResult,
     visualizeState,
+    visualizeExtendedState,
     railCentering,
     railScroll,
     railHover,
