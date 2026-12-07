@@ -56,6 +56,14 @@ const html = (name, className, text = "") => {
   return node;
 };
 
+const TOKEN_FALLBACKS = {
+  "--primary": { dark: "hsl(217 92% 74%)", light: "hsl(224 72% 56%)" },
+  "--success": { dark: "hsl(149 48% 54%)", light: "hsl(150 55% 42%)" },
+  "--warning": { dark: "hsl(42 96% 66%)", light: "hsl(38 92% 52%)" },
+  "--destructive": { dark: "hsl(0 82% 68%)", light: "hsl(0 72% 56%)" },
+  "--muted-foreground": { dark: "hsl(217 16% 72%)", light: "hsl(222 15% 38%)" },
+};
+
 export const color = (key, lightOverride) => {
   const raw = String(key || "").trim();
   const light = typeof lightOverride === "boolean" ? lightOverride : isLightTheme();
@@ -64,7 +72,8 @@ export const color = (key, lightOverride) => {
       const val = getComputedStyle(document.documentElement).getPropertyValue(raw).trim();
       if (val) return `hsl(${val})`;
     }
-    return light ? "hsl(224 72% 56%)" : "hsl(217 92% 74%)";
+    const fb = TOKEN_FALLBACKS[raw] || TOKEN_FALLBACKS["--primary"];
+    return light ? fb.light : fb.dark;
   }
   if (raw.startsWith("palette:")) {
     const idx = Number(raw.slice(8));

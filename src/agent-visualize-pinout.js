@@ -456,8 +456,10 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
   const pinNumW = spec.pinCount >= 100 ? fontSize * 2.1 : fontSize * 1.6;
   const pinNameW = hasNamedPins ? Math.min(120, maxNameLen * fontSize * 0.64 + 8) : 0;
   const landExtraMm = spec.landPattern ? 0.55 : 0;
+  const courtyardExtraMm = spec.landPattern ? 0.28 : 0;
   const landExtraPx = landExtraMm * pxPerMm;
-  const labelRing = pinNumW + pinNameW + landExtraPx + 14;
+  const courtyardExtraPx = courtyardExtraMm * pxPerMm;
+  const labelRing = pinNumW + pinNameW + landExtraPx + courtyardExtraPx + 16;
 
   const padLeft = labelRing + 26;
   const padRight = labelRing + 34;
@@ -486,8 +488,8 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
 
   // Optional PCB Land Pattern & Courtyard
   if (spec.landPattern) {
-    const cyPad = (outerSpanX / 2 + landExtraMm + 0.45) * pxPerMm;
-    const cyPadY = (outerSpanY / 2 + (isQuad ? landExtraMm : 0) + 0.45) * pxPerMm;
+    const cyPad = (outerSpanX / 2 + landExtraMm + courtyardExtraMm) * pxPerMm;
+    const cyPadY = (outerSpanY / 2 + (isQuad ? landExtraMm + courtyardExtraMm : courtyardExtraMm)) * pxPerMm;
     svg.appendChild(el("rect", {
       x: cx - cyPad, y: cy - cyPadY, width: cyPad * 2, height: cyPadY * 2,
       rx: 4, fill: "none", stroke: color("--success"), "stroke-opacity": 0.45,
@@ -585,7 +587,7 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
     const labelText = pin.name ? `${pin.num} ${pin.name}` : String(pin.num);
     const numFirstRight = pin.name ? `${pin.num} ${pin.name}` : String(pin.num);
     const numFirstLeft = pin.name ? `${pin.name} ${pin.num}` : String(pin.num);
-    const gapOut = (spec.landPattern ? landExtraPx : 0) + 5;
+    const gapOut = spec.landPattern ? (landExtraPx + courtyardExtraPx + 6) : 5;
 
     if (pin.side === "left") {
       const tx = (isLeadless ? bx : bx - leadLenPx) - gapOut;
