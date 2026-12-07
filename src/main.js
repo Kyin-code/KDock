@@ -11210,7 +11210,7 @@ async function agOpenSession(id) {
   }
 }
 
-async function agNewSession(wsId) {
+async function agNewSession(wsId, opts = {}) {
   try {
     if (agMeta) agUxApi?.saveDraft(agMeta.id);
     const ws = wsId || (agMeta && agMeta.ws) || (agWorkspaces[0] && agWorkspaces[0].id) || "default";
@@ -11221,7 +11221,7 @@ async function agNewSession(wsId) {
     agEvents = [];
     agToolCards = {};
     agToolArgs = {};
-    agUxApi?.restoreDraft(agMeta.id);
+    if (!opts.keepInput) agUxApi?.restoreDraft(agMeta.id);
     agRender();
     agOpenWs[ws] = true;
     await agLoadTree();
@@ -11550,9 +11550,10 @@ async function agPendingSendNow() {
 async function agSend(forcedText = null) {
   const box = agEl("ag-input");
   const fromInput = typeof forcedText !== "string";
-  const text = String(fromInput ? (box.value || "") : forcedText).trim();
+  const backup = fromInput ? box.value : "";
+  const text = String(fromInput ? backup : forcedText).trim();
   if (!text) return toast("先写点东西");
-  if (!agMeta) { await agNewSession(); if (!agMeta) return; }
+  if (!agMeta) { await agNewSession(undefined, { keepInput: true }); if (!agMeta) return; }
   const sid = agMeta.id;
   if (agStoppingSessions.has(sid)) {
     toast(en("正在停止…"));
@@ -11566,7 +11567,6 @@ async function agSend(forcedText = null) {
     return;
   }
   const runningNow = agRunSessions.has(sid);
-  const backup = fromInput ? box.value : "";
   if (fromInput) {
     box.value = "";
     agUxApi?.saveDraft(sid);
@@ -11749,7 +11749,7 @@ async function bindAgent() {
   }
   if (agEl("ag-attach")) {
     agEl("ag-attach").onclick = async () => {
-      if (!agMeta) await agNewSession();
+      if (!agMeta) { await agNewSession(undefined, { keepInput: true }); if (!agMeta) return; }
       const p = await dlgOpen({ title: "选要附给 agent 的文件", multiple: false, directory: false });
       const path0 = typeof p === "string" ? p : (p && p.path);
       if (!path0) return;

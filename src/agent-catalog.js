@@ -83,6 +83,7 @@ export function createAgentCatalog({ en, toast, invoke, getCfg, pickPreset, reco
   const $ = (id) => document.getElementById(id);
   let mdCatalog = null;
   let mdLoading = false;
+  let mdError = "";
   let mdProviderId = "";
   let mdModelKey = "";
   let mdQuery = "";
@@ -288,15 +289,17 @@ export function createAgentCatalog({ en, toast, invoke, getCfg, pickPreset, reco
       if (!models.length) mbox.appendChild(mdEmpty(en("这个供应商下没有匹配模型")));
     }
     if ($("md-state")) {
-      $("md-state").textContent = mdCatalog
-        ? `${all.length} ${en("家供应商")} · ${all.reduce((n, x) => n + x.models.length, 0)} ${en("个模型")}`
-        : en("尚未加载");
+      $("md-state").textContent = mdError
+        || (mdCatalog
+          ? `${all.length} ${en("家供应商")} · ${all.reduce((n, x) => n + x.models.length, 0)} ${en("个模型")}`
+          : en("尚未加载"));
     }
     renderPick(false);
   }
 
   async function ensure(force) {
     if (mdLoading) return;
+    mdError = "";
     const cached = mdCached();
     if (!force && mdCatalog) { render(); return; }
     if (!force && cached && Date.now() - Number(cached.at || 0) < MD_TTL) {
@@ -321,7 +324,7 @@ export function createAgentCatalog({ en, toast, invoke, getCfg, pickPreset, reco
       }
     } catch (e) {
       if (cached) mdCatalog = cached;
-      if ($("md-state")) $("md-state").textContent = en("目录读取失败：") + String(e && e.message ? e.message : e);
+      mdError = en("目录读取失败：") + String(e && e.message ? e.message : e);
     } finally {
       mdLoading = false;
       render();

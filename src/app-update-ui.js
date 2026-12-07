@@ -212,7 +212,17 @@ export function createAppUpdateUi({
   function open(info = pendingAppUpdate) {
     const box = document.getElementById("app-update-dlg");
     const text = document.getElementById("app-update-text");
-    if (!box || !text || !info?.available) return;
+    if (!box || !text) return;
+    if (appUpdateBusy) {
+      if (!pendingAppUpdate) return;
+      appUpdateSuppressed = false;
+      paintDialog();
+      paintIndicator();
+      box.hidden = false;
+      syncNativeView?.();
+      return;
+    }
+    if (!info?.available) return;
     const same = pendingAppUpdate && updateIdentity(pendingAppUpdate) === updateIdentity(info);
     pendingAppUpdate = info;
     if (!same) {
