@@ -796,13 +796,15 @@ pub fn tftp_send_from(
 
     let mut blk = 512usize;
     let mut buf = vec![0u8; 2048];
-    let mut peer = server;
+    let peer;
     let mut retry = 0;
     // 等第一个 ACK（0）或者 OACK
     loop {
         match sock.recv_from(&mut buf) {
             Ok((n, from)) => {
-                peer = from;
+                if from.ip() != server.ip() {
+                    continue;
+                }
                 if n < 4 {
                     continue;
                 }
@@ -814,6 +816,7 @@ pub fn tftp_send_from(
                         return Err(tftp_err_text(code, &msg));
                     }
                     TFTP_OACK => {
+                        peer = from;
                         if let Some(b) = parse_bs(&buf[2..n]) {
                             blk = b;
                         }
@@ -823,6 +826,7 @@ pub fn tftp_send_from(
                     TFTP_ACK => {
                         let b = u16::from_be_bytes([buf[2], buf[3]]);
                         if b == 0 {
+                            peer = from;
                             break;
                         }
                     }
@@ -834,7 +838,7 @@ pub fn tftp_send_from(
                 if retry > 6 {
                     return Err("服务器没应答（WRQ 超时）".into());
                 }
-                sock.send_to(&req, peer).map_err(|e2| format!("重发 WRQ 失败: {e2}"))?;
+                sock.send_to(&req, server).map_err(|e2| format!("重发 WRQ 失败: {e2}"))?;
             }
             Err(e) => return Err(format!("收 ACK 失败: {e}")),
         }
@@ -849,20 +853,20 @@ pub fn tftp_send_from(
     if !data.is_empty() && data.len() % blk == 0 {
         chunks.push(&data[..0]);
     }
-    let mut last = 0u16;
     for (i, c) in chunks.iter().enumerate() {
         let block = (i as u16).wrapping_add(1);
         let mut pkt = Vec::with_capacity(4 + c.len());
         pkt.extend_from_slice(&TFTP_DATA.to_be_bytes());
         pkt.extend_from_slice(&block.to_be_bytes());
         pkt.extend_from_slice(c);
-        let mut acked = false;
+        // RFC 1123 §4.2.3.1 (Sorcerer's Apprentice): 仅在发送本块或超时时发 DATA，
+        // 收到重复旧 ACK 只忽略继续等，绝不立刻重发以免引发指数重传风暴。
+        sock.send_to(&pkt, peer).map_err(|e| format!("发数据失败: {e}"))?;
         let mut tries = 0;
-        while !acked {
-            sock.send_to(&pkt, peer).map_err(|e| format!("发数据失败: {e}"))?;
+        loop {
             match sock.recv_from(&mut buf) {
-                Ok((n, _)) => {
-                    if n < 4 {
+                Ok((n, from)) => {
+                    if from != peer || n < 4 {
                         continue;
                     }
                     let op = u16::from_be_bytes([buf[0], buf[1]]);
@@ -874,8 +878,7 @@ pub fn tftp_send_from(
                     if op == TFTP_ACK {
                         let b = u16::from_be_bytes([buf[2], buf[3]]);
                         if b == block {
-                            acked = true;
-                            last = block;
+                            break;
                         }
                     }
                 }
@@ -884,12 +887,12 @@ pub fn tftp_send_from(
                     if tries > 6 {
                         return Err(format!("第 {block} 块没等到 ACK"));
                     }
+                    sock.send_to(&pkt, peer).map_err(|e2| format!("重发数据失败: {e2}"))?;
                 }
                 Err(e) => return Err(format!("收 ACK 失败: {e}")),
             }
         }
     }
-    let _ = last;
     Ok(data.len() as u64)
 }
 
@@ -1266,18 +1269,20 @@ fn srv_handle(
             p.extend_from_slice(&TFTP_DATA.to_be_bytes());
             p.extend_from_slice(&block.to_be_bytes());
             p.extend_from_slice(c);
-            let mut ok = false;
             let mut tries = 0;
             let max_tries = if last { 1 } else { 5 };
-            while !ok {
+            // RFC 1123 §4.2.3.1: 仅首次发送与超时时重传 DATA，收到重复旧 ACK 不立即重发
+            sock.send_to(&p, from).map_err(|e| format!("发数据失败: {e}"))?;
+            loop {
                 if stop.load(Ordering::Relaxed) {
                     return Ok(());
                 }
-                sock.send_to(&p, from).map_err(|e| format!("发数据失败: {e}"))?;
                 match sock.recv_from(&mut ack) {
-                    Ok((n, _)) if n >= 4 => {
-                        if u16::from_be_bytes([ack[0], ack[1]]) == TFTP_ACK && u16::from_be_bytes([ack[2], ack[3]]) == block {
-                            ok = true;
+                    Ok((n, peer)) if peer == from && n >= 4 => {
+                        if u16::from_be_bytes([ack[0], ack[1]]) == TFTP_ACK
+                            && u16::from_be_bytes([ack[2], ack[3]]) == block
+                        {
+                            break;
                         }
                     }
                     Ok(_) => {}
@@ -1289,6 +1294,7 @@ fn srv_handle(
                             }
                             return Err(format!("第 {block} 块没等到 ACK"));
                         }
+                        sock.send_to(&p, from).map_err(|e2| format!("重发数据失败: {e2}"))?;
                     }
                     Err(e) => return Err(format!("等 ACK 失败: {e}")),
                 }
@@ -1298,62 +1304,101 @@ fn srv_handle(
         return Ok(());
     }
 
-    // WRQ：收文件
+    // WRQ：流式写盘到临时文件，完成后原子替换，避免大固件把内存撑爆
     if !allow_write {
         let _ = send_err(&sock, from, 2, "服务端没开「写入」开关");
         return Err("写请求被拒（没开写入开关）".into());
     }
-    let mut out: Vec<u8> = Vec::new();
-    if let Some(o) = build_oack(req_blk, None) {
+    if let Some(d) = path.parent() {
+        std::fs::create_dir_all(d).ok();
+    }
+    let tmp_path = {
+        let mut s = path.as_os_str().to_os_string();
+        s.push(".kdock.part");
+        std::path::PathBuf::from(s)
+    };
+    let tmp_file = std::fs::File::create(&tmp_path)
+        .map_err(|e| format!("创建临时文件 {} 失败: {e}", tmp_path.display()))?;
+    let mut writer = std::io::BufWriter::with_capacity(64 * 1024, tmp_file);
+    let mut last_ack = if let Some(o) = build_oack(req_blk, None) {
         sock.send_to(&o, from).map_err(|e| format!("发 OACK 失败: {e}"))?;
+        o
     } else {
         send_ack(&sock, from, 0)?;
-    }
+        let mut p = Vec::with_capacity(4);
+        p.extend_from_slice(&TFTP_ACK.to_be_bytes());
+        p.extend_from_slice(&0u16.to_be_bytes());
+        p
+    };
+    let mut written: u64 = 0;
     let mut expect: u16 = 1;
+    let mut tries: u32 = 0;
     let mut buf = vec![0u8; 65536];
-    loop {
+    let recv_res: Result<(), String> = (|| loop {
         if stop.load(Ordering::Relaxed) {
-            return Ok(());
+            return Err("服务端已停止".into());
         }
         match sock.recv_from(&mut buf) {
-            Ok((n, peer)) if n >= 4 => {
+            Ok((n, peer)) if peer == from && n >= 4 => {
                 let op2 = u16::from_be_bytes([buf[0], buf[1]]);
                 if op2 != TFTP_DATA {
                     continue;
                 }
+                tries = 0;
                 let b = u16::from_be_bytes([buf[2], buf[3]]);
                 if b != expect {
                     // 重复块：重发上一个 ACK
-                    let a = expect.wrapping_sub(1);
-                    let mut p = Vec::new();
-                    p.extend_from_slice(&TFTP_ACK.to_be_bytes());
-                    p.extend_from_slice(&a.to_be_bytes());
-                    let _ = sock.send_to(&p, peer);
+                    let _ = sock.send_to(&last_ack, peer);
                     continue;
                 }
                 let payload = &buf[4..n];
-                out.extend_from_slice(payload);
-                let mut p = Vec::new();
-                p.extend_from_slice(&TFTP_ACK.to_be_bytes());
-                p.extend_from_slice(&b.to_be_bytes());
-                sock.send_to(&p, peer).map_err(|e| format!("发 ACK 失败: {e}"))?;
+                writer
+                    .write_all(payload)
+                    .map_err(|e| format!("写 {} 失败: {e}", tmp_path.display()))?;
+                written += payload.len() as u64;
+                last_ack.clear();
+                last_ack.extend_from_slice(&TFTP_ACK.to_be_bytes());
+                last_ack.extend_from_slice(&b.to_be_bytes());
+                sock.send_to(&last_ack, peer).map_err(|e| format!("发 ACK 失败: {e}"))?;
                 if payload.len() < blk {
-                    break;
+                    return Ok(());
                 }
                 expect = expect.wrapping_add(1);
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
-                return Err("接收数据超时，已放弃未完整的文件".into());
+                tries += 1;
+                if tries > 5 {
+                    return Err("接收数据超时，已放弃未完整的文件".into());
+                }
+                let _ = sock.send_to(&last_ack, from);
             }
             Err(e) => return Err(format!("收数据失败: {e}")),
         }
+    })();
+    if let Err(e) = recv_res {
+        drop(writer);
+        let _ = std::fs::remove_file(&tmp_path);
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        return Err(e);
     }
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).ok();
+    writer
+        .flush()
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp_path);
+            format!("刷新 {} 失败: {e}", tmp_path.display())
+        })?;
+    drop(writer);
+    if path.exists() {
+        let _ = std::fs::remove_file(&path);
     }
-    std::fs::write(&path, &out).map_err(|e| format!("写 {} 失败: {e}", path.display()))?;
-    srv_log(app, &format!("{remote} 已收到（{} B）→ {}", out.len(), path.display()));
+    std::fs::rename(&tmp_path, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("写入 {} 失败: {e}", path.display())
+    })?;
+    srv_log(app, &format!("{remote} 已收到（{written} B）→ {}", path.display()));
     Ok(())
 }
 

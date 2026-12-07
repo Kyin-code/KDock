@@ -1042,27 +1042,74 @@ pub fn b64_encode(data: &[u8]) -> String {
     out
 }
 
+/// 从流式字节缓存中取出所有已完整的 UTF-8 字符（以及明确非法的单字节）；
+/// 若末尾是合法但尚未收齐的 UTF-8 引导序列，则保留到后续字节到达，避免中文被逐字节拆成 `U+FFFD`。
+fn flush_utf8_carry(carry: &mut Vec<u8>, flush_all: bool) -> String {
+    if carry.is_empty() {
+        return String::new();
+    }
+    if flush_all {
+        return String::from_utf8_lossy(&std::mem::take(carry)).into_owned();
+    }
+    let mut out = String::new();
+    while !carry.is_empty() {
+        match std::str::from_utf8(carry) {
+            Ok(s) => {
+                out.push_str(s);
+                carry.clear();
+                break;
+            }
+            Err(e) => {
+                let valid = e.valid_up_to();
+                if valid > 0 {
+                    let chunk: Vec<u8> = carry.drain(..valid).collect();
+                    out.push_str(&String::from_utf8_lossy(&chunk));
+                }
+                if let Some(bad) = e.error_len() {
+                    let chunk: Vec<u8> = carry.drain(..bad).collect();
+                    out.push_str(&String::from_utf8_lossy(&chunk));
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
 /// 串口: 等设备吐出某段文字(收到的内容留在 acc 里，失败时能看设备到底说了啥)
 fn serial_wait_text_acc(conn: &mut Conn, needle: &str, total: Duration, acc: &mut String) -> bool {
     let start = Instant::now();
+    let mut carry = Vec::with_capacity(8);
     while start.elapsed() < total {
         let mut b = [0u8; 1];
         match conn.read(&mut b) {
             Ok(1) => {
-                acc.push(b[0] as char);
-                if acc.contains(needle) {
-                    return true;
-                }
-                if acc.len() > 8192 {
-                    let mut cut = acc.len() - 4096;
-                    while cut < acc.len() && !acc.is_char_boundary(cut) {
-                        cut += 1;
+                carry.push(b[0]);
+                let chunk = flush_utf8_carry(&mut carry, false);
+                if !chunk.is_empty() {
+                    acc.push_str(&chunk);
+                    if acc.contains(needle) {
+                        return true;
                     }
-                    acc.drain(..cut);
+                    if acc.len() > 8192 {
+                        let mut cut = acc.len() - 4096;
+                        while cut < acc.len() && !acc.is_char_boundary(cut) {
+                            cut += 1;
+                        }
+                        acc.drain(..cut);
+                    }
                 }
             }
             Ok(_) => {}
             Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+    let tail = flush_utf8_carry(&mut carry, true);
+    if !tail.is_empty() {
+        acc.push_str(&tail);
+        if acc.contains(needle) {
+            return true;
         }
     }
     false
@@ -1582,20 +1629,41 @@ fn read_byte_logged(ctx: &mut Ctx, conn: &mut Conn, timeout: Duration, show: boo
 
 fn wait_text(ctx: &mut Ctx, conn: &mut Conn, needles: &[&str], total: Duration) -> bool {
     let mut acc = String::new();
+    let mut carry = Vec::with_capacity(8);
     let end = Instant::now() + total;
     while Instant::now() < end {
-        if let Some(b) = read_byte_logged(ctx, conn, Duration::from_millis(300), true) {
-            acc.push(b as char);
-            if acc.len() > 4096 {
-                let mut cut = acc.len() - 2048;
-                while cut < acc.len() && !acc.is_char_boundary(cut) {
-                    cut += 1;
+        if let Some(b) = read_byte_logged(ctx, conn, Duration::from_millis(300), false) {
+            carry.push(b);
+            let chunk = flush_utf8_carry(&mut carry, false);
+            if !chunk.is_empty() {
+                ctx.say(chunk.clone());
+                acc.push_str(&chunk);
+                if acc.len() > 4096 {
+                    let mut cut = acc.len() - 2048;
+                    while cut < acc.len() && !acc.is_char_boundary(cut) {
+                        cut += 1;
+                    }
+                    acc.drain(..cut);
                 }
-                acc.drain(..cut);
+                if needles.iter().any(|n| acc.contains(n)) {
+                    return true;
+                }
             }
+        } else if !carry.is_empty() {
+            let tail = flush_utf8_carry(&mut carry, true);
+            ctx.say(tail.clone());
+            acc.push_str(&tail);
             if needles.iter().any(|n| acc.contains(n)) {
                 return true;
             }
+        }
+    }
+    if !carry.is_empty() {
+        let tail = flush_utf8_carry(&mut carry, true);
+        ctx.say(tail.clone());
+        acc.push_str(&tail);
+        if needles.iter().any(|n| acc.contains(n)) {
+            return true;
         }
     }
     false
@@ -1603,10 +1671,20 @@ fn wait_text(ctx: &mut Ctx, conn: &mut Conn, needles: &[&str], total: Duration) 
 
 fn drain(ctx: &mut Ctx, conn: &mut Conn, dur: Duration) {
     let end = Instant::now() + dur;
+    let mut carry = Vec::with_capacity(64);
     while Instant::now() < end {
-        if read_byte_logged(ctx, conn, Duration::from_millis(30), true).is_none() {
+        if let Some(b) = read_byte_logged(ctx, conn, Duration::from_millis(30), false) {
+            carry.push(b);
+            let chunk = flush_utf8_carry(&mut carry, false);
+            if !chunk.is_empty() {
+                ctx.say(chunk);
+            }
+        } else {
             break;
         }
+    }
+    if !carry.is_empty() {
+        ctx.say(flush_utf8_carry(&mut carry, true));
     }
 }
 
@@ -1813,16 +1891,30 @@ pub fn serial_upgrade(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8]) -
     // 不傻等固定时长：连续 8 秒没有新字节就认为设备说完了(最长 3 分钟兜底)
     let end = Instant::now() + Duration::from_secs(180);
     let mut silent = 0u32;
+    let mut carry = Vec::with_capacity(64);
     while Instant::now() < end {
-        match read_byte_logged(ctx, conn, Duration::from_millis(500), true) {
-            Some(_) => silent = 0,
+        match read_byte_logged(ctx, conn, Duration::from_millis(500), false) {
+            Some(b) => {
+                silent = 0;
+                carry.push(b);
+                let chunk = flush_utf8_carry(&mut carry, false);
+                if !chunk.is_empty() {
+                    ctx.say(chunk);
+                }
+            }
             None => {
+                if !carry.is_empty() {
+                    ctx.say(flush_utf8_carry(&mut carry, true));
+                }
                 silent += 1;
                 if silent >= 16 {
                     break;
                 }
             }
         }
+    }
+    if !carry.is_empty() {
+        ctx.say(flush_utf8_carry(&mut carry, true));
     }
     ctx.prog(100.0);
     Ok(())
@@ -1859,5 +1951,17 @@ mod tests {
         assert_eq!(a, 0xFFFF);
         assert_eq!(b, 1);
         assert_eq!(c, 2);
+    }
+
+    #[test]
+    fn flush_utf8_carry_reassembles_byte_by_byte_chinese_text() {
+        let mut carry = Vec::new();
+        let mut out = String::new();
+        for &b in "升级成功OK".as_bytes() {
+            carry.push(b);
+            out.push_str(&flush_utf8_carry(&mut carry, false));
+        }
+        assert!(carry.is_empty());
+        assert_eq!(out, "升级成功OK");
     }
 }
