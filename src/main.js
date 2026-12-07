@@ -245,6 +245,7 @@ function flushRxPending() {
   if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
   if (rxRaf !== null) { cancelAnimationFrame(rxRaf); rxRaf = null; }
   if (!rxPending.length && !rxDirty) return;
+  stopReplay();
   rxDirty = false;
   if (rxPending.length) {
     for (const x of rxPending) rxBuffer.push(x);
@@ -279,7 +280,7 @@ function isStaleRxEvent(ts) {
 }
 
 function setRxTail(payload) {
-  if (rxPaused) return;
+  if (payload && rxPaused) return;
   if (!payload && !tailEntry) return;
   if (payload && isStaleRxEvent(payload.ts_ms)) return;
   tailEntry = updateTransferTail({
@@ -562,7 +563,8 @@ function sshHistoryController() {
 
 async function ensureTerminalKeys() {
   if (!terminalKeysPromise) {
-    terminalKeysPromise = Promise.all([import("./terminal-keys.js"), import("./terminal.js")]);
+    terminalKeysPromise = Promise.all([import("./terminal-keys.js"), import("./terminal.js")])
+      .catch((err) => { terminalKeysPromise = null; throw err; });
   }
   const [keys, term] = await terminalKeysPromise;
   terminalKeys = keys;
@@ -853,6 +855,7 @@ function rxSelectionActive() {
 }
 
 function redrawRx(force = false) {
+  stopReplay();
   const box = $("rx");
   if (!box) return;
   // Replacing innerHTML destroys the native selection. While the user is
@@ -1295,6 +1298,7 @@ function toggleLoop() {
 
 async function reloadFromBackend() {
   const lines = await invoke("get_log");
+  stopReplay();
   if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
   rxPending = [];
   tailEntry = null;
@@ -1323,6 +1327,10 @@ function stopReplay() {
 
 function doReplay() {
   stopReplay();
+  if (asciiMode) {
+    const el = $("ascii-mode");
+    if (el) { el.checked = false; el.dispatchEvent(new Event("change")); }
+  }
   const speed = Math.max(0.1, Number($("speed").value) || 1);
   const snapshot = visibleEntries(rxBuffer).slice();
   if (!snapshot.length) return;
@@ -7094,6 +7102,10 @@ async function usbCapStart() {
   try {
     const target = $("usb-cap-target") && $("usb-cap-target").value;
     await invoke("usbpcap_start", { device: dev, devices: target || null });
+    if (!usbCapRunning) {
+      invoke("usbpcap_stop").catch(() => {});
+      return;
+    }
     const nextFilter = target || "";
     if (nextFilter !== usbCapFilter) { usbCapFilter = nextFilter; usbCapRedraw(); }
     usbCapState("on", T("抓包中 · 实时"));
@@ -7272,6 +7284,7 @@ async function netStart() {
 }
 
 async function netStop() {
+  if (!netRunning) return;
   netRunning = false;
   if ($("net-start")) $("net-start").disabled = false;
   try { await invoke("tshark_stop"); } catch (_) {}
@@ -8433,6 +8446,7 @@ function bindAsciiMode() {
         toast(String(error));
         return;
       }
+      if (!asciiMode) return;
       $("rx").focus();
       pushSys("ASCII 交互已开启");
     } else {
@@ -8974,7 +8988,7 @@ async function ensureShortcutSettings() {
         getLang: () => LANG,
       });
       return shortcutSettingsUi;
-    });
+    }).catch((err) => { shortcutSettingsPromise = null; throw err; });
   }
   return shortcutSettingsPromise;
 }
