@@ -3183,7 +3183,9 @@ fn link_send(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     } else {
         data.as_bytes().to_vec()
     };
-    payload.extend_from_slice(line_ending(&le));
+    if !hex {
+        payload.extend_from_slice(line_ending(&le));
+    }
     // 写满 + flush 放在**同一次** with_conn 里：中间松手等于把链路还回去，
     // 中控/前端可能正好插进来抢这条连接；而且 write 允许短写，必须写满。
     with_conn(ctx, |conn| {
@@ -3206,7 +3208,7 @@ fn link_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     with_conn(ctx, |conn| {
         set_timeout(conn, 50);
         let mut out: Vec<u8> = Vec::new();
-        let mut buf = [0u8; 1024];
+        let mut buf = vec![0u8; 65535];
         let start = Instant::now();
         let mut last = Instant::now();
         loop {

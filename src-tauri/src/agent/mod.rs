@@ -91,6 +91,8 @@ pub struct AgentState {
     pub screen_owners: Mutex<HashMap<u32, String>>,
     /// 只读工具的短 TTL 结果缓存：同一会话重复读同一个文件/搜索词时不再重新扫。
     pub read_cache: Mutex<HashMap<String, (Instant, String)>>,
+    /// 已删除的会话 ID：防止删除瞬间并发的 `link_open` 重新插回并泄漏硬件句柄。
+    pub deleted_sessions: Mutex<std::collections::HashSet<String>>,
 }
 
 pub struct RunHandle {
@@ -198,24 +200,40 @@ impl AgentState {
     }
     pub fn link_for(&self, session: &str) -> Result<Arc<Mutex<Link>>, String> {
         let mut g = self.links.lock().map_err(|_| "link mutex".to_string())?;
+        if self
+            .deleted_sessions
+            .lock()
+            .map(|d| d.contains(session))
+            .unwrap_or(false)
+        {
+            return Err("该会话已删除，链路已关闭".into());
+        }
         Ok(g.entry(session.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(Link::default())))
             .clone())
     }
     /// 删除会话时关闭并释放该会话通过 `link_open` 持有的串口/网络句柄，避免句柄泄漏到程序退出。
+    /// `slot.lock()` 可能在长耗时 I/O（串口读写/升级）期间阻塞，因此放后台线程异步关闭，绝不卡死 UI 主线程。
     pub fn link_close_session(&self, session: &str) {
-        let removed = self
-            .links
-            .lock()
-            .ok()
-            .and_then(|mut g| g.remove(session));
-        if let Some(slot) = removed {
-            if let Ok(mut link) = slot.lock() {
-                if let Some(mut conn) = link.conn.take() {
-                    conn.shutdown();
-                }
-                link.label.clear();
+        let removed = {
+            let mut g = match self.links.lock() {
+                Ok(g) => g,
+                Err(_) => return,
+            };
+            if let Ok(mut del) = self.deleted_sessions.lock() {
+                del.insert(session.to_string());
             }
+            g.remove(session)
+        };
+        if let Some(slot) = removed {
+            std::thread::spawn(move || {
+                if let Ok(mut link) = slot.lock() {
+                    if let Some(mut conn) = link.conn.take() {
+                        conn.shutdown();
+                    }
+                    link.label.clear();
+                }
+            });
         }
     }
     pub fn cache_get(&self, session: &str, tool: &str, args: &Value) -> Option<String> {
@@ -953,11 +971,21 @@ pub fn agent_approval_result(
     session: Option<String>,
 ) -> Result<Value, String> {
     let st = app.state::<Arc<AgentState>>().inner().clone();
-    // 「本会话都允许」：先把它记进会话 meta，之后同类工具直接放行（一次任务点几十下太累）
+    // 先取出等待中的审批句柄：已超时/已取消的审批绝不落盘修改会话白名单
+    let tx = st
+        .approve_waiters
+        .lock()
+        .map_err(|_| "mutex".to_string())?
+        .remove(&id);
+    let Some((waiter_sid, tx)) = tx else {
+        return Ok(json!({ "ok": false, "reason": "这条审批已经不用管了" }));
+    };
+    // 「本会话都允许」：确认审批仍有效后，再把它记进会话 meta，之后同类工具直接放行
     let mut allowed: Option<String> = None;
     if ok {
-        if let (Some(tool), Some(sid)) = (always.as_ref(), session.as_ref()) {
-            if let Some(mut meta) = store::session_meta_of(&app, sid) {
+        let target_sid = session.as_deref().unwrap_or(waiter_sid.as_str());
+        if let Some(tool) = always.as_ref() {
+            if let Some(mut meta) = store::session_meta_of(&app, target_sid) {
                 if let Some(prefix) = tool.strip_prefix("cmd:") {
                     if !prefix.trim().is_empty()
                         && !meta.allow_cmd.iter().any(|x| x == prefix)
@@ -972,18 +1000,8 @@ pub fn agent_approval_result(
             }
         }
     }
-    let tx = st
-        .approve_waiters
-        .lock()
-        .map_err(|_| "mutex".to_string())?
-        .remove(&id);
-    match tx {
-        Some((_sid, tx)) => {
-            let _ = tx.send(ok);
-            Ok(json!({ "ok": true, "allowed": allowed }))
-        }
-        None => Ok(json!({ "ok": false, "reason": "这条审批已经不用管了" })),
-    }
+    let _ = tx.send(ok);
+    Ok(json!({ "ok": true, "allowed": allowed }))
 }
 
 /// 把"文本"页/附件写进工作区（二进制也用这个）
