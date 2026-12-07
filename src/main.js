@@ -2055,6 +2055,9 @@ function syncBrowserParamsAuto(tab) {
 }
 
 function showPane(tab) {
+  document.querySelectorAll(".agselect-menu").forEach((el) => { el.hidden = true; });
+  const morePop = document.getElementById("ag-more-pop");
+  if (morePop) morePop.hidden = true;
   const btn = document.querySelector(`.navitem[data-tab="${tab}"]`);
   if (btn) document.querySelectorAll(".navitem").forEach((b) => b.classList.toggle("active", b === btn));
   const advToggle = document.getElementById("nav-advanced-toggle");
@@ -6347,7 +6350,12 @@ function cmdOpenEditor() {
   };
 
   const closeMask = () => { mask.remove(); document.removeEventListener("keydown", onKey); };
-  const onKey = (e) => { if (e.key === "Escape") { e.preventDefault(); closeMask(); } };
+  const onKey = (e) => {
+    const modals = document.querySelectorAll(".kdmodal");
+    if (e.key === "Escape" && modals[modals.length - 1] === mask) {
+      e.preventDefault(); e.stopPropagation(); closeMask();
+    }
+  };
   document.addEventListener("keydown", onKey);
   close.onclick = closeMask;
   mask.onclick = (e) => { if (e.target === mask) closeMask(); };
@@ -6607,9 +6615,17 @@ function qsOpenEditor() {
     });
   };
   redraw();
+  const closeMask = () => { mask.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = (e) => {
+    const modals = document.querySelectorAll(".kdmodal");
+    if (e.key === "Escape" && modals[modals.length - 1] === mask) {
+      e.preventDefault(); e.stopPropagation(); closeMask();
+    }
+  };
+  document.addEventListener("keydown", onKey);
   add.onclick = async () => { if (await qsEditEntry(-1)) redraw(); };
-  close.onclick = () => mask.remove();
-  mask.onclick = (e) => { if (e.target === mask) mask.remove(); };
+  close.onclick = closeMask;
+  mask.onclick = (e) => { if (e.target === mask) closeMask(); };
   box.append(t, hint, bar, list);
   mask.appendChild(box);
   document.body.appendChild(mask);
@@ -8871,8 +8887,9 @@ function bindHelp() {
   }
   if ($("set-help-open")) $("set-help-open").onclick = () => openHelp();
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !m.hidden) {
+    if (e.key === "Escape" && !m.hidden && !document.querySelector(".kdmodal")) {
       e.preventDefault();
+      e.stopPropagation();
       closeHelp();
       return;
     }
@@ -9127,7 +9144,11 @@ function bindSettings() {
   agLoadVersion();
   m.addEventListener("click", (e) => { if (e.target === m) closeSettings(); });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !m.hidden) closeSettings();
+    if (e.key === "Escape" && !m.hidden && !document.querySelector(".kdmodal")
+      && (!$("helpmodal") || $("helpmodal").hidden)) {
+      e.preventDefault();
+      closeSettings();
+    }
   });
   const zh = document.getElementById("set-lang-zh");
   const enb = document.getElementById("set-lang-en");
@@ -11759,6 +11780,14 @@ async function bindAgent() {
     const pop = agEl("ag-more-pop");
     if (pop && !pop.hidden && !e.target.closest(".aghistwrap")) pop.hidden = true;
   });
+  document.addEventListener("keydown", (e) => {
+    const pop = agEl("ag-more-pop");
+    if (e.key === "Escape" && pop && !pop.hidden) {
+      pop.hidden = true;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }, true);
   if (agEl("ag-m-goal")) {
     agEl("ag-m-goal").onclick = () => {
       agEl("ag-more-pop").hidden = true;
@@ -13487,20 +13516,20 @@ function kdForm({ title, fields, okText }) {
     box.appendChild(acts);
     mask.appendChild(box);
     document.body.appendChild(mask);
-    const close = (val) => { mask.remove(); document.removeEventListener("keydown", onKey); resolve(val); };
+    const close = (val) => { mask.remove(); document.removeEventListener("keydown", onKey, true); resolve(val); };
     const collect = () => {
       const out = {};
       for (const [k, el] of Object.entries(inputs)) out[k] = el.type === "checkbox" ? el.checked : el.value;
       return out;
     };
     const onKey = (e) => {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(null); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(null); return; }
       if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter" && document.activeElement && document.activeElement.tagName === "INPUT" &&
           document.activeElement.type !== "checkbox") {
         e.preventDefault(); close(collect());
       }
     };
-    document.addEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey, true);
     cancel.onclick = () => close(null);
     ok.onclick = () => close(collect());
     mask.onclick = (e) => { if (e.target === mask) close(null); };
@@ -13626,7 +13655,7 @@ function kdConfirmDelete(items) {
     mask.appendChild(box);
     document.body.appendChild(mask);
     const onKey = (e) => {
-      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(null); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(null); }
     };
     const close = (v) => { document.removeEventListener("keydown", onKey, true); mask.remove(); resolve(v); };
     document.addEventListener("keydown", onKey, true);

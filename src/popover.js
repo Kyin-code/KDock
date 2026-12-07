@@ -19,7 +19,11 @@ export function bindPopoverDismissal(root = document, selector = "details.more[o
   };
   const onKeyDown = (event) => {
     if (event.key !== "Escape") return;
-    if (closeAll()) event.preventDefault();
+    if (closeAll()) {
+      event.preventDefault();
+      event.stopPropagation();
+      event.stopImmediatePropagation();
+    }
   };
   root.addEventListener("pointerdown", onPointerDown, true);
   root.addEventListener("keydown", onKeyDown, true);

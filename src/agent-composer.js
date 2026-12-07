@@ -135,9 +135,6 @@ export function bindAgentComposer(deps) {
       if (event.target.closest(".agselect-menu") || trigger.contains(event.target)) return;
       closePolicyMenus();
     }, true);
-    document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") closePolicyMenus();
-    });
     setCustomSelectValue(select, select.value);
   };
 
@@ -409,7 +406,21 @@ export function bindAgentComposer(deps) {
         hideSlash();
       }
     }, true);
-    window.addEventListener("resize", positionSlash);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && policySelects.some((entry) => !entry.menu.hidden)) {
+        closePolicyMenus();
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    }, true);
+    window.addEventListener("resize", () => {
+      positionSlash();
+      closePolicyMenus();
+    });
+    window.addEventListener("scroll", (event) => {
+      if (event.target instanceof Element && event.target.closest(".agselect-menu")) return;
+      closePolicyMenus();
+    }, true);
     syncGoal();
     syncPolicy();
   };
@@ -417,6 +428,7 @@ export function bindAgentComposer(deps) {
   shared = {
     syncGoal,
     syncPolicy,
+    closePolicyMenus,
     saveGoal,
     refreshSlash,
     hideSlash,
