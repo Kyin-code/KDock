@@ -162,12 +162,21 @@ fn set_auto_reconnect(v: bool) {
 }
 
 /// 断线后在后台重连：每 1.5s 试一次，最多 ~20 次；期间报 reconnecting/reconnected 事件。
-/// 有"独占连接"的操作(升级/收发文件)在跑时跳过，别去抢。
-fn spawn_reconnect(app: AppHandle, st: Arc<AppState>, ep: Endpoint, session: u64) {
+/// 有"独占连接"的操作(升级/收发文件)在跑时跳过，别去抢；且不跨 5s TCP 建连持有 `LINK_OP`。
+fn spawn_reconnect(
+    app: AppHandle,
+    st: Arc<AppState>,
+    ep: Endpoint,
+    session: u64,
+    already_marked: bool,
+) {
     if st.link_session.load(Ordering::SeqCst) != session {
+        if already_marked {
+            st.reconnecting.store(false, Ordering::SeqCst);
+        }
         return;
     }
-    if st.reconnecting.swap(true, Ordering::SeqCst) {
+    if !already_marked && st.reconnecting.swap(true, Ordering::SeqCst) {
         return;
     }
     st.reconnect_attempt.store(0, Ordering::SeqCst);
@@ -182,20 +191,37 @@ fn spawn_reconnect(app: AppHandle, st: Arc<AppState>, ep: Endpoint, session: u64
             st.reconnect_attempt.store(i, Ordering::SeqCst);
             let _ = app.emit("link://reconnecting", i);
             std::thread::sleep(std::time::Duration::from_millis(1500));
-            if st.link_session.load(Ordering::SeqCst) != session {
+            if st.link_session.load(Ordering::SeqCst) != session
+                || !AUTO_RECONNECT.load(Ordering::Relaxed)
+            {
                 break;
             }
-            let guard = match LINK_OP.try_lock() {
-                Ok(g) => g,
-                Err(_) => continue,          // 正在升级/收发文件，等下一次
-            };
-            if st.link_session.load(Ordering::SeqCst) != session
-                || st.link.lock().expect("link mutex").is_some()
+            // 先试探 LINK_OP 确认当前无独占升级/文件操作，再立刻释放锁去建连，
+            // 避免 5s connect_timeout 期间卡住用户手动断开并切换新设备。
             {
-                break;                       // 已经有人接上了，或用户切了连接
+                let Ok(_probe) = LINK_OP.try_lock() else {
+                    continue;
+                };
+                if st.link_session.load(Ordering::SeqCst) != session
+                    || st.link.lock().expect("link mutex").is_some()
+                {
+                    break;
+                }
             }
             match transport::open_endpoint(&ep) {
-                Ok(conn) => {
+                Ok(mut conn) => {
+                    let Ok(guard) = LINK_OP.try_lock() else {
+                        conn.shutdown();
+                        continue;
+                    };
+                    if st.link_session.load(Ordering::SeqCst) != session
+                        || !AUTO_RECONNECT.load(Ordering::Relaxed)
+                        || st.link.lock().expect("link mutex").is_some()
+                    {
+                        conn.shutdown();
+                        drop(guard);
+                        break;
+                    }
                     let stop = Arc::new(AtomicBool::new(false));
                     // Clear the guard before spawning the reader: an immediate
                     // disconnect may legitimately start the next retry cycle.
@@ -210,18 +236,30 @@ fn spawn_reconnect(app: AppHandle, st: Arc<AppState>, ep: Endpoint, session: u64
                     if st.link_session.load(Ordering::SeqCst) == session {
                         st.reconnecting.store(true, Ordering::SeqCst);
                     }
+                    drop(guard);
                 }
                 Err(_) => {}
             }
-            drop(guard);
         }
-        if st.link_session.load(Ordering::SeqCst) == session {
-            if !connected {
-                st.reconnecting.store(false, Ordering::SeqCst);
-                st.reconnect_attempt.store(0, Ordering::SeqCst);
-                if AUTO_RECONNECT.load(Ordering::Relaxed) {
-                    let _ = app.emit("link://state", "reconnect-failed");
+        if !connected {
+            let should_emit_failed = {
+                let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
+                if st.link_session.load(Ordering::SeqCst) == session {
+                    st.reconnecting.store(false, Ordering::SeqCst);
+                    st.reconnect_attempt.store(0, Ordering::SeqCst);
+                    if st.link.lock().expect("link mutex").is_none()
+                        && st.listener.lock().expect("listener mutex").is_none()
+                    {
+                        *st.endpoint.lock().expect("endpoint mutex") = None;
+                        *st.opened_at.lock().expect("opened mutex") = None;
+                    }
+                    AUTO_RECONNECT.load(Ordering::Relaxed)
+                } else {
+                    false
                 }
+            };
+            if should_emit_failed {
+                let _ = app.emit("link://state", "reconnect-failed");
             }
         }
     });
@@ -2404,6 +2442,11 @@ fn start_reader(
         // UDP 数据报最大 65,507 B；用 4096 B 缓冲会导致 Windows 下收到 >4KB 报文直接报 WSAEMSGSIZE 断线
         let mut buf = vec![0u8; if is_datagram { 65_535 } else { READ_CHUNK }];
         let mut framer = RxFramer::default();
+        if is_terminal {
+            // SSH 保持按行切分，同时允许无换行提示符（如 `root@dev:~# `）在空闲时落盘与推送 link://data，
+            // 让序列器 expect 与 Agent port_read 都能读到终端提示符。
+            framer.auto_saw_line = true;
+        }
         let mut last_rx = Instant::now();
         let mut last_tail_at = Instant::now();
         let mut applied_poll = initial_poll;
@@ -2417,7 +2460,7 @@ fn start_reader(
             }
             let framing = *st.rx_framing.lock().expect("rx framing mutex");
             let mode = if is_terminal {
-                RxFramingMode::Line
+                RxFramingMode::Auto
             } else {
                 framing.mode
             };
@@ -2486,7 +2529,11 @@ fn start_reader(
                     if is_datagram {
                         continue;
                     }
-                    let gap = Duration::from_millis(framing.gap_ms);
+                    let gap = if is_terminal {
+                        FLUSH_IDLE
+                    } else {
+                        Duration::from_millis(framing.gap_ms)
+                    };
                     if let Some(record) = framer.take_idle(mode, last_rx.elapsed(), gap) {
                         log_rx(&app, &record.data, record.ts_ms);
                         emit_rx_tail(&app, &framer);
@@ -2510,12 +2557,12 @@ fn start_reader(
                 }
             }
         }
-        let disconnected = {
+        let (disconnected, will_reconnect) = {
             let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
             if st.link_session.load(Ordering::SeqCst) != session
                 || st.reader_seq.load(Ordering::SeqCst) != reader_id
             {
-                None
+                (None, false)
             } else {
                 if !framer.pending.is_empty() {
                     let record = framer.take_all();
@@ -2525,25 +2572,34 @@ fn start_reader(
                 let will_reconnect = AUTO_RECONNECT.load(Ordering::Relaxed)
                     && matches!(ep_for_reconnect, Some(Endpoint::TcpClient { .. }));
                 let still_listening = st.listener.lock().expect("listener mutex").is_some();
-                if !will_reconnect && !still_listening {
+                if will_reconnect {
+                    // 在 lifecycle 锁内即刻置位 reconnecting，消除 is_busy() 瞬时为 false 的窗口
+                    st.reconnecting.store(true, Ordering::SeqCst);
+                } else if !still_listening {
                     *st.endpoint.lock().expect("endpoint mutex") = None;
                     *st.opened_at.lock().expect("opened mutex") = None;
                 }
-                st.link.lock().expect("link mutex").take()
+                (st.link.lock().expect("link mutex").take(), will_reconnect)
             }
         };
         let Some(_) = disconnected else {
             return;
         };
 
+        if st.link_session.load(Ordering::SeqCst) != session {
+            if will_reconnect {
+                st.reconnecting.store(false, Ordering::SeqCst);
+            }
+            return;
+        }
         if let Some(error) = read_error {
             let _ = app.emit("link://error", format!("读取失败: {error}"));
         } else {
             let _ = app.emit("link://state", "closed");
         }
-        if AUTO_RECONNECT.load(Ordering::Relaxed) {
+        if will_reconnect {
             if let Some(ep @ Endpoint::TcpClient { .. }) = ep_for_reconnect {
-                spawn_reconnect(app, st, ep, session);
+                spawn_reconnect(app, st, ep, session, true);
             }
         }
     });
