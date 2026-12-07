@@ -2063,13 +2063,53 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .agentchat .agmsg.assistant:has(.agvizmount) > .bubble {
   width: 100%; max-width: 100%;
 }
+.agviz-bar {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 8px 12px; flex-wrap: wrap; margin-bottom: 9px;
+}
+.agviz-bar-compact { justify-content: flex-end; margin-bottom: 4px; }
 .agviz-head {
-  display: flex; flex-direction: column; gap: 3px; margin-bottom: 9px;
+  display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 200px;
 }
 .agviz-head strong { font-size: 13px; font-weight: 650; line-height: 1.35; }
 .agviz-head span { color: hsl(var(--muted-foreground)); font-size: 11.5px; line-height: 1.5; }
+.agviz-tools {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  opacity: .72; transition: opacity .15s ease;
+}
+.agvizmount:hover .agviz-tools,
+.agvizmount:focus-within .agviz-tools { opacity: 1; }
+.agviz-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: 22px; padding: 0 7px; border-radius: 6px;
+  border: 1px solid var(--surface-line); background: var(--surface-2);
+  color: hsl(var(--muted-foreground)); font: 11px/1 var(--font-ui);
+  font-variant-numeric: tabular-nums; cursor: pointer;
+  transition: color .14s ease, border-color .14s ease, background .14s ease;
+}
+.agviz-btn-icon { width: 22px; padding: 0; font-size: 13px; }
+.agviz-btn-zoom { min-width: 42px; padding: 0 5px; }
+.agviz-btn:hover { color: hsl(var(--foreground)); border-color: hsl(var(--primary) / .45); }
+.agviz-btn.active {
+  color: hsl(var(--primary)); border-color: hsl(var(--primary) / .5);
+  background: hsl(var(--primary) / .1);
+}
+.agviz-btn.copied { color: hsl(var(--success)); border-color: hsl(var(--success) / .45); }
+.agviz-btn.failed { color: hsl(var(--destructive)); border-color: hsl(var(--destructive) / .45); }
 .agviz-canvas { position: relative; width: 100%; min-width: 0; }
-.agviz-canvas svg { display: block; width: 100%; height: auto; overflow: visible; }
+.agviz-stage { width: 100%; max-width: 100%; overflow: visible; }
+.agviz-stage.is-zoomed { overflow-x: auto; padding-bottom: 4px; }
+.agviz-stage svg { display: block; width: 100%; height: auto; overflow: visible; }
+.agviz-svg-root {
+  margin: 0 auto; color: hsl(var(--foreground)); font-family: var(--font-ui);
+  overflow: visible;
+}
+.agviz-source {
+  margin: 0; padding: 10px 12px; max-height: 320px; overflow: auto;
+  border: 1px solid var(--surface-line); border-radius: 8px;
+  background: var(--surface-2); color: hsl(var(--foreground));
+  font: 11.5px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .agviz-grid { stroke: hsl(var(--muted-foreground) / .14); stroke-width: 1; }
 .agviz-axis { stroke: hsl(var(--muted-foreground) / .32); stroke-width: 1; }
 .agviz-tick {

@@ -9602,6 +9602,11 @@ function agMd(text) {
     const index = visuals.push(config.trim()) - 1;
     return `\u0000V${index}\u0000`;
   });
+  src = src.replace(/```(?:svg|kdock-svg)\s*\n([\s\S]*?)```/gi, (full, markup) => {
+    if (!/<svg[\s>]/i.test(markup)) return full;
+    const index = visuals.push(JSON.stringify({ type: "svg", svg: markup.trim() })) - 1;
+    return `\u0000V${index}\u0000`;
+  });
   let s = agEscape(src);
   const blocks = [];
   s = s.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n?([\s\S]*?)```/g, (_m, lang, code) => {

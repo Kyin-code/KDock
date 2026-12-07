@@ -1,5 +1,7 @@
+import { sanitizeSvgToElement, serializeSvgForExport } from "./agent-visualize-svg.js";
+
 const CHART_TYPES = new Set([
-  "line", "area", "bar", "barh", "scatter", "pie", "donut", "sparkline",
+  "line", "area", "bar", "barh", "scatter", "pie", "donut", "sparkline", "svg",
 ]);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -18,9 +20,14 @@ export const PALETTE = [
 ];
 
 const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([^;{}<>()]+\)|[a-zA-Z]{3,24})$/;
+const ZOOM_STEPS = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const renderCache = new WeakMap();
+const zoomCache = new WeakMap();
 let themeObserver = null;
 let resizeObserver = null;
+
+const isEnglish = () =>
+  typeof document !== "undefined" && document.documentElement?.dataset?.lang === "en";
 
 export const paletteKey = (index) => {
   const entry = PALETTE[((index % PALETTE.length) + PALETTE.length) % PALETTE.length];
@@ -90,7 +97,24 @@ export function formatNumber(value) {
 
 export function normalize(config) {
   if (!config || typeof config !== "object") throw new Error("visualize 配置必须是 JSON 对象");
-  const type = CHART_TYPES.has(config.type) ? config.type : "line";
+  const rawType = String(config.type || "").toLowerCase();
+  const inferredSvg = !rawType && typeof (config.svg ?? config.markup) === "string";
+  const type = inferredSvg ? "svg" : (CHART_TYPES.has(rawType) ? rawType : "line");
+  const hasExplicitHeight = Number.isFinite(Number(config.height)) && Number(config.height) > 0;
+  if (type === "svg") {
+    const svg = String(config.svg ?? config.markup ?? config.content ?? "").trim();
+    if (!svg) throw new Error("visualize svg 缺少 svg 内容");
+    const height = Math.max(160, Math.min(820, hasExplicitHeight ? Number(config.height) : 640));
+    return {
+      ...config,
+      type: "svg",
+      svg,
+      title: String(config.title || ""),
+      subtitle: String(config.subtitle || ""),
+      hasExplicitHeight,
+      height,
+    };
+  }
   const x = Array.isArray(config.x) ? config.x : Array.isArray(config.labels) ? config.labels : [];
   let series = Array.isArray(config.series) ? config.series : [];
   if (!series.length && Array.isArray(config.values)) {
@@ -110,7 +134,6 @@ export function normalize(config) {
     showLabels: Boolean(item?.show_labels),
   }));
   if (!series.length) throw new Error("visualize 缺少 series");
-  const hasExplicitHeight = Number.isFinite(Number(config.height)) && Number(config.height) > 0;
   const minHeight = type === "sparkline" ? 80 : 140;
   const defaultHeight = type === "sparkline" ? 120 : 260;
   const height = Math.max(minHeight, Math.min(680, hasExplicitHeight ? Number(config.height) : defaultHeight));
@@ -330,7 +353,9 @@ function chartHeader(config) {
 }
 
 function chartLegend(config) {
-  if (config.series.length <= 1 || ["pie", "donut", "barh"].includes(config.type)) return null;
+  if (!config.series?.length || config.series.length <= 1 || ["pie", "donut", "barh", "svg"].includes(config.type)) {
+    return null;
+  }
   const legend = html("div", "agviz-legend");
   config.series.forEach((item, index) => {
     const row = html("span", "agviz-legend-item");
@@ -340,6 +365,131 @@ function chartLegend(config) {
     legend.appendChild(row);
   });
   return legend;
+}
+
+async function copyPlainText(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+  document.body.appendChild(area);
+  area.select();
+  const ok = document.execCommand("copy");
+  area.remove();
+  if (!ok) throw new Error("copy failed");
+}
+
+function downloadSvgMarkup(svgText, title) {
+  const safeBase = String(title || "kdock-diagram")
+    .trim()
+    .replace(/[\\/:*?"<>|]+/g, "-")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 48) || "kdock-diagram";
+  const blob = new Blob([svgText], { type: "image/svg+xml;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${safeBase}.svg`;
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function makeToolButton(label, title, className = "") {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = className ? `agviz-btn ${className}` : "agviz-btn";
+  btn.textContent = label;
+  btn.title = title;
+  btn.setAttribute("aria-label", title);
+  return btn;
+}
+
+function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
+  if (config.type === "sparkline" || !svgEl) return null;
+  const en = isEnglish();
+  const tools = html("div", "agviz-tools");
+  const baseMaxHeight = svgEl.style.maxHeight || "";
+
+  const applyZoom = (nextScale) => {
+    const clamped = Math.max(ZOOM_STEPS[0], Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1], nextScale));
+    zoomCache.set(mount, clamped);
+    resetBtn.textContent = `${Math.round(clamped * 100)}%`;
+    if (Math.abs(clamped - 1) < 1e-3) {
+      svgEl.style.width = "";
+      svgEl.style.maxHeight = baseMaxHeight;
+      stage.classList.remove("is-zoomed");
+    } else {
+      svgEl.style.width = `${Math.round(clamped * 100)}%`;
+      svgEl.style.maxHeight = "none";
+      stage.classList.add("is-zoomed");
+    }
+  };
+
+  const outBtn = makeToolButton("−", en ? "Zoom out" : "缩小", "agviz-btn-icon");
+  const resetBtn = makeToolButton("100%", en ? "Reset zoom" : "重置缩放", "agviz-btn-zoom");
+  const inBtn = makeToolButton("+", en ? "Zoom in" : "放大", "agviz-btn-icon");
+
+  outBtn.onclick = () => {
+    const cur = zoomCache.get(mount) ?? 1;
+    const prev = [...ZOOM_STEPS].reverse().find((s) => s < cur - 1e-3) ?? ZOOM_STEPS[0];
+    applyZoom(prev);
+  };
+  resetBtn.onclick = () => applyZoom(1);
+  inBtn.onclick = () => {
+    const cur = zoomCache.get(mount) ?? 1;
+    const next = ZOOM_STEPS.find((s) => s > cur + 1e-3) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
+    applyZoom(next);
+  };
+  tools.append(outBtn, resetBtn, inBtn);
+
+  if (sourceCode) {
+    let showingSource = false;
+    const codeBtn = makeToolButton(en ? "Code" : "源码", en ? "Toggle SVG source" : "切换 SVG 源码");
+    codeBtn.onclick = () => {
+      showingSource = !showingSource;
+      sourceCode.hidden = !showingSource;
+      stage.hidden = showingSource;
+      codeBtn.classList.toggle("active", showingSource);
+      codeBtn.textContent = showingSource ? (en ? "View" : "图形") : (en ? "Code" : "源码");
+    };
+    tools.appendChild(codeBtn);
+  }
+
+  let copyTimer = 0;
+  const copyBtn = makeToolButton(en ? "Copy" : "复制", en ? "Copy SVG" : "复制 SVG");
+  copyBtn.onclick = async () => {
+    clearTimeout(copyTimer);
+    try {
+      await copyPlainText(serializeSvgForExport(svgEl));
+      copyBtn.classList.remove("failed");
+      copyBtn.classList.add("copied");
+      copyBtn.textContent = isEnglish() ? "Copied" : "已复制";
+    } catch (_) {
+      copyBtn.classList.remove("copied");
+      copyBtn.classList.add("failed");
+      copyBtn.textContent = isEnglish() ? "Failed" : "失败";
+    }
+    copyTimer = setTimeout(() => {
+      if (!copyBtn.isConnected) return;
+      copyBtn.classList.remove("copied", "failed");
+      copyBtn.textContent = isEnglish() ? "Copy" : "复制";
+    }, 1200);
+  };
+
+  const saveBtn = makeToolButton("SVG", en ? "Export SVG" : "导出 SVG");
+  saveBtn.onclick = () => downloadSvgMarkup(serializeSvgForExport(svgEl), config.title || config.type);
+
+  tools.append(copyBtn, saveBtn);
+  applyZoom(zoomCache.get(mount) ?? 1);
+  return tools;
 }
 
 function axes(svg, config, box, { yDomain, xDomain, labels, bandAxis }) {
@@ -814,20 +964,55 @@ export function renderVisualization(mount, configOverride) {
     return;
   }
   const width = Math.max(300, Math.min(860, Math.round(mount.clientWidth || 720)));
+  let svgEl = null;
+  let sanitizedMarkup = "";
+  try {
+    if (config.type === "svg") {
+      const result = sanitizeSvgToElement(config.svg, {
+        title: config.title || "SVG Diagram",
+        maxHeight: config.hasExplicitHeight ? config.height : 640,
+      });
+      svgEl = result.svg;
+      sanitizedMarkup = new XMLSerializer().serializeToString(svgEl);
+    } else if (["pie", "donut"].includes(config.type)) {
+      svgEl = drawPie(config, width);
+    } else if (config.type === "barh") {
+      svgEl = drawHorizontalBars(config, width);
+    } else {
+      svgEl = drawCartesian(config, width);
+    }
+  } catch (error) {
+    mount.innerHTML = "";
+    mount.appendChild(html("div", "agviz-error", error?.message || String(error)));
+    return;
+  }
+
   mount.innerHTML = "";
   mount.classList.add("agviz");
   mount.setAttribute("role", "figure");
   if (config.title) mount.setAttribute("aria-label", config.title);
-  const head = chartHeader(config);
-  if (head) mount.appendChild(head);
+
   const canvas = html("div", "agviz-canvas");
-  canvas.appendChild(
-    ["pie", "donut"].includes(config.type)
-      ? drawPie(config, width)
-      : config.type === "barh"
-        ? drawHorizontalBars(config, width)
-        : drawCartesian(config, width),
-  );
+  const stage = html("div", "agviz-stage");
+  stage.appendChild(svgEl);
+  canvas.appendChild(stage);
+
+  let sourceCode = null;
+  if (config.type === "svg" && sanitizedMarkup) {
+    sourceCode = html("pre", "agviz-source", sanitizedMarkup);
+    sourceCode.hidden = true;
+    canvas.appendChild(sourceCode);
+  }
+
+  const head = chartHeader(config);
+  const tools = buildToolbar(mount, { config, stage, svgEl, sourceCode });
+  if (head || tools) {
+    const bar = html("div", head ? "agviz-bar" : "agviz-bar agviz-bar-compact");
+    if (head) bar.appendChild(head);
+    if (tools) bar.appendChild(tools);
+    mount.appendChild(bar);
+  }
+
   bindTooltip(canvas);
   if (["pie", "donut"].includes(config.type)) canvas.appendChild(pieLegend(config));
   mount.appendChild(canvas);
