@@ -496,15 +496,23 @@ function applyEndpointToUi(ep) {
       if (ep.config) {
         if (ep.config.baud) {
           const b = Number(ep.config.baud);
-          if (b > 0) currentBaud = b;
           const baudSel = $("baud");
           const hasStd = baudSel && [...baudSel.options].some((x) => x.value === String(ep.config.baud));
           if (hasStd) {
+            if ($("baud-custom-chk")?.checked) {
+              $("baud-custom-chk").checked = false;
+              $("baud-custom-chk").dispatchEvent(new Event("change"));
+            }
+            if (b > 0) currentBaud = b;
             baudSel.value = String(ep.config.baud);
-            if ($("baud-custom-chk")) { $("baud-custom-chk").checked = false; $("baud-custom-chk").dispatchEvent(new Event("change")); }
+            baudSel.dispatchEvent(new Event("change"));
           } else if (b > 0 && $("baud-custom")) {
+            if ($("baud-custom-chk") && !$("baud-custom-chk").checked) {
+              $("baud-custom-chk").checked = true;
+              $("baud-custom-chk").dispatchEvent(new Event("change"));
+            }
             $("baud-custom").value = String(b);
-            if ($("baud-custom-chk")) { $("baud-custom-chk").checked = true; $("baud-custom-chk").dispatchEvent(new Event("change")); }
+            $("baud-custom").dispatchEvent(new Event("input"));
           }
         }
         if (ep.config.data_bits) setSel("data-bits", ep.config.data_bits);
@@ -2904,6 +2912,7 @@ const FL_TOOLS = {
         if (o.probe) a.push("-u", o.probe);
         return a;
       }
+      if (o.action !== "flash") throw new Error("pyOCD 只支持烧录 / 擦除 / 复位");
       const a = ["flash", "-t", target];
       if (o.probe) a.push("-u", o.probe);
       if (isBin) a.push("-a", o.addr || "0x08000000");
@@ -4631,7 +4640,10 @@ function bindAdb() {
         void adbRefreshDevices();
       } else if (preset === "wireless") {
         showAdbPage("connect");
-        $("adb-pair-addr").focus();
+        const pair = $("adb-pair-addr");
+        const det = pair?.closest("details");
+        if (det) det.open = true;
+        pair?.focus();
         void adbMdnsScan(true);
       } else if (preset === "smooth") {
         $("adb-fps").value = "20";
