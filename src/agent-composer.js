@@ -191,7 +191,7 @@ export function bindAgentComposer(deps) {
   const saveGoal = async (goal, { run = false } = {}) => {
     let meta = getMeta();
     if (!meta) {
-      await newSession();
+      await newSession(undefined, { keepInput: true });
       meta = getMeta();
       if (!meta) return false;
     }

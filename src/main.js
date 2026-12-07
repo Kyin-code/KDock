@@ -9480,7 +9480,7 @@ function agEnsureUx() {
         agLoadTree();
       },
       attachBytes: async (name, bytes) => {
-        if (!agMeta) await agNewSession();
+        if (!agMeta) await agNewSession(undefined, { keepInput: true });
         if (!agMeta) return;
         const saved = await invoke("agent_workspace_write_bytes", {
           sessionId: agMeta.id, path: name, data: Array.from(bytes),
@@ -10157,13 +10157,13 @@ function agSyncLiveDurations() {
 }
 
 /** One Codex-style activity block for a complete assistant turn. */
-function agActivityNode(events, title = "") {
+function agActivityNode(events, title = "", isLive = agRunning) {
   const items = buildActivityItems(events);
   if (!items.length) return null;
   const stats = summarizeActivity(items);
   const wrap = document.createElement("div");
   wrap.className = "agtoolgroup agactivity";
-  if (stats.pending && agRunning) wrap.classList.add("live");
+  if (stats.pending && isLive) wrap.classList.add("live");
   if (stats.failures) wrap.classList.add("bad");
   const head = document.createElement("div");
   head.className = "ghead";
@@ -10182,7 +10182,7 @@ function agActivityNode(events, title = "") {
   const status = document.createElement("span");
   status.className = "gst" + (stats.failures ? " bad" : "");
   const livePrefix = stats.pending
-    ? (agRunning ? `${en("进行中")} ${stats.pending}` : en("已中断"))
+    ? (isLive ? `${en("进行中")} ${stats.pending}` : en("已中断"))
     : stats.failures
       ? `${stats.failures} ${en("个失败")}`
       : en("完成");
@@ -10191,11 +10191,11 @@ function agActivityNode(events, title = "") {
     const ts = Number(it.ts || it.callTs || 0);
     if (ts > 0 && (!firstTs || ts < firstTs)) firstTs = ts;
   }
-  const duration = stats.pending && agRunning && firstTs
+  const duration = stats.pending && isLive && firstTs
     ? agActivityDuration(Math.max(0, Date.now() - firstTs))
     : agActivityDuration(stats.durationMs);
   status.textContent = duration ? `${livePrefix} · ${duration}` : livePrefix;
-  if (stats.pending && agRunning && firstTs) {
+  if (stats.pending && isLive && firstTs) {
     status.dataset.liveStart = String(firstTs);
     status.dataset.livePrefix = livePrefix;
     queueMicrotask(agSyncLiveDurations);
@@ -10259,9 +10259,10 @@ function agTurnProcessNode(turn) {
   const status = document.createElement("span");
   status.className = "gst" + (stats.failures ? " bad" : "");
   const duration = agActivityDuration(turn.durationMs);
+  const turnActive = !turn.complete && agRunning;
   status.textContent = [
     stats.failures ? `${stats.failures} ${en("个失败")}` : "",
-    stats.pending ? (agRunning ? `${en("进行中")} ${stats.pending}` : en("已中断")) : "",
+    stats.pending ? (turnActive ? `${en("进行中")} ${stats.pending}` : en("已中断")) : "",
     duration,
   ].filter(Boolean).join(" · ") || en("已折叠");
   head.append(name, list, status);
@@ -10270,7 +10271,7 @@ function agTurnProcessNode(turn) {
   body.className = "gbody";
   for (const part of processParts) {
     if (part.kind === "activity") {
-      const activity = agActivityNode(part.events, en("步骤"));
+      const activity = agActivityNode(part.events, en("步骤"), turnActive);
       if (activity) body.appendChild(activity);
     } else {
       agAppendEvent(part.event, false, { running: true, target: body });
@@ -10454,7 +10455,10 @@ function agBuildApprovalCard(item) {
         }
       } catch (err) {
         item.busy = false;
-        buttons.forEach((b) => { b.disabled = false; });
+        const liveActs = acts.isConnected
+          ? acts
+          : document.querySelector(`#ag-chat .agapprove[data-approval-id="${CSS.escape(item.id || "")}"] .acts`);
+        (liveActs ? [...liveActs.querySelectorAll("button")] : buttons).forEach((b) => { b.disabled = false; });
         toast(en("审批提交失败：") + String(err), true);
       }
     };
@@ -14779,6 +14783,18 @@ const TB_PAGES = [["link", "传输"], ["cmds", "命令表"], ["upgrade", "固件
   ["kb", "浏览器"], ["debug", "调试"]];
 const TB_THEME_NAME = { dark: "暗色", light: "亮色", auto: "跟随系统" };
 function tbCmd(action) { return invoke("win_ctl", { action }).catch((e) => toast("窗口操作失败: " + e)); }
+async function tbRequestClose() {
+  if (agRunning || agRunSessions.size > 0) {
+    const r = await agDialog({
+      title: en("确认退出"),
+      text: en("Agent 正在执行任务，现在关闭会中断当前操作，确定退出吗？"),
+      danger: true,
+      okText: en("仍要退出"),
+    });
+    if (!r.ok) return;
+  }
+  tbCmd("close");
+}
 function tbCloseMenus() {
   const had = document.querySelectorAll(".tb-menu-pop").length > 0;
   document.querySelectorAll(".tb-menu-pop").forEach((p) => p.remove());
@@ -14817,7 +14833,7 @@ function tbMenuDefs() {
       { t: "导入编排 JSON…", run: () => $("sq-load").click() },
       { t: "导出编排 JSON…", run: () => $("sq-save").click() },
       { sep: 1 },
-      { t: "退出 KDock", k: "Alt+F4", run: () => tbCmd("close") },
+      { t: "退出 KDock", k: "Alt+F4", run: () => tbRequestClose() },
     ]},
     { label: "编辑", items: [
       { t: "清空输出", run: () => $("clear").click() },
@@ -14912,18 +14928,7 @@ function bindTitleBar() {
   });
   $("win-min").onclick = () => tbCmd("min");
   $("win-max").onclick = () => tbCmd("toggle_max");
-  $("win-close").onclick = async () => {
-    if (agRunning || agRunSessions.size > 0) {
-      const r = await agDialog({
-        title: en("确认退出"),
-        text: en("Agent 正在执行任务，现在关闭会中断当前操作，确定退出吗？"),
-        danger: true,
-        okText: en("仍要退出"),
-      });
-      if (!r.ok) return;
-    }
-    tbCmd("close");
-  };
+  $("win-close").onclick = tbRequestClose;
   if ($("nav-settings")) $("nav-settings").addEventListener("click", (e) => { e.stopPropagation(); openSettings("general"); });
   if ($("tb-settings")) $("tb-settings").onclick = () => openSettings("theme");
   // 主题 / 翻译 / 帮助改由设置页和 F1 提供，右上角留给连接状态和 IP 归属地。
