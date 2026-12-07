@@ -2068,7 +2068,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 }
 .agviz-head strong { font-size: 13px; font-weight: 650; line-height: 1.35; }
 .agviz-head span { color: hsl(var(--muted-foreground)); font-size: 11.5px; line-height: 1.5; }
-.agviz-canvas { width: 100%; min-width: 0; }
+.agviz-canvas { position: relative; width: 100%; min-width: 0; }
 .agviz-canvas svg { display: block; width: 100%; height: auto; overflow: visible; }
 .agviz-grid { stroke: hsl(var(--muted-foreground) / .14); stroke-width: 1; }
 .agviz-axis { stroke: hsl(var(--muted-foreground) / .32); stroke-width: 1; }
@@ -2077,8 +2077,20 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   font-size: 10.5px; font-variant-numeric: tabular-nums;
 }
 .agviz-label { fill: hsl(var(--muted-foreground)); font-family: var(--font-ui); font-size: 10.5px; }
+.agviz-pt-label {
+  fill: hsl(var(--foreground)); font-family: var(--font-mono);
+  font-size: 9.5px; pointer-events: none;
+}
 .agviz-line { vector-effect: non-scaling-stroke; }
-.agviz-mark { cursor: default; }
+.agviz-mark { cursor: default; transition: opacity .12s ease; }
+.agviz-mark:hover { opacity: .85; }
+.agviz-tip {
+  position: absolute; z-index: 6; pointer-events: none;
+  max-width: 260px; padding: 4px 8px; border-radius: 6px;
+  background: var(--surface-overlay); border: 1px solid var(--surface-line);
+  box-shadow: var(--shadow-1); color: hsl(var(--foreground));
+  font: 11px/1.35 var(--font-mono); white-space: nowrap;
+}
 .agviz-value {
   fill: hsl(var(--foreground)); font-family: var(--font-ui);
   font-size: 10.5px; font-variant-numeric: tabular-nums;

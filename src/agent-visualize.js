@@ -3,10 +3,32 @@ const CHART_TYPES = new Set([
 ]);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const paletteKeys = ["--primary", "--success", "--warning", "--destructive", "--muted-foreground"];
+
+export const PALETTE = [
+  { token: "--primary" },
+  { token: "--success" },
+  { token: "--warning" },
+  { token: "--destructive" },
+  { dark: "hsl(192 78% 58%)", light: "hsl(192 78% 36%)" },
+  { dark: "hsl(268 78% 72%)", light: "hsl(266 64% 52%)" },
+  { dark: "hsl(24 90% 62%)", light: "hsl(24 84% 46%)" },
+  { dark: "hsl(332 78% 66%)", light: "hsl(332 68% 48%)" },
+  { dark: "hsl(88 64% 54%)", light: "hsl(90 58% 36%)" },
+  { token: "--muted-foreground" },
+];
+
+const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([^;{}<>()]+\)|[a-zA-Z]{3,24})$/;
 const renderCache = new WeakMap();
 let themeObserver = null;
 let resizeObserver = null;
+
+export const paletteKey = (index) => {
+  const entry = PALETTE[((index % PALETTE.length) + PALETTE.length) % PALETTE.length];
+  return entry.token || `palette:${((index % PALETTE.length) + PALETTE.length) % PALETTE.length}`;
+};
+
+const isLightTheme = () =>
+  typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
 
 const el = (name, attrs = {}, text = "") => {
   const node = document.createElementNS(SVG_NS, name);
@@ -24,18 +46,40 @@ const html = (name, className, text = "") => {
   return node;
 };
 
-const color = (key) =>
-  key.startsWith("--")
-    ? `hsl(${getComputedStyle(document.documentElement).getPropertyValue(key).trim()})`
-    : key;
+export const color = (key, lightOverride) => {
+  const raw = String(key || "").trim();
+  const light = typeof lightOverride === "boolean" ? lightOverride : isLightTheme();
+  if (raw.startsWith("--")) {
+    if (typeof document !== "undefined" && typeof getComputedStyle === "function") {
+      const val = getComputedStyle(document.documentElement).getPropertyValue(raw).trim();
+      if (val) return `hsl(${val})`;
+    }
+    return light ? "hsl(224 72% 56%)" : "hsl(217 92% 74%)";
+  }
+  if (raw.startsWith("palette:")) {
+    const idx = Number(raw.slice(8));
+    const entry = PALETTE[idx];
+    if (entry) {
+      if (entry.token) return color(entry.token, light);
+      return light ? entry.light : entry.dark;
+    }
+  }
+  if (SAFE_COLOR_RE.test(raw)) return raw;
+  return color("--primary", light);
+};
 
 const number = (value) => {
   const n = Number(value);
   return Number.isFinite(n) ? n : 0;
 };
 
-function formatNumber(value) {
-  const n = number(value);
+const cleanZero = (value) => {
+  if (!Number.isFinite(value)) return 0;
+  return Math.abs(value) < 1e-12 ? 0 : Number(value.toPrecision(12));
+};
+
+export function formatNumber(value) {
+  const n = cleanZero(number(value));
   const abs = Math.abs(n);
   if (abs >= 1e9) return `${+(n / 1e9).toFixed(2)}G`;
   if (abs >= 1e6) return `${+(n / 1e6).toFixed(2)}M`;
@@ -44,7 +88,7 @@ function formatNumber(value) {
   return `${+n.toFixed(2)}`;
 }
 
-function normalize(config) {
+export function normalize(config) {
   if (!config || typeof config !== "object") throw new Error("visualize 配置必须是 JSON 对象");
   const type = CHART_TYPES.has(config.type) ? config.type : "line";
   const x = Array.isArray(config.x) ? config.x : Array.isArray(config.labels) ? config.labels : [];
@@ -56,61 +100,225 @@ function normalize(config) {
     name: String(item?.name || `Series ${index + 1}`),
     values: Array.isArray(item?.values) ? item.values : [],
     points: Array.isArray(item?.points) ? item.points : [],
-    color: item?.color || paletteKeys[index % paletteKeys.length],
+    color: item?.color || paletteKey(index),
+    connect: Boolean(item?.connect),
+    closed: Boolean(item?.closed),
+    dashed: Boolean(item?.dashed),
+    fillOpacity: Number.isFinite(Number(item?.fill_opacity)) ? Number(item.fill_opacity) : null,
+    radius: Number.isFinite(Number(item?.radius ?? item?.r)) ? Number(item?.radius ?? item?.r) : null,
+    showDots: item?.show_dots !== false,
+    showLabels: Boolean(item?.show_labels),
   }));
   if (!series.length) throw new Error("visualize 缺少 series");
+  const hasExplicitHeight = Number.isFinite(Number(config.height)) && Number(config.height) > 0;
+  const minHeight = type === "sparkline" ? 80 : 140;
+  const defaultHeight = type === "sparkline" ? 120 : 260;
+  const height = Math.max(minHeight, Math.min(680, hasExplicitHeight ? Number(config.height) : defaultHeight));
+  const equalAspect = config.aspect === "equal" || config.equal_aspect === true;
   return {
     ...config,
     type,
     x,
     series,
+    shapes: Array.isArray(config.shapes) ? config.shapes : [],
     title: String(config.title || ""),
     subtitle: String(config.subtitle || ""),
     xLabel: String(config.x_label || ""),
+    xUnit: String(config.x_unit || ""),
     yLabel: String(config.y_label || ""),
     yUnit: String(config.y_unit || ""),
-    height: Math.max(140, Math.min(420, Number(config.height) || (type === "sparkline" ? 120 : 260))),
+    equalAspect,
+    showLabels: Boolean(config.show_labels),
+    pointRadius: Number.isFinite(Number(config.point_radius)) ? Number(config.point_radius) : null,
+    hasExplicitHeight,
+    height,
   };
 }
 
-function valuesOf(config) {
-  if (config.type === "scatter") {
-    return config.series.flatMap((item) =>
-      item.points.length
-        ? item.points.map((point) => number(point?.y))
-        : item.values.map((value, index) => {
-            const point = value && typeof value === "object" ? value : null;
-            return number(point?.y ?? value ?? index);
-          }),
-    );
+export function extractPoints(item, labels = []) {
+  if (item.points?.length) {
+    return item.points.map((pt, idx) => {
+      if (Array.isArray(pt)) {
+        return { x: pt[0], y: pt[1], label: pt[2], showLabel: false, radius: null };
+      }
+      if (pt && typeof pt === "object") {
+        return {
+          x: pt.x ?? idx,
+          y: pt.y,
+          label: pt.label,
+          showLabel: Boolean(pt.show_label),
+          radius: Number.isFinite(Number(pt.r ?? pt.radius)) ? Number(pt.r ?? pt.radius) : null,
+        };
+      }
+      return { x: idx, y: pt, label: undefined, showLabel: false, radius: null };
+    });
   }
-  return config.series.flatMap((item) => item.values.map(number));
+  if (item.values?.some((val) => val && typeof val === "object")) {
+    return item.values.map((val, idx) => {
+      const pt = val && typeof val === "object" ? val : null;
+      return {
+        x: pt?.x ?? labels[idx] ?? idx,
+        y: pt?.y ?? val,
+        label: pt?.label,
+        showLabel: Boolean(pt?.show_label),
+        radius: Number.isFinite(Number(pt?.r ?? pt?.radius)) ? Number(pt?.r ?? pt?.radius) : null,
+      };
+    });
+  }
+  return null;
 }
 
-function extent(config, tickCount = 5) {
-  const values = valuesOf(config);
-  let min = Math.min(...values);
-  let max = Math.max(...values);
-  if (!Number.isFinite(min) || !Number.isFinite(max)) {
-    min = 0;
-    max = 1;
+export function computeNiceRange(values, { includeZero = false, tickCount = 5, padRatio = 0 } = {}) {
+  const finite = values.map(Number).filter(Number.isFinite);
+  if (!finite.length) return [0, 1, 0.25];
+  const rawMin = Math.min(...finite);
+  const rawMax = Math.max(...finite);
+  let min = rawMin;
+  let max = rawMax;
+  if (includeZero) {
+    min = Math.min(0, min);
+    max = Math.max(0, max);
   }
-  if (["bar", "barh", "area"].includes(config.type)) min = Math.min(0, min);
   if (min === max) {
     const pad = Math.abs(min || 1) * 0.2;
     min -= pad;
     max += pad;
+  } else if (padRatio > 0) {
+    const pad = (max - min) * padRatio;
+    min -= pad;
+    max += pad;
+    if (includeZero && rawMin >= 0) min = Math.max(0, min);
+    if (includeZero && rawMax <= 0) max = Math.min(0, max);
   }
   const rawStep = (max - min) / Math.max(1, tickCount - 1);
   const power = 10 ** Math.floor(Math.log10(Math.max(rawStep, Number.EPSILON)));
   const fraction = rawStep / power;
   const niceFraction = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10;
   const step = niceFraction * power;
-  return [
-    Math.floor(min / step + 1e-9) * step,
-    Math.ceil(max / step - 1e-9) * step,
-    step,
-  ];
+  const niceMin = Math.floor(min / step + 1e-9) * step;
+  const niceMax = Math.ceil(max / step - 1e-9) * step;
+  return [cleanZero(niceMin), cleanZero(niceMax), cleanZero(step)];
+}
+
+function collectShapeCoords(shapes) {
+  const xs = [];
+  const ys = [];
+  for (const shape of shapes || []) {
+    if (!shape || typeof shape !== "object") continue;
+    for (const key of ["x", "x1", "x2", "cx"]) {
+      if (Number.isFinite(Number(shape[key]))) xs.push(Number(shape[key]));
+    }
+    if (Number.isFinite(Number(shape.x)) && Number.isFinite(Number(shape.width ?? shape.w))) {
+      xs.push(Number(shape.x) + Number(shape.width ?? shape.w));
+    }
+    for (const key of ["y", "y1", "y2", "cy"]) {
+      if (Number.isFinite(Number(shape[key]))) ys.push(Number(shape[key]));
+    }
+    if (Number.isFinite(Number(shape.y)) && Number.isFinite(Number(shape.height ?? shape.h))) {
+      ys.push(Number(shape.y) + Number(shape.height ?? shape.h));
+    }
+    if (Array.isArray(shape.points)) {
+      for (const pt of shape.points) {
+        const px = Array.isArray(pt) ? pt[0] : pt?.x;
+        const py = Array.isArray(pt) ? pt[1] : pt?.y;
+        if (Number.isFinite(Number(px))) xs.push(Number(px));
+        if (Number.isFinite(Number(py))) ys.push(Number(py));
+      }
+    }
+  }
+  return { xs, ys };
+}
+
+export function analyzeCartesian(config, width) {
+  const labels = config.x.length
+    ? config.x
+    : config.series[0].values.map((_, index) => index + 1);
+  const seriesPoints = config.series.map((item) => extractPoints(item, labels));
+  const hasExplicitPoints = seriesPoints.some(Boolean);
+  const shapeCoords = collectShapeCoords(config.shapes);
+
+  const xs = [];
+  const ys = [];
+  config.series.forEach((item, sIdx) => {
+    const pts = seriesPoints[sIdx];
+    if (pts) {
+      pts.forEach((pt, idx) => {
+        const xv = typeof pt.x === "number" ? pt.x : Number(pt.x);
+        if (Number.isFinite(xv)) xs.push(xv);
+        else if (config.type === "scatter") xs.push(idx);
+        const yv = Number(pt.y);
+        if (Number.isFinite(yv)) ys.push(yv);
+      });
+    } else if (config.type === "scatter") {
+      item.values.forEach((val, idx) => {
+        const rawX = labels[idx];
+        const xv = typeof rawX === "number" ? rawX : Number(rawX);
+        if (Number.isFinite(xv)) xs.push(xv);
+        const yv = Number(val);
+        if (Number.isFinite(yv)) ys.push(yv);
+      });
+    } else {
+      item.values.forEach((val) => {
+        const yv = Number(val);
+        if (Number.isFinite(yv)) ys.push(yv);
+      });
+    }
+  });
+  xs.push(...shapeCoords.xs);
+  ys.push(...shapeCoords.ys);
+
+  const numericX =
+    (config.type === "scatter" && xs.length > 0) ||
+    (["line", "area"].includes(config.type) && hasExplicitPoints && xs.length > 0);
+  const tickCount = width < 480 ? 4 : 5;
+  const padRatio = config.type === "scatter" ? 0.06 : 0;
+  const includeZero = ["bar", "barh", "area"].includes(config.type);
+  const yDomain = computeNiceRange(ys, { includeZero, tickCount, padRatio });
+  const xDomain = numericX
+    ? computeNiceRange(xs, { includeZero: false, tickCount, padRatio })
+    : null;
+  return { labels, seriesPoints, numericX, xDomain, yDomain };
+}
+
+export function computePlotBox({
+  width,
+  height,
+  hasExplicitHeight,
+  compact,
+  hasXLabel,
+  numericX,
+  xDomain,
+  yDomain,
+  equalAspect,
+}) {
+  const margins = {
+    left: compact ? 42 : 56,
+    right: compact ? 14 : 22,
+    top: 14,
+    bottom: compact ? (hasXLabel ? 36 : 26) : (hasXLabel ? 42 : 30),
+  };
+  let svgHeight = height;
+  const availW = Math.max(1, width - margins.left - margins.right);
+
+  if (equalAspect && numericX && xDomain && yDomain) {
+    const xSpan = Math.max(1e-9, xDomain[1] - xDomain[0]);
+    const ySpan = Math.max(1e-9, yDomain[1] - yDomain[0]);
+    if (!hasExplicitHeight) {
+      const targetPlotW = Math.min(availW, 520);
+      const targetPlotH = Math.max(180, Math.min(540, (targetPlotW * ySpan) / xSpan));
+      svgHeight = Math.round(targetPlotH + margins.top + margins.bottom);
+    }
+    const availH = Math.max(1, svgHeight - margins.top - margins.bottom);
+    const scale = Math.min(availW / xSpan, availH / ySpan);
+    const plotW = xSpan * scale;
+    const plotH = ySpan * scale;
+    const left = margins.left + (availW - plotW) / 2;
+    const top = margins.top + (availH - plotH) / 2;
+    return { svgHeight, left, top, plotW, plotH, scale, margins };
+  }
+
+  const plotH = Math.max(1, svgHeight - margins.top - margins.bottom);
+  return { svgHeight, left: margins.left, top: margins.top, plotW: availW, plotH, scale: null, margins };
 }
 
 function chartHeader(config) {
@@ -127,58 +335,78 @@ function chartLegend(config) {
   config.series.forEach((item, index) => {
     const row = html("span", "agviz-legend-item");
     const dot = html("i", "");
-    dot.style.background = color(item.color || paletteKeys[index % paletteKeys.length]);
+    dot.style.background = color(item.color || paletteKey(index));
     row.append(dot, document.createTextNode(item.name));
     legend.appendChild(row);
   });
   return legend;
 }
 
-function axes(svg, config, width, height, min, max, yStep, labels) {
-  const compact = width < 480;
-  const left = compact ? 42 : 56;
-  const right = compact ? 12 : 20;
-  const top = 12;
-  const bottom = compact ? 32 : 38;
-  const plotW = Math.max(1, width - left - right);
-  const plotH = Math.max(1, height - top - bottom);
-  const intervals = Math.max(1, Math.round((max - min) / yStep));
-  for (let i = 0; i <= intervals; i++) {
-    const y = top + (plotH * i) / intervals;
-    const value = max - yStep * i;
+function axes(svg, config, box, { yDomain, xDomain, labels, bandAxis }) {
+  const { left, top, plotW, plotH, svgHeight } = box;
+  const [yMin, yMax, yStep] = yDomain;
+  const yIntervals = Math.max(1, Math.round((yMax - yMin) / yStep));
+  for (let i = 0; i <= yIntervals; i++) {
+    const y = top + (plotH * i) / yIntervals;
+    const value = cleanZero(yMax - yStep * i);
     svg.appendChild(el("line", {
       x1: left, x2: left + plotW, y1: y, y2: y, class: "agviz-grid",
     }));
     svg.appendChild(el("text", {
-      x: left - 7, y: y + 3.5, "text-anchor": "end", class: "agviz-tick",
+      x: left - 7, y: y + 3.5, "text-anchor": "end", class: "agviz-tick agviz-ytick",
     }, formatNumber(value)));
   }
+
+  if (xDomain) {
+    const [xMin, xMax, xStep] = xDomain;
+    const xIntervals = Math.max(1, Math.round((xMax - xMin) / xStep));
+    for (let i = 0; i <= xIntervals; i++) {
+      const x = left + (plotW * i) / xIntervals;
+      const value = cleanZero(xMin + xStep * i);
+      svg.appendChild(el("line", {
+        x1: x, x2: x, y1: top, y2: top + plotH, class: "agviz-grid",
+      }));
+      svg.appendChild(el("text", {
+        x, y: top + plotH + 17, "text-anchor": "middle", class: "agviz-tick agviz-xtick",
+      }, formatNumber(value)));
+    }
+  } else if (labels.length) {
+    const maxLabels = plotW < 420 ? 5 : 8;
+    const labelStep = Math.max(1, Math.ceil(labels.length / maxLabels));
+    labels.forEach((label, index) => {
+      if (index % labelStep !== 0 && index !== labels.length - 1) return;
+      const x = bandAxis
+        ? left + (plotW / labels.length) * (index + 0.5)
+        : labels.length === 1
+          ? left + plotW / 2
+          : left + (plotW * index) / (labels.length - 1);
+      svg.appendChild(el("text", {
+        x, y: top + plotH + 17, "text-anchor": "middle", class: "agviz-tick agviz-xtick",
+      }, String(label)));
+    });
+  }
+
   svg.appendChild(el("line", {
     x1: left, x2: left, y1: top, y2: top + plotH, class: "agviz-axis",
   }));
   svg.appendChild(el("line", {
     x1: left, x2: left + plotW, y1: top + plotH, y2: top + plotH, class: "agviz-axis",
   }));
+
   if (config.yLabel) {
+    const yLabelX = Math.max(10, left - (plotW < 360 ? 34 : 44));
+    const yMid = top + plotH / 2;
     svg.appendChild(el("text", {
-      x: 9, y: top + plotH / 2, "text-anchor": "middle",
-      transform: `rotate(-90 9 ${top + plotH / 2})`, class: "agviz-label",
+      x: yLabelX, y: yMid, "text-anchor": "middle",
+      transform: `rotate(-90 ${yLabelX} ${yMid})`, class: "agviz-label",
     }, `${config.yLabel}${config.yUnit ? ` (${config.yUnit})` : ""}`));
   }
   if (config.xLabel) {
     svg.appendChild(el("text", {
-      x: left + plotW / 2, y: height - 5, "text-anchor": "middle", class: "agviz-label",
-    }, config.xLabel));
+      x: left + plotW / 2, y: Math.min(svgHeight - 5, top + plotH + 34),
+      "text-anchor": "middle", class: "agviz-label",
+    }, `${config.xLabel}${config.xUnit ? ` (${config.xUnit})` : ""}`));
   }
-  const maxLabels = compact ? 5 : 8;
-  const xStep = Math.max(1, Math.ceil(labels.length / maxLabels));
-  labels.forEach((label, index) => {
-    if (index % xStep !== 0 && index !== labels.length - 1) return;
-    const x = labels.length === 1 ? left + plotW / 2 : left + (plotW * index) / (labels.length - 1);
-    svg.appendChild(el("text", {
-      x, y: top + plotH + 17, "text-anchor": "middle", class: "agviz-tick",
-    }, String(label)));
-  });
   return { left, top, plotW, plotH };
 }
 
@@ -186,58 +414,197 @@ function xAt(index, count, area) {
   return count <= 1 ? area.left + area.plotW / 2 : area.left + (area.plotW * index) / (count - 1);
 }
 
-function yAt(value, min, max, area) {
-  return area.top + area.plotH - ((number(value) - min) / (max - min)) * area.plotH;
+function xValAt(value, xMin, xMax, area) {
+  return area.left + ((number(value) - xMin) / Math.max(1e-9, xMax - xMin)) * area.plotW;
 }
 
-function linePath(values, min, max, area, close = false) {
-  const points = values.map((value, index) => `${xAt(index, values.length, area)},${yAt(value, min, max, area)}`);
-  if (!points.length) return "";
-  if (!close) return `M${points.join("L")}`;
+function yAt(value, min, max, area) {
+  return area.top + area.plotH - ((number(value) - min) / Math.max(1e-9, max - min)) * area.plotH;
+}
+
+function linePath(coords, area, close = false) {
+  const parts = coords.map(([x, y]) => `${x},${y}`);
+  if (!parts.length) return "";
+  if (!close) return `M${parts.join("L")}`;
   const baseline = area.top + area.plotH;
-  return `M${area.left},${baseline}L${points.join("L")}L${xAt(values.length - 1, values.length, area)},${baseline}Z`;
+  return `M${coords[0][0]},${baseline}L${parts.join("L")}L${coords[coords.length - 1][0]},${baseline}Z`;
+}
+
+function drawShapes(svg, shapes, area, xDomain, yDomain) {
+  if (!shapes?.length || !xDomain) return;
+  const [xMin, xMax] = xDomain;
+  const [yMin, yMax] = yDomain;
+  for (const shape of shapes) {
+    if (!shape || typeof shape !== "object") continue;
+    const stroke = shape.stroke ? color(shape.stroke) : color("--muted-foreground");
+    const fill = shape.fill ? color(shape.fill) : "none";
+    const dash = shape.dashed ? "5 4" : undefined;
+    const strokeWidth = Number(shape.stroke_width) || 1.3;
+    const fillOpacity = Number.isFinite(Number(shape.fill_opacity)) ? Number(shape.fill_opacity) : (shape.fill ? 0.12 : undefined);
+    if (shape.type === "rect") {
+      const x1 = xValAt(shape.x, xMin, xMax, area);
+      const x2 = xValAt(Number(shape.x) + Number(shape.width ?? shape.w ?? 0), xMin, xMax, area);
+      const y1 = yAt(shape.y, yMin, yMax, area);
+      const y2 = yAt(Number(shape.y) + Number(shape.height ?? shape.h ?? 0), yMin, yMax, area);
+      svg.appendChild(el("rect", {
+        x: Math.min(x1, x2), y: Math.min(y1, y2),
+        width: Math.abs(x2 - x1), height: Math.abs(y2 - y1),
+        rx: Number(shape.rx) || 0,
+        fill, "fill-opacity": fillOpacity, stroke, "stroke-width": strokeWidth,
+        "stroke-dasharray": dash, class: "agviz-shape",
+      }));
+    } else if (shape.type === "line") {
+      svg.appendChild(el("line", {
+        x1: xValAt(shape.x1, xMin, xMax, area), y1: yAt(shape.y1, yMin, yMax, area),
+        x2: xValAt(shape.x2, xMin, xMax, area), y2: yAt(shape.y2, yMin, yMax, area),
+        stroke, "stroke-width": strokeWidth, "stroke-dasharray": dash, class: "agviz-shape",
+      }));
+    } else if (shape.type === "circle") {
+      const cx = xValAt(shape.cx ?? shape.x, xMin, xMax, area);
+      const cy = yAt(shape.cy ?? shape.y, yMin, yMax, area);
+      const rx = Math.abs(xValAt(Number(shape.cx ?? shape.x) + Number(shape.r || 0), xMin, xMax, area) - cx);
+      const ry = Math.abs(yAt(Number(shape.cy ?? shape.y) + Number(shape.r || 0), yMin, yMax, area) - cy);
+      svg.appendChild(el("ellipse", {
+        cx, cy, rx: Math.max(1, rx), ry: Math.max(1, ry),
+        fill, "fill-opacity": fillOpacity, stroke, "stroke-width": strokeWidth,
+        "stroke-dasharray": dash, class: "agviz-shape",
+      }));
+    } else if (shape.type === "polygon" && Array.isArray(shape.points) && shape.points.length >= 2) {
+      const pts = shape.points
+        .map((pt) => {
+          const px = Array.isArray(pt) ? pt[0] : pt?.x;
+          const py = Array.isArray(pt) ? pt[1] : pt?.y;
+          return `${xValAt(px, xMin, xMax, area)},${yAt(py, yMin, yMax, area)}`;
+        })
+        .join(" ");
+      svg.appendChild(el("polygon", {
+        points: pts, fill, "fill-opacity": fillOpacity,
+        stroke, "stroke-width": strokeWidth, "stroke-dasharray": dash, class: "agviz-shape",
+      }));
+    } else if (shape.type === "text" && shape.text) {
+      svg.appendChild(el("text", {
+        x: xValAt(shape.x, xMin, xMax, area), y: yAt(shape.y, yMin, yMax, area),
+        "text-anchor": shape.anchor || "middle", fill: shape.color ? color(shape.color) : stroke,
+        class: "agviz-pt-label",
+      }, String(shape.text)));
+    }
+  }
+}
+
+function computeAutoPointRadius(allMappedSeries, config) {
+  if (config.pointRadius != null) return Math.max(1.2, Math.min(10, config.pointRadius));
+  const total = allMappedSeries.reduce((sum, pts) => sum + pts.length, 0);
+  if (total <= 40) return 3.5;
+  let minDist = Infinity;
+  for (const pts of allMappedSeries) {
+    for (let i = 1; i < pts.length; i++) {
+      const dx = pts[i].px - pts[i - 1].px;
+      const dy = pts[i].py - pts[i - 1].py;
+      const d = Math.hypot(dx, dy);
+      if (d > 0.1 && d < minDist) minDist = d;
+    }
+  }
+  if (!Number.isFinite(minDist)) return 3.0;
+  return Math.max(1.8, Math.min(3.5, minDist * 0.38));
 }
 
 function drawCartesian(config, width) {
-  const height = config.height;
-  const labels = config.x.length ? config.x : config.series[0].values.map((_, index) => index + 1);
-  const tickCount = width < 480 ? 4 : 5;
-  const [min, max, step] = extent(config, tickCount);
+  const { labels, seriesPoints, numericX, xDomain, yDomain } = analyzeCartesian(config, width);
+  const [min, max] = yDomain;
+  const compact = width < 480;
+  const box = config.type === "sparkline"
+    ? {
+        svgHeight: config.height,
+        left: 8,
+        top: 8,
+        plotW: Math.max(1, width - 16),
+        plotH: Math.max(1, config.height - 16),
+      }
+    : computePlotBox({
+        width,
+        height: config.height,
+        hasExplicitHeight: config.hasExplicitHeight,
+        compact,
+        hasXLabel: Boolean(config.xLabel),
+        numericX,
+        xDomain,
+        yDomain,
+        equalAspect: config.equalAspect,
+      });
+  const height = box.svgHeight;
   const svg = el("svg", {
     viewBox: `0 0 ${width} ${height}`, width, height,
     role: "img", "aria-label": config.title || "Visualization",
   });
   svg.appendChild(el("title", {}, config.title || "Visualization"));
   const area = config.type === "sparkline"
-    ? { left: 8, top: 8, plotW: Math.max(1, width - 16), plotH: Math.max(1, height - 16) }
-    : axes(svg, config, width, height, min, max, step, labels);
+    ? { left: box.left, top: box.top, plotW: box.plotW, plotH: box.plotH }
+    : axes(svg, config, box, {
+        yDomain,
+        xDomain,
+        labels,
+        bandAxis: config.type === "bar",
+      });
+
+  drawShapes(svg, config.shapes, area, xDomain, yDomain);
+
   const count = Math.max(1, labels.length);
-  // Precompute numeric X domain for scatter charts (supports both series[].points and series[].values).
-  let scatterXMin = 0, scatterXMax = 1, hasScatterNumericX = false;
+  const zeroY = yAt(Math.max(min, Math.min(max, 0)), min, max, area);
+
   if (config.type === "scatter") {
-    const xs = [];
-    for (const item of config.series) {
-      if (item.points.length) {
-        item.points.forEach((pt, idx) => {
-          const xv = pt && typeof pt === "object" ? pt.x : idx;
-          if (typeof xv === "number" && Number.isFinite(xv)) xs.push(xv);
-        });
-      } else {
-        item.values.forEach((val, idx) => {
-          const pt = val && typeof val === "object" ? val : null;
-          const xv = pt?.x ?? labels[idx];
-          if (typeof xv === "number" && Number.isFinite(xv)) xs.push(xv);
+    const mappedSeries = config.series.map((item, sIdx) => {
+      const pts = seriesPoints[sIdx]
+        || item.values.map((val, idx) => ({ x: labels[idx] ?? idx, y: val, label: undefined, showLabel: false, radius: null }));
+      return pts.map((pt, idx) => {
+        const xv = typeof pt.x === "number" ? pt.x : Number(pt.x);
+        const px = xDomain && Number.isFinite(xv)
+          ? xValAt(xv, xDomain[0], xDomain[1], area)
+          : xAt(idx, pts.length, area);
+        const py = yAt(pt.y, min, max, area);
+        return { ...pt, px, py };
+      });
+    });
+    const autoRadius = computeAutoPointRadius(mappedSeries, config);
+    config.series.forEach((item, seriesIndex) => {
+      const stroke = color(item.color);
+      const pts = mappedSeries[seriesIndex];
+      if ((item.connect || item.closed) && pts.length >= 2) {
+        const d = `M${pts.map((p) => `${p.px},${p.py}`).join("L")}${item.closed ? "Z" : ""}`;
+        svg.appendChild(el("path", {
+          d,
+          fill: item.closed && item.fillOpacity != null ? stroke : "none",
+          "fill-opacity": item.closed && item.fillOpacity != null ? item.fillOpacity : undefined,
+          stroke,
+          "stroke-width": 1.6,
+          "stroke-linejoin": "round",
+          "stroke-linecap": "round",
+          "stroke-dasharray": item.dashed ? "5 4" : undefined,
+          class: "agviz-line",
+        }));
+      }
+      if (item.showDots) {
+        pts.forEach((pt) => {
+          const r = pt.radius ?? item.radius ?? autoRadius;
+          const tipX = pt.label != null ? pt.label : `${formatNumber(pt.x)}${config.xUnit}`;
+          const tip = `${item.name} (${tipX}, ${formatNumber(pt.y)}${config.yUnit})`;
+          const dot = el("circle", {
+            cx: pt.px, cy: pt.py, r, fill: stroke,
+            class: "agviz-mark", "data-tip": tip,
+          });
+          dot.appendChild(el("title", {}, tip));
+          svg.appendChild(dot);
+          if ((config.showLabels || item.showLabels || pt.showLabel) && pt.label != null) {
+            svg.appendChild(el("text", {
+              x: pt.px + r + 4, y: pt.py + 3,
+              class: "agviz-pt-label",
+            }, String(pt.label)));
+          }
         });
       }
-    }
-    if (xs.length) {
-      hasScatterNumericX = true;
-      scatterXMin = Math.min(...xs);
-      scatterXMax = Math.max(...xs);
-      if (scatterXMin === scatterXMax) { scatterXMin -= 1; scatterXMax += 1; }
-    }
+    });
+    return svg;
   }
-  const zeroY = yAt(Math.max(min, Math.min(max, 0)), min, max, area);
+
   config.series.forEach((item, seriesIndex) => {
     const stroke = color(item.color);
     if (config.type === "bar") {
@@ -248,53 +615,41 @@ function drawCartesian(config, width) {
         const y = yAt(value, min, max, area);
         const topY = Math.min(y, zeroY);
         const barH = Math.max(0, Math.abs(zeroY - y));
+        const tip = `${labels[index]} · ${item.name}: ${formatNumber(value)}${config.yUnit}`;
         const bar = el("rect", {
           x, y: topY, width: barW, height: barH,
-          rx: 2, fill: stroke, class: "agviz-mark",
+          rx: 2, fill: stroke, class: "agviz-mark", "data-tip": tip,
         });
-        bar.appendChild(el("title", {}, `${labels[index]} · ${item.name}: ${formatNumber(value)}${config.yUnit}`));
+        bar.appendChild(el("title", {}, tip));
         svg.appendChild(bar);
       });
-    } else if (config.type === "scatter") {
-      const pts = item.points.length
-        ? item.points.map((pt, idx) => ({
-            x: pt && typeof pt === "object" ? pt.x : idx,
-            y: pt && typeof pt === "object" ? pt.y : pt,
-            label: pt?.label,
-          }))
-        : item.values.map((val, idx) => {
-            const pt = val && typeof val === "object" ? val : null;
-            return { x: pt?.x ?? labels[idx] ?? idx, y: pt?.y ?? val, label: pt?.label };
-          });
-      pts.forEach((pt, index) => {
-        const x = hasScatterNumericX && typeof pt.x === "number" && Number.isFinite(pt.x)
-          ? area.left + ((pt.x - scatterXMin) / (scatterXMax - scatterXMin)) * area.plotW
-          : xAt(index, pts.length, area);
-        const y = yAt(pt.y, min, max, area);
-        const dot = el("circle", { cx: x, cy: y, r: 3.5, fill: stroke, class: "agviz-mark" });
-        const tipX = pt.label != null ? pt.label : formatNumber(pt.x);
-        dot.appendChild(el("title", {}, `${item.name} (${tipX}, ${formatNumber(pt.y)}${config.yUnit})`));
-        svg.appendChild(dot);
-      });
     } else {
+      const pts = seriesPoints[seriesIndex];
+      const coords = pts && xDomain
+        ? pts.map((pt) => [xValAt(pt.x, xDomain[0], xDomain[1], area), yAt(pt.y, min, max, area)])
+        : item.values.map((value, index) => [xAt(index, count, area), yAt(value, min, max, area)]);
       if (config.type === "area") {
         svg.appendChild(el("path", {
-          d: linePath(item.values, min, max, area, true),
+          d: linePath(coords, area, true),
           fill: stroke, opacity: 0.14, class: "agviz-area",
         }));
       }
       svg.appendChild(el("path", {
-        d: linePath(item.values, min, max, area),
+        d: linePath(coords, area, false),
         fill: "none", stroke, "stroke-width": 2, "stroke-linejoin": "round",
-        "stroke-linecap": "round", class: "agviz-line",
+        "stroke-linecap": "round",
+        "stroke-dasharray": item.dashed ? "5 4" : undefined,
+        class: "agviz-line",
       }));
-      if (config.type !== "sparkline" && labels.length <= 16) {
-        item.values.forEach((value, index) => {
+      if (config.type !== "sparkline" && coords.length <= 24) {
+        coords.forEach(([cx, cy], index) => {
+          const val = pts ? pts[index].y : item.values[index];
+          const xDesc = pts ? (pts[index].label ?? `${formatNumber(pts[index].x)}${config.xUnit}`) : labels[index];
+          const tip = `${xDesc} · ${item.name}: ${formatNumber(val)}${config.yUnit}`;
           const dot = el("circle", {
-            cx: xAt(index, count, area), cy: yAt(value, min, max, area), r: 3.2,
-            fill: stroke, class: "agviz-mark",
+            cx, cy, r: 3.2, fill: stroke, class: "agviz-mark", "data-tip": tip,
           });
-          dot.appendChild(el("title", {}, `${labels[index]} · ${item.name}: ${formatNumber(value)}${config.yUnit}`));
+          dot.appendChild(el("title", {}, tip));
           svg.appendChild(dot);
         });
       }
@@ -331,13 +686,17 @@ function drawHorizontalBars(config, width) {
     const endX = left + ((n - minVal) / span) * plotW;
     const bx = Math.min(zeroX, endX);
     const barW = Math.abs(endX - zeroX);
+    const labelText = String(labels[index] ?? index + 1);
+    const tip = `${labelText}: ${formatNumber(value)}${config.yUnit}`;
     svg.appendChild(el("text", {
       x: left - 8, y: y + 15, "text-anchor": "end", class: "agviz-tick",
-    }, String(labels[index] ?? index + 1)));
-    svg.appendChild(el("rect", {
+    }, labelText));
+    const rect = el("rect", {
       x: bx, y, width: Math.max(0, barW), height: 20, rx: 4,
-      fill: color(config.series[0].color), class: "agviz-mark",
-    }));
+      fill: color(config.series[0].color), class: "agviz-mark", "data-tip": tip,
+    });
+    rect.appendChild(el("title", {}, tip));
+    svg.appendChild(rect);
     svg.appendChild(el("text", {
       x: Math.max(zeroX, endX) + 6, y: y + 14, class: "agviz-value",
     }, `${formatNumber(value)}${config.yUnit}`));
@@ -387,12 +746,15 @@ function drawPie(config, width) {
   let start = 0;
   values.forEach((value, index) => {
     const end = start + (value / total) * Math.PI * 2;
+    const pct = total > 0 ? `${((value / total) * 100).toFixed(1)}%` : "0%";
+    const tip = `${config.x[index] ?? index + 1}: ${formatNumber(value)}${config.yUnit} (${pct})`;
     const slice = el("path", {
       d: arcPath(cx, cy, radius, inner, start, end),
-      fill: color(paletteKeys[index % paletteKeys.length]),
+      fill: color(paletteKey(index)),
       class: "agviz-mark",
+      "data-tip": tip,
     });
-    slice.appendChild(el("title", {}, `${config.x[index] ?? index + 1}: ${formatNumber(value)}${config.yUnit}`));
+    slice.appendChild(el("title", {}, tip));
     svg.appendChild(slice);
     start = end;
   });
@@ -404,11 +766,40 @@ function pieLegend(config) {
   config.series[0].values.forEach((value, index) => {
     const row = html("span", "agviz-legend-item");
     const dot = html("i", "");
-    dot.style.background = color(paletteKeys[index % paletteKeys.length]);
+    dot.style.background = color(paletteKey(index));
     row.append(dot, document.createTextNode(`${config.x[index] ?? index + 1}  ${formatNumber(value)}`));
     legend.appendChild(row);
   });
   return legend;
+}
+
+function bindTooltip(canvas) {
+  const tip = html("div", "agviz-tip");
+  tip.hidden = true;
+  canvas.appendChild(tip);
+  canvas.addEventListener("pointermove", (event) => {
+    const target = event.target?.closest?.("[data-tip]");
+    if (!target || !canvas.contains(target)) {
+      tip.hidden = true;
+      return;
+    }
+    const text = target.getAttribute("data-tip");
+    if (!text) {
+      tip.hidden = true;
+      return;
+    }
+    tip.textContent = text;
+    tip.hidden = false;
+    const rect = canvas.getBoundingClientRect();
+    const maxX = Math.max(4, rect.width - tip.offsetWidth - 4);
+    const x = Math.max(4, Math.min(maxX, event.clientX - rect.left + 10));
+    const y = Math.max(4, event.clientY - rect.top - tip.offsetHeight - 8);
+    tip.style.left = `${x}px`;
+    tip.style.top = `${y}px`;
+  });
+  canvas.addEventListener("pointerleave", () => {
+    tip.hidden = true;
+  });
 }
 
 export function renderVisualization(mount, configOverride) {
@@ -423,7 +814,6 @@ export function renderVisualization(mount, configOverride) {
     return;
   }
   const width = Math.max(300, Math.min(860, Math.round(mount.clientWidth || 720)));
-  const height = config.height;
   mount.innerHTML = "";
   mount.classList.add("agviz");
   mount.setAttribute("role", "figure");
@@ -438,6 +828,7 @@ export function renderVisualization(mount, configOverride) {
         ? drawHorizontalBars(config, width)
         : drawCartesian(config, width),
   );
+  bindTooltip(canvas);
   if (["pie", "donut"].includes(config.type)) canvas.appendChild(pieLegend(config));
   mount.appendChild(canvas);
   const legend = chartLegend(config);
