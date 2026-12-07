@@ -6,7 +6,7 @@ import { open as dlgOpen, save as dlgSave } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from "./flash-rom.js";
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
-import { createShortcutManager, mountShortcutSettings } from "./shortcuts.js";
+import { createShortcutManager } from "./shortcuts.js";
 import {
   agentDisplayName,
   assistantMetaText,
@@ -30,7 +30,6 @@ import { findAdbConnectService, normalizeAdbAddress, pairGuidFromText, parseAdbM
 import { logNumberColumnWidth } from "./log-gutter.js";
 import { createAsciiHistory, loadAsciiHistory, saveAsciiHistory } from "./ascii-history.js";
 import { bindPopoverDismissal } from "./popover.js";
-import { termFeed, termModes, termNew, termText } from "./terminal.js";
 import {
   appendAsciiTxEntry,
   clearTransferEntries,
@@ -208,6 +207,7 @@ let currentTermModes = { applicationCursor: false, bracketedPaste: false };
 let sshHistoryControllerPromise = null;
 let terminalKeysPromise = null;
 let terminalKeys = null;
+let termMod = null;
 let flLogNo = 0;            // 烧录日志的行号
 let sqLogNo = 0;            // 编排运行日志的行号
 
@@ -553,8 +553,12 @@ function sshHistoryController() {
 }
 
 async function ensureTerminalKeys() {
-  if (!terminalKeysPromise) terminalKeysPromise = import("./terminal-keys.js");
-  terminalKeys = await terminalKeysPromise;
+  if (!terminalKeysPromise) {
+    terminalKeysPromise = Promise.all([import("./terminal-keys.js"), import("./terminal.js")]);
+  }
+  const [keys, term] = await terminalKeysPromise;
+  terminalKeys = keys;
+  termMod = term;
   return terminalKeys;
 }
 
@@ -781,7 +785,11 @@ function stripLeadingEcho(text, ts, mine) {
 
 /** 把整段日志重放成一块终端屏（RX 原样，SYS 补一个换行） */
 function termRender() {
-  const st = termNew();
+  if (!termMod) {
+    void ensureTerminalKeys().then(() => { if (asciiMode) redrawRx(); });
+    return "";
+  }
+  const st = termMod.termNew();
   const localEcho = !!$("local-echo")?.checked;
   const mine = localEcho ? { items: [], head: 0 } : null;
   for (const e of visibleEntries(rxBuffer)) {
@@ -789,19 +797,19 @@ function termRender() {
     if (e.dir === "TX") {
       if (!localEcho) continue;                  // Remote echo is authoritative.
       const ts = e.ts_ms || 0;
-      termFeed(st, t);
+      termMod.termFeed(st, t);
       for (const ch of t) mine.items.push({ ch, ts });
       continue;
     }
     if (e.dir === "RX") {
-      termFeed(st, localEcho ? stripLeadingEcho(t, e.ts_ms || 0, mine) : t);
+      termMod.termFeed(st, localEcho ? stripLeadingEcho(t, e.ts_ms || 0, mine) : t);
       continue;
     }
-    termFeed(st, t);
-    if (!t.endsWith("\n")) termFeed(st, "\r\n");
+    termMod.termFeed(st, t);
+    if (!t.endsWith("\n")) termMod.termFeed(st, "\r\n");
   }
-  currentTermModes = termModes(st);
-  return termText(st, 1000);                            // 只渲染最后 1000 行
+  currentTermModes = termMod.termModes(st);
+  return termMod.termText(st, 1000);                            // 只渲染最后 1000 行
 }
 
 /** 一行日志的 HTML：左边一格是行号栏（不可选），右边是正文 —— 折行只缩进正文那一列 */
@@ -8931,6 +8939,23 @@ function bindHelp() {
 const PRIMARY_SHORTCUT_PAGES = ["link", "usb", "agent", "upgrade", "flash", "files", "runtime", "env"];
 let shortcutManager = null;
 let shortcutSettingsUi = null;
+let shortcutSettingsPromise = null;
+
+async function ensureShortcutSettings() {
+  if (shortcutSettingsUi) return shortcutSettingsUi;
+  if (!shortcutManager || !$("set-shortcuts")) return null;
+  if (!shortcutSettingsPromise) {
+    shortcutSettingsPromise = import("./shortcuts-settings.js").then(({ mountShortcutSettings }) => {
+      shortcutSettingsUi = mountShortcutSettings({
+        root: $("set-shortcuts"),
+        manager: shortcutManager,
+        getLang: () => LANG,
+      });
+      return shortcutSettingsUi;
+    });
+  }
+  return shortcutSettingsPromise;
+}
 
 function shortcutCurrentTab() {
   return document.documentElement.dataset.tab || "link";
@@ -9016,11 +9041,6 @@ function bindShortcuts() {
   });
   shortcutManager.install();
   shortcutManager.subscribe(uiPrefsSave);
-  shortcutSettingsUi = mountShortcutSettings({
-    root: $("set-shortcuts"),
-    manager: shortcutManager,
-    getLang: () => LANG,
-  });
   syncShortcutHints();
   window.kdockOnLang(() => {
     shortcutSettingsUi?.refresh();
@@ -9051,7 +9071,7 @@ function openSettings(section) {
   if (section === "model" && !agNewProfile) agLoadConfig();
   // 打开模型页先落在「已配置」列表；新增流程由“添加模型”单独进入。
   if (section === "model") agProvTab("use");
-  if (section === "shortcuts" && shortcutSettingsUi) shortcutSettingsUi.refresh();
+  if (section === "shortcuts") void ensureShortcutSettings().then((ui) => ui?.refresh());
   if (section === "about") agLoadTools();
   if (section === "help") void buildHelpIndex();
   if (section === "netip") { bindNetip(); netipLoad(); }
@@ -9079,7 +9099,7 @@ function bindSettings() {
       syncSettingsHeader(b.dataset.set);
       if (b.dataset.set === "model" && !agNewProfile) agLoadConfig();
       if (b.dataset.set === "model") agProvTab("use");
-      if (b.dataset.set === "shortcuts" && shortcutSettingsUi) shortcutSettingsUi.refresh();
+      if (b.dataset.set === "shortcuts") void ensureShortcutSettings().then((ui) => ui?.refresh());
       if (b.dataset.set === "about") agLoadTools();
       if (b.dataset.set === "cache") { cacheRender(); bindCache(); }
       // 技能页：**重新扫一遍再画** —— 用户可能是"打开技能目录、往里丢了一个 SKILL.md"
