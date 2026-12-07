@@ -2138,6 +2138,32 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .agviz-bga-lbl {
   fill: var(--surface-0); font-family: var(--font-mono); font-weight: 650; pointer-events: none;
 }
+.agviz-bf-bit {
+  fill: hsl(var(--muted-foreground)); font-family: var(--font-mono);
+  font-size: 9.5px; font-variant-numeric: tabular-nums;
+}
+.agviz-bf-name {
+  fill: hsl(var(--foreground)); font-family: var(--font-mono);
+  font-size: 11px; font-weight: 600; pointer-events: none;
+}
+.agviz-bf-name.is-res { fill: hsl(var(--muted-foreground)); font-weight: 400; font-size: 10px; }
+.agviz-bf-meta {
+  fill: hsl(var(--muted-foreground)); font-family: var(--font-mono); font-size: 9.5px;
+}
+.agviz-timing-grid {
+  stroke: hsl(var(--muted-foreground) / .18); stroke-width: 1; stroke-dasharray: 3 3;
+}
+.agviz-timing-name {
+  fill: hsl(var(--foreground)); font-family: var(--font-mono); font-size: 11.5px; font-weight: 600;
+}
+.agviz-timing-group {
+  fill: hsl(var(--muted-foreground)); font-family: var(--font-ui); font-size: 10.5px; font-weight: 650;
+}
+.agviz-timing-data {
+  fill: hsl(var(--foreground)); font-family: var(--font-mono); font-size: 10.5px; font-weight: 600;
+  pointer-events: none;
+}
+.agviz-timing-trace { vector-effect: non-scaling-stroke; }
 .agviz-grid { stroke: hsl(var(--muted-foreground) / .14); stroke-width: 1; }
 .agviz-axis { stroke: hsl(var(--muted-foreground) / .32); stroke-width: 1; }
 .agviz-tick {

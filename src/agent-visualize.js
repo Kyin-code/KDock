@@ -1,8 +1,10 @@
 import { sanitizeSvgToElement, serializeSvgForExport } from "./agent-visualize-svg.js";
 import { drawPinout } from "./agent-visualize-pinout.js";
+import { drawBitfield, drawTiming } from "./agent-visualize-hw.js";
 
 const CHART_TYPES = new Set([
-  "line", "area", "bar", "barh", "scatter", "pie", "donut", "sparkline", "svg", "pinout", "package",
+  "line", "area", "bar", "barh", "scatter", "pie", "donut", "sparkline",
+  "svg", "pinout", "package", "bitfield", "register", "timing", "waveform",
 ]);
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -125,6 +127,32 @@ export function normalize(config) {
       subtitle: String(config.subtitle || ""),
       hasExplicitHeight,
       height,
+    };
+  }
+  if (type === "bitfield" || type === "register") {
+    if (!Array.isArray(config.fields) || !config.fields.length) {
+      throw new Error("visualize bitfield 缺少 fields");
+    }
+    return {
+      ...config,
+      type: "bitfield",
+      title: String(config.title || ""),
+      subtitle: String(config.subtitle || ""),
+      hasExplicitHeight,
+      height: hasExplicitHeight ? Math.max(120, Math.min(680, Number(config.height))) : 240,
+    };
+  }
+  if (type === "timing" || type === "waveform") {
+    if (!Array.isArray(config.signals) || !config.signals.length) {
+      throw new Error("visualize timing 缺少 signals");
+    }
+    return {
+      ...config,
+      type: "timing",
+      title: String(config.title || ""),
+      subtitle: String(config.subtitle || ""),
+      hasExplicitHeight,
+      height: hasExplicitHeight ? Math.max(120, Math.min(680, Number(config.height))) : 260,
     };
   }
   const x = Array.isArray(config.x) ? config.x : Array.isArray(config.labels) ? config.labels : [];
@@ -378,7 +406,7 @@ function renderLegendItems(items) {
 }
 
 function chartLegend(config) {
-  if (!config.series?.length || config.series.length <= 1 || ["pie", "donut", "barh", "svg", "pinout"].includes(config.type)) {
+  if (!config.series?.length || config.series.length <= 1 || ["pie", "donut", "barh", "svg", "pinout", "bitfield", "timing"].includes(config.type)) {
     return null;
   }
   return renderLegendItems(config.series);
@@ -996,6 +1024,14 @@ export function renderVisualization(mount, configOverride) {
       const result = drawPinout(config, { color, isEnglish: isEnglish() });
       svgEl = result.svg;
       svgEl.style.maxHeight = `${config.height}px`;
+      extraLegend = result.legendItems;
+    } else if (config.type === "bitfield") {
+      const result = drawBitfield(config, width, { color, paletteKey });
+      svgEl = result.svg;
+      extraLegend = result.legendItems;
+    } else if (config.type === "timing") {
+      const result = drawTiming(config, width, { color });
+      svgEl = result.svg;
       extraLegend = result.legendItems;
     } else if (["pie", "donut"].includes(config.type)) {
       svgEl = drawPie(config, width);

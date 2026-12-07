@@ -364,6 +364,11 @@ export function serializeSvgForExport(svgEl) {
     `.agviz-ic-sub,.agviz-dim-text{fill:${muted};font-family:${fontMono};font-size:10px;}`,
     `.agviz-dim-line{stroke:${muted};stroke-opacity:0.55;stroke-width:0.9;}`,
     `.agviz-bga-lbl{fill:${bg};font-family:${fontMono};font-weight:600;}`,
+    `.agviz-bf-bit,.agviz-bf-meta{fill:${muted};font-family:${fontMono};font-size:10px;}`,
+    `.agviz-bf-name,.agviz-timing-name,.agviz-timing-data{fill:${fg};font-family:${fontMono};font-size:11px;font-weight:600;}`,
+    `.agviz-bf-name.is-res{fill:${muted};font-weight:400;}`,
+    `.agviz-timing-grid{stroke:${muted};stroke-opacity:0.18;stroke-dasharray:3 3;stroke-width:1;}`,
+    `.agviz-timing-group{fill:${muted};font-family:${fontUi};font-size:10.5px;font-weight:600;}`,
   ].join("");
   clone.insertBefore(exportStyle, clone.firstChild);
 
