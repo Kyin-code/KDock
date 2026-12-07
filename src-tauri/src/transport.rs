@@ -425,6 +425,24 @@ fn plink_run(
 
 const HOSTKEY_REGISTRY_SENTINEL: &str = "putty-registry";
 
+fn putty_registry_key_matches(name: &str, host: &str, port: u16) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some((_, rest)) = lower.split_once('@') else {
+        return false;
+    };
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    rest == format!("{port}:{h}") || rest == format!("{port}:[{h}]")
+}
+
+fn extra_has_hostkey(extra: &str) -> bool {
+    split_cli_args(extra).iter().any(|a| a.eq_ignore_ascii_case("-hostkey"))
+}
+
+fn is_plink_hostkey_not_cached(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("host key is not cached") && !lower.contains("potential security breach")
+}
+
 #[cfg(windows)]
 fn putty_registry_has_hostkey(host: &str, port: u16) -> bool {
     use winreg::enums::HKEY_CURRENT_USER;
@@ -433,11 +451,9 @@ fn putty_registry_has_hostkey(host: &str, port: u16) -> bool {
     let Ok(key) = hkcu.open_subkey(r"Software\SimonTatham\PuTTY\SshHostKeys") else {
         return false;
     };
-    let suffix = format!("@{port}:{}", host.trim().to_ascii_lowercase());
-    key.enum_values().flatten().any(|(name, _)| {
-        let lower = name.to_ascii_lowercase();
-        lower.ends_with(&suffix) && lower.contains('@')
-    })
+    key.enum_values()
+        .flatten()
+        .any(|(name, _)| putty_registry_key_matches(&name, host, port))
 }
 
 #[cfg(not(windows))]
@@ -457,6 +473,9 @@ fn plink_ensure_hostkey(
     key_path: Option<&str>,
     should_stop: &dyn Fn() -> bool,
 ) -> Option<String> {
+    if extra_has_hostkey(extra) {
+        return None;
+    }
     if let Some(k) = hostkey_get(host, port) {
         return (k != HOSTKEY_REGISTRY_SENTINEL).then_some(k);
     }
@@ -502,90 +521,117 @@ pub fn ssh_run_once(
     let port = if port == 0 { 22 } else { port };
     let key_trimmed = key.trim();
     let key_opt = (!key_trimmed.is_empty()).then_some(key_trimmed);
-    let mut c;
-    if !password.is_empty() {
-        let exe = find_plink().ok_or_else(|| {
+    let plink_exe = if !password.is_empty() {
+        Some(find_plink().ok_or_else(|| {
             "密码登录要用 PuTTY 的 plink（Windows 自带的 ssh.exe 只在控制台里读密码，管道喂不进去）。到「环境配置 → PuTTY plink」一键安装。".to_string()
-        })?;
-        let fp = plink_ensure_hostkey(&exe, host, port, user, password, "", key_opt, should_stop);
-        c = Command::new(&exe);
-        let mut args = plink_args(host, port, user, password, "", fp.as_deref(), Some(cmd));
-        if let Some(k) = key_opt {
-            if let Some(host_pos) = args.len().checked_sub(2) {
-                args.insert(host_pos, k.to_string());
-                args.insert(host_pos, "-i".into());
-            }
-        }
-        c.args(args);
+        })?)
     } else {
-        let exe = find_ssh().ok_or_else(|| {
-            "没找到 ssh.exe。到「环境配置 → OpenSSH 客户端」一键安装。".to_string()
-        })?;
-        c = Command::new(&exe);
-        c.args(["-p", &port.to_string()]);
-        c.args(["-o", "BatchMode=yes"]);
-        c.args(["-o", "StrictHostKeyChecking=accept-new"]);
-        c.args(["-o", "ConnectTimeout=10"]);
-        if let Some(k) = key_opt {
-            c.args(["-i", k]);
+        None
+    };
+    let mut fp = plink_exe.as_ref().and_then(|exe| {
+        plink_ensure_hostkey(exe, host, port, user, password, "", key_opt, should_stop)
+    });
+    for attempt in 0..2 {
+        let mut c;
+        if let Some(exe) = plink_exe.as_ref() {
+            c = Command::new(exe);
+            let mut args = plink_args(host, port, user, password, "", fp.as_deref(), Some(cmd));
+            if let Some(k) = key_opt {
+                if let Some(host_pos) = args.len().checked_sub(2) {
+                    args.insert(host_pos, k.to_string());
+                    args.insert(host_pos, "-i".into());
+                }
+            }
+            c.args(args);
+        } else {
+            let exe = find_ssh().ok_or_else(|| {
+                "没找到 ssh.exe。到「环境配置 → OpenSSH 客户端」一键安装。".to_string()
+            })?;
+            c = Command::new(&exe);
+            c.args(["-p", &port.to_string()]);
+            c.args(["-o", "BatchMode=yes"]);
+            c.args(["-o", "StrictHostKeyChecking=accept-new"]);
+            c.args(["-o", "ConnectTimeout=10"]);
+            if let Some(k) = key_opt {
+                c.args(["-i", k]);
+            }
+            let target = if user.trim().is_empty() { host.to_string() } else { format!("{}@{host}", user.trim()) };
+            c.arg(target);
+            c.arg(cmd);
         }
-        let target = if user.trim().is_empty() { host.to_string() } else { format!("{}@{host}", user.trim()) };
-        c.arg(target);
-        c.arg(cmd);
-    }
-    c.env("TERM", "dumb");
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000);
-    }
-    let mut child = crate::process_guard::spawn(&mut c)
-        .map_err(|e| format!("起 ssh 进程失败: {e}"))?;
-    let out_reader = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let err_reader = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let t0 = std::time::Instant::now();
-    loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(st) => {
-                let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-                let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-                let mut s = crate::shell::decode(&stdout);
-                let err = crate::shell::decode(&stderr);
-                if !err.trim().is_empty() {
-                    if !s.is_empty() && !s.ends_with('\n') {
-                        s.push('\n');
+        c.env("TERM", "dumb");
+        c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            c.creation_flags(0x0800_0000);
+        }
+        let mut child = crate::process_guard::spawn(&mut c)
+            .map_err(|e| format!("起 ssh 进程失败: {e}"))?;
+        let out_reader = child.stdout.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = s.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let err_reader = child.stderr.take().map(|mut s| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = s.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let t0 = std::time::Instant::now();
+        let (code, stdout_s, err_s) = loop {
+            match child.try_wait().map_err(|e| e.to_string())? {
+                Some(st) => {
+                    let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+                    let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+                    break (
+                        st.code().unwrap_or(-1),
+                        crate::shell::decode(&stdout),
+                        crate::shell::decode(&stderr),
+                    );
+                }
+                None => {
+                    if should_stop() {
+                        crate::process_guard::terminate_tree(&mut child);
+                        return Err("用户停止了这条 SSH 命令（进程树已杀掉）".into());
                     }
-                    s.push_str("[stderr] ");
-                    s.push_str(err.trim());
+                    if t0.elapsed().as_millis() as u64 > timeout_ms {
+                        crate::process_guard::terminate_tree(&mut child);
+                        return Err(format!("远端命令超时（{timeout_ms} ms）：{cmd}"));
+                    }
+                    std::thread::sleep(Duration::from_millis(80));
                 }
-                return Ok((st.code().unwrap_or(-1), s));
             }
-            None => {
-                if should_stop() {
-                    crate::process_guard::terminate_tree(&mut child);
-                    return Err("用户停止了这条 SSH 命令（进程树已杀掉）".into());
-                }
-                if t0.elapsed().as_millis() as u64 > timeout_ms {
-                    crate::process_guard::terminate_tree(&mut child);
-                    return Err(format!("远端命令超时（{timeout_ms} ms）：{cmd}"));
-                }
-                std::thread::sleep(Duration::from_millis(80));
+        };
+        // 若因跳过探测（注册表只存了旧算法密钥或哨兵失效）导致 plink 报"未缓存指纹"，
+        // 从 stderr 抠出新算法指纹落盘并重试一次（真正密钥变更的 SECURITY BREACH 绝不自动放行）。
+        if attempt == 0
+            && plink_exe.is_some()
+            && fp.is_none()
+            && code != 0
+            && is_plink_hostkey_not_cached(&err_s)
+        {
+            if let Some(new_fp) = parse_plink_fingerprint(&err_s) {
+                hostkey_put(host, port, &new_fp);
+                fp = Some(new_fp);
+                continue;
             }
         }
+        let mut s = stdout_s;
+        if !err_s.trim().is_empty() {
+            if !s.is_empty() && !s.ends_with('\n') {
+                s.push('\n');
+            }
+            s.push_str("[stderr] ");
+            s.push_str(err_s.trim());
+        }
+        return Ok((code, s));
     }
+    unreachable!()
 }
 
 struct SshInner {
@@ -1418,5 +1464,20 @@ mod tests {
             "accepted stream stayed non-blocking and returned in {:?}",
             started.elapsed()
         );
+    }
+
+    #[test]
+    fn putty_hostkey_helpers_handle_ipv6_extra_hostkey_and_uncached_fallback() {
+        assert!(putty_registry_key_matches("ssh-ed25519@22:192.168.1.10", "192.168.1.10", 22));
+        assert!(putty_registry_key_matches("ssh-ed25519@22:[fe80::1]", "fe80::1", 22));
+        assert!(!putty_registry_key_matches("ssh-ed25519@22:192.168.1.100", "192.168.1.10", 22));
+        assert!(extra_has_hostkey("-v -hostkey SHA256:abc123"));
+        assert!(!extra_has_hostkey("-i C:\\id_ed25519"));
+        assert!(is_plink_hostkey_not_cached(
+            "The host key is not cached for this server: SHA256:abcdef1234567890"
+        ));
+        assert!(!is_plink_hostkey_not_cached(
+            "WARNING - POTENTIAL SECURITY BREACH! The host key is not cached"
+        ));
     }
 }
