@@ -456,28 +456,35 @@ impl Svc {
         Svc { io, seq: 3 }
     }
 
-    fn connect(host: &str, port: u16) -> Result<Svc, String> {
+    fn connect_once(host: &str, port: u16, timeout: Duration) -> Result<Svc, String> {
         let addr = format!("{}:{}", host, port)
             .to_socket_addrs()
             .map_err(|e| format!("地址不对: {}", e))?
             .next()
             .ok_or_else(|| "地址解析失败".to_string())?;
+        let s = TcpStream::connect_timeout(&addr, timeout)
+            .map_err(|e| format!("连不上 {}:{} ({})", host, port, e))?;
+        let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
+        let _ = s.set_write_timeout(Some(Duration::from_secs(6)));
+        let _ = s.set_nodelay(true);
+        Ok(Svc::from_conn(Conn::Tcp(s)))
+    }
+
+    fn connect(host: &str, port: u16) -> Result<Svc, String> {
         let mut last = String::new();
         for _ in 0..10 {
-            match TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
-                Ok(s) => {
-                    let _ = s.set_read_timeout(Some(Duration::from_secs(6)));
-                    let _ = s.set_write_timeout(Some(Duration::from_secs(6)));
-                    let _ = s.set_nodelay(true);
-                    return Ok(Svc::from_conn(Conn::Tcp(s)));
-                }
+            if crate::agent::stop_requested() {
+                return Err("用户已停止连接".into());
+            }
+            match Self::connect_once(host, port, Duration::from_secs(2)) {
+                Ok(s) => return Ok(s),
                 Err(e) => {
-                    last = e.to_string();
+                    last = e;
                     std::thread::sleep(Duration::from_millis(500));
                 }
             }
         }
-        Err(format!("连不上 {}:{} ({})", host, port, last))
+        Err(last)
     }
 
     fn set_read_timeout(&mut self, secs: u64) {
@@ -1309,16 +1316,36 @@ impl Session {
         }
     }
 
-    /// 复位后轮询探活：UDP 直接复用原 socket 发 PING；TCP 断线后每轮尝试一次短超时重连。
-    fn req0(&mut self, _ctx: &mut Ctx, cmd: u8) -> Result<u16, String> {
+    /// 不触发自动重连的单次请求（用于 SVC_REBOOT 避免二次重启，以及出错后的尽力 SVC_CLOSE）
+    fn req_no_reconnect(
+        &mut self,
+        cmd: u8,
+        payload: &[u8],
+        retries: u32,
+    ) -> Result<(u16, Vec<u8>), String> {
+        let res = match self.svc.as_mut() {
+            Some(s) => s.request(cmd, payload, retries),
+            None => Err("no link".into()),
+        };
+        if res.is_err() && !self.is_udp {
+            self.svc = None;
+        }
+        res
+    }
+
+    /// 复位后轮询探活：UDP 直接复用原 socket 发 PING；TCP 断线后每轮仅做一次短超时重连，
+    /// 返回 `(status, reconnected)` 以便调用方确认连接确实经历过断开。
+    fn req0(&mut self, _ctx: &mut Ctx, cmd: u8) -> Result<(u16, bool), String> {
+        let mut reconnected = false;
         if !self.is_udp && self.svc.is_none() {
-            if let Ok(mut s) = Svc::connect(&self.host, self.port) {
+            if let Ok(mut s) = Svc::connect_once(&self.host, self.port, Duration::from_secs(2)) {
                 s.set_read_timeout(3);
                 self.svc = Some(s);
+                reconnected = true;
             }
         }
         let res = match self.svc.as_mut() {
-            Some(s) => s.request(cmd, &[], 0).map(|(st, _)| st),
+            Some(s) => s.request(cmd, &[], 0).map(|(st, _)| (st, reconnected)),
             None => Err("no link".into()),
         };
         if res.is_err() && !self.is_udp {
@@ -1401,7 +1428,8 @@ pub fn net_upgrade_conn(
         let (status, rd) = match session.req(ctx, SVC_WRITE, &p, 4) {
             Ok(v) => v,
             Err(e) => {
-                let _ = session.req(ctx, SVC_CLOSE, &handle.to_be_bytes(), 1);
+                // SVC_WRITE 已经耗尽重连；仅在连接仍在时尽力发一次 SVC_CLOSE，不再二次耗时重连
+                let _ = session.req_no_reconnect(SVC_CLOSE, &handle.to_be_bytes(), 0);
                 return Err(e);
             }
         };
@@ -1472,12 +1500,13 @@ pub fn net_upgrade_conn(
         return Err(format!("写升级请求失败: {}", svc_status_text(st)));
     }
     ctx.line("升级请求已写入设备，复位中 ...");
-    let _ = session.req(ctx, SVC_REBOOT, &[], 1);
+    // 不走带重连的 session.req：设备立即断链重启是预期行为，绝不能重连后再发第二次复位
+    let _ = session.req_no_reconnect(SVC_REBOOT, &[], 0);
 
-    // 等"确实下去过 + 又稳定应答": 设备复位时网口桥会先超时
+    // 等"确实下去过 + 又稳定应答": 设备复位时网口桥会先断连或超时
     session.set_read_timeout(3);
     let t0 = Instant::now();
-    let mut down = false;
+    let mut down = !session.is_udp && session.svc.is_none();
     let mut streak = 0;
     while t0.elapsed() < Duration::from_secs(150) {
         if crate::agent::stop_requested() {
@@ -1485,7 +1514,10 @@ pub fn net_upgrade_conn(
         }
         std::thread::sleep(Duration::from_millis(1500));
         match session.req0(ctx, SVC_PING) {
-            Ok(0) => {
+            Ok((0, reconnected)) => {
+                if reconnected {
+                    down = true;
+                }
                 if down {
                     streak += 1;
                     if streak >= 2 {
