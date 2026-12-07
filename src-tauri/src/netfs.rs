@@ -136,6 +136,10 @@ impl Chan {
     /// 避免严苛的 FTPS 服务端把无 close_notify 的 EOF 判为 426 传输截断。
     fn finish(self) {
         if let Chan::Tls(mut s) = self {
+            // 0 字节 STOR 不会触发首包 write()，需先完成 TLS 握手再发加密 close_notify
+            if s.conn.is_handshaking() {
+                let _ = s.conn.complete_io(&mut s.sock);
+            }
             s.conn.send_close_notify();
             let _ = s.conn.complete_io(&mut s.sock);
         }
@@ -1178,6 +1182,15 @@ pub fn tftp_server_start(app: AppHandle, root: String, port: Option<u16>, allow_
         format!("监听 UDP {port} 失败: {e}（69 端口要管理员权限；换个 1024 以上的端口，或者用管理员启动 KDock）")
     })?;
     let stop = Arc::new(AtomicBool::new(false));
+    {
+        *TFTP_SRV.lock().expect("tftp mutex") = Some(TftpSrv {
+            stop: stop.clone(),
+            handle: None,
+            root: root.clone(),
+            port,
+            allow_write,
+        });
+    }
     let app2 = app.clone();
     let root_for_emit = root.clone();
     let root_for_loop = root.clone();
@@ -1206,18 +1219,29 @@ pub fn tftp_server_start(app: AppHandle, root: String, port: Option<u16>, allow_
                 Err(_) => break,
             }
         }
-        // 只有当前仍是停止态时才广播 running:false，避免旧线程退出时覆盖新启动的服务状态
-        if TFTP_SRV.lock().map(|g| g.is_none()).unwrap_or(true) {
+        // 清理属于本实例的状态（含异常退出）；只有已无新实例接管时才广播 running:false
+        let should_emit = match TFTP_SRV.lock() {
+            Ok(mut g) => {
+                if g.as_ref().is_some_and(|cur| Arc::ptr_eq(&cur.stop, &stop_for_loop)) {
+                    *g = None;
+                    true
+                } else {
+                    g.is_none()
+                }
+            }
+            Err(_) => true,
+        };
+        if should_emit {
             let _ = app2.emit("tftp://state", json!({ "running": false }));
         }
     });
-    *TFTP_SRV.lock().expect("tftp mutex") = Some(TftpSrv {
-        stop,
-        handle: Some(handle),
-        root: root.clone(),
-        port,
-        allow_write,
-    });
+    if let Ok(mut g) = TFTP_SRV.lock() {
+        if let Some(cur) = g.as_mut() {
+            if Arc::ptr_eq(&cur.stop, &stop) {
+                cur.handle = Some(handle);
+            }
+        }
+    }
     Ok(json!({ "running": true, "port": port, "root": root }))
 }
 
