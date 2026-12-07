@@ -1791,6 +1791,7 @@ struct ExtraConn {
     label: String,
     conn: Conn,
     stop: Arc<AtomicBool>,
+    done: Arc<AtomicBool>,
     write_lock: Arc<Mutex<()>>,
 }
 
@@ -1826,51 +1827,111 @@ fn extra_open(app: AppHandle, endpoint: Endpoint) -> Result<serde_json::Value, S
     let conn = transport::open_endpoint(&endpoint)?;
     let mut reader = conn.try_clone()?;
     let stream_like = reader.is_stream();
+    let is_serial = reader.is_serial();
     let id = EXTRA_SEQ.fetch_add(1, Ordering::Relaxed);
     let label = endpoint.label();
     let stop = Arc::new(AtomicBool::new(false));
+    let done = Arc::new(AtomicBool::new(false));
     EXTRA.lock().expect("extra mutex").push(ExtraConn {
         id,
         label: label.clone(),
         conn,
         stop: stop.clone(),
+        done: done.clone(),
         write_lock: Arc::new(Mutex::new(())),
     });
     let app2 = app.clone();
     std::thread::spawn(move || {
         // UDP 单包上限 65,507 B，4096 B 缓冲在 Windows 下收大包会触发 WSAEMSGSIZE (10040) 断线
         let mut buf = vec![0u8; if stream_like { 4096 } else { 65_535 }];
+        let mut carry: Vec<u8> = Vec::new();
+        let mut carry_since = Instant::now();
+        let mut fast_idle_streak: u32 = 0;
+        let mut read_error: Option<String> = None;
+        let emit_seq = |data: &[u8]| {
+            if data.is_empty() {
+                return;
+            }
+            let _ = app2.emit(
+                "seq://data",
+                serde_json::json!({
+                    "id": id,
+                    "text": String::from_utf8_lossy(data),
+                    "hex": hex::bytes_to_hex(data),
+                }),
+            );
+        };
         loop {
             if stop.load(Ordering::Relaxed) {
                 break;
             }
+            let read_started = Instant::now();
             match reader.read(&mut buf) {
                 Ok(0) if stream_like => break,
-                Ok(0) => {}
+                Ok(0) => {
+                    fast_idle_streak = 0;
+                }
                 Ok(n) => {
+                    fast_idle_streak = 0;
                     if stop.load(Ordering::SeqCst) {
                         break;
                     }
-                    let data = buf[..n].to_vec();
-                    let _ = app2.emit(
-                        "seq://data",
-                        serde_json::json!({
-                            "id": id,
-                            "text": String::from_utf8_lossy(&data),
-                            "hex": hex::bytes_to_hex(&data),
-                        }),
-                    );
+                    if stream_like {
+                        carry.extend_from_slice(&buf[..n]);
+                        let safe = RxFramer::utf8_safe_len(&carry);
+                        if safe > 0 {
+                            let ready: Vec<u8> = carry.drain(..safe).collect();
+                            emit_seq(&ready);
+                        }
+                        if !carry.is_empty() {
+                            carry_since = Instant::now();
+                        }
+                    } else {
+                        emit_seq(&buf[..n]);
+                    }
                 }
-                Err(ref e) if transport::is_idle_read_error(e) => {}
+                Err(ref e) if transport::is_idle_read_error(e) => {
+                    if is_serial && read_started.elapsed() < Duration::from_millis(2) {
+                        fast_idle_streak = fast_idle_streak.saturating_add(1);
+                        if fast_idle_streak >= 5 {
+                            if let Err(alive_err) = reader.check_serial_alive() {
+                                read_error = Some(format!("串口已断开: {alive_err}"));
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    } else {
+                        fast_idle_streak = 0;
+                    }
+                    if !carry.is_empty() && carry_since.elapsed() >= Duration::from_millis(60) {
+                        let rem = std::mem::take(&mut carry);
+                        emit_seq(&rem);
+                    }
+                }
                 Err(ref e) if !stream_like && e.kind() == std::io::ErrorKind::ConnectionReset => {}
-                Err(_) => break,
+                Err(e) => {
+                    read_error = Some(e.to_string());
+                    break;
+                }
             }
         }
+        if !carry.is_empty() && !stop.load(Ordering::SeqCst) {
+            emit_seq(&carry);
+        }
+        // 先释放克隆的串口/Socket 句柄，再置位 done，保证 extra_close 返回时同端口可立即重开
+        drop(reader);
         if let Ok(mut g) = EXTRA.lock() {
             if let Some(pos) = g.iter().position(|c| c.id == id) {
                 g[pos].stop.store(true, Ordering::SeqCst);
                 g.remove(pos);
             }
+        }
+        done.store(true, Ordering::Release);
+        if let Some(err) = read_error {
+            let _ = app2.emit(
+                "seq://error",
+                serde_json::json!({ "id": id, "error": err }),
+            );
         }
         let _ = app2.emit("seq://closed", id);
     });
@@ -1886,6 +1947,13 @@ fn extra_close(id: u32) {
     if let Some(mut conn) = removed {
         conn.stop.store(true, Ordering::SeqCst);
         conn.conn.shutdown();
+        let done = conn.done.clone();
+        drop(conn.conn);
+        // 等待读线程退出并释放克隆句柄（最多 150ms），避免立即重开同串口报拒绝访问
+        let deadline = Instant::now() + Duration::from_millis(150);
+        while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 
@@ -2447,9 +2515,11 @@ fn start_reader(
             // 让序列器 expect 与 Agent port_read 都能读到终端提示符。
             framer.auto_saw_line = true;
         }
+        let is_serial = reader.is_serial();
         let mut last_rx = Instant::now();
         let mut last_tail_at = Instant::now();
         let mut applied_poll = initial_poll;
+        let mut fast_idle_streak: u32 = 0;
         let mut read_error: Option<String> = None;
         loop {
             if stop.load(Ordering::Relaxed)
@@ -2472,13 +2542,16 @@ fn start_reader(
                     }
                 }
             }
+            let read_started = Instant::now();
             match reader.read(&mut buf) {
                 Ok(0) => {
+                    fast_idle_streak = 0;
                     if !is_datagram {
                         break;
                     }
                 }
                 Ok(n) => {
+                    fast_idle_streak = 0;
                     if st.link_session.load(Ordering::SeqCst) != session
                         || st.reader_seq.load(Ordering::SeqCst) != reader_id
                     {
@@ -2526,6 +2599,21 @@ fn start_reader(
                 // 空闲（读超时 / 被打断 / 非阻塞无数据）不算错误。
                 // 串口/TCP 的自动/空闲模式在这里收口整条消息。
                 Err(ref e) if transport::is_idle_read_error(e) => {
+                    if is_serial
+                        && applied_poll >= Duration::from_millis(10)
+                        && read_started.elapsed() < Duration::from_millis(2)
+                    {
+                        fast_idle_streak = fast_idle_streak.saturating_add(1);
+                        if fast_idle_streak >= 5 {
+                            if let Err(alive_err) = reader.check_serial_alive() {
+                                read_error = Some(format!("串口已断开: {alive_err}"));
+                                break;
+                            }
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                    } else {
+                        fast_idle_streak = 0;
+                    }
                     if is_datagram {
                         continue;
                     }

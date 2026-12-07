@@ -874,6 +874,19 @@ impl Conn {
         matches!(self, Conn::Ssh(_))
     }
 
+    pub fn is_serial(&self) -> bool {
+        matches!(self, Conn::Serial(_))
+    }
+
+    /// 探测串口底层句柄是否仍然存活（Windows 下会调用 ClearCommError，热拔出时立刻返回错误），
+    /// 用于打破 usbser.sys 热拔出后 ReadFile 瞬间返回 TimedOut 的 100% CPU 死循环。
+    pub fn check_serial_alive(&self) -> std::io::Result<()> {
+        match self {
+            Conn::Serial(p) => p.bytes_to_read().map(|_| ()).map_err(std::io::Error::from),
+            _ => Ok(()),
+        }
+    }
+
     /// UDP 端点（非 UDP 返回 `None`）。UI 可以据此显示真实绑定的端口。
     pub fn udp(&self) -> Option<&UdpEndpoint> {
         match self {
