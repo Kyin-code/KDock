@@ -9,6 +9,7 @@
 const DEFAULT_SCREEN_ROWS = 24;
 const DEFAULT_TAB_STOP = 4;
 const MAX_TERM_LINES = 5000;
+const MAX_TERM_COLS = 4096;
 
 export function termNew() {
   return {
@@ -61,8 +62,11 @@ function eraseLine(st, mode) {
 function eraseDisplay(st, mode, screenRows = DEFAULT_SCREEN_ROWS) {
   const top = st.top;
   if (mode === 2 || mode === 3) {
-    ensureRow(st, top + screenRows - 1);
-    for (let row = top; row < top + screenRows; row++) st.lines[row] = "";
+    const keep = Math.max(top, st.row);
+    ensureRow(st, keep);
+    for (let row = top; row <= keep; row++) st.lines[row] = "";
+    // 裁掉光标以下由旧屏幕撑出的空行，避免清屏后提示符被 23 行空白顶到视野外
+    st.lines.length = keep + 1;
     return;
   }
   if (mode === 1) {
@@ -81,7 +85,7 @@ function eraseDisplay(st, mode, screenRows = DEFAULT_SCREEN_ROWS) {
 function eraseChars(st, count) {
   const line = lineAt(st);
   if (st.col >= line.length) return;
-  const end = Math.min(line.length, st.col + count);
+  const end = Math.min(line.length, st.col + Math.min(count, MAX_TERM_COLS));
   const erased = line.slice(st.col, end).replace(/[^\r\n]/g, " ");
   st.lines[st.row] = line.slice(0, st.col) + erased + line.slice(end);
 }
@@ -89,12 +93,13 @@ function eraseChars(st, count) {
 function deleteChars(st, count) {
   const line = lineAt(st);
   if (st.col >= line.length) return;
-  st.lines[st.row] = line.slice(0, st.col) + line.slice(st.col + count);
+  st.lines[st.row] = line.slice(0, st.col) + line.slice(st.col + Math.min(count, MAX_TERM_COLS));
 }
 
 function insertChars(st, count) {
   const line = lineAt(st);
-  st.lines[st.row] = line.slice(0, st.col) + " ".repeat(count) + line.slice(st.col);
+  const pad = Math.min(count, Math.max(0, MAX_TERM_COLS - st.col));
+  st.lines[st.row] = (line.slice(0, st.col) + " ".repeat(pad) + line.slice(st.col)).slice(0, MAX_TERM_COLS);
 }
 
 function param(params, index, fallback) {
@@ -128,10 +133,11 @@ export function termPut(st, ch) {
   if (code < 0x20 || code === 0x7f) return;
 
   const line = lineAt(st);
-  st.lines[st.row] = st.col < line.length
-    ? line.slice(0, st.col) + ch + line.slice(st.col + 1)
-    : line + " ".repeat(st.col - line.length) + ch;
-  st.col += 1;
+  const col = Math.min(st.col, MAX_TERM_COLS - 1);
+  st.lines[st.row] = col < line.length
+    ? line.slice(0, col) + ch + line.slice(col + 1)
+    : line + " ".repeat(col - line.length) + ch;
+  st.col = Math.min(col + 1, MAX_TERM_COLS - 1);
 }
 
 export function termFeed(st, text, options = {}) {
@@ -202,7 +208,7 @@ export function termFeed(st, text, options = {}) {
             ensureRow(st, st.row);
             break;
           case "C":
-            st.col += n;
+            st.col = Math.min(MAX_TERM_COLS - 1, st.col + n);
             break;
           case "D":
             st.col = Math.max(0, st.col - n);
@@ -217,13 +223,14 @@ export function termFeed(st, text, options = {}) {
             st.col = 0;
             break;
           case "G":
-            st.col = Math.max(0, n - 1);
+            st.col = Math.min(MAX_TERM_COLS - 1, Math.max(0, n - 1));
             break;
           case "H":
           case "f":
-            st.row = st.top + Math.max(0, param(params, 0, 1) - 1);
-            st.col = Math.max(0, param(params, 1, 1) - 1);
+            st.row = st.top + Math.min(screenRows - 1, Math.max(0, param(params, 0, 1) - 1));
+            st.col = Math.min(MAX_TERM_COLS - 1, Math.max(0, param(params, 1, 1) - 1));
             ensureRow(st, st.row);
+            clampScrollback(st);
             break;
           case "J":
             eraseDisplay(st, params[0] ?? 0, screenRows);
@@ -241,8 +248,9 @@ export function termFeed(st, text, options = {}) {
             insertChars(st, n);
             break;
           case "d":
-            st.row = st.top + Math.max(0, n - 1);
+            st.row = st.top + Math.min(screenRows - 1, Math.max(0, n - 1));
             ensureRow(st, st.row);
+            clampScrollback(st);
             break;
           default:
             // SGR, cursor visibility, paste modes, device reports, etc. do not

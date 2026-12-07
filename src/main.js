@@ -631,7 +631,11 @@ const ANSI_BG = {
 };
 
 function ansiToHtml(text) {
-  const s = String(text);
+  const s = String(text)
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, "")
+    .replace(/\u001b\[(?![0-9;]*m)[0-9;?><!]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b[()][0-9A-Za-z]/g, "")
+    .replace(/\u001b[@-Z\\-_]/g, "");
   const re = /\u001b\[([0-9;]*)m/g;
   let out = "", last = 0, m, style = null;
   const close = () => { if (style) { out += "</span>"; style = null; } };
@@ -650,11 +654,11 @@ function ansiToHtml(text) {
   while ((m = re.exec(s))) {
     out += escapeHtml(s.slice(last, m.index));
     last = m.index + m[0].length;
-    const codes = m[1].split(";").filter((x) => x !== "").map(Number);
-    if (!codes.length || codes.includes(0)) { open(null); continue; }
-    const st = style ? { ...style } : {};
+    const codes = m[1] === "" ? [0] : m[1].split(";").map((x) => (x === "" ? 0 : Number(x)));
+    let st = style ? { ...style } : {};
     for (const c of codes) {
-      if (c === 1) st.bold = true;
+      if (c === 0) st = {};
+      else if (c === 1) st.bold = true;
       else if (c === 22) st.bold = false;
       else if (c === 4) st.under = true;
       else if (c === 24) st.under = false;
@@ -667,20 +671,12 @@ function ansiToHtml(text) {
   }
   out += escapeHtml(s.slice(last));
   close();
-  /* 剩下的非 SGR 转义一律抹掉 —— SSH 进去之后这些东西每行都在：
-     · OSC（ESC ] 0;标题 BEL）：xterm 拿它设窗口标题，纯文本流里就是垃圾
-     · 带中间字节的 CSI（ESC [ ?2004h 括号粘贴、ESC [ 2J 清屏…）
-     · 两字节转义（ESC ( B 之类）
-     不只是"难看"：不抹掉的话每行提示符后面都拖一串 ESC[…h/[…l，日志没法看也没法复制。 */
-  return out
-    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?/g, "")
-    .replace(/\u001b\[[0-9;?><!]*[ -/]*[@-~]/g, "")
-    .replace(/\u001b[@-Z\\-_]/g, "");
+  return out;
 }
 
 /** 一条记录里可能含好几行（设备一次吐一批），按行拆开显示，时间戳沿用这条记录的时间 */
 function entryLines(e) {
-  if (rxMode === "hex") {
+  if (rxMode === "hex" && e.dir !== "SYS") {
     return formatHexDump(e.hex, { text: displayEntryText(e) })
       .map((line) => `<span class="hexdump">${escapeHtml(line)}</span>`);
   }
@@ -692,13 +688,18 @@ function entryLines(e) {
 
 /** Backspace is an editing command in a log too; showing literal \b helps nobody. */
 function ansiBackspaceText(text) {
-  const out = [];
-  for (const ch of String(text || "")) {
-    if (ch === "\b") {
-      if (out.length && out[out.length - 1] !== "\n") out.pop();
-      continue;
+  const s = String(text || ""), out = [];
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "\u001b") {
+      const m = /^\u001b(?:\[[0-9;?><!]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[()][0-9A-Za-z]|[@-Z\\-_])/.exec(s.slice(i));
+      if (m) { out.push(m[0]); i += m[0].length; continue; }
     }
-    out.push(ch);
+    const ch = s[i++];
+    if (ch === "\b") {
+      let j = out.length - 1;
+      while (j >= 0 && out[j].startsWith("\u001b")) j--;
+      if (j >= 0 && out[j] !== "\n") out.splice(j, 1);
+    } else out.push(ch);
   }
   return out.join("");
 }
@@ -8338,6 +8339,7 @@ function bindAsciiMode() {
       pushSys("ASCII 交互已关闭");
       resetAsciiLine();
     }
+    redrawRx();
   };
   if ($("local-echo")) $("local-echo").onchange = () => redrawRx();
   if ($("ascii-resend")) $("ascii-resend").onclick = async () => {

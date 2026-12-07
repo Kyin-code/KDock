@@ -216,4 +216,16 @@ function feed(text) {
   assert.equal(entries[1].text, "x");
 }
 
+{
+  // CSI 2J must trim trailing empty lines below the cursor, and huge CSI coords must be clamped.
+  const rows = Array.from({ length: 30 }, (_, i) => `row${i}`).join("\n");
+  const cleared = feed(`${rows}\u001b[H\u001b[2J$ `);
+  assert.equal(cleared.lines.length, 7, "CSI 2J should not pad 23 blank lines below prompt");
+  assert.equal(cleared.lines[6], "$ ");
+
+  const huge = feed("\u001b[99999;99999Hx\u001b[99999@y");
+  assert.ok(huge.lines.length <= 25, "huge CSI H row must be clamped to screenRows");
+  assert.ok(huge.lines[huge.row].length <= 4096, "huge CSI H col / @ insert must be clamped");
+}
+
 console.log(JSON.stringify({ ok: true, terminal: "VT erase semantics", asciiHistory: true }));
