@@ -1613,7 +1613,7 @@ fn state_note(
         );
     }
     parts.push(
-        "消息图表=可用（用 ```visualize JSON```；支持 line/area/bar/barh/scatter/pie/donut/sparkline）"
+        "消息图表=可用（```visualize JSON``` 支持 line/area/bar/barh/scatter/pie/donut/sparkline/pinout/bitfield/timing/svg，也可直接输出 ```svg``` 矢量图）"
             .to_string(),
     );
     if !goal.trim().is_empty() {
