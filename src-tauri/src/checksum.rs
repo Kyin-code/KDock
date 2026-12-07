@@ -4,7 +4,7 @@
 //! 这里按块流式读，顺带支持"只算某个区间"（查固件里某一段是否被改过很有用）。
 
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use digest::Digest;
@@ -49,19 +49,12 @@ pub fn file_digest(path: &str, offset: u64, length: u64) -> Result<Value, String
     let start = offset.min(total);
     let want = if length == 0 { total - start } else { length.min(total - start) };
 
-    let f = File::open(p).map_err(|e| format!("打不开 {}: {e}", p.display()))?;
-    let mut r = BufReader::with_capacity(CHUNK, f);
-    let mut skip = start;
-    // 跳过前面 offset 个字节（用读+丢，兼容性最好）
-    let mut tmp = vec![0u8; CHUNK.min(64 * 1024)];
-    while skip > 0 {
-        let want = skip.min(tmp.len() as u64) as usize;
-        let n = r.read(&mut tmp[..want]).map_err(|e| format!("读失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
-        skip -= n as u64;
+    let mut f = File::open(p).map_err(|e| format!("打不开 {}: {e}", p.display()))?;
+    if start > 0 {
+        f.seek(SeekFrom::Start(start))
+            .map_err(|e| format!("定位偏移失败: {e}"))?;
     }
+    let mut r = BufReader::with_capacity(CHUNK, f);
 
     let mut crc32 = crc32fast::Hasher::new();
     let mut c16f: u16 = 0xFFFF;

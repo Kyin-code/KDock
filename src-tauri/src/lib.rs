@@ -3617,8 +3617,16 @@ fn default_save_dir(app: AppHandle) -> String {
 /// 算一个文件的校验值（CRC16/CRC32/MD5/SHA1/SHA256），可选只算某一段。
 /// 放后端做：按 1MB 分块流式读，几百 MB 的固件也不会把前端卡住。
 #[tauri::command]
-fn file_digest(path: String, offset: Option<u64>, length: Option<u64>) -> Result<serde_json::Value, String> {
-    checksum::file_digest(&path, offset.unwrap_or(0), length.unwrap_or(0))
+async fn file_digest(
+    path: String,
+    offset: Option<u64>,
+    length: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    let off = offset.unwrap_or(0);
+    let len = length.unwrap_or(0);
+    tauri::async_runtime::spawn_blocking(move || checksum::file_digest(&path, off, len))
+        .await
+        .map_err(|e| format!("校验任务失败: {e}"))?
 }
 
 /// 读一个文本文件（批量文本页的「导入…」和拖文件进来都用它）。
