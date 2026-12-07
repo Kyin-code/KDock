@@ -281,13 +281,23 @@ fn msg_key(keysym: u32, down: bool) -> Vec<u8> {
     b
 }
 
-fn negotiate_rfb_version(minor: u32) -> &'static [u8] {
-    if minor <= 3 {
-        b"RFB 003.003\n"
-    } else if minor == 7 {
-        b"RFB 003.007\n"
+fn parse_rfb_version(vt: &str) -> (u32, u32) {
+    let ver = vt.strip_prefix("RFB ").unwrap_or(vt).trim();
+    let mut parts = ver.split('.');
+    let major = parts.next().and_then(|x| x.parse().ok()).unwrap_or(3);
+    let minor = parts.next().and_then(|x| x.parse().ok()).unwrap_or(8);
+    (major, minor)
+}
+
+/// RFC 6143 §7.1.1：服务端 < 3.7（含 UltraVNC 3.4/3.6）统一按 3.3 协商，绝不能回更高版本；
+/// 3.7 回 3.7；>= 3.8（含 RealVNC / Apple 4.x / 5.x）统一回 3.8。
+fn negotiate_rfb_version(major: u32, minor: u32) -> (u32, &'static [u8]) {
+    if (major, minor) < (3, 7) {
+        (3, b"RFB 003.003\n")
+    } else if (major, minor) == (3, 7) {
+        (7, b"RFB 003.007\n")
     } else {
-        b"RFB 003.008\n"
+        (8, b"RFB 003.008\n")
     }
 }
 
@@ -313,11 +323,12 @@ fn vnc_handshake(s: &mut TcpStream, password: &str) -> Result<(u16, u16, String)
     if !vt.starts_with("RFB ") {
         return Err(format!("对端不像 VNC 服务器（先收到：{vt:?}）"));
     }
-    // RFB 3.3 老协议：直接给 4 字节安全类型；3.7/3.8 给一个列表
-    let minor: u32 = vt.rsplit('.').next().and_then(|x| x.parse().ok()).unwrap_or(8);
-    s.write_all(negotiate_rfb_version(minor)).map_err(|e| e.to_string())?;
+    // RFB 3.3（含 3.4/3.6 兼容）：直接给 4 字节安全类型；3.7/3.8 给一个列表
+    let (major, minor) = parse_rfb_version(&vt);
+    let (eff_minor, reply) = negotiate_rfb_version(major, minor);
+    s.write_all(reply).map_err(|e| e.to_string())?;
     let sec_type: u8;
-    if minor <= 3 {
+    if eff_minor <= 3 {
         let t = read_u32(s)?;
         if t == 0 {
             return Err("服务器拒绝了连接（3.3 版没给安全类型）".into());
@@ -354,7 +365,7 @@ fn vnc_handshake(s: &mut TcpStream, password: &str) -> Result<(u16, u16, String)
     } else if sec_type != 1 {
         return Err(format!("不支持的 VNC 安全类型 {sec_type}"));
     }
-    if rfb_expects_security_result(minor, sec_type) {
+    if rfb_expects_security_result(eff_minor, sec_type) {
         let r = read_u32(s)?;
         match r {
             0 => {}
@@ -1146,9 +1157,15 @@ mod tests {
 
     #[test]
     fn rfb_version_and_security_result_follow_rfc6143() {
-        assert_eq!(negotiate_rfb_version(3), b"RFB 003.003\n");
-        assert_eq!(negotiate_rfb_version(7), b"RFB 003.007\n");
-        assert_eq!(negotiate_rfb_version(8), b"RFB 003.008\n");
+        assert_eq!(parse_rfb_version("RFB 003.004"), (3, 4));
+        assert_eq!(parse_rfb_version("RFB 005.000"), (5, 0));
+        assert_eq!(negotiate_rfb_version(3, 3), (3, b"RFB 003.003\n".as_slice()));
+        assert_eq!(negotiate_rfb_version(3, 4), (3, b"RFB 003.003\n".as_slice()));
+        assert_eq!(negotiate_rfb_version(3, 6), (3, b"RFB 003.003\n".as_slice()));
+        assert_eq!(negotiate_rfb_version(3, 7), (7, b"RFB 003.007\n".as_slice()));
+        assert_eq!(negotiate_rfb_version(3, 8), (8, b"RFB 003.008\n".as_slice()));
+        assert_eq!(negotiate_rfb_version(4, 0), (8, b"RFB 003.008\n".as_slice()));
+        assert_eq!(negotiate_rfb_version(5, 0), (8, b"RFB 003.008\n".as_slice()));
         // VNCAuth(2) 永远期待 4 字节 SecurityResult（含 3.3）
         assert!(rfb_expects_security_result(3, 2));
         assert!(rfb_expects_security_result(7, 2));
