@@ -47,6 +47,22 @@ try {
   assert.ok(initState.decResults >= 20, `expected decoded results in bus scenario, got ${initState.decResults}`);
   assert.equal(initState.overflow, false, "logic analyzer page has horizontal overflow");
 
+  // 1b. Shorter viewport must not let waveform grid spill over the cursor bar
+  await page.setViewportSize({ width: 1024, height: 700 });
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const compactGeom = await page.evaluate(() => {
+    const wrap = document.getElementById("la-wrap").getBoundingClientRect();
+    const cur = document.querySelector(".lacurbar").getBoundingClientRect();
+    return { wrapBottom: Math.round(wrap.bottom), curTop: Math.round(cur.top) };
+  });
+  assert.ok(
+    compactGeom.wrapBottom <= compactGeom.curTop + 1,
+    `waveform spilled over cursor bar at 1024x700: ${JSON.stringify(compactGeom)}`,
+  );
+  await page.setViewportSize({ width: 1366, height: 820 });
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+
   // 2. Hovering over canvas updates #la-hover WITHOUT rebuilding #la-labels DOM nodes
   const hoverCheck = await page.evaluate(() => {
     const firstLabel = document.querySelector("#la-labels .lalabel");

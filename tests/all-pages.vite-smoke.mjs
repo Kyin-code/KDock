@@ -1328,6 +1328,28 @@ try {
     }
   }
 
+  // Upward-opening transfer "More" popover must stay inside viewport on short windows.
+  await page.setViewportSize({ width: 900, height: 600 });
+  await page.evaluate(() => {
+    const root = document.documentElement;
+    root.style.setProperty("--ui-scale", "1");
+    root.style.setProperty("--app-vw", "9px");
+    root.style.setProperty("--app-vh", "6px");
+    window.__showAllPagesPage("link");
+    const more = document.getElementById("more-panel");
+    if (more) more.open = true;
+  });
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  const shortMoreRect = await page.evaluate(() => {
+    const more = document.getElementById("more-panel");
+    const r = more?.querySelector(".panelbox")?.getBoundingClientRect();
+    if (more) more.open = false;
+    return r ? { top: Math.round(r.top), bottom: Math.round(r.bottom), height: Math.round(r.height) } : null;
+  });
+  if (!shortMoreRect || shortMoreRect.top < 0 || shortMoreRect.bottom > 600) {
+    throw new Error(`Transfer more popover clipped on 900x600 viewport: ${JSON.stringify(shortMoreRect)}`);
+  }
+
   await page.evaluate(() => localStorage.removeItem("kdock_nav_advanced_open"));
   await page.reload();
   await page.waitForFunction(() => document.documentElement.dataset.allPagesReady === "1");

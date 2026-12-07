@@ -1352,8 +1352,8 @@ html.noparam[data-tab="agent"] .split {
 .nodecfg code { background: hsl(var(--accent)); padding: 0 3px; border-radius: 4px; }
 
 /* ── 逻辑分析仪：左边通道列 + 右边波形（canvas）── */
-.lagrid { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 6px; flex: 1 1 auto; min-height: 260px; }
-.lalabels { display: flex; flex-direction: column; min-width: 0; overflow: auto; border: 1px solid var(--surface-line); border-radius: 10px; background: var(--surface-1); padding: 0 4px; }
+.lagrid { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 6px; flex: 1 0 auto; min-height: 260px; }
+.lalabels { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--surface-line); border-radius: 10px; background: var(--surface-1); padding: 0 4px; }
 .lalabel-h { display: flex; align-items: center; font-size: 11.5px; color: hsl(var(--muted-foreground)); padding-left: 6px; }
 .lalabel { display: flex; align-items: center; gap: 5px; min-width: 0; cursor: pointer; border-top: 1px solid var(--surface-line-soft); font-size: 12px; }
 .lalabel.sel { background: hsl(var(--primary) / 0.12); }

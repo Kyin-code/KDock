@@ -429,9 +429,11 @@ function renderWave() {
   const base = $id("la-wave-svg");
   const overlay = $id("la-overlay-svg");
   if (!c || !wrap || !base || !overlay) return;
-  // 行多了（10 路 + 一堆解码器）就别硬挤：给画布一个下限，让整页滚，也不要把下面的解码行裁掉
+  // 行多了（10 路 + 一堆解码器）就别硬挤：把下限同步给外层 .lagrid，让整页滚而不是下溢压住光标栏
   const rowsWant = LA.chans.length + LA.dec.filter((d) => d.on !== false).length;
   const minH = Math.max(260, rowsWant * 25 * LA.rowScale + 48);
+  const grid = wrap.parentElement;
+  if (grid && grid.style.minHeight !== minH + "px") grid.style.minHeight = minH + "px";
   if (wrap.style.minHeight !== minH + "px") wrap.style.minHeight = minH + "px";
   const box = c.getBoundingClientRect();
   if (box.width < 4 || box.height < 4) return;          // 还没布局好（隐藏中）就别画，否则画布被压成 0×0
