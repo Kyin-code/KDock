@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.43 -->
+## v0.3.43
+
+### 性能
+
+- perf(bundle): lazy-load terminal emulator and shortcut settings panel to stay within initial budget
+
+### Dependencies
+
+- Update kdock-core to 0.3.43.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.42 -->
 ## v0.3.42
 
