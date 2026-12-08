@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.46 -->
+## v0.3.46
+
+### 修复
+
+- fix(ui): move serial DTR/RTS toggles into advanced settings and prevent label wrap
+
+### Dependencies
+
+- Update kdock-core to 0.3.46.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.45 -->
 ## v0.3.45
 
