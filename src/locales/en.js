@@ -2880,4 +2880,7 @@ export const EN = {
   "确认退出": "Confirm exit",
   "Agent 正在执行任务，现在关闭会中断当前操作，确定退出吗？": "The Agent is still running a task. Closing now will interrupt it. Exit anyway?",
   "仍要退出": "Exit anyway",
+  "控制线": "Signals",
+  "默认开启（与 SSCOM 一致）；连接后可实时切换": "Enabled by default (matches SSCOM); toggle live while connected",
+  "默认关闭（与 SSCOM 一致）；硬件流控下由驱动接管": "Disabled by default (matches SSCOM); controlled by driver under hardware flow control",
 };

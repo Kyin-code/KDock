@@ -2368,6 +2368,13 @@
               </div>
             </div>
             <div class="field"><label for="baud">波特率</label><select id="baud" title="波特率"></select></div>
+            <div class="field">
+              <label data-en="Signals">控制线</label>
+              <div class="inline" style="gap:14px">
+                <label class="chk" title="默认开启（与 SSCOM 一致）；连接后可实时切换"><input type="checkbox" id="serial-dtr" checked /> DTR</label>
+                <label class="chk" title="默认关闭（与 SSCOM 一致）；硬件流控下由驱动接管"><input type="checkbox" id="serial-rts" /> RTS</label>
+              </div>
+            </div>
             <details class="adv">
               <summary>高级参数</summary>
               <div class="field">

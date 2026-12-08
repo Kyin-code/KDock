@@ -420,6 +420,25 @@ function initControls() {
   fillSelect($("stop-bits"), STOP_BITS, "one");
   fillSelect($("parity"), PARITY, "none");
   fillSelect($("flow"), FLOW, "none");
+  const dtrEl = $("serial-dtr");
+  const rtsEl = $("serial-rts");
+  if (dtrEl) dtrEl.checked = localStorage.getItem("kdock_serial_dtr") !== "0";
+  if (rtsEl) rtsEl.checked = localStorage.getItem("kdock_serial_rts") === "1";
+  const syncRtsDisabled = () => {
+    if (rtsEl) rtsEl.disabled = $("flow")?.value === "hardware";
+  };
+  const pushSignals = () => {
+    if (dtrEl) localStorage.setItem("kdock_serial_dtr", dtrEl.checked ? "1" : "0");
+    if (rtsEl) localStorage.setItem("kdock_serial_rts", rtsEl.checked ? "1" : "0");
+    invoke("set_serial_signals", {
+      dtr: dtrEl ? dtrEl.checked : true,
+      rts: rtsEl && !rtsEl.disabled ? rtsEl.checked : null,
+    }).catch((e) => toast(String(e), true));
+  };
+  if (dtrEl) dtrEl.onchange = pushSignals;
+  if (rtsEl) rtsEl.onchange = pushSignals;
+  if ($("flow")) $("flow").onchange = syncRtsDisabled;
+  syncRtsDisabled();
   // 默认 CRLF：默认"无"的话，第一次点发送只会看到设备回显、不执行，像坏了一样
   const le0 = localStorage.getItem("kdock_le") || "crlf";
   fillSelect($("line-ending"), LINE_ENDINGS, le0);
@@ -433,6 +452,8 @@ function serialConfig() {
     stop_bits: $("stop-bits").value,
     parity: $("parity").value,
     flow_control: $("flow").value,
+    dtr: $("serial-dtr") ? $("serial-dtr").checked : true,
+    rts: $("serial-rts") ? $("serial-rts").checked : false,
   };
 }
 
@@ -520,6 +541,9 @@ function applyEndpointToUi(ep) {
         if (ep.config.stop_bits) setSel("stop-bits", ep.config.stop_bits);
         if (ep.config.parity) setSel("parity", ep.config.parity);
         if (ep.config.flow_control) setSel("flow", ep.config.flow_control);
+        if (typeof ep.config.dtr === "boolean" && $("serial-dtr")) $("serial-dtr").checked = ep.config.dtr;
+        if (typeof ep.config.rts === "boolean" && $("serial-rts")) $("serial-rts").checked = ep.config.rts;
+        if ($("serial-rts")) $("serial-rts").disabled = $("flow")?.value === "hardware";
       }
     } else if (t === "tcp_client") {
       $("tcp-client-host").value = ep.host || "";

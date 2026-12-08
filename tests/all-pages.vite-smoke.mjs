@@ -39,10 +39,15 @@ try {
     const localEcho = document.getElementById("local-echo");
     const sshRecent = document.getElementById("ssh-recent-list");
     const sshRemember = document.getElementById("ssh-remember");
+    const dtr = document.getElementById("serial-dtr");
+    const rts = document.getElementById("serial-rts");
+    const flow = document.getElementById("flow");
     if (!more || !summary || !rxOnly || !lineEnding || !loop || !loopMs || !resend || !localEcho
-        || !sshRecent || !sshRemember) {
+        || !sshRecent || !sshRemember || !dtr || !rts || !flow) {
       return { missing: true };
     }
+    const dtrDefault = !!dtr.checked && !!dtr.closest('[data-mode="serial"]');
+    const rtsDefault = !rts.checked && !rts.disabled && !!rts.closest('[data-mode="serial"]');
     more.open = true;
     summary.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     const insideStayedOpen = more.open;
@@ -58,6 +63,8 @@ try {
       sshHistoryUi: !!(sshRecent.closest('[data-mode="ssh"]') && sshRemember.closest('[data-mode="ssh"]')),
       resend: resend.textContent.trim(),
       localEchoDefault: !localEcho.checked,
+      dtrDefault,
+      rtsDefault,
       insideStayedOpen,
       outsideClosed,
       escapedClosed,
@@ -66,6 +73,7 @@ try {
   if (transferUi.missing || !transferUi.mixedRemoved || !transferUi.movedToMore || !transferUi.sshHistoryUi
       || transferUi.rxOnlyLabel !== "仅 RX" || transferUi.resend !== "重发上一条"
       || !transferUi.localEchoDefault
+      || !transferUi.dtrDefault || !transferUi.rtsDefault
       || !transferUi.insideStayedOpen || !transferUi.outsideClosed || !transferUi.escapedClosed) {
     throw new Error(`Transfer controls/popover regression: ${JSON.stringify(transferUi)}`);
   }
