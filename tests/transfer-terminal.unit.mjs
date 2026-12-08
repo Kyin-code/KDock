@@ -8,6 +8,7 @@ import {
   createLiveTimestampGuard,
   formatHexDump,
   joinTransferHex,
+  splitTransferLines,
   updateTransferTail,
 } from "../src/transfer-log.js";
 import { EN } from "../src/locales/en.js";
@@ -226,6 +227,55 @@ function feed(text) {
   const huge = feed("\u001b[99999;99999Hx\u001b[99999@y");
   assert.ok(huge.lines.length <= 25, "huge CSI H row must be clamped to screenRows");
   assert.ok(huge.lines[huge.row].length <= 4096, "huge CSI H col / @ insert must be clamped");
+}
+
+{
+  // RT-Thread RT_DEVICE_FLAG_STREAM ("\r\r\n"), LF+CR ("\n\r"), and lone CR must not fabricate blank lines.
+  assert.deepEqual(
+    splitTransferLines("build=Dec  8 2026\r\r\nI/main main: ok\r\r\n[main] tick=1000Hz\r\r\n"),
+    ["build=Dec  8 2026", "I/main main: ok", "[main] tick=1000Hz"],
+    "double-CR CRLF (\\r\\r\\n) must split as single newlines",
+  );
+  assert.deepEqual(
+    splitTransferLines("a\n\rb\n\r\rc\n\r"),
+    ["a", "b", "c"],
+    "LF+CR (\\n\\r) must split as single newlines",
+  );
+  assert.deepEqual(
+    splitTransferLines("a\r\n\rb\r\r\n\rc\r\r\n"),
+    ["a", "b", "c"],
+    "CR+LF+CR sequences must collapse to one newline",
+  );
+  assert.deepEqual(
+    splitTransferLines("\rleading\r\n"),
+    ["leading"],
+    "leading CR must not create a blank line",
+  );
+  assert.deepEqual(
+    splitTransferLines("AT\rOK\r"),
+    ["AT", "OK"],
+    "CR-only streams still split between lines without trailing empty rows",
+  );
+  assert.deepEqual(
+    splitTransferLines("\r"),
+    [""],
+    "lone CR normalizes to empty",
+  );
+  assert.deepEqual(
+    splitTransferLines("a\r\n\r\nb\r\n"),
+    ["a", "", "b"],
+    "genuine double CRLF remains distinguishable from \\r\\r\\n",
+  );
+  assert.deepEqual(
+    splitTransferLines("a\n\r\nb\r\n"),
+    ["a", "", "b"],
+    "LF followed by CRLF preserves the blank line between them",
+  );
+  assert.match(
+    mainSource,
+    /entryLines\(e\)\.filter\(Boolean\)\.map\(/,
+    "lineRows must not stamp timestamp/direction prefixes onto empty lines",
+  );
 }
 
 console.log(JSON.stringify({ ok: true, terminal: "VT erase semantics", asciiHistory: true }));

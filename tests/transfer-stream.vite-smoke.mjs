@@ -35,6 +35,11 @@ try {
   const state = await page.evaluate(() => window.__transferStream);
   assert.deepEqual(state.order, ["complete RX", "tx one", "tx two"],
     "RX/TX must render in arrival order instead of moving all RX to the bottom");
+  assert.deepEqual(state.rttWithTs, [
+    "[17:40:42.280] build=Dec  8 2026 17:35:46",
+    "[17:40:42.280] I/main main: app=0x08020000",
+    "[17:40:42.280] [main] tick=1000Hz",
+  ], "RT-Thread \\r\\r\\n and leading \\r\\n must not emit blank timestamped rows");
   assert.equal(
     state.translated,
     "Connected to UDP 192.168.2.48:9001 <-> 192.168.2.178:23 (local port 9001)",

@@ -114,3 +114,21 @@ export function clearTransferEntries(pending, buffer) {
   pending.length = 0;
   buffer.length = 0;
 }
+
+/**
+ * Normalize embedded serial line endings before splitting into display rows:
+ * - RT-Thread RT_DEVICE_FLAG_STREAM + "\r\n" emits "\r\r\n"
+ * - LF+CR consoles emit "\n\r" (or split "\n" / "\r" across chunks)
+ * Collapse CR+LF and LF+CR runs into single newlines and drop lone edge CRs
+ * without fabricating blank rows.
+ */
+export function splitTransferLines(text) {
+  const parts = String(text || "")
+    .replace(/\r+\n/g, "\n")
+    .replace(/\n\r+/g, "\n")
+    .replace(/^\r+|\r+$/g, "")
+    .replace(/\r+/g, "\n")
+    .split("\n");
+  if (parts.length > 1 && parts[parts.length - 1] === "") parts.pop();
+  return parts;
+}

@@ -37,6 +37,7 @@ import {
   createLiveTimestampGuard,
   formatHexDump,
   removeTransferEntry,
+  splitTransferLines,
   updateTransferTail,
 } from "./transfer-log.js";
 import { EN } from "./locales/en.js";
@@ -721,10 +722,7 @@ function entryLines(e) {
     return formatHexDump(e.hex, { text: displayEntryText(e) })
       .map((line) => `<span class="hexdump">${escapeHtml(line)}</span>`);
   }
-  const t = displayEntryText(e);
-  const textParts = ansiBackspaceText(t).replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
-  if (textParts.length > 1 && textParts[textParts.length - 1] === "") textParts.pop();  // 结尾换行不留空行
-  return textParts.map(ansiToHtml);
+  return splitTransferLines(ansiBackspaceText(displayEntryText(e))).map(ansiToHtml);
 }
 
 /** Backspace is an editing command in a log too; showing literal \b helps nobody. */
@@ -849,16 +847,15 @@ function termRender() {
 /** 一行日志的 HTML：左边一格是行号栏（不可选），右边是正文 —— 折行只缩进正文那一列 */
 function lineRows(e) {
   const cls = e.dir === "TX" ? "tx" : e.dir === "SYS" ? "sys" : "rx-l";
-  const tsOn = $("show-ts") && $("show-ts").checked;
-  const dirOn = $("show-dir") && $("show-dir").checked;
+  const tsOn = $("show-ts")?.checked;
+  const dirOn = $("show-dir")?.checked;
   const dir = `<span class="${cls}">${e.dir}</span>`;
   // 方向标记跟时间戳绑在一起（一个方括号前缀，SSCOM 那样）；只有方向没时间戳时才单独占一个词
-  let pfx = "";
-  if (tsOn && dirOn) pfx = `<span class="ts">[${fmtTs(e.ts_ms)} ${dir}]</span> `;
-  else if (tsOn) pfx = `<span class="ts">[${fmtTs(e.ts_ms)}]</span> `;
-  else if (dirOn) pfx = dir + " ";
-  const no = e.no != null ? e.no : rxEntryNo + 1;   // 半行（还没成整行）先按下一条的号显示
-  return entryLines(e).map((l, i) => logRowHtml(i === 0 ? no : null, pfx + l)).join("");
+  const pfx = tsOn
+    ? `<span class="ts">[${fmtTs(e.ts_ms)}${dirOn ? " " + dir : ""}]</span> `
+    : dirOn ? dir + " " : "";
+  const no = e.no ?? rxEntryNo + 1;   // 半行（还没成整行）先按下一条的号显示
+  return entryLines(e).filter(Boolean).map((l, i) => logRowHtml(i === 0 ? no : null, pfx + l)).join("");
 }
 
 /** 序号开关统一走这里：存本机、两个页面的勾选框同步、所有日志容器的列跟着显隐、文件列表重画 */

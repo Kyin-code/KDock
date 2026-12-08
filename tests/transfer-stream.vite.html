@@ -13,6 +13,7 @@
     import {
       clearTransferEntries,
       completeTransferTail,
+      splitTransferLines,
       updateTransferTail,
     } from "/src/transfer-log.js";
     import { translateTransportText } from "/src/transport-i18n.js";
@@ -56,9 +57,14 @@
       (value) => EN[value] || value,
     );
 
+    const rttSample = "\r\nbuild=Dec  8 2026 17:35:46\r\r\nI/main main: app=0x08020000\r\r\n[main] tick=1000Hz\r\r\n";
+    const rttLines = splitTransferLines(rttSample).filter(Boolean);
+    const rttWithTs = rttLines.map((line) => `[17:40:42.280] ${line}`);
+
     clearTransferEntries(pending, buffer);
     window.__transferStream = {
       order,
+      rttWithTs,
       translated,
       selection,
       gutter,

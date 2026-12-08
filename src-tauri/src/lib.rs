@@ -2345,7 +2345,13 @@ impl RxFramer {
         if mode == RxFramingMode::Auto {
             self.auto_saw_line = true;
         }
-        vec![self.take_prefix(pos + 1)]
+        // Keep trailing CR in LF+CR ("\n\r") line endings attached to the same
+        // record so it is not stranded as a stray idle-flushed "\r" frame.
+        let mut end = pos + 1;
+        while self.pending.get(end) == Some(&b'\r') {
+            end += 1;
+        }
+        vec![self.take_prefix(end)]
     }
 
     /// 控制字符判定：包含 NUL 或非文本 C0 控制符的数据流视为二进制，不做 UTF-8 尾部截留。
@@ -4461,6 +4467,35 @@ mod tests {
         let records = framer.push(b" tail\n", 30, RxFramingMode::Line);
         assert_eq!(records[0].data, b"next tail\n");
         assert_eq!(records[0].ts_ms, 30);
+        assert!(framer.pending.is_empty());
+    }
+
+    #[test]
+    fn line_mode_keeps_lfcr_together_without_stranding_cr() {
+        let mut framer = RxFramer::default();
+        let records = framer.push(b"line1\n\r", 10, RxFramingMode::Auto);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].data, b"line1\n\r");
+        assert!(framer.pending.is_empty());
+        assert!(framer
+            .take_idle(
+                RxFramingMode::Auto,
+                Duration::from_millis(50),
+                Duration::from_millis(20),
+            )
+            .is_none());
+
+        let records = framer.push(b"line2\n\rnext", 20, RxFramingMode::Auto);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].data, b"line2\n\r");
+        assert_eq!(framer.pending, b"next");
+
+        // Split "\n" + "\r\n" across chunks keeps all raw bytes intact.
+        let mut framer = RxFramer::default();
+        let first = framer.push(b"a\n\r", 10, RxFramingMode::Auto);
+        let second = framer.push(b"\nb\r\r\n", 20, RxFramingMode::Auto);
+        assert_eq!(first[0].data, b"a\n\r");
+        assert_eq!(second[0].data, b"\nb\r\r\n");
         assert!(framer.pending.is_empty());
     }
 
