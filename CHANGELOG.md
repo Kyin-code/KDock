@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.48 -->
+## v0.3.48
+
+### 修复
+
+- fix(transfer): normalize embedded CR/LF runs and omit empty prefixed log rows
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.47 -->
 ## v0.3.47
 
