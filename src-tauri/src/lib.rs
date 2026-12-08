@@ -3900,7 +3900,7 @@ fn start_upgrade(
         };
 
         let mut link_taken = false;
-        let result: Result<(), String> = (|| {
+        let result: Result<upgrade::UpgradeCheck, String> = (|| {
             // 1) 取固件(本地 or 服务器)
             let (fw_name, bytes) = if source == "server" {
                 let url = upgrade::normalize_server_url(&url);
@@ -3983,11 +3983,11 @@ fn start_upgrade(
                         Some(c) if matches!(c, Conn::Tcp(_)) => {
                             upg_log(&app, "[升级] 复用已经连好的那条网络连接\n");
                             let svc = upgrade::Svc::from_conn(c);
-                            upgrade::net_upgrade_conn(&mut ctx, svc, &host, port, &fw_name, &bytes)
+                            upgrade::net_upgrade_conn_checked(&mut ctx, svc, &host, port, &fw_name, &bytes)
                         }
                         other => {
                             drop(other);
-                            upgrade::net_upgrade(&mut ctx, &host, port, &fw_name, &bytes)
+                            upgrade::net_upgrade_checked(&mut ctx, &host, port, &fw_name, &bytes)
                         }
                     };
                     r
@@ -4006,11 +4006,11 @@ fn start_upgrade(
                         Some(c) if matches!(c, Conn::Udp(_)) => {
                             upg_log(&app, "[升级] 复用已经连好的 UDP 连接\n");
                             let svc = upgrade::Svc::from_conn(c);
-                            upgrade::net_upgrade_conn(&mut ctx, svc, &remote_host, remote_port, &fw_name, &bytes)
+                            upgrade::net_upgrade_conn_checked(&mut ctx, svc, &remote_host, remote_port, &fw_name, &bytes)
                         }
                         other => {
                             drop(other);
-                            upgrade::net_upgrade_udp(
+                            upgrade::net_upgrade_udp_checked(
                                 &mut ctx,
                                 local_addr.as_deref(),
                                 &remote_host,
@@ -4028,7 +4028,7 @@ fn start_upgrade(
                         Some(c) => c,
                         None => return Err("请先在左边点【连接】再升级".into()),
                     };
-                    upgrade::serial_upgrade(&mut ctx, &mut conn, &fw_name, &bytes)
+                    upgrade::serial_upgrade_checked(&mut ctx, &mut conn, &fw_name, &bytes)
                 }
                 other => Err(format!(
                     "当前是 {} 连接, 升级请用【串口】或【TCP Client】(默认 6666 端口)",
@@ -4091,7 +4091,7 @@ fn start_upgrade(
         }
 
         match result {
-            Ok(()) => {
+            Ok(check) => {
                 // 注意：这里必须用 upg_set(false,..) 而不是 upg_progress(..)。
                 // 后者会把 running 又置回 true，界面就会一直卡在"升级中 100%"
                 // （按钮 disabled 不放，下一次升级还会被"上一次还没结束"挡住）。
@@ -4101,6 +4101,18 @@ fn start_upgrade(
                     "upgrade://state",
                     serde_json::json!({"running": false, "percent": 100.0, "text": "升级成功"}),
                 );
+                if !check.old_firmwares.is_empty()
+                    && st.link_session.load(Ordering::SeqCst) == session
+                {
+                    let _ = app.emit(
+                        "upgrade://cleanup",
+                        serde_json::json!({
+                            "current_file": check.current_file,
+                            "current_version": check.current_version,
+                            "entries": check.old_firmwares,
+                        }),
+                    );
+                }
             }
             Err(e) => {
                 upg_set(false, 0.0, format!("升级失败: {}", e));
@@ -4113,6 +4125,92 @@ fn start_upgrade(
         }
     });
     Ok(())
+}
+
+/// 升级成功后经用户明确确认，删除设备 `/firmware/` 下选中的旧版本 `.fw` 文件。
+#[tauri::command]
+async fn upgrade_delete_firmwares(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    names: Vec<String>,
+    keep_file: Option<String>,
+) -> Result<serde_json::Value, String> {
+    if UPG.lock().expect("upg mutex").running {
+        return Err("当前正在升级，请等待升级完成后再清理".into());
+    }
+    let keep = keep_file.unwrap_or_default();
+    let mut clean_names: Vec<String> = Vec::new();
+    for raw in names {
+        upgrade::validate_firmware_filename(&raw)?;
+        if !keep.is_empty() && raw.eq_ignore_ascii_case(&keep) {
+            return Err(format!("不允许删除当前刚升级的版本: {}", raw));
+        }
+        if !clean_names.iter().any(|x| x.eq_ignore_ascii_case(&raw)) {
+            clean_names.push(raw);
+        }
+    }
+    if clean_names.is_empty() {
+        return Ok(serde_json::json!({ "deleted": [], "failed": [] }));
+    }
+    let st = state.inner().clone();
+    let ep = st
+        .endpoint
+        .lock()
+        .expect("endpoint mutex")
+        .clone()
+        .ok_or_else(|| "还没有连接：请先连上设备后再清理旧固件".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut deleted: Vec<String> = Vec::new();
+        let mut failed: Vec<serde_json::Value> = Vec::new();
+        match ep {
+            Endpoint::TcpClient { .. } | Endpoint::Udp { .. } => {
+                with_link(&app, &st, |conn| {
+                    let mut svc = upgrade::Svc::from_conn(conn);
+                    for name in &clean_names {
+                        let remote = format!("/firmware/{}", name);
+                        match svc.delete_file(&remote) {
+                            Ok(()) => {
+                                upg_log(&app, &format!("[升级] 已删除旧固件: {}\n", remote));
+                                deleted.push(name.clone());
+                            }
+                            Err(err) => {
+                                upg_log(&app, &format!("[升级] 删除旧固件失败 {}: {}\n", remote, err));
+                                failed.push(serde_json::json!({ "name": name, "error": err }));
+                            }
+                        }
+                    }
+                    (Ok(()), svc.into_conn())
+                })?;
+            }
+            Endpoint::Serial { .. } => {
+                with_link(&app, &st, |mut conn| {
+                    for name in &clean_names {
+                        let remote = format!("/firmware/{}", name);
+                        match upgrade::serial_delete(&mut conn, &remote) {
+                            Ok(()) => {
+                                upg_log(&app, &format!("[升级] 已删除旧固件: {}\n", remote));
+                                deleted.push(name.clone());
+                            }
+                            Err(err) => {
+                                upg_log(&app, &format!("[升级] 删除旧固件失败 {}: {}\n", remote, err));
+                                failed.push(serde_json::json!({ "name": name, "error": err }));
+                            }
+                        }
+                    }
+                    (Ok(()), conn)
+                })?;
+            }
+            other => {
+                return Err(format!(
+                    "当前是 {}，清理设备固件只支持【串口】或【网口(TCP/UDP)】",
+                    other.label()
+                ));
+            }
+        }
+        Ok(serde_json::json!({ "deleted": deleted, "failed": failed }))
+    })
+    .await
+    .map_err(|e| format!("清理线程失败: {e}"))?
 }
 
 /// 内嵌一份图标做兜底：`app.default_window_icon()` 在开发运行时常常是 None
@@ -4917,6 +5015,7 @@ pub fn run() {
             device_pull,
             device_upload,
             start_upgrade,
+            upgrade_delete_firmwares,
             upgrade_state,
             set_close_to_tray,
             show_main_window,

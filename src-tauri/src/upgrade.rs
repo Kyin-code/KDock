@@ -621,22 +621,19 @@ impl Svc {
         if st != 0 {
             return Err(format!("列目录失败: {}", svc_status_text(st)));
         }
-        let text = String::from_utf8_lossy(&data);
-        let mut out = Vec::new();
-        for line in text.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let mut it = line.splitn(3, ' ');
-            let ty = it.next().unwrap_or("");
-            let size = it.next().unwrap_or("0").trim().parse::<u64>().unwrap_or(0);
-            let name = it.next().unwrap_or("").trim().to_string();
-            if name.is_empty() {
-                continue;
-            }
-            out.push(SvcEntry { name, is_dir: ty.starts_with('D'), size });
+        Ok(parse_svc_list(&data))
+    }
+
+    /// 删除设备上的单个文件
+    pub fn delete_file(&mut self, path: &str) -> Result<(), String> {
+        if path.len() >= 192 {
+            return Err("路径太长(设备端上限 191 字节)".into());
         }
-        Ok(out)
+        let (st, _) = self.request(SVC_DELETE, path.as_bytes(), 1)?;
+        if st != 0 {
+            return Err(format!("删除 {} 失败: {}", path, svc_status_text(st)));
+        }
+        Ok(())
     }
 
     /// 只读打开一个文件, 拿到设备端句柄
@@ -891,6 +888,44 @@ pub fn serial_list(conn: &mut Conn, dir: &str) -> Result<Vec<SvcEntry>, String> 
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     Ok(entries)
+}
+
+fn serial_delete_error_from_output(cmd: &str, out: &str) -> Option<String> {
+    let cmd_trim = cmd.trim();
+    for line in out.lines() {
+        let t = line.trim();
+        if t.is_empty() || t == cmd_trim || t.ends_with("#") || t.ends_with("# ") {
+            continue;
+        }
+        // 跳过带提示符前缀的命令回显（例如 `root@dev:~# rm /firmware/old.fw`）
+        if t.contains(cmd_trim) {
+            continue;
+        }
+        let low = t.to_ascii_lowercase();
+        if low.contains("no such")
+            || low.contains("not found")
+            || low.contains("unknown command")
+            || low.contains("cannot remove")
+            || low.contains("failed")
+            || low.contains("error")
+            || low.contains("denied")
+            || low.contains("invalid")
+            || low.contains("busy")
+        {
+            return Some(t.to_string());
+        }
+    }
+    None
+}
+
+/// 串口: `rm <path>` 删除设备上的文件
+pub fn serial_delete(conn: &mut Conn, path: &str) -> Result<(), String> {
+    let cmd = format!("rm {}", path);
+    let out = serial_run(conn, &cmd, Duration::from_secs(10))?;
+    if let Some(reason) = serial_delete_error_from_output(&cmd, &out) {
+        return Err(format!("删除 {} 失败: {}", path, reason));
+    }
+    Ok(())
 }
 
 /// 串口: `get <file> -t base64` -> 写本地文件
@@ -1196,6 +1231,87 @@ pub struct SvcEntry {
     pub size: u64,
 }
 
+/// 升级完成后对 `/firmware` 目录的旧固件检查结果
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct UpgradeCheck {
+    pub current_file: String,
+    pub current_version: String,
+    pub old_firmwares: Vec<SvcEntry>,
+    pub check_error: Option<String>,
+}
+
+/// 清洗上传到设备 `/firmware/` 的固件文件名
+pub fn sanitize_fw_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        "fw.fw".to_string()
+    } else {
+        clean
+    }
+}
+
+/// 严格校验 `/firmware/` 下待删除的固件文件名：只允许单层 `.fw` 安全文件名，防止越界或 shell 注入
+pub fn validate_firmware_filename(name: &str) -> Result<(), String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed != name {
+        return Err("固件文件名非法".into());
+    }
+    if trimmed == "." || trimmed == ".." || trimmed.len() > 160 {
+        return Err(format!("固件文件名非法: {}", name));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return Err(format!("固件文件名包含非法字符: {}", name));
+    }
+    if !trimmed.to_ascii_lowercase().ends_with(".fw") {
+        return Err(format!("只允许清理 .fw 固件文件: {}", name));
+    }
+    Ok(())
+}
+
+/// 从设备 `/firmware` 目录项中筛出非当前升级版本的 `.fw` 文件
+pub fn filter_old_firmwares(entries: &[SvcEntry], current_file: &str) -> Vec<SvcEntry> {
+    let mut out: Vec<SvcEntry> = entries
+        .iter()
+        .filter(|e| {
+            !e.is_dir
+                && validate_firmware_filename(&e.name).is_ok()
+                && !e.name.eq_ignore_ascii_case(current_file)
+        })
+        .cloned()
+        .collect();
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+fn parse_svc_list(data: &[u8]) -> Vec<SvcEntry> {
+    let text = String::from_utf8_lossy(data);
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let mut it = line.splitn(3, ' ');
+        let ty = it.next().unwrap_or("");
+        let size = it.next().unwrap_or("0").trim().parse::<u64>().unwrap_or(0);
+        let name = it.next().unwrap_or("").trim().to_string();
+        if name.is_empty() {
+            continue;
+        }
+        out.push(SvcEntry {
+            name,
+            is_dir: ty.starts_with('D'),
+            size,
+        });
+    }
+    out
+}
+
 /// 一次拉取的结果
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct PullResult {
@@ -1375,21 +1491,18 @@ impl Session {
     }
 }
 
-/// 网口升级: 上传到设备 /firmware → 设备侧 CRC → 写升级请求 → 复位 → 等回来
-pub fn net_upgrade_conn(
+/// 网口升级: 上传到设备 /firmware → 设备侧 CRC → 写升级请求 → 复位 → 等回来 → 检查 /firmware 旧包
+pub fn net_upgrade_conn_checked(
     ctx: &mut Ctx,
     svc: Svc,
     host: &str,
     port: u16,
     name: &str,
     data: &[u8],
-) -> Result<(), String> {
+) -> Result<UpgradeCheck, String> {
     let info = parse_fw(data, name)?;
-    let clean: String = name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
-        .collect();
-    let remote = format!("/firmware/{}", if clean.is_empty() { "fw.fw".into() } else { clean });
+    let fname = sanitize_fw_name(name);
+    let remote = format!("/firmware/{}", fname);
     ctx.line(format!(
         "网口升级: {}:{}  -> {}  (v{}, {} B)",
         host, port, remote, info.version, info.file_size
@@ -1523,7 +1636,8 @@ pub fn net_upgrade_conn(
                     if streak >= 2 {
                         ctx.prog(100.0);
                         ctx.line(format!("设备已回来(用时 {:.0} s)", t0.elapsed().as_secs_f64()));
-                        return Ok(());
+                        let check = check_firmware_on_session(ctx, &mut session, &fname, &info.version);
+                        return Ok(check);
                     }
                 }
             }
@@ -1536,12 +1650,102 @@ pub fn net_upgrade_conn(
     Err("设备超过 150 秒没有回来，请检查设备日志".into())
 }
 
-/// 自己开连接做网口升级(工具没连 788 时用)
-pub fn net_upgrade(ctx: &mut Ctx, host: &str, port: u16, name: &str, data: &[u8]) -> Result<(), String> {
-    let s = Svc::connect(host, port)?;
-    net_upgrade_conn(ctx, s, host, port, name, data)
+fn check_firmware_on_session(
+    ctx: &mut Ctx,
+    session: &mut Session,
+    current_file: &str,
+    current_version: &str,
+) -> UpgradeCheck {
+    ctx.line("检查设备 /firmware 目录 ...");
+    session.set_read_timeout(5);
+    match session.req(ctx, SVC_LIST, b"/firmware", 2) {
+        Ok((0, data)) => {
+            let entries = parse_svc_list(&data);
+            let old = filter_old_firmwares(&entries, current_file);
+            if old.is_empty() {
+                ctx.line("检查 /firmware 完成：未发现其他旧版本固件");
+            } else {
+                let names: Vec<&str> = old.iter().map(|e| e.name.as_str()).collect();
+                ctx.line(format!(
+                    "检查 /firmware 完成：发现 {} 个非当前版本固件（{}），等待确认是否删除",
+                    old.len(),
+                    names.join(", ")
+                ));
+            }
+            UpgradeCheck {
+                current_file: current_file.to_string(),
+                current_version: current_version.to_string(),
+                old_firmwares: old,
+                check_error: None,
+            }
+        }
+        Ok((st, _)) => {
+            let msg = svc_status_text(st).to_string();
+            ctx.line(format!("检查 /firmware 跳过: {}", msg));
+            UpgradeCheck {
+                current_file: current_file.to_string(),
+                current_version: current_version.to_string(),
+                old_firmwares: Vec::new(),
+                check_error: Some(msg),
+            }
+        }
+        Err(e) => {
+            ctx.line(format!("检查 /firmware 跳过: {}", e));
+            UpgradeCheck {
+                current_file: current_file.to_string(),
+                current_version: current_version.to_string(),
+                old_firmwares: Vec::new(),
+                check_error: Some(e),
+            }
+        }
+    }
 }
 
+/// 网口升级(保持无检查结果的旧签名，供 Agent 工具复用)
+#[allow(dead_code)]
+pub fn net_upgrade_conn(
+    ctx: &mut Ctx,
+    svc: Svc,
+    host: &str,
+    port: u16,
+    name: &str,
+    data: &[u8],
+) -> Result<(), String> {
+    net_upgrade_conn_checked(ctx, svc, host, port, name, data).map(|_| ())
+}
+
+/// 自己开连接做网口升级(工具没连 788 时用)
+pub fn net_upgrade_checked(
+    ctx: &mut Ctx,
+    host: &str,
+    port: u16,
+    name: &str,
+    data: &[u8],
+) -> Result<UpgradeCheck, String> {
+    let s = Svc::connect(host, port)?;
+    net_upgrade_conn_checked(ctx, s, host, port, name, data)
+}
+
+pub fn net_upgrade(ctx: &mut Ctx, host: &str, port: u16, name: &str, data: &[u8]) -> Result<(), String> {
+    net_upgrade_checked(ctx, host, port, name, data).map(|_| ())
+}
+
+pub fn net_upgrade_udp_checked(
+    ctx: &mut Ctx,
+    local_addr: Option<&str>,
+    host: &str,
+    port: u16,
+    name: &str,
+    data: &[u8],
+) -> Result<UpgradeCheck, String> {
+    let local = local_addr.filter(|s| !s.trim().is_empty()).unwrap_or("0.0.0.0");
+    let ep = UdpEndpoint::bind_host(local, 0).map_err(|e| format!("UDP 绑定失败: {e}"))?;
+    ep.set_remote(host, port).map_err(|e| format!("UDP 设置远端失败: {e}"))?;
+    let svc = Svc::from_conn(Conn::Udp(ep));
+    net_upgrade_conn_checked(ctx, svc, host, port, name, data)
+}
+
+#[allow(dead_code)]
 pub fn net_upgrade_udp(
     ctx: &mut Ctx,
     local_addr: Option<&str>,
@@ -1550,11 +1754,7 @@ pub fn net_upgrade_udp(
     name: &str,
     data: &[u8],
 ) -> Result<(), String> {
-    let local = local_addr.filter(|s| !s.trim().is_empty()).unwrap_or("0.0.0.0");
-    let ep = UdpEndpoint::bind_host(local, 0).map_err(|e| format!("UDP 绑定失败: {e}"))?;
-    ep.set_remote(host, port).map_err(|e| format!("UDP 设置远端失败: {e}"))?;
-    let svc = Svc::from_conn(Conn::Udp(ep));
-    net_upgrade_conn(ctx, svc, host, port, name, data)
+    net_upgrade_udp_checked(ctx, local_addr, host, port, name, data).map(|_| ())
 }
 
 // ---------------------------------------------------------------- 串口(app 在线升级)
@@ -1885,14 +2085,15 @@ fn send_ymodem(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8], base: f6
     Ok(())
 }
 
-/// 串口升级: cshell `upload firmware`(YMODEM) → `upgrade <name> -f -s` → app 自己复位
-pub fn serial_upgrade(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8]) -> Result<(), String> {
+/// 串口升级: cshell `upload firmware`(YMODEM) → `upgrade <name> -f -s` → app 自己复位 → 检查 /firmware 旧包
+pub fn serial_upgrade_checked(
+    ctx: &mut Ctx,
+    conn: &mut Conn,
+    name: &str,
+    data: &[u8],
+) -> Result<UpgradeCheck, String> {
     let info = parse_fw(data, name)?;
-    let clean: String = name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '-' || *c == '_')
-        .collect();
-    let fname = if clean.is_empty() { "fw.fw".to_string() } else { clean };
+    let fname = sanitize_fw_name(name);
     ctx.line(format!("串口升级: {}  (v{}, {} B)", fname, info.version, info.file_size));
     set_timeout(conn, 300);
     for _ in 0..2 {
@@ -1949,12 +2150,89 @@ pub fn serial_upgrade(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8]) -
         ctx.say(flush_utf8_carry(&mut carry, true));
     }
     ctx.prog(100.0);
-    Ok(())
+    ctx.line("检查设备 /firmware 目录 ...");
+    let _ = conn_write(conn, b"\r\n");
+    std::thread::sleep(Duration::from_millis(120));
+    drain(ctx, conn, Duration::from_millis(150));
+    let check = match serial_list(conn, "/firmware") {
+        Ok(entries) => {
+            let old = filter_old_firmwares(&entries, &fname);
+            if old.is_empty() {
+                ctx.line("检查 /firmware 完成：未发现其他旧版本固件");
+            } else {
+                let names: Vec<&str> = old.iter().map(|e| e.name.as_str()).collect();
+                ctx.line(format!(
+                    "检查 /firmware 完成：发现 {} 个非当前版本固件（{}），等待确认是否删除",
+                    old.len(),
+                    names.join(", ")
+                ));
+            }
+            UpgradeCheck {
+                current_file: fname,
+                current_version: info.version,
+                old_firmwares: old,
+                check_error: None,
+            }
+        }
+        Err(e) => {
+            ctx.line(format!("检查 /firmware 跳过: {}", e));
+            UpgradeCheck {
+                current_file: fname,
+                current_version: info.version,
+                old_firmwares: Vec::new(),
+                check_error: Some(e),
+            }
+        }
+    };
+    Ok(check)
+}
+
+pub fn serial_upgrade(ctx: &mut Ctx, conn: &mut Conn, name: &str, data: &[u8]) -> Result<(), String> {
+    serial_upgrade_checked(ctx, conn, name, data).map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firmware_cleanup_filter_keeps_current_and_blocks_unsafe_names() {
+        let entries = vec![
+            SvcEntry { name: "app-v1.3.1.fw".into(), is_dir: false, size: 200_000 },
+            SvcEntry { name: "app-v1.3.0.fw".into(), is_dir: false, size: 198_000 },
+            SvcEntry { name: "APP-V1.2.0.FW".into(), is_dir: false, size: 190_000 },
+            SvcEntry { name: "ota.req".into(), is_dir: false, size: 64 },
+            SvcEntry { name: "backup".into(), is_dir: true, size: 0 },
+            SvcEntry { name: "../evil.fw".into(), is_dir: false, size: 10 },
+            SvcEntry { name: "bad;rm.fw".into(), is_dir: false, size: 10 },
+        ];
+        let old = filter_old_firmwares(&entries, "app-v1.3.1.fw");
+        let names: Vec<&str> = old.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["APP-V1.2.0.FW", "app-v1.3.0.fw"]);
+        assert!(validate_firmware_filename("app-v1.3.0.fw").is_ok());
+        assert!(validate_firmware_filename("../x.fw").is_err());
+        assert!(validate_firmware_filename("a;b.fw").is_err());
+        assert!(validate_firmware_filename("ota.req").is_err());
+    }
+
+    #[test]
+    fn serial_delete_error_ignores_echoed_filename_and_catches_real_error() {
+        let cmd = "rm /firmware/demo-error-v1.0.0.fw";
+        let ok_out = "root@dev:~# rm /firmware/demo-error-v1.0.0.fw\r\nroot@dev:~# ";
+        assert_eq!(serial_delete_error_from_output(cmd, ok_out), None);
+        let err_out = "rm /firmware/old.fw\r\nrm: /firmware/old.fw: No such file or directory\r\n# ";
+        assert!(serial_delete_error_from_output("rm /firmware/old.fw", err_out).is_some());
+    }
+
+    #[test]
+    fn parse_svc_list_reads_files_and_dirs() {
+        let raw = b"D 0 sub\nF 262144 app-v1.3.1.fw\nF 250000 app-v1.2.0.fw\n";
+        let list = parse_svc_list(raw);
+        assert_eq!(list.len(), 3);
+        assert!(list[0].is_dir);
+        assert_eq!(list[1].name, "app-v1.3.1.fw");
+        assert_eq!(list[1].size, 262144);
+    }
 
     #[test]
     fn ymodem_block0_pads_with_nul_and_data_pads_with_sub() {
