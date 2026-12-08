@@ -46,8 +46,22 @@ try {
         || !sshRecent || !sshRemember || !dtr || !rts || !flow) {
       return { missing: true };
     }
-    const dtrDefault = !!dtr.checked && !!dtr.closest('[data-mode="serial"]');
-    const rtsDefault = !rts.checked && !rts.disabled && !!rts.closest('[data-mode="serial"]');
+    const adv = dtr.closest('[data-mode="serial"] details.adv');
+    const dtrDefault = !!dtr.checked && !!adv;
+    const rtsDefault = !rts.checked && !rts.disabled && !!rts.closest('[data-mode="serial"] details.adv');
+    let signalSingleLine = false;
+    if (adv) {
+      adv.open = true;
+      const dtrLbl = dtr.closest("label");
+      const rtsLbl = rts.closest("label");
+      const dRect = dtrLbl.getBoundingClientRect();
+      const rRect = rtsLbl.getBoundingClientRect();
+      signalSingleLine = getComputedStyle(dtrLbl).whiteSpace === "nowrap"
+        && getComputedStyle(rtsLbl).whiteSpace === "nowrap"
+        && dRect.height < 28 && rRect.height < 28
+        && Math.abs(dRect.top - rRect.top) <= 2;
+      adv.open = false;
+    }
     more.open = true;
     summary.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     const insideStayedOpen = more.open;
@@ -65,6 +79,7 @@ try {
       localEchoDefault: !localEcho.checked,
       dtrDefault,
       rtsDefault,
+      signalSingleLine,
       insideStayedOpen,
       outsideClosed,
       escapedClosed,
@@ -73,7 +88,7 @@ try {
   if (transferUi.missing || !transferUi.mixedRemoved || !transferUi.movedToMore || !transferUi.sshHistoryUi
       || transferUi.rxOnlyLabel !== "仅 RX" || transferUi.resend !== "重发上一条"
       || !transferUi.localEchoDefault
-      || !transferUi.dtrDefault || !transferUi.rtsDefault
+      || !transferUi.dtrDefault || !transferUi.rtsDefault || !transferUi.signalSingleLine
       || !transferUi.insideStayedOpen || !transferUi.outsideClosed || !transferUi.escapedClosed) {
     throw new Error(`Transfer controls/popover regression: ${JSON.stringify(transferUi)}`);
   }

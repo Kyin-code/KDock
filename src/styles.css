@@ -536,6 +536,8 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 .parampane .chk { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .parampane .chk > input { flex: 0 0 auto; }
 .parampane .chk > span { min-width: 0; overflow-wrap: anywhere; }
+.parampane .serial-signals { flex-wrap: nowrap; gap: 14px; }
+.parampane .serial-signals > .chk { flex: 0 0 auto; white-space: nowrap; overflow-wrap: normal; word-break: keep-all; }
 .parampane .trow:has(> label.chk #fl-tftp-write) { flex: 1 1 12rem; min-width: 12rem; }
 .params .parampane[data-param="files"] .trow:has(#fl-tftp-write) { flex: 1 1 100%; }
 .parampane .field { max-width: 100%; }
