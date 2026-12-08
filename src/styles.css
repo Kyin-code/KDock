@@ -3140,6 +3140,38 @@ input.num.ag-token-input,
   overflow: auto;
   overflow-wrap: anywhere;
 }
+.upg-cleanup-box { width: min(480px, calc(var(--app-vw) * 90)); max-height: calc(var(--app-vh) * 86); }
+.upg-cleanup-meta { align-items: center; gap: 8px; }
+.upg-cleanup-summary { font-size: 12px; color: hsl(var(--muted-foreground)); font-variant-numeric: tabular-nums; }
+.upg-cleanup-list {
+  display: flex; flex-direction: column; gap: 4px;
+  max-height: 240px; overflow: auto; padding: 6px;
+  border: 1px solid var(--surface-line); border-radius: 10px; background: var(--surface-2);
+}
+.upg-cleanup-row {
+  display: flex; align-items: center; gap: 8px; padding: 6px 8px;
+  border-radius: 7px; cursor: pointer; font-size: 12.5px;
+  transition: background .12s ease;
+}
+.upg-cleanup-row:hover { background: var(--surface-3); }
+.upg-cleanup-row > input { flex: 0 0 auto; }
+.upg-cleanup-name {
+  flex: 1 1 auto; min-width: 0; font-family: var(--font-mono);
+  color: hsl(var(--foreground)); overflow-wrap: anywhere;
+}
+.upg-cleanup-size {
+  flex: 0 0 auto; font: 11.5px/1.2 var(--font-mono);
+  color: hsl(var(--muted-foreground)); font-variant-numeric: tabular-nums;
+}
+.upg-cleanup-status {
+  padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.5;
+  background: var(--surface-2); border: 1px solid var(--surface-line);
+  color: hsl(var(--muted-foreground)); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.upg-cleanup-status.is-err {
+  color: hsl(var(--destructive)); border-color: hsl(var(--destructive) / .4);
+  background: hsl(var(--destructive) / .08);
+}
 .updprogress {
   height: 5px; overflow: hidden; border-radius: 999px;
   background: var(--surface-3); border: 1px solid var(--surface-line);

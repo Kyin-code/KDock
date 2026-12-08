@@ -15331,6 +15331,11 @@ async function main() {
     $("upg-go").textContent = s.running ? `${en("升级中")} ${Math.round(s.percent || 0)}%` : en("升级");
     upgRunning = !!s.running;
   });
+  await listen("upgrade://cleanup", (ev) => {
+    import("./upgrade-cleanup.js")
+      .then(({ showUpgradeCleanup }) => showUpgradeCleanup(ev.payload, { invoke, toast, syncNativeView: kbSyncSoon }))
+      .catch(() => {});
+  });
 
   // 端口插拔由后端推事件，前端不再 1 秒轮询
   await listen("capture://frame", (ev) => {

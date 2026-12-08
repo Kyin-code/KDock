@@ -986,6 +986,71 @@ try {
     document.getElementById("ag-chat").innerHTML = "";
     document.documentElement.dataset.theme = "dark";
   });
+  const upgradeCleanupUi = await page.evaluate(async () => {
+    const { showUpgradeCleanup } = await import("/src/upgrade-cleanup.js");
+    const calls = [];
+    const toasts = [];
+    const mockInvoke = async (cmd, args) => {
+      calls.push({ cmd, args });
+      return { deleted: args.names, failed: [] };
+    };
+    const p1 = showUpgradeCleanup(
+      {
+        current_file: "app-v1.3.1.fw",
+        current_version: "1.3.1",
+        entries: [
+          { name: "app-v1.3.0.fw", is_dir: false, size: 262144 },
+          { name: "app-v1.2.0.fw", is_dir: false, size: 204800 },
+        ],
+      },
+      { invoke: mockInvoke, toast: (m) => toasts.push(m) },
+    );
+    const dlg = document.getElementById("upg-cleanup-dlg");
+    const visible = Boolean(dlg && !dlg.hidden);
+    const chks = [...dlg.querySelectorAll('.upg-cleanup-row input[type="checkbox"]')];
+    // Uncheck second item so only first is deleted
+    chks[1].checked = false;
+    chks[1].dispatchEvent(new Event("change"));
+    const delBtn = dlg.querySelector(".dlgacts .btn.danger");
+    const delText = delBtn?.textContent || "";
+    delBtn?.click();
+    const res1 = await p1;
+    const closedAfterDelete = Boolean(dlg.hidden);
+
+    // Second open: Keep all cancels without invoking delete
+    const p2 = showUpgradeCleanup(
+      {
+        current_file: "app-v1.3.1.fw",
+        current_version: "1.3.1",
+        entries: [{ name: "app-v1.1.0.fw", is_dir: false, size: 102400 }],
+      },
+      { invoke: mockInvoke, toast: (m) => toasts.push(m) },
+    );
+    const keepBtn = document.querySelector("#upg-cleanup-dlg .dlgacts .btn:not(.danger)");
+    keepBtn?.click();
+    const res2 = await p2;
+    return {
+      visible,
+      rowCount: chks.length,
+      delText,
+      calls,
+      res1,
+      res2,
+      closedAfterDelete,
+      toasts,
+    };
+  });
+  if (!upgradeCleanupUi.visible
+      || upgradeCleanupUi.rowCount !== 2
+      || !upgradeCleanupUi.delText.includes("(1)")
+      || upgradeCleanupUi.calls.length !== 1
+      || upgradeCleanupUi.calls[0].cmd !== "upgrade_delete_firmwares"
+      || JSON.stringify(upgradeCleanupUi.calls[0].args.names) !== JSON.stringify(["app-v1.3.0.fw"])
+      || upgradeCleanupUi.calls[0].args.keepFile !== "app-v1.3.1.fw"
+      || !upgradeCleanupUi.closedAfterDelete
+      || !upgradeCleanupUi.res2.cancelled) {
+    throw new Error(`Upgrade cleanup modal regression: ${JSON.stringify(upgradeCleanupUi)}`);
+  }
   const railCentering = await page.evaluate(() => {
     const box = document.getElementById("ag-box").getBoundingClientRect();
     const rail = document.getElementById("ag-rail");
