@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.45 -->
+## v0.3.45
+
+### 新增
+
+- feat(ui): add live DTR/RTS toggles to serial settings matching SSCOM defaults
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.44 -->
 ## v0.3.44
 
