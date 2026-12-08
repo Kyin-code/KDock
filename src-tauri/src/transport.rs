@@ -973,6 +973,24 @@ impl Conn {
         matches!(self, Conn::Serial(_))
     }
 
+    /// 动态切换已打开串口的 DTR / RTS 电平（不重新打开串口，供界面实时控制）。
+    pub fn set_serial_signals(&mut self, dtr: Option<bool>, rts: Option<bool>) -> Result<(), String> {
+        match self {
+            Conn::Serial(p) => {
+                if let Some(level) = dtr {
+                    p.write_data_terminal_ready(level)
+                        .map_err(|e| format!("设置 DTR 失败: {e}"))?;
+                }
+                if let Some(level) = rts {
+                    p.write_request_to_send(level)
+                        .map_err(|e| format!("设置 RTS 失败: {e}"))?;
+                }
+                Ok(())
+            }
+            _ => Err("当前连接不是串口".into()),
+        }
+    }
+
     /// 探测串口底层句柄是否仍然存活（Windows 下会调用 ClearCommError，热拔出时立刻返回错误），
     /// 用于打破 usbser.sys 热拔出后 ReadFile 瞬间返回 TimedOut 的 100% CPU 死循环。
     pub fn check_serial_alive(&self) -> std::io::Result<()> {
@@ -1020,6 +1038,7 @@ pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
                 .stop_bits(params.stop_bits)
                 .parity(params.parity)
                 .flow_control(params.flow_control)
+                .dtr_on_open(params.dtr)
                 .timeout(POLL_TIMEOUT);
             #[cfg(windows)]
             let mut p = builder
@@ -1031,12 +1050,9 @@ pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
                 .map_err(|e| format_serial_open_error(port, &e))?;
             // 立刻把写超时恢复到 WRITE_TIMEOUT，避免 Windows 共享句柄的写超时跟着 POLL_TIMEOUT 一起缩小。
             let _ = set_serial_read_timeout(&mut p, POLL_TIMEOUT);
-            // Windows 下 serialport 默认不拉高 DTR：RP2350 / STM32 / ESP32-S3 等 USB CDC 固件
-            // 依赖 DTR 判定主机就绪，未拉高会导致静默丢包或 WriteFile 信号量超时 (os error 121)。
-            // 无硬件流控时同时拉高 RTS，与 pyserial / Xshell 一致（ESP32 自动下载电路下 DTR=1,RTS=1 为正常运行态）。
-            let _ = p.write_data_terminal_ready(true);
-            if params.flow_control == serialport::FlowControl::None {
-                let _ = p.write_request_to_send(true);
+            // 按配置设置 RTS（默认 DTR=true、RTS=false，与 SSCOM 一致；硬件流控时 RTS 由驱动接管，不手动覆盖）。
+            if params.flow_control != serialport::FlowControl::Hardware {
+                let _ = p.write_request_to_send(params.rts);
             }
             Ok(Conn::Serial(p))
         }

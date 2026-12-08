@@ -2922,6 +2922,47 @@ async fn close_transport(app: AppHandle) -> Result<String, String> {
     close_main(&app)
 }
 
+/// 实时切换当前已打开串口的 DTR / RTS 控制线电平（未连接串口时静默返回）。
+#[tauri::command]
+fn set_serial_signals(
+    state: State<'_, Arc<AppState>>,
+    dtr: Option<bool>,
+    rts: Option<bool>,
+) -> Result<(), String> {
+    let hw_flow = {
+        let ep = state.endpoint.lock().expect("endpoint mutex");
+        match ep.as_ref() {
+            Some(Endpoint::Serial { config, .. }) => {
+                config.flow_control == kdock_core::FlowControlCfg::Hardware
+            }
+            _ => return Ok(()),
+        }
+    };
+    let effective_rts = if hw_flow { None } else { rts };
+    {
+        let mut link = state.link.lock().expect("link mutex");
+        if let Some(conn) = link.as_mut() {
+            if conn.is_serial() {
+                conn.set_serial_signals(dtr, effective_rts)?;
+            } else {
+                return Ok(());
+            }
+        } else {
+            return Ok(());
+        }
+    }
+    let mut ep = state.endpoint.lock().expect("endpoint mutex");
+    if let Some(Endpoint::Serial { config, .. }) = ep.as_mut() {
+        if let Some(level) = dtr {
+            config.dtr = level;
+        }
+        if let Some(level) = effective_rts {
+            config.rts = level;
+        }
+    }
+    Ok(())
+}
+
 /// 断开主连接（界面「断开」和 agent 的 `port_close` 共用）
 pub(crate) fn close_main(app: &AppHandle) -> Result<String, String> {
     let st = app.state::<Arc<AppState>>().inner().clone();
@@ -4827,6 +4868,7 @@ pub fn run() {
             list_ports,
             open_transport,
             close_transport,
+            set_serial_signals,
             write_data,
             get_log,
             clear_log,

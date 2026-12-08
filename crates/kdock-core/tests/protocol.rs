@@ -33,6 +33,7 @@ fn all_serial_parameter_combinations_validate() {
             stop_bits: StopBitsCfg::One,
             parity: ParityCfg::None,
             flow_control: FlowControlCfg::None,
+            ..SerialConfig::default()
         };
         assert!(cfg.to_port_params().is_ok());
         n += 1;
@@ -50,6 +51,7 @@ fn all_serial_parameter_combinations_validate() {
                         stop_bits,
                         parity,
                         flow_control,
+                        ..SerialConfig::default()
                     };
                     assert!(cfg.to_port_params().is_ok());
                     combos += 1;

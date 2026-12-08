@@ -114,6 +114,11 @@ impl std::fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// 默认控制线：与 SSCOM 等主流串口工具一致，默认开启 DTR、关闭 RTS。
+fn default_dtr() -> bool {
+    true
+}
+
 /// 一次串口打开所需的全部参数。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SerialConfig {
@@ -122,6 +127,10 @@ pub struct SerialConfig {
     pub stop_bits: StopBitsCfg,
     pub parity: ParityCfg,
     pub flow_control: FlowControlCfg,
+    #[serde(default = "default_dtr")]
+    pub dtr: bool,
+    #[serde(default)]
+    pub rts: bool,
 }
 
 impl Default for SerialConfig {
@@ -132,6 +141,8 @@ impl Default for SerialConfig {
             stop_bits: StopBitsCfg::One,
             parity: ParityCfg::None,
             flow_control: FlowControlCfg::None,
+            dtr: true,
+            rts: false,
         }
     }
 }
@@ -144,6 +155,8 @@ pub struct PortParams {
     pub stop_bits: StopBits,
     pub parity: Parity,
     pub flow_control: FlowControl,
+    pub dtr: bool,
+    pub rts: bool,
 }
 
 impl SerialConfig {
@@ -179,6 +192,8 @@ impl SerialConfig {
                 FlowControlCfg::Hardware => FlowControl::Hardware,
                 FlowControlCfg::Software => FlowControl::Software,
             },
+            dtr: self.dtr,
+            rts: self.rts,
         })
     }
 
@@ -217,6 +232,18 @@ mod tests {
         assert_eq!(p.stop_bits, StopBits::One);
         assert_eq!(p.parity, Parity::None);
         assert_eq!(p.flow_control, FlowControl::None);
+        assert!(p.dtr, "默认应开启 DTR（与 SSCOM 一致）");
+        assert!(!p.rts, "默认应关闭 RTS（避免触发开发板复位电路）");
+    }
+
+    #[test]
+    fn legacy_json_without_dtr_rts_defaults_to_sscom_signals() {
+        let cfg: SerialConfig = serde_json::from_str(
+            r#"{"baud":115200,"data_bits":"eight","stop_bits":"one","parity":"none","flow_control":"none"}"#,
+        )
+        .unwrap();
+        assert!(cfg.dtr);
+        assert!(!cfg.rts);
     }
 
     #[test]
@@ -232,6 +259,7 @@ mod tests {
                             stop_bits: sb,
                             parity: pa,
                             flow_control: fc,
+                            ..SerialConfig::default()
                         };
                         let p = cfg.to_port_params().expect("组合应当合法");
                         let expect_db = match db {
@@ -289,6 +317,8 @@ mod tests {
             stop_bits: StopBitsCfg::Two,
             parity: ParityCfg::Even,
             flow_control: FlowControlCfg::Software,
+            dtr: false,
+            rts: true,
         };
         let json = serde_json::to_string(&cfg).unwrap();
         assert!(json.contains("\"seven\""));

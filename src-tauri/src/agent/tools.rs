@@ -49,6 +49,8 @@ pub fn catalog() -> Vec<ToolDef> {
             "mode":{"type":"string","enum":["serial","tcp","udp"],"description":"链路类型"},
             "port":{"type":"string","description":"串口名，如 COM7"},
             "baud":{"type":"integer","description":"波特率，默认 115200"},
+            "dtr":{"type":"boolean","description":"串口 DTR 电平，默认 true（与 SSCOM 一致）"},
+            "rts":{"type":"boolean","description":"串口 RTS 电平，默认 false（与 SSCOM 一致，避免触发复位）"},
             "host":{"type":"string","description":"TCP/UDP 目标 IP"},
             "remote_port":{"type":"integer","description":"TCP/UDP 目标端口"},
             "local_port":{"type":"integer","description":"UDP 本地端口"},
@@ -119,6 +121,8 @@ pub fn catalog() -> Vec<ToolDef> {
             "stop_bits":{"type":"string","enum":["one","two"],"description":"停止位，默认 one（1）"},
             "parity":{"type":"string","enum":["none","odd","even"],"description":"校验位，默认 none"},
             "flow_control":{"type":"string","enum":["none","hardware","software"],"description":"流控，默认 none"},
+            "dtr":{"type":"boolean","description":"串口 DTR 电平，默认 true（与 SSCOM 一致）"},
+            "rts":{"type":"boolean","description":"串口 RTS 电平，默认 false（与 SSCOM 一致，避免触发复位）"},
             "host":{"type":"string","description":"tcp_client=远端 IP；tcp_server=本机监听地址（不填 0.0.0.0，表示所有网卡）"},
             "remote_port":{"type":"integer","description":"tcp_client 的远端端口 / udp 的远端端口"},
             "local_port":{"type":"integer","description":"tcp_server 要监听的端口 / udp 的本地端口"},
@@ -2777,6 +2781,8 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                         "stop_bits": sarg("stop_bits").unwrap_or_else(|| "one".into()),
                         "parity": sarg("parity").unwrap_or_else(|| "none".into()),
                         "flow_control": sarg("flow_control").unwrap_or_else(|| "none".into()),
+                        "dtr": args.get("dtr").and_then(|v| v.as_bool()).unwrap_or(true),
+                        "rts": args.get("rts").and_then(|v| v.as_bool()).unwrap_or(false),
                     });
                 }
                 "tcp_client" => {
@@ -3140,7 +3146,9 @@ fn ssh_or_link(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             let baud = arg_u64(args, "baud", 115200) as u32;
             let config: kdock_core::config::SerialConfig = serde_json::from_value(json!({
                 "baud": baud, "data_bits": "eight", "stop_bits": "one",
-                "parity": "none", "flow_control": "none"
+                "parity": "none", "flow_control": "none",
+                "dtr": args.get("dtr").and_then(|v| v.as_bool()).unwrap_or(true),
+                "rts": args.get("rts").and_then(|v| v.as_bool()).unwrap_or(false)
             }))
             .map_err(|e| format!("串口参数不对: {e}"))?;
             crate::transport::Endpoint::Serial { port, config }
