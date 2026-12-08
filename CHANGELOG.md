@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.47 -->
+## v0.3.47
+
+### 新增
+
+- feat(ui): add post-upgrade old firmware cleanup confirmation modal
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.46 -->
 ## v0.3.46
 
