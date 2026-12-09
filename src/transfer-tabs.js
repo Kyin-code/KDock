@@ -188,10 +188,12 @@ export function createLinkTabRuntime(saved) {
     rxBuffer: [],
     rxPending: [],
     tailEntry: null,
+    rxEntryNo: 0,
     clearFenceMs: 0,
     lastLiveTs: 0,
     history: [],
     txDraft: "",
+    sshPassDraft: "",
     rxPaused: false,
     asciiMode: false,
     stats: null,
@@ -236,7 +238,7 @@ export function createTransferTabsManager({
     return snap;
   }
 
-  function addLinkTab({ cloneFrom = null, alias = "" } = {}) {
+  function addLinkTab({ cloneFrom = null, alias = "", activate = true } = {}) {
     const id = nextId++;
     const basePrefs = cloneFrom ? { ...(cloneFrom.prefs || {}) } : {};
     // 复制串口配置到新标签时清空原串口，避免两个标签默认抢占同一个 COM 口
@@ -245,8 +247,10 @@ export function createTransferTabsManager({
     }
     const tab = createLinkTabRuntime({ id, alias, prefs: basePrefs });
     tabs.push(tab);
-    activeKey = tab.key;
-    activeLinkId = tab.id;
+    if (activate) {
+      activeKey = tab.key;
+      activeLinkId = tab.id;
+    }
     persist();
     return tab;
   }
@@ -307,6 +311,10 @@ export function createTransferTabsManager({
   function pushBackgroundEntry(slotId, entry) {
     const tab = getLinkTab(slotId);
     if (!tab) return null;
+    if (entry && entry.no == null) {
+      tab.rxEntryNo = (tab.rxEntryNo || 0) + 1;
+      entry.no = tab.rxEntryNo;
+    }
     tab.rxBuffer.push(entry);
     if (tab.rxBuffer.length > maxRx) {
       tab.rxBuffer = tab.rxBuffer.slice(-maxRx);
@@ -467,7 +475,7 @@ export function mountTransferTabsUi({
         close.title = en("关闭标签");
         close.onclick = (e) => {
           e.stopPropagation();
-          onClose?.(tab.key);
+          return onClose?.(tab.key);
         };
         btn.appendChild(close);
       } else {
@@ -512,7 +520,7 @@ export function mountTransferTabsUi({
           close.title = en("关闭标签");
           close.onclick = (e) => {
             e.stopPropagation();
-            onClose?.(tab.key);
+            return onClose?.(tab.key);
           };
           btn.appendChild(close);
         }
@@ -535,7 +543,7 @@ export function mountTransferTabsUi({
     addBtn.dataset.xferBound = "1";
     addBtn.onclick = () => {
       dismissMenu();
-      onAdd?.();
+      return onAdd?.();
     };
   }
 
@@ -593,6 +601,10 @@ export async function createTransferTabsBridge(ctx) {
   let lastPorts = [];
   let compareRenderer = null;
   let compareCtrlPromise = null;
+  // 记录当前真正挂载在全局 rxBuffer / DOM 上的主连接槽位号：
+  // captureActive() 永远只回写到 mountedLinkId，绝不会误把旧页签数组引用覆盖到新建或刚切换的目标页签上。
+  let mountedLinkId = null;
+  let switchSeq = 0;
 
   function ensureCompareCtrl() {
     if (compareCtrlPromise) return compareCtrlPromise;
@@ -663,10 +675,22 @@ export async function createTransferTabsBridge(ctx) {
     onPathChange?.(resolved);
   }
 
+  function flushTabPending(tab) {
+    if (!tab || !tab.rxPending?.length) return;
+    for (const x of tab.rxPending) tab.rxBuffer.push(x);
+    tab.rxPending.length = 0;
+    if (tab.rxBuffer.length > maxRx) {
+      tab.rxBuffer = tab.rxBuffer.slice(-maxRx);
+      if (tab.tailEntry && !tab.rxBuffer.includes(tab.tailEntry)) tab.tailEntry = null;
+    }
+  }
+
   function captureActive() {
-    const cur = manager.activeLinkTab();
+    if (mountedLinkId === null) return;
+    const cur = manager.getLinkTab(mountedLinkId);
     if (!cur) return;
     Object.assign(cur, captureRuntime());
+    flushTabPending(cur);
     const cap = prefsMod.captureTransferPrefsFromDom(doc, getBaud());
     if (cap) cur.prefs = cap;
   }
@@ -678,8 +702,11 @@ export async function createTransferTabsBridge(ctx) {
       portSel.dataset.savedPort = p.port || "";
       Array.from(portSel.options).forEach((o) => { if (o.dataset.missing === "1") o.remove(); });
     }
+    flushTabPending(tab);
+    mountedLinkId = tab.id;
     restoreRuntime(tab);
     if ($("tx")) $("tx").value = tab.txDraft || "";
+    if ($("ssh-pass")) $("ssh-pass").value = tab.sshPassDraft || "";
     if ($("pause")) $("pause").checked = !!tab.rxPaused;
     if ($("ascii-mode")) $("ascii-mode").checked = !!tab.asciiMode;
     if ($("rx")) $("rx").classList.toggle("typing", !!tab.asciiMode);
@@ -710,9 +737,9 @@ export async function createTransferTabsBridge(ctx) {
     onSyncFraming?.(false);
   }
 
-  async function switchTo(key, { refreshCompare = false } = {}) {
-    const prev = manager.activeTab();
-    if (prev && prev.kind === "link") captureActive();
+  async function switchTo(key, { refreshCompare = false, capturePrev = true } = {}) {
+    const seq = ++switchSeq;
+    if (capturePrev && mountedLinkId !== null) captureActive();
     const next = manager.activate(key);
     if (!next) return;
     const termHost = $("xfer-terminal-host");
@@ -725,15 +752,19 @@ export async function createTransferTabsBridge(ctx) {
         await compareRenderer(next);
       } else {
         const ctrl = await ensureCompareCtrl();
+        if (seq !== switchSeq) return;
         await ctrl.renderTab(next, { refreshSnapshot: refreshCompare });
       }
       return;
     }
     if (termHost) termHost.hidden = false;
     if (cmpHost) cmpHost.hidden = true;
-    await invoke("main_slot_activate", { slotId: next.id }).catch(() => {});
+    // 必须同步先切前端缓冲引用与 mountedLinkId，再通知 Rust 后端切换 active slot，
+    // 防止 await 期间到达的 link://data 按新 slotId 误写入旧页签的 rxBuffer。
     restoreTab(next);
     ui.render();
+    await invoke("main_slot_activate", { slotId: next.id }).catch(() => {});
+    if (seq !== switchSeq || manager.activeKey !== next.key) return;
     await onRefreshStats?.();
   }
 
@@ -745,7 +776,7 @@ export async function createTransferTabsBridge(ctx) {
   }
 
   function saveCurrentPrefs() {
-    const cur = manager.activeLinkTab();
+    const cur = mountedLinkId !== null ? manager.getLinkTab(mountedLinkId) : manager.activeLinkTab();
     if (cur) {
       const cap = prefsMod.captureTransferPrefsFromDom(doc, getBaud());
       if (cap) cur.prefs = cap;
@@ -756,7 +787,7 @@ export async function createTransferTabsBridge(ctx) {
   }
 
   function getLogText(slotId) {
-    if (slotId === manager.activeLinkId) captureActive();
+    if (slotId === mountedLinkId) captureActive();
     const tab = manager.getLinkTab(slotId);
     if (!tab) return "";
     const p = tab.prefs || {};
@@ -782,20 +813,20 @@ export async function createTransferTabsBridge(ctx) {
     en,
     onSelect: (key) => { void switchTo(key); },
     onAdd: async () => {
-      captureActive();
-      const tab = manager.addLinkTab();
+      const tab = manager.addLinkTab({ activate: false });
       await invoke("main_slot_ensure", { slotId: tab.id }).catch(() => {});
       await switchTo(tab.key);
     },
     onClone: async (src) => {
       captureActive();
-      const tab = manager.addLinkTab({ cloneFrom: src });
+      const tab = manager.addLinkTab({ cloneFrom: src, activate: false });
       await invoke("main_slot_ensure", { slotId: tab.id }).catch(() => {});
       await switchTo(tab.key);
     },
     onClose: async (key) => {
       const target = manager.getTabByKey(key);
       if (!target) return;
+      const closingMounted = target.kind === "link" && target.id === mountedLinkId;
       if (target.kind === "link") {
         if (manager.linkTabs().length <= 1) return;
         await invoke("main_slot_remove", { slotId: target.id }).catch(() => {});
@@ -803,8 +834,9 @@ export async function createTransferTabsBridge(ctx) {
         const ctrl = await compareCtrlPromise.catch(() => null);
         ctrl?.removeTab(target.key);
       }
+      if (closingMounted) mountedLinkId = null;
       const { nextActive } = manager.closeTab(key);
-      if (nextActive) await switchTo(nextActive.key);
+      if (nextActive) await switchTo(nextActive.key, { capturePrev: !closingMounted });
       else ui.render();
     },
     onCompare: (leftTab, rightTab) => {
@@ -818,6 +850,31 @@ export async function createTransferTabsBridge(ctx) {
   ui.render();
   refreshPreview();
 
+  function pushBgEntry(slotId, entry, { completeTail } = {}) {
+    const bg = manager.getLinkTab(slotId);
+    if (!bg || bg.rxPaused || (bg.clearFenceMs && entry.ts_ms && entry.ts_ms <= bg.clearFenceMs)) return;
+    if (completeTail && bg.tailEntry) {
+      completeTail({ pending: bg.rxPending, buffer: bg.rxBuffer, tail: bg.tailEntry, entry });
+      bg.tailEntry = null;
+      bg.unread = Math.min(999, (bg.unread || 0) + 1);
+    } else {
+      manager.pushBackgroundEntry(slotId, entry);
+    }
+    ui.render();
+  }
+
+  function pushBgTail(slotId, chunk, updateTail) {
+    const bg = manager.getLinkTab(slotId);
+    if (!bg || (chunk && bg.rxPaused) || (!chunk && !bg.tailEntry)) return;
+    bg.tailEntry = updateTail({
+      pending: bg.rxPending,
+      buffer: bg.rxBuffer,
+      tail: bg.tailEntry,
+      partial: chunk ? { ts_ms: chunk.ts_ms || Date.now(), text: chunk.text || "", hex: chunk.hex || "", ascii: chunk.ascii || "" } : null,
+      nextNo: () => { bg.rxEntryNo = (bg.rxEntryNo || 0) + 1; return bg.rxEntryNo; },
+    });
+  }
+
   return {
     manager,
     ui,
@@ -827,6 +884,8 @@ export async function createTransferTabsBridge(ctx) {
     resolvePath,
     refreshPreview,
     getLogText,
+    pushBgEntry,
+    pushBgTail,
     setAvailablePorts(ports) {
       lastPorts = Array.isArray(ports) ? ports.slice() : [];
       ui.setAvailablePorts(lastPorts);

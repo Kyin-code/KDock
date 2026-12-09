@@ -198,6 +198,9 @@ const rxFramingReady = import("./rx-framing.js")
   .catch(() => {});
 let xferTabs = null;
 function activeMainSlotId() { return xferTabs ? xferTabs.manager.activeLinkId : 1; }
+function pushBgSys(slotId, text) {
+  xferTabs?.pushBgEntry(slotId, { dir: "SYS", ts_ms: Date.now(), text, hex: "", ascii: "" });
+}
 const rxFramingSync = (save = false) => rxFramingReady.then(() => rxFramingApply(mode, save, activeMainSlotId()));
 let tailEntry = null;      // "正在长的半行"（设备还没发换行），渲染在最后一行、就地更新
 let rxEntryNo = 0;
@@ -1194,20 +1197,25 @@ async function doOpen() {
   if (linkBusyOp) return false;
   linkBusyOp = true;
   setMainLinkButtonsDisabled(true);
+  const sid = activeMainSlotId();
   try {
     await rxFramingSync(true);
     const endpoint = buildEndpoint();
-    const msg = await invoke("open_transport", { endpoint, slotId: activeMainSlotId() });
+    const msg = await invoke("open_transport", { endpoint, slotId: sid });
     const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
     toast(shown, false);
     void notify({ level: "success", title: en("已连接"), message: shown, duration: 3200, dedupeKey: "main-link" });
-    pushSys(msg);
+    if (sid === activeMainSlotId()) {
+      pushSys(msg);
+      saveTransferPrefs();
+    } else {
+      pushBgSys(sid, msg);
+    }
     if (endpoint.mode === "ssh") {
       try {
         await (await sshHistoryController()).record(endpoint);
       } catch (_) { /* history is best-effort; connection stays usable */ }
     }
-    saveTransferPrefs();
     return true;
   } catch (e) {
     const text = window.kdockTranslateText ? window.kdockTranslateText(String(e)) : String(e);
@@ -1226,10 +1234,12 @@ async function doClose() {
   stopReplay();
   linkBusyOp = true;
   setMainLinkButtonsDisabled(true);
+  const sid = activeMainSlotId();
   try {
-    const msg = await invoke("close_transport", { slotId: activeMainSlotId() });
+    const msg = await invoke("close_transport", { slotId: sid });
     toast(window.kdockTranslateText ? window.kdockTranslateText(msg) : msg);
-    pushSys(msg);
+    if (sid === activeMainSlotId()) pushSys(msg);
+    else pushBgSys(sid, msg);
   } catch (e) {
     toast(String(e), true);
   } finally {
@@ -1274,21 +1284,28 @@ async function doSend() {
   const txm = txMode();
   const le = txm === "hex" ? "none" : $("line-ending").value;
   if (!payload.trim()) return toast(en("没有可发送的内容"));
+  const sid = activeMainSlotId();
   const txEntry = beginTxLog(payload);
   try {
     // 后端返回真正写到线上的字节，TX 行直接用它渲染
-    const ack = await invoke("write_data", { payload, mode: txm, lineEnding: le, slotId: activeMainSlotId() });
-    finishTxLog(txEntry, ack);
-
-    if (payload && history[0] !== payload) {
-      history.unshift(payload);
-      history = history.slice(0, 30);
-      refreshHistory();
+    const ack = await invoke("write_data", { payload, mode: txm, lineEnding: le, slotId: sid });
+    if (sid === activeMainSlotId()) {
+      finishTxLog(txEntry, ack);
+      if (payload && history[0] !== payload) {
+        history.unshift(payload);
+        history = history.slice(0, 30);
+        refreshHistory();
+      }
+    } else if (txEntry) {
+      txEntry.text = ack.text;
+      txEntry.hex = ack.hex;
+      txEntry.ascii = ack.ascii;
+      txEntry.awaitingAck = false;
     }
     toast(`${en("已发送")} ${ack.bytes} B`);
     return true;
   } catch (e) {
-    cancelTxLog(txEntry);
+    if (sid === activeMainSlotId()) cancelTxLog(txEntry);
     toast(String(e), true);
     return false;
   }
@@ -8001,8 +8018,10 @@ async function initTransferTabs() {
       redrawRx,
     }),
     captureRuntime: () => ({
-      rxBuffer, rxPending, tailEntry, clearFenceMs: rxClearAfter, history,
-      txDraft: $("tx") ? $("tx").value : "", rxPaused, asciiMode,
+      rxBuffer, rxPending, tailEntry, rxEntryNo, clearFenceMs: rxClearAfter, history,
+      txDraft: $("tx") ? $("tx").value : "",
+      sshPassDraft: $("ssh-pass") ? $("ssh-pass").value : "",
+      rxPaused, asciiMode,
     }),
     restoreRuntime: (tab) => {
       stopLoop(); stopReplay();
@@ -8012,6 +8031,7 @@ async function initTransferTabs() {
       rxBuffer = tab.rxBuffer || (tab.rxBuffer = []);
       rxPending = tab.rxPending || (tab.rxPending = []);
       tailEntry = tab.tailEntry || null;
+      rxEntryNo = tab.rxEntryNo || rxBuffer.length;
       rxClearAfter = tab.clearFenceMs || 0;
       history = tab.history || (tab.history = []);
       rxPaused = !!tab.rxPaused;
@@ -8230,11 +8250,18 @@ function bindTimestamp() {
 // ---------------- ASCII 交互：直接在输出区敲键盘跟设备对话 ----------------
 async function sendRawText(text) {
   if (!text) return;
+  const sid = activeMainSlotId();
   try {
     // raw:true —— 后端不做任何行尾加工，敲什么发什么（回车就是一个 \r）
     const ack = await invoke("write_data", {
-      payload: text, mode: "text", lineEnding: "none", raw: true, slotId: activeMainSlotId(),
+      payload: text, mode: "text", lineEnding: "none", raw: true, slotId: sid,
     });
+    if (sid !== activeMainSlotId()) {
+      xferTabs?.pushBgEntry(sid, {
+        dir: "TX", ts_ms: Date.now(), text: ack?.text ?? text, hex: ack?.hex || "", ascii: ack?.ascii || "", interactive: true,
+      });
+      return;
+    }
     if (!rxPaused) pushAsciiTx(text, ack);
   } catch (e) {
     toast(String(e));
@@ -15304,10 +15331,6 @@ async function main() {
     const list = ev.payload || [];
     pushSys(`串口列表变化: ${list.length ? list.join(", ") : "（无串口）"}`);
   });
-  const pushBgSys = (slotId, text) => {
-    xferTabs?.manager.pushBackgroundEntry(slotId, { dir: "SYS", ts_ms: Date.now(), text, hex: "", ascii: "" });
-    xferTabs?.ui.render();
-  };
   await listen("link://data", (ev) => {
     const p = ev.payload || {};
     const slotId = Number(p.slot_id) || activeMainSlotId();
@@ -15325,16 +15348,7 @@ async function main() {
       ascii: p.ascii || "",
     };
     if (!isActive) {
-      const bg = xferTabs?.manager.getLinkTab(slotId);
-      if (!bg || bg.rxPaused || (bg.clearFenceMs && p.ts_ms && p.ts_ms <= bg.clearFenceMs)) return;
-      if (bg.tailEntry) {
-        completeTransferTail({ pending: bg.rxPending, buffer: bg.rxBuffer, tail: bg.tailEntry, entry });
-        bg.tailEntry = null;
-        bg.unread = Math.min(999, (bg.unread || 0) + 1);
-      } else {
-        xferTabs.manager.pushBackgroundEntry(slotId, entry);
-      }
-      xferTabs.ui.render();
+      xferTabs?.pushBgEntry(slotId, entry, { completeTail: completeTransferTail });
       return;
     }
     if (rxPaused || isStaleRxEvent(p.ts_ms)) return;
@@ -15363,8 +15377,7 @@ async function main() {
     const slotId = Number(p.slot_id) || activeMainSlotId();
     const entry = { dir: "TX", ts_ms: p.ts_ms || Date.now(), text: p.text || "", hex: p.hex || "", ascii: p.ascii || "" };
     if (slotId !== activeMainSlotId()) {
-      const bg = xferTabs?.manager.getLinkTab(slotId);
-      if (bg && !bg.rxPaused) { xferTabs.manager.pushBackgroundEntry(slotId, entry); xferTabs.ui.render(); }
+      xferTabs?.pushBgEntry(slotId, entry);
       return;
     }
     if (rxPaused) return;
@@ -15376,13 +15389,7 @@ async function main() {
     else if (typeof raw === "string" && raw) { try { chunk = JSON.parse(raw); } catch (_) {} }
     else if (raw && typeof raw === "object") chunk = raw;
     if (slotId !== activeMainSlotId()) {
-      const bg = xferTabs?.manager.getLinkTab(slotId);
-      if (!bg || (chunk && bg.rxPaused) || (!chunk && !bg.tailEntry)) return;
-      bg.tailEntry = updateTransferTail({
-        pending: bg.rxPending, buffer: bg.rxBuffer, tail: bg.tailEntry,
-        partial: chunk ? { ts_ms: chunk.ts_ms || Date.now(), text: chunk.text || "", hex: chunk.hex || "", ascii: chunk.ascii || "" } : null,
-        nextNo: () => ++rxEntryNo,
-      });
+      xferTabs?.pushBgTail(slotId, chunk, updateTransferTail);
       return;
     }
     setRxTail(chunk);

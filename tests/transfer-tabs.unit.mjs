@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  createTransferTabsBridge,
   createTransferTabsManager,
   DEFAULT_PATH_TEMPLATE,
   formatTabSubLabel,
@@ -100,4 +101,125 @@ import {
   assert.equal(subPresent.missing, false);
 }
 
-console.log(JSON.stringify({ ok: true, tests: 3 }));
+// 4) Bridge-level isolation (Issue #6): adding/switching/closing tabs MUST NEVER alias or overwrite rxBuffer
+{
+  const listeners = new Map();
+  const makeEl = (id = "") => {
+    const el = {
+      id,
+      _html: "",
+      get innerHTML() { return this._html; },
+      set innerHTML(v) { this._html = String(v); if (!v) this.children = []; },
+      textContent: "",
+      value: "",
+      checked: false,
+      hidden: false,
+      disabled: false,
+      dataset: {},
+      style: {},
+      options: [],
+      children: [],
+      className: "",
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute() {},
+      removeAttribute() {},
+      contains: () => false,
+      appendChild(child) { this.children.push(child); return child; },
+      remove() {},
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
+      addEventListener(ev, fn) { listeners.set(`${id}:${ev}`, fn); },
+      removeEventListener() {},
+    };
+    return el;
+  };
+  const els = new Map([
+    ["xfer-tabbar", makeEl("xfer-tabbar")],
+    ["xfer-tabs", makeEl("xfer-tabs")],
+    ["xfer-tab-add", makeEl("xfer-tab-add")],
+    ["xfer-terminal-host", makeEl("xfer-terminal-host")],
+    ["xfer-compare-host", makeEl("xfer-compare-host")],
+  ]);
+  const doc = {
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    body: makeEl("body"),
+    getElementById: (id) => els.get(id) || null,
+    createElement: (tag) => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  let rxBuffer = [];
+  let rxPending = [];
+  let history = [];
+  let tailEntry = null;
+  let rxEntryNo = 0;
+
+  const bridge = await createTransferTabsBridge({
+    invoke: async () => null,
+    prefsMod: {
+      readStoredTransferPrefs: () => null,
+      captureTransferPrefsFromDom: () => ({ mode: "ssh" }),
+      applyTransferPrefsToDom: () => {},
+    },
+    doc,
+    storage,
+    en: (s) => s,
+    getBaud: () => 115200,
+    getMode: () => "ssh",
+    getRxMode: () => "text",
+    fmtTs: () => "00:00:00.000",
+    applyHooks: () => ({ switchMode() {}, setBaud() {}, setRxMode() {}, setShowNo() {}, setEncoding() {}, setRxOnly() {}, redrawRx() {} }),
+    captureRuntime: () => ({ rxBuffer, rxPending, tailEntry, rxEntryNo, clearFenceMs: 0, history, txDraft: "", sshPassDraft: "", rxPaused: false, asciiMode: true }),
+    restoreRuntime: (tab) => {
+      rxBuffer = tab.rxBuffer || (tab.rxBuffer = []);
+      rxPending = tab.rxPending || (tab.rxPending = []);
+      history = tab.history || (tab.history = []);
+      tailEntry = tab.tailEntry || null;
+      rxEntryNo = tab.rxEntryNo || 0;
+    },
+    ensureMissingPort: () => {},
+    onRefreshStats: async () => {},
+  });
+
+  // Tab #1 (Raspberry Pi) receives `ls` output
+  rxBuffer.push({ dir: "RX", ts_ms: 1, text: "pi@raspberrypi:~$ ls\r\nDesktop  Downloads\r\n" });
+
+  // Click `+` to add Tab #2 (Jetson)
+  await els.get("xfer-tab-add").onclick();
+  assert.equal(bridge.manager.activeLinkId, 2);
+  const t1 = bridge.manager.getLinkTab(1);
+  const t2 = bridge.manager.getLinkTab(2);
+  assert.notEqual(t1.rxBuffer, t2.rxBuffer, "Tab #1 and Tab #2 must NEVER share the same rxBuffer array reference");
+  assert.equal(rxBuffer.length, 0, "Newly created Tab #2 must start with an empty buffer");
+
+  // Tab #2 (Jetson) receives its own `ls` output
+  rxBuffer.push({ dir: "RX", ts_ms: 2, text: "jetson@orin:~$ ls\r\ncuda_samples  tensorrt\r\n" });
+
+  // Switch back to Tab #1 -> MUST see ONLY Pi's output
+  await bridge.switchTo("link:1");
+  assert.equal(rxBuffer.length, 1);
+  assert.ok(rxBuffer[0].text.includes("pi@raspberrypi"), "Tab #1 must keep its own Pi output");
+  assert.equal(rxBuffer[0].text.includes("jetson"), false, "Tab #1 must never contain Jetson output");
+
+  // Switch to Tab #2 -> MUST see ONLY Jetson's output
+  await bridge.switchTo("link:2");
+  assert.equal(rxBuffer.length, 1);
+  assert.ok(rxBuffer[0].text.includes("jetson@orin"), "Tab #2 must keep its own Jetson output");
+  assert.equal(rxBuffer[0].text.includes("raspberrypi"), false, "Tab #2 must never contain Pi output");
+
+  // Close active Tab #2 -> Tab #1 MUST keep Pi's output and NOT be overwritten by closed Tab #2
+  const closeBtn = els.get("xfer-tabs").children[1]?.children?.find((c) => c.className === "xfer-tab-close");
+  assert.ok(closeBtn, "Tab #2 close button should exist");
+  await closeBtn.onclick({ stopPropagation() {} });
+  assert.equal(bridge.manager.activeLinkId, 1);
+  assert.equal(rxBuffer.length, 1);
+  assert.ok(rxBuffer[0].text.includes("pi@raspberrypi"), "Closing Tab #2 must never overwrite Tab #1's buffer");
+}
+
+console.log(JSON.stringify({ ok: true, tests: 4 }));
