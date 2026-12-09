@@ -18,6 +18,9 @@ export function createAppUpdateUi({
   let appUpdatePercent = -1;
   let appUpdateReceived = 0;
   let appUpdateTotal = 0;
+  let appUpdateSpeedBps = 0;
+  let speedAnchorAt = 0;
+  let speedAnchorBytes = 0;
   let appUpdateError = "";
   let appUpdateVerified = false;
   let appUpdateSuppressed = false;
@@ -79,6 +82,9 @@ export function createAppUpdateUi({
     appUpdatePercent = -1;
     appUpdateReceived = 0;
     appUpdateTotal = 0;
+    appUpdateSpeedBps = 0;
+    speedAnchorAt = 0;
+    speedAnchorBytes = 0;
     appUpdateError = "";
     appUpdateVerified = false;
     appUpdateSuppressed = false;
@@ -117,6 +123,13 @@ export function createAppUpdateUi({
     button.setAttribute("aria-label", label);
   }
 
+  function formatSpeed(bps) {
+    if (!(bps >= 1024)) return "";
+    return bps >= 1048576
+      ? `${(bps / 1048576).toFixed(1)} MB/s`
+      : `${Math.round(bps / 1024)} KB/s`;
+  }
+
   function statusMessage() {
     if (appUpdatePhase === "error") return `${en("下载失败：")}${appUpdateError}`;
     if (appUpdatePhase === "ready" || appUpdatePhase === "done") {
@@ -129,13 +142,15 @@ export function createAppUpdateUi({
     }
     if (appUpdatePhase === "verify") return en("正在校验安装包…");
     if (appUpdatePhase === "downloading") {
+      const speedText = formatSpeed(appUpdateSpeedBps);
+      const speedSuffix = speedText ? ` · ${speedText}` : "";
       if (appUpdateTotal > 0 && appUpdatePercent >= 0) {
         const gotMb = appUpdateReceived / 1048576;
         const totalMb = appUpdateTotal / 1048576;
-        return `${en("正在下载安装包…")} ${Math.round(appUpdatePercent)}% · ${gotMb.toFixed(1)} / ${totalMb.toFixed(1)} MB`;
+        return `${en("正在下载安装包…")} ${Math.round(appUpdatePercent)}% · ${gotMb.toFixed(1)} / ${totalMb.toFixed(1)} MB${speedSuffix}`;
       }
       if (appUpdateReceived > 0) {
-        return `${en("正在下载安装包…")} ${(appUpdateReceived / 1048576).toFixed(1)} MB`;
+        return `${en("正在下载安装包…")} ${(appUpdateReceived / 1048576).toFixed(1)} MB${speedSuffix}`;
       }
       return en("正在下载安装包…");
     }
@@ -203,8 +218,28 @@ export function createAppUpdateUi({
     appUpdatePercent = Number.isFinite(Number(pct)) && Number(pct) >= 0
       ? Math.max(0, Math.min(100, Number(pct)))
       : -1;
-    appUpdateReceived = Math.max(0, Number(received) || 0);
+    const nextReceived = Math.max(0, Number(received) || 0);
+    appUpdateReceived = nextReceived;
     appUpdateTotal = Math.max(0, Number(total) || 0);
+    if (appUpdatePhase === "downloading") {
+      const now = Date.now();
+      if (!speedAnchorAt || nextReceived < speedAnchorBytes) {
+        speedAnchorAt = now;
+        speedAnchorBytes = nextReceived;
+        appUpdateSpeedBps = 0;
+      } else if (now - speedAnchorAt >= 500 && nextReceived > speedAnchorBytes) {
+        const instant = ((nextReceived - speedAnchorBytes) * 1000) / (now - speedAnchorAt);
+        appUpdateSpeedBps = appUpdateSpeedBps > 0
+          ? appUpdateSpeedBps * 0.65 + instant * 0.35
+          : instant;
+        speedAnchorAt = now;
+        speedAnchorBytes = nextReceived;
+      }
+    } else {
+      appUpdateSpeedBps = 0;
+      speedAnchorAt = 0;
+      speedAnchorBytes = 0;
+    }
     paintIndicator();
     paintDialog();
   }
@@ -233,6 +268,9 @@ export function createAppUpdateUi({
       appUpdatePercent = -1;
       appUpdateReceived = 0;
       appUpdateTotal = 0;
+      appUpdateSpeedBps = 0;
+      speedAnchorAt = 0;
+      speedAnchorBytes = 0;
       appUpdateError = "";
       appUpdateVerified = false;
       restoreReady(info);
@@ -264,6 +302,9 @@ export function createAppUpdateUi({
       appUpdatePercent = -1;
       appUpdateReceived = 0;
       appUpdateTotal = 0;
+      appUpdateSpeedBps = 0;
+      speedAnchorAt = 0;
+      speedAnchorBytes = 0;
       appUpdateError = "";
       appUpdateVerified = false;
       restoreReady(info);
@@ -333,6 +374,9 @@ export function createAppUpdateUi({
       appUpdatePercent = 0;
       appUpdateReceived = 0;
       appUpdateTotal = 0;
+      appUpdateSpeedBps = 0;
+      speedAnchorAt = 0;
+      speedAnchorBytes = 0;
       appUpdateError = "";
       paintDialog();
       paintIndicator();

@@ -1,9 +1,13 @@
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::collections::VecDeque;
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(windows)]
@@ -392,6 +396,43 @@ fn silent_installer_args() -> [&'static str; 4] {
     ["/S", "/UPDATE", "/NS", "/R"]
 }
 
+const DEFAULT_DOWNLOAD_WORKERS: usize = 6;
+const DEFAULT_MIN_SEGMENTED_BYTES: u64 = 2 * 1024 * 1024;
+const MIN_CHUNK_BYTES: u64 = 256 * 1024;
+const MAX_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_CHUNK_RETRIES: usize = 4;
+const IO_BUF_BYTES: usize = 256 * 1024;
+const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(250);
+
+#[derive(Debug, Clone, Copy)]
+struct DownloadConfig {
+    min_segmented_bytes: u64,
+    chunk_size_override: Option<u64>,
+    max_workers: usize,
+}
+
+impl Default for DownloadConfig {
+    fn default() -> Self {
+        Self {
+            min_segmented_bytes: DEFAULT_MIN_SEGMENTED_BYTES,
+            chunk_size_override: None,
+            max_workers: DEFAULT_DOWNLOAD_WORKERS,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct DownloadState {
+    version: u32,
+    url: String,
+    expected_sha256: String,
+    #[serde(default)]
+    etag: String,
+    total: u64,
+    chunk_size: u64,
+    completed: Vec<bool>,
+}
+
 fn estimate_percent(received: u64, total: u64) -> i64 {
     if total == 0 {
         -1
@@ -400,73 +441,153 @@ fn estimate_percent(received: u64, total: u64) -> i64 {
     }
 }
 
-fn download_to_path<F>(
+fn parse_content_range_total(header: &str) -> Option<u64> {
+    let rest = header.trim().strip_prefix("bytes ")?;
+    let (range_part, total_part) = rest.split_once('/')?;
+    if range_part.trim() == "*" || total_part.trim() == "*" {
+        return None;
+    }
+    let total: u64 = total_part.trim().parse().ok()?;
+    (total > 0).then_some(total)
+}
+
+fn content_range_matches(
+    header: &str,
+    expected_start: u64,
+    expected_end: u64,
+    expected_total: u64,
+) -> bool {
+    let Some(rest) = header.trim().strip_prefix("bytes ") else {
+        return false;
+    };
+    let Some((range, total)) = rest.split_once('/') else {
+        return false;
+    };
+    let Some((s, e)) = range.split_once('-') else {
+        return false;
+    };
+    s.trim().parse::<u64>().ok() == Some(expected_start)
+        && e.trim().parse::<u64>().ok() == Some(expected_end)
+        && (total.trim() == "*" || total.trim().parse::<u64>().ok() == Some(expected_total))
+}
+
+fn compute_chunk_size(total: u64, override_size: Option<u64>) -> u64 {
+    if let Some(size) = override_size {
+        return size.max(1);
+    }
+    if total >= 16 * 1024 * 1024 {
+        MAX_CHUNK_BYTES
+    } else {
+        (total / 12).clamp(MIN_CHUNK_BYTES, MAX_CHUNK_BYTES)
+    }
+}
+
+fn chunk_bounds(idx: usize, chunk_size: u64, total: u64) -> (u64, u64) {
+    let start = (idx as u64).saturating_mul(chunk_size);
+    let end = start.saturating_add(chunk_size).min(total).saturating_sub(1);
+    (start, end)
+}
+
+fn hash_file_sha256(path: &Path) -> Result<(u64, String), String> {
+    let mut file =
+        std::fs::File::open(path).map_err(|e| format!("读取安装包失败：{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; IO_BUF_BYTES];
+    let mut bytes = 0u64;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("读取安装包失败：{e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        bytes += n as u64;
+    }
+    Ok((bytes, sha256_hex(hasher)))
+}
+
+fn load_resume_state(
+    state_path: &Path,
+    part_path: &Path,
     url: &str,
-    dst: &Path,
-    expected_sha256: &str,
+    expected: &str,
+    etag: &str,
+    total: u64,
+    chunk_size: u64,
+    chunk_count: usize,
+) -> Option<DownloadState> {
+    if expected.is_empty() && etag.is_empty() {
+        return None;
+    }
+    let part_len = part_path.metadata().ok()?.len();
+    if part_len != total {
+        return None;
+    }
+    let raw = std::fs::read_to_string(state_path).ok()?;
+    let state: DownloadState = serde_json::from_str(&raw).ok()?;
+    let identity_ok = (!expected.is_empty() && state.expected_sha256 == expected)
+        || (expected.is_empty() && !etag.is_empty() && state.etag == etag);
+    if state.version != 1
+        || state.url != url
+        || !identity_ok
+        || state.total != total
+        || state.chunk_size != chunk_size
+        || state.completed.len() != chunk_count
+    {
+        return None;
+    }
+    Some(state)
+}
+
+fn save_resume_state(state_path: &Path, state: &DownloadState) {
+    if let Ok(json) = serde_json::to_string(state) {
+        let _ = std::fs::write(state_path, json);
+    }
+}
+
+fn refresh_range_url(original_url: &str) -> Result<String, String> {
+    let agent = update_agent(original_url)?;
+    let resp = agent
+        .get(original_url)
+        .set("Accept", "application/octet-stream")
+        .set("Range", "bytes=0-0")
+        .timeout(Duration::from_secs(30))
+        .call()
+        .map_err(|e| format!("刷新下载地址失败：{e}"))?;
+    let resolved = resp.get_url().to_string();
+    let _ = std::io::copy(&mut resp.into_reader().take(16), &mut std::io::sink());
+    Ok(resolved)
+}
+
+fn stream_response_to_part<F>(
+    response: ureq::Response,
+    part: &Path,
+    expected: &str,
     mut progress: F,
 ) -> Result<(u64, String), String>
 where
     F: FnMut(&str, i64, u64, u64),
 {
-    let expected = expected_sha256.trim().to_ascii_lowercase();
-    if !expected.is_empty() && !valid_sha256(&expected) {
-        return Err("安装包 SHA-256 格式无效".into());
-    }
-    if dst.is_file() && !expected.is_empty() {
-        let mut file =
-            std::fs::File::open(dst).map_err(|e| format!("读取已下载安装包失败：{e}"))?;
-        let mut hasher = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = file
-                .read(&mut buf)
-                .map_err(|e| format!("读取已下载安装包失败：{e}"))?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
-        }
-        let actual = sha256_hex(hasher);
-        if actual == expected {
-            let bytes = dst.metadata().map(|m| m.len()).unwrap_or(0);
-            progress("verify", 100, bytes, bytes);
-            return Ok((bytes, actual));
-        }
-    }
-
-    let name = dst
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "KDock-update.exe".into());
-    let part = dst.with_file_name(format!("{name}.part"));
-    std::fs::remove_file(&part).ok();
-    progress("download", 0, 0, 0);
-
-    let agent = update_agent(url)?;
-    let response = agent
-        .get(url)
-        .set("Accept", "application/octet-stream")
-        .timeout(std::time::Duration::from_secs(900))
-        .call()
-        .map_err(|e| format!("下载更新失败：{e}"))?;
     let total: u64 = response
         .header("Content-Length")
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
     let mut reader = response.into_reader();
-    let mut out = std::fs::File::create(&part)
+    let file = std::fs::File::create(part)
         .map_err(|e| format!("创建临时安装包失败：{e}"))?;
+    let mut out = BufWriter::with_capacity(IO_BUF_BYTES, file);
     let mut hasher = Sha256::new();
     let mut received = 0u64;
     let mut last_pct = -2i64;
-    let mut buf = [0u8; 64 * 1024];
+    let mut last_emit = Instant::now();
+    let mut buf = vec![0u8; 64 * 1024];
     loop {
         let n = match reader.read(&mut buf) {
             Ok(n) => n,
             Err(e) => {
                 drop(out);
-                std::fs::remove_file(&part).ok();
+                std::fs::remove_file(part).ok();
                 return Err(format!(
                     "下载中断（已接收 {} MB）：{e}",
                     received / 1_048_576
@@ -481,8 +602,9 @@ where
         hasher.update(&buf[..n]);
         received += n as u64;
         let pct = estimate_percent(received, total);
-        if pct != last_pct {
+        if pct != last_pct || last_emit.elapsed() >= PROGRESS_EMIT_INTERVAL {
             last_pct = pct;
+            last_emit = Instant::now();
             progress("download", pct, received, total);
         }
     }
@@ -490,20 +612,442 @@ where
         .map_err(|e| format!("刷新临时安装包失败：{e}"))?;
     drop(out);
     if total > 0 && received != total {
-        std::fs::remove_file(&part).ok();
+        std::fs::remove_file(part).ok();
         return Err(format!(
             "下载不完整：收到 {received} 字节，应为 {total} 字节"
         ));
     }
-
     progress("verify", 100, received, total);
     let actual = sha256_hex(hasher);
     if !expected.is_empty() && actual != expected {
-        std::fs::remove_file(&part).ok();
+        std::fs::remove_file(part).ok();
         return Err(format!(
             "安装包 SHA-256 校验失败：期望 {expected}，实际 {actual}"
         ));
     }
+    Ok((received, actual))
+}
+
+fn download_segmented<F>(
+    original_url: &str,
+    resolved_url: String,
+    etag: &str,
+    total: u64,
+    part: &Path,
+    state_path: &Path,
+    expected: &str,
+    config: DownloadConfig,
+    progress: &mut F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(&str, i64, u64, u64) + Send,
+{
+    let chunk_size = compute_chunk_size(total, config.chunk_size_override);
+    let chunk_count = total.div_ceil(chunk_size) as usize;
+    let state = match load_resume_state(
+        state_path,
+        part,
+        original_url,
+        expected,
+        etag,
+        total,
+        chunk_size,
+        chunk_count,
+    ) {
+        Some(existing) => existing,
+        None => {
+            std::fs::remove_file(state_path).ok();
+            let file = std::fs::File::create(part)
+                .map_err(|e| format!("创建临时安装包失败：{e}"))?;
+            file.set_len(total)
+                .map_err(|e| format!("预分配安装包空间失败：{e}"))?;
+            let fresh = DownloadState {
+                version: 1,
+                url: original_url.to_string(),
+                expected_sha256: expected.to_string(),
+                etag: etag.to_string(),
+                total,
+                chunk_size,
+                completed: vec![false; chunk_count],
+            };
+            save_resume_state(state_path, &fresh);
+            fresh
+        }
+    };
+
+    let mut initial_received = 0u64;
+    let mut pending = VecDeque::new();
+    for (idx, &done) in state.completed.iter().enumerate() {
+        let (start, end) = chunk_bounds(idx, chunk_size, total);
+        if done {
+            initial_received += end - start + 1;
+        } else {
+            pending.push_back(idx);
+        }
+    }
+
+    let initial_pct = estimate_percent(initial_received, total);
+    progress("download", initial_pct, initial_received, total);
+
+    if !pending.is_empty() {
+        let worker_count = config.max_workers.max(1).min(pending.len());
+        let queue = Arc::new(Mutex::new(pending));
+        let state_mu = Arc::new(Mutex::new(state));
+        let received = Arc::new(AtomicU64::new(initial_received));
+        let failed = Arc::new(AtomicBool::new(false));
+        let first_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let active_url = Arc::new(RwLock::new(resolved_url));
+        let refresh_mu = Arc::new(Mutex::new(()));
+        let progress_mu = Mutex::new((&mut *progress, initial_pct, Instant::now()));
+
+        std::thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let queue = Arc::clone(&queue);
+                let state_mu = Arc::clone(&state_mu);
+                let received = Arc::clone(&received);
+                let failed = Arc::clone(&failed);
+                let first_err = Arc::clone(&first_err);
+                let active_url = Arc::clone(&active_url);
+                let refresh_mu = Arc::clone(&refresh_mu);
+                let progress_mu = &progress_mu;
+
+                scope.spawn(move || {
+                    let mut file = match std::fs::OpenOptions::new().write(true).open(part) {
+                        Ok(f) => f,
+                        Err(e) => {
+                            failed.store(true, Ordering::Relaxed);
+                            let mut err = first_err.lock().unwrap_or_else(|p| p.into_inner());
+                            if err.is_none() {
+                                *err = Some(format!("打开临时安装包失败：{e}"));
+                            }
+                            return;
+                        }
+                    };
+                    let mut agent: Option<ureq::Agent> = None;
+                    let mut buf = vec![0u8; 64 * 1024];
+
+                    loop {
+                        if failed.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        let idx = {
+                            let mut q = queue.lock().unwrap_or_else(|p| p.into_inner());
+                            q.pop_front()
+                        };
+                        let Some(idx) = idx else {
+                            break;
+                        };
+                        let (start, end) = chunk_bounds(idx, chunk_size, total);
+                        let expected_len = end - start + 1;
+                        let range_header = format!("bytes={start}-{end}");
+                        let mut chunk_ok = false;
+                        let mut last_err = String::new();
+
+                        for attempt in 0..=MAX_CHUNK_RETRIES {
+                            if failed.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            if attempt > 0 {
+                                let delay_ms = match attempt {
+                                    1 => 300,
+                                    2 => 800,
+                                    3 => 1500,
+                                    _ => 2500,
+                                };
+                                std::thread::sleep(Duration::from_millis(delay_ms));
+                                agent = None;
+                            }
+
+                            let target_url = active_url
+                                .read()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .clone();
+                            if agent.is_none() {
+                                match update_agent(&target_url) {
+                                    Ok(built) => agent = Some(built),
+                                    Err(e) => {
+                                        last_err = e;
+                                        continue;
+                                    }
+                                }
+                            }
+
+                            let resp = match agent
+                                .as_ref()
+                                .unwrap()
+                                .get(&target_url)
+                                .set("Accept", "application/octet-stream")
+                                .set("Range", &range_header)
+                                .timeout(Duration::from_secs(90))
+                                .call()
+                            {
+                                Ok(r) => r,
+                                Err(ureq::Error::Status(code @ (403 | 404 | 410), _)) => {
+                                    // GitHub Release 签名直链（SAS token）可能在慢速下载或断点续传时过期，
+                                    // 遇 403/404/410 回源原 Release 地址刷新签名链接后重试（加锁避免并发重复刷新）。
+                                    last_err = format!("分片请求返回 HTTP {code}");
+                                    let _guard = refresh_mu.lock().unwrap_or_else(|p| p.into_inner());
+                                    let current = active_url
+                                        .read()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .clone();
+                                    if current == target_url {
+                                        if let Ok(fresh) = refresh_range_url(original_url) {
+                                            *active_url
+                                                .write()
+                                                .unwrap_or_else(|p| p.into_inner()) = fresh;
+                                        }
+                                    }
+                                    agent = None;
+                                    continue;
+                                }
+                                Err(e) => {
+                                    last_err = format!("分片下载失败：{e}");
+                                    agent = None;
+                                    continue;
+                                }
+                            };
+
+                            if resp.status() != 206 {
+                                last_err = format!(
+                                    "服务器未返回 206 分片响应（HTTP {}）",
+                                    resp.status()
+                                );
+                                agent = None;
+                                continue;
+                            }
+                            if let Some(cr) = resp.header("Content-Range") {
+                                if !content_range_matches(cr, start, end, total) {
+                                    last_err = format!("分片范围不匹配：{cr}");
+                                    agent = None;
+                                    continue;
+                                }
+                            }
+
+                            if let Err(e) = file.seek(SeekFrom::Start(start)) {
+                                last_err = format!("定位临时安装包失败：{e}");
+                                break;
+                            }
+                            let mut writer = BufWriter::with_capacity(IO_BUF_BYTES, &mut file);
+                            let mut reader = resp.into_reader();
+                            let mut attempt_got = 0u64;
+                            let mut stream_err: Option<String> = None;
+
+                            while attempt_got < expected_len {
+                                let remaining = (expected_len - attempt_got) as usize;
+                                let read_cap = buf.len().min(remaining);
+                                match reader.read(&mut buf[..read_cap]) {
+                                    Ok(0) => {
+                                        stream_err = Some(format!(
+                                            "分片数据不完整：收到 {attempt_got} / {expected_len} 字节"
+                                        ));
+                                        break;
+                                    }
+                                    Ok(n) => {
+                                        if let Err(e) = writer.write_all(&buf[..n]) {
+                                            stream_err = Some(format!("写入临时安装包失败：{e}"));
+                                            break;
+                                        }
+                                        attempt_got += n as u64;
+                                        let now_got = received
+                                            .fetch_add(n as u64, Ordering::Relaxed)
+                                            .saturating_add(n as u64)
+                                            .min(total);
+                                        let pct = estimate_percent(now_got, total);
+                                        if let Ok(mut pg) = progress_mu.try_lock() {
+                                            if pct != pg.1
+                                                || pg.2.elapsed() >= PROGRESS_EMIT_INTERVAL
+                                            {
+                                                pg.1 = pct;
+                                                pg.2 = Instant::now();
+                                                (pg.0)("download", pct, now_got, total);
+                                            }
+                                        }
+                                    }
+                                    Err(e) => {
+                                        stream_err = Some(format!("读取分片中断：{e}"));
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if stream_err.is_none() {
+                                // 触发一次 EOF 读让 ureq 感知响应结束并把 TLS 连接放回 Keep-Alive 连接池
+                                let mut eof = [0u8; 1];
+                                match reader.read(&mut eof) {
+                                    Ok(0) => {}
+                                    Ok(_) => {
+                                        stream_err = Some("分片响应超出预期长度".into());
+                                    }
+                                    Err(e) => {
+                                        stream_err = Some(format!("读取分片尾失败：{e}"));
+                                    }
+                                }
+                            }
+                            if stream_err.is_none() {
+                                if let Err(e) = writer.flush() {
+                                    stream_err = Some(format!("刷新临时安装包失败：{e}"));
+                                }
+                            }
+                            drop(writer);
+
+                            if let Some(err) = stream_err {
+                                received.fetch_sub(attempt_got, Ordering::Relaxed);
+                                last_err = err;
+                                agent = None;
+                                continue;
+                            }
+
+                            let mut st = state_mu.lock().unwrap_or_else(|p| p.into_inner());
+                            st.completed[idx] = true;
+                            save_resume_state(state_path, &st);
+                            chunk_ok = true;
+                            break;
+                        }
+
+                        if !chunk_ok {
+                            failed.store(true, Ordering::Relaxed);
+                            let mut err = first_err.lock().unwrap_or_else(|p| p.into_inner());
+                            if err.is_none() {
+                                let got_mb = received.load(Ordering::Relaxed) / 1_048_576;
+                                *err = Some(format!(
+                                    "下载中断（已保存断点 {got_mb} MB，可点击重试继续）：{last_err}"
+                                ));
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+
+        let maybe_err = first_err.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(err) = maybe_err {
+            return Err(err);
+        }
+    }
+
+    progress("verify", 100, total, total);
+    let (bytes, actual) = hash_file_sha256(part)?;
+    if bytes != total {
+        std::fs::remove_file(part).ok();
+        std::fs::remove_file(state_path).ok();
+        return Err(format!("下载不完整：收到 {bytes} 字节，应为 {total} 字节"));
+    }
+    if !expected.is_empty() && actual != expected {
+        std::fs::remove_file(part).ok();
+        std::fs::remove_file(state_path).ok();
+        return Err(format!(
+            "安装包 SHA-256 校验失败：期望 {expected}，实际 {actual}"
+        ));
+    }
+    std::fs::remove_file(state_path).ok();
+    Ok((bytes, actual))
+}
+
+fn download_to_path<F>(
+    url: &str,
+    dst: &Path,
+    expected_sha256: &str,
+    progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(&str, i64, u64, u64) + Send,
+{
+    download_to_path_with_config(url, dst, expected_sha256, DownloadConfig::default(), progress)
+}
+
+fn download_to_path_with_config<F>(
+    url: &str,
+    dst: &Path,
+    expected_sha256: &str,
+    config: DownloadConfig,
+    mut progress: F,
+) -> Result<(u64, String), String>
+where
+    F: FnMut(&str, i64, u64, u64) + Send,
+{
+    let expected = expected_sha256.trim().to_ascii_lowercase();
+    if !expected.is_empty() && !valid_sha256(&expected) {
+        return Err("安装包 SHA-256 格式无效".into());
+    }
+    if dst.is_file() && !expected.is_empty() {
+        let (bytes, actual) = hash_file_sha256(dst)?;
+        if actual == expected {
+            progress("verify", 100, bytes, bytes);
+            return Ok((bytes, actual));
+        }
+    }
+
+    let name = dst
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "KDock-update.exe".into());
+    let part = dst.with_file_name(format!("{name}.part"));
+    let state_path = dst.with_file_name(format!("{name}.part.json"));
+    progress("download", 0, 0, 0);
+
+    let agent = update_agent(url)?;
+    let probe = agent
+        .get(url)
+        .set("Accept", "application/octet-stream")
+        .set("Range", "bytes=0-0")
+        .timeout(Duration::from_secs(900))
+        .call();
+
+    let (received, actual) = match probe {
+        Ok(resp) if resp.status() == 206 => {
+            let resolved_url = resp.get_url().to_string();
+            let etag = resp.header("ETag").unwrap_or("").trim().to_string();
+            let total = resp
+                .header("Content-Range")
+                .and_then(parse_content_range_total);
+            let _ = std::io::copy(&mut resp.into_reader().take(16), &mut std::io::sink());
+
+            if let Some(total) = total.filter(|&t| t >= config.min_segmented_bytes) {
+                download_segmented(
+                    url,
+                    resolved_url,
+                    &etag,
+                    total,
+                    &part,
+                    &state_path,
+                    &expected,
+                    config,
+                    &mut progress,
+                )?
+            } else {
+                std::fs::remove_file(&part).ok();
+                std::fs::remove_file(&state_path).ok();
+                let resp = agent
+                    .get(&resolved_url)
+                    .set("Accept", "application/octet-stream")
+                    .timeout(Duration::from_secs(900))
+                    .call()
+                    .map_err(|e| format!("下载更新失败：{e}"))?;
+                stream_response_to_part(resp, &part, &expected, &mut progress)?
+            }
+        }
+        Ok(resp) => {
+            // 服务器不支持 Range（直接返回 200 全量响应）：复用本次连接流式写入，不浪费往返。
+            std::fs::remove_file(&part).ok();
+            std::fs::remove_file(&state_path).ok();
+            stream_response_to_part(resp, &part, &expected, &mut progress)?
+        }
+        Err(ureq::Error::Status(416, _)) => {
+            std::fs::remove_file(&part).ok();
+            std::fs::remove_file(&state_path).ok();
+            let resp = agent
+                .get(url)
+                .set("Accept", "application/octet-stream")
+                .timeout(Duration::from_secs(900))
+                .call()
+                .map_err(|e| format!("下载更新失败：{e}"))?;
+            stream_response_to_part(resp, &part, &expected, &mut progress)?
+        }
+        Err(e) => return Err(format!("下载更新失败：{e}")),
+    };
+
     if dst.exists() {
         std::fs::remove_file(dst).map_err(|e| format!("替换旧安装包失败：{e}"))?;
     }
@@ -813,6 +1357,267 @@ mod tests {
         assert!(err.contains("校验失败"));
         assert!(!dst.exists());
         assert!(!dst.with_file_name("KDock_0.3.5_x64-setup.exe.part").exists());
+        let _ = std::fs::remove_dir_all(temp);
+    }
+
+    fn parse_request_range(req: &str) -> Option<(u64, u64)> {
+        for line in req.lines() {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.eq_ignore_ascii_case("range") {
+                    let rest = v.trim().strip_prefix("bytes=")?;
+                    let (s, e) = rest.split_once('-')?;
+                    return Some((s.trim().parse().ok()?, e.trim().parse().ok()?));
+                }
+            }
+        }
+        None
+    }
+
+    struct RangeServer {
+        url: String,
+        stop: Arc<AtomicBool>,
+        range_requests: Arc<AtomicU64>,
+        redirect_hits: Arc<AtomicU64>,
+    }
+
+    impl Drop for RangeServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn spawn_range_server(
+        body: Vec<u8>,
+        fail_after_chunks: Option<u64>,
+        expire_first_cdn_once: bool,
+    ) -> RangeServer {
+        let cdn_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        cdn_listener.set_nonblocking(true).unwrap();
+        let cdn_addr = cdn_listener.local_addr().unwrap();
+
+        let origin_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        origin_listener.set_nonblocking(true).unwrap();
+        let origin_addr = origin_listener.local_addr().unwrap();
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let range_requests = Arc::new(AtomicU64::new(0));
+        let redirect_hits = Arc::new(AtomicU64::new(0));
+        let cdn_gen = Arc::new(AtomicU64::new(1));
+        let expired_once = Arc::new(AtomicBool::new(false));
+
+        // Origin server: always 302 redirects to current CDN token URL.
+        {
+            let stop = Arc::clone(&stop);
+            let redirect_hits = Arc::clone(&redirect_hits);
+            let cdn_gen = Arc::clone(&cdn_gen);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    match origin_listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let mut buf = [0u8; 4096];
+                            let _ = stream.read(&mut buf);
+                            let gen = cdn_gen.fetch_add(1, Ordering::Relaxed);
+                            redirect_hits.fetch_add(1, Ordering::Relaxed);
+                            let resp = format!(
+                                "HTTP/1.1 302 Found\r\nLocation: http://{cdn_addr}/asset?gen={gen}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+
+        // CDN server: serves HTTP 206 Range requests concurrently (1 thread per connection).
+        {
+            let stop = Arc::clone(&stop);
+            let range_requests = Arc::clone(&range_requests);
+            let body = Arc::new(body);
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    match cdn_listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let body = Arc::clone(&body);
+                            let range_requests = Arc::clone(&range_requests);
+                            let expired_once = Arc::clone(&expired_once);
+                            std::thread::spawn(move || {
+                                let _ = stream.set_nonblocking(false);
+                                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                                loop {
+                                    let mut buf = [0u8; 4096];
+                                    let Ok(n) = stream.read(&mut buf) else { break };
+                                    if n == 0 {
+                                        break;
+                                    }
+                                    let req = String::from_utf8_lossy(&buf[..n]);
+                                    let first_line = req.lines().next().unwrap_or("");
+                                    let is_gen1 = first_line.contains("gen=1");
+                                    let Some((start, end)) = parse_request_range(&req) else {
+                                        let resp = format!(
+                                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                                            body.len()
+                                        );
+                                        let _ = stream.write_all(resp.as_bytes());
+                                        let _ = stream.write_all(&body);
+                                        break;
+                                    };
+                                    let is_probe = start == 0 && end == 0;
+                                    if !is_probe
+                                        && expire_first_cdn_once
+                                        && is_gen1
+                                        && !expired_once.swap(true, Ordering::Relaxed)
+                                    {
+                                        let resp = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                                        let _ = stream.write_all(resp.as_bytes());
+                                        break;
+                                    }
+                                    if !is_probe {
+                                        let count = range_requests.fetch_add(1, Ordering::Relaxed) + 1;
+                                        if let Some(limit) = fail_after_chunks {
+                                            if count > limit {
+                                                let resp = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                                                let _ = stream.write_all(resp.as_bytes());
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    let end_clamped = end.min(body.len() as u64 - 1);
+                                    let slice = &body[start as usize..=end_clamped as usize];
+                                    let resp = format!(
+                                        "HTTP/1.1 206 Partial Content\r\nETag: \"v1\"\r\nAccept-Ranges: bytes\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                                        start,
+                                        end_clamped,
+                                        body.len(),
+                                        slice.len()
+                                    );
+                                    if stream.write_all(resp.as_bytes()).is_err()
+                                        || stream.write_all(slice).is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            });
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+
+        RangeServer {
+            url: format!("http://{origin_addr}/KDock_0.3.49_x64-setup.exe"),
+            stop,
+            range_requests,
+            redirect_hits,
+        }
+    }
+
+    #[test]
+    fn content_range_parsers_validate_bounds() {
+        assert_eq!(parse_content_range_total("bytes 0-0/96783412"), Some(96783412));
+        assert_eq!(parse_content_range_total("bytes 0-0/*"), None);
+        assert_eq!(parse_content_range_total("bytes */100"), None);
+        assert!(content_range_matches("bytes 100-199/1000", 100, 199, 1000));
+        assert!(!content_range_matches("bytes 0-199/1000", 100, 199, 1000));
+        assert!(!content_range_matches("bytes 100-199/999", 100, 199, 1000));
+    }
+
+    #[test]
+    fn segmented_range_download_handles_redirect_sas_refresh_and_resume() {
+        let temp = std::env::temp_dir().join(format!(
+            "kdock-app-update-range-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&temp).unwrap();
+        let dst = temp.join("KDock_0.3.49_x64-setup.exe");
+        let part = temp.join("KDock_0.3.49_x64-setup.exe.part");
+        let state_file = temp.join("KDock_0.3.49_x64-setup.exe.part.json");
+
+        // 96 KiB deterministic payload split into 6 chunks of 16 KiB.
+        let body: Vec<u8> = (0..(96 * 1024))
+            .map(|i| ((i * 31 + 17) & 0xff) as u8)
+            .collect();
+        let mut hasher = Sha256::new();
+        hasher.update(&body);
+        let hash = sha256_hex(hasher);
+        let cfg = DownloadConfig {
+            min_segmented_bytes: 32 * 1024,
+            chunk_size_override: Some(16 * 1024),
+            max_workers: 4,
+        };
+
+        // 1) Multi-worker Range download across 302 redirect + 403 SAS token refresh.
+        let server = spawn_range_server(body.clone(), None, true);
+        let (bytes, actual) =
+            download_to_path_with_config(&server.url, &dst, &hash, cfg, |_, _, _, _| {}).unwrap();
+        assert_eq!(bytes as usize, body.len());
+        assert_eq!(actual, hash);
+        assert_eq!(std::fs::read(&dst).unwrap(), body);
+        assert!(!part.exists());
+        assert!(!state_file.exists());
+        assert!(
+            server.redirect_hits.load(Ordering::Relaxed) >= 2,
+            "403 expired CDN link must refresh via original release URL"
+        );
+        drop(server);
+        std::fs::remove_file(&dst).unwrap();
+
+        // 2) Interrupted segmented download keeps .part + .part.json and resumes remaining chunks.
+        let flaky = spawn_range_server(body.clone(), Some(3), false);
+        let single_worker = DownloadConfig {
+            min_segmented_bytes: 32 * 1024,
+            chunk_size_override: Some(16 * 1024),
+            max_workers: 1,
+        };
+        let err =
+            download_to_path_with_config(&flaky.url, &dst, &hash, single_worker, |_, _, _, _| {})
+                .unwrap_err();
+        assert!(err.contains("已保存断点"), "unexpected error: {err}");
+        assert!(part.exists(), "interrupted download must keep .part for resume");
+        assert!(state_file.exists(), "interrupted download must keep .part.json for resume");
+        let saved: DownloadState =
+            serde_json::from_str(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+        assert_eq!(saved.completed.iter().filter(|&&c| c).count(), 3);
+        drop(flaky);
+
+        // Resume against a healthy server using the same URL recorded in state (simulate retry on same endpoint).
+        let healthy = spawn_range_server(body.clone(), None, false);
+        let mut patched = saved;
+        patched.url = healthy.url.clone();
+        save_resume_state(&state_file, &patched);
+
+        let (bytes, actual) =
+            download_to_path_with_config(&healthy.url, &dst, &hash, cfg, |_, _, _, _| {}).unwrap();
+        assert_eq!(bytes as usize, body.len());
+        assert_eq!(actual, hash);
+        assert_eq!(std::fs::read(&dst).unwrap(), body);
+        assert_eq!(
+            healthy.range_requests.load(Ordering::Relaxed),
+            3,
+            "resumed download must fetch only the 3 remaining chunks"
+        );
+        assert!(!state_file.exists());
+
+        // 3) Bad SHA-256 on segmented download removes both .part and .part.json.
+        std::fs::remove_file(&dst).unwrap();
+        let bad = "f".repeat(64);
+        let err = download_to_path_with_config(&healthy.url, &dst, &bad, cfg, |_, _, _, _| {})
+            .unwrap_err();
+        assert!(err.contains("校验失败"));
+        assert!(!dst.exists());
+        assert!(!part.exists());
+        assert!(!state_file.exists());
         let _ = std::fs::remove_dir_all(temp);
     }
 }
