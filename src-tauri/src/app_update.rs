@@ -6,7 +6,7 @@ use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -58,7 +58,7 @@ pub struct UpdateCheck {
     notes: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadedUpdate {
     path: String,
@@ -67,6 +67,195 @@ pub struct DownloadedUpdate {
     verified: bool,
     silent_update: bool,
     install_dir: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDownloadStatus {
+    active: bool,
+    download_id: u64,
+    url: String,
+    sha256: String,
+    phase: String,
+    pct: i64,
+    received: u64,
+    total: u64,
+    downloaded: Option<DownloadedUpdate>,
+    error: String,
+}
+
+type SharedDownloadResult = Arc<(Mutex<Option<Result<DownloadedUpdate, String>>>, Condvar)>;
+
+struct DownloadHubInner {
+    next_id: u64,
+    status: UpdateDownloadStatus,
+    done: Option<SharedDownloadResult>,
+}
+
+struct DownloadHub {
+    inner: Mutex<DownloadHubInner>,
+}
+
+enum DownloadTicket {
+    Owner {
+        id: u64,
+    },
+    Joined {
+        status: UpdateDownloadStatus,
+        done: SharedDownloadResult,
+    },
+}
+
+impl DownloadHub {
+    fn new() -> Self {
+        Self {
+            inner: Mutex::new(DownloadHubInner {
+                next_id: 0,
+                status: UpdateDownloadStatus::default(),
+                done: None,
+            }),
+        }
+    }
+
+    fn status(&self) -> UpdateDownloadStatus {
+        self.inner
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .status
+            .clone()
+    }
+
+    fn begin_or_join(&self, url: &str, expected: &str) -> Result<DownloadTicket, String> {
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if g.status.active {
+            if g.status.url == url && g.status.sha256 == expected {
+                if let Some(done) = g.done.clone() {
+                    return Ok(DownloadTicket::Joined {
+                        status: g.status.clone(),
+                        done,
+                    });
+                }
+            }
+            return Err("已有更新正在后台下载，请等待完成后重试".into());
+        }
+        g.next_id = g.next_id.saturating_add(1);
+        let id = g.next_id;
+        let done: SharedDownloadResult = Arc::new((Mutex::new(None), Condvar::new()));
+        g.status = UpdateDownloadStatus {
+            active: true,
+            download_id: id,
+            url: url.to_string(),
+            sha256: expected.to_string(),
+            phase: "download".into(),
+            pct: 0,
+            received: 0,
+            total: 0,
+            downloaded: None,
+            error: String::new(),
+        };
+        g.done = Some(done);
+        Ok(DownloadTicket::Owner { id })
+    }
+
+    fn update_progress(
+        &self,
+        id: u64,
+        phase: &str,
+        pct: i64,
+        received: u64,
+        total: u64,
+    ) -> (i64, u64) {
+        let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        if !g.status.active || g.status.download_id != id {
+            return (pct, received);
+        }
+        let (mono_pct, mono_got) = if phase == "download" && g.status.phase == "download" {
+            (
+                if pct >= 0 {
+                    pct.max(g.status.pct)
+                } else {
+                    g.status.pct
+                },
+                received.max(g.status.received),
+            )
+        } else {
+            (pct, received)
+        };
+        g.status.phase = phase.to_string();
+        g.status.pct = mono_pct;
+        g.status.received = mono_got;
+        if total > 0 {
+            g.status.total = total;
+        }
+        (mono_pct, mono_got)
+    }
+
+    fn finish(&self, id: u64, result: Result<DownloadedUpdate, String>) {
+        let done = {
+            let mut g = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+            if g.status.download_id != id {
+                return;
+            }
+            g.status.active = false;
+            match &result {
+                Ok(info) => {
+                    g.status.phase = "done".into();
+                    g.status.pct = 100;
+                    g.status.received = info.bytes;
+                    g.status.total = info.bytes;
+                    g.status.downloaded = Some(info.clone());
+                    g.status.error.clear();
+                }
+                Err(err) => {
+                    g.status.phase = "error".into();
+                    g.status.error = err.clone();
+                    g.status.downloaded = None;
+                }
+            }
+            g.done.take()
+        };
+        if let Some(done) = done {
+            let (lock, cv) = &*done;
+            let mut slot = lock.lock().unwrap_or_else(|p| p.into_inner());
+            *slot = Some(result);
+            cv.notify_all();
+        }
+    }
+
+    fn wait_result(done: &SharedDownloadResult) -> Result<DownloadedUpdate, String> {
+        let (lock, cv) = &**done;
+        let mut slot = lock.lock().unwrap_or_else(|p| p.into_inner());
+        while slot.is_none() {
+            slot = cv.wait(slot).unwrap_or_else(|p| p.into_inner());
+        }
+        slot.clone()
+            .unwrap_or_else(|| Err("更新下载状态异常".into()))
+    }
+}
+
+static DOWNLOAD_HUB: LazyLock<DownloadHub> = LazyLock::new(DownloadHub::new);
+
+struct DownloadGuard<'a> {
+    hub: &'a DownloadHub,
+    id: u64,
+    finished: bool,
+}
+
+impl<'a> DownloadGuard<'a> {
+    fn complete(mut self, result: Result<DownloadedUpdate, String>) -> Result<DownloadedUpdate, String> {
+        self.finished = true;
+        self.hub.finish(self.id, result.clone());
+        result
+    }
+}
+
+impl Drop for DownloadGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.hub
+                .finish(self.id, Err("更新下载任务意外中止".into()));
+        }
+    }
 }
 
 fn valid_release_url(url: &str, download: bool) -> bool {
@@ -698,7 +887,7 @@ where
         let first_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let active_url = Arc::new(RwLock::new(resolved_url));
         let refresh_mu = Arc::new(Mutex::new(()));
-        let progress_mu = Mutex::new((&mut *progress, initial_pct, Instant::now()));
+        let progress_mu = Mutex::new((&mut *progress, initial_pct, initial_received, Instant::now()));
 
         std::thread::scope(|scope| {
             for _ in 0..worker_count {
@@ -853,14 +1042,16 @@ where
                                             .fetch_add(n as u64, Ordering::Relaxed)
                                             .saturating_add(n as u64)
                                             .min(total);
-                                        let pct = estimate_percent(now_got, total);
                                         if let Ok(mut pg) = progress_mu.try_lock() {
+                                            let mono_got = now_got.max(pg.2);
+                                            let pct = estimate_percent(mono_got, total).max(pg.1);
                                             if pct != pg.1
-                                                || pg.2.elapsed() >= PROGRESS_EMIT_INTERVAL
+                                                || pg.3.elapsed() >= PROGRESS_EMIT_INTERVAL
                                             {
                                                 pg.1 = pct;
-                                                pg.2 = Instant::now();
-                                                (pg.0)("download", pct, now_got, total);
+                                                pg.2 = mono_got;
+                                                pg.3 = Instant::now();
+                                                (pg.0)("download", pct, mono_got, total);
                                             }
                                         }
                                     }
@@ -1056,6 +1247,11 @@ where
 }
 
 #[tauri::command]
+pub fn app_update_state() -> UpdateDownloadStatus {
+    DOWNLOAD_HUB.status()
+}
+
+#[tauri::command]
 pub async fn app_update_download(
     app: AppHandle,
     url: String,
@@ -1068,45 +1264,94 @@ pub async fn app_update_download(
     if !expected.is_empty() && !valid_sha256(&expected) {
         return Err("安装包 SHA-256 格式无效".into());
     }
-    let name = installer_file_name(&url)?;
-    let dir = update_dir(&app)?;
-    let dst = dir.join(name);
-    let install_dir = installed_app_dir();
-    let task_app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let (bytes, actual) = download_to_path(&url, &dst, &expected, |phase, pct, got, total| {
-            let _ = task_app.emit(
+    match DOWNLOAD_HUB.begin_or_join(&url, &expected)? {
+        DownloadTicket::Joined { status, done } => {
+            // 页面刷新后前端重连进行中的后台下载：立刻回放当前进度快照并共享同一次下载结果，
+            // 绝不启动第二个并发下载去踩同一个 .part 文件或交替发出倒退的进度事件。
+            let _ = app.emit(
                 "app-update://progress",
                 serde_json::json!({
-                    "phase": phase,
-                    "pct": pct,
-                    "received": got,
-                    "total": total,
+                    "phase": status.phase,
+                    "pct": status.pct,
+                    "received": status.received,
+                    "total": status.total,
+                    "url": status.url,
+                    "downloadId": status.download_id,
                 }),
             );
-        })?;
-        let _ = app.emit(
-            "app-update://progress",
-            serde_json::json!({
-                "phase": "done",
-                "pct": 100,
-                "received": bytes,
-                "total": bytes,
-            }),
-        );
-        Ok(DownloadedUpdate {
-            path: dst.to_string_lossy().to_string(),
-            sha256: actual,
-            bytes,
-            verified: !expected.is_empty(),
-            silent_update: install_dir.is_some(),
-            install_dir: install_dir
-                .map(|path| path.to_string_lossy().to_string())
-                .unwrap_or_default(),
-        })
-    })
-    .await
-    .map_err(|e| format!("更新下载任务失败：{e}"))?
+            tauri::async_runtime::spawn_blocking(move || DownloadHub::wait_result(&done))
+                .await
+                .map_err(|e| format!("更新下载任务失败：{e}"))?
+        }
+        DownloadTicket::Owner { id } => {
+            let name = match installer_file_name(&url) {
+                Ok(n) => n,
+                Err(e) => {
+                    DOWNLOAD_HUB.finish(id, Err(e.clone()));
+                    return Err(e);
+                }
+            };
+            let dir = match update_dir(&app) {
+                Ok(d) => d,
+                Err(e) => {
+                    DOWNLOAD_HUB.finish(id, Err(e.clone()));
+                    return Err(e);
+                }
+            };
+            let dst = dir.join(name);
+            let install_dir = installed_app_dir();
+            let task_app = app.clone();
+            let url_for_event = url.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let guard = DownloadGuard {
+                    hub: &DOWNLOAD_HUB,
+                    id,
+                    finished: false,
+                };
+                let res = download_to_path(&url, &dst, &expected, |phase, pct, got, total| {
+                    let (mono_pct, mono_got) =
+                        DOWNLOAD_HUB.update_progress(id, phase, pct, got, total);
+                    let _ = task_app.emit(
+                        "app-update://progress",
+                        serde_json::json!({
+                            "phase": phase,
+                            "pct": mono_pct,
+                            "received": mono_got,
+                            "total": total,
+                            "url": url_for_event,
+                            "downloadId": id,
+                        }),
+                    );
+                })
+                .map(|(bytes, actual)| {
+                    let _ = app.emit(
+                        "app-update://progress",
+                        serde_json::json!({
+                            "phase": "done",
+                            "pct": 100,
+                            "received": bytes,
+                            "total": bytes,
+                            "url": url,
+                            "downloadId": id,
+                        }),
+                    );
+                    DownloadedUpdate {
+                        path: dst.to_string_lossy().to_string(),
+                        sha256: actual,
+                        bytes,
+                        verified: !expected.is_empty(),
+                        silent_update: install_dir.is_some(),
+                        install_dir: install_dir
+                            .map(|path| path.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                    }
+                });
+                guard.complete(res)
+            })
+            .await
+            .map_err(|e| format!("更新下载任务失败：{e}"))?
+        }
+    }
 }
 
 #[tauri::command]
@@ -1619,5 +1864,59 @@ mod tests {
         assert!(!part.exists());
         assert!(!state_file.exists());
         let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn download_hub_deduplicates_concurrent_same_url_and_keeps_progress_monotonic() {
+        let hub = Arc::new(DownloadHub::new());
+        let url = "https://github.com/Kyin-code/KDock/releases/download/test-latest/KDock_0.3.49_x64-setup.exe";
+        let sha = "a".repeat(64);
+
+        let owner = hub.begin_or_join(url, &sha).unwrap();
+        let owner_id = match owner {
+            DownloadTicket::Owner { id, .. } => id,
+            DownloadTicket::Joined { .. } => panic!("first caller must own the download"),
+        };
+
+        // Monotonic progress clamp: a lower pct/received on the same download_id cannot regress.
+        assert_eq!(hub.update_progress(owner_id, "download", 30, 300, 1000), (30, 300));
+        assert_eq!(hub.update_progress(owner_id, "download", 18, 180, 1000), (30, 300));
+        assert_eq!(hub.update_progress(owner_id, "download", 45, 450, 1000), (45, 450));
+
+        // A second caller for a different URL is rejected cleanly.
+        let other = hub.begin_or_join(
+            "https://github.com/Kyin-code/KDock/releases/download/test-latest/KDock_0.3.50_x64-setup.exe",
+            &sha,
+        );
+        assert!(other.is_err());
+
+        // A second caller for the SAME URL (e.g. after WebView reload) joins instead of restarting.
+        let joined = hub.begin_or_join(url, &sha).unwrap();
+        let (joined_status, done) = match joined {
+            DownloadTicket::Joined { status, done } => (status, done),
+            DownloadTicket::Owner { .. } => panic!("duplicate caller must join in-flight download"),
+        };
+        assert!(joined_status.active);
+        assert_eq!(joined_status.pct, 45);
+        assert_eq!(joined_status.received, 450);
+
+        let waiter = std::thread::spawn(move || DownloadHub::wait_result(&done));
+        let expected_done = DownloadedUpdate {
+            path: "C:\\updates\\KDock_0.3.49_x64-setup.exe".into(),
+            sha256: sha.clone(),
+            bytes: 1000,
+            verified: true,
+            silent_update: true,
+            install_dir: "C:\\KDock".into(),
+        };
+        hub.finish(owner_id, Ok(expected_done.clone()));
+
+        let got = waiter.join().unwrap().unwrap();
+        assert_eq!(got.path, expected_done.path);
+        assert_eq!(got.bytes, 1000);
+        let final_st = hub.status();
+        assert!(!final_st.active);
+        assert_eq!(final_st.pct, 100);
+        assert!(final_st.downloaded.is_some());
     }
 }

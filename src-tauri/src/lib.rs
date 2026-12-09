@@ -5093,6 +5093,7 @@ pub fn run() {
             ui_prefs_get,
             ui_prefs_set,
             app_update::app_update_check,
+            app_update::app_update_state,
             app_update::app_update_download,
             app_update::app_update_launch,
             ssh_auth::ssh_secret_set,

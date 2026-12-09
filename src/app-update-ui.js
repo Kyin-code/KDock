@@ -18,6 +18,7 @@ export function createAppUpdateUi({
   let appUpdatePercent = -1;
   let appUpdateReceived = 0;
   let appUpdateTotal = 0;
+  let appUpdateDownloadId = 0;
   let appUpdateSpeedBps = 0;
   let speedAnchorAt = 0;
   let speedAnchorBytes = 0;
@@ -82,6 +83,7 @@ export function createAppUpdateUi({
     appUpdatePercent = -1;
     appUpdateReceived = 0;
     appUpdateTotal = 0;
+    appUpdateDownloadId = 0;
     appUpdateSpeedBps = 0;
     speedAnchorAt = 0;
     speedAnchorBytes = 0;
@@ -212,13 +214,25 @@ export function createAppUpdateUi({
     }
   }
 
-  function progress(phase, pct, received, total) {
+  function progress(phase, pct, received, total, downloadId = 0) {
     const nextPhase = String(phase || "downloading");
-    appUpdatePhase = nextPhase === "download" ? "downloading" : nextPhase;
-    appUpdatePercent = Number.isFinite(Number(pct)) && Number(pct) >= 0
+    const mappedPhase = nextPhase === "download" ? "downloading" : nextPhase;
+    const id = Number(downloadId) || 0;
+    if (id > 0 && appUpdateDownloadId > 0 && id < appUpdateDownloadId) return;
+    const sameRun = id === 0 || appUpdateDownloadId === 0 || id === appUpdateDownloadId;
+    if (id > 0) appUpdateDownloadId = id;
+
+    let nextPct = Number.isFinite(Number(pct)) && Number(pct) >= 0
       ? Math.max(0, Math.min(100, Number(pct)))
       : -1;
-    const nextReceived = Math.max(0, Number(received) || 0);
+    let nextReceived = Math.max(0, Number(received) || 0);
+    if (sameRun && mappedPhase === "downloading" && appUpdatePhase === "downloading") {
+      if (nextPct >= 0 && appUpdatePercent >= 0) nextPct = Math.max(appUpdatePercent, nextPct);
+      nextReceived = Math.max(appUpdateReceived, nextReceived);
+    }
+
+    appUpdatePhase = mappedPhase;
+    appUpdatePercent = nextPct;
     appUpdateReceived = nextReceived;
     appUpdateTotal = Math.max(0, Number(total) || 0);
     if (appUpdatePhase === "downloading") {
@@ -242,6 +256,79 @@ export function createAppUpdateUi({
     }
     paintIndicator();
     paintDialog();
+  }
+
+  function applyReadyDownload(got) {
+    pendingAppUpdateDownload = got.path;
+    pendingAppUpdateSilent = Boolean(got.silentUpdate);
+    appUpdateVerified = Boolean(got.verified);
+    appUpdatePhase = "ready";
+    appUpdatePercent = 100;
+    appUpdateReceived = Number(got.bytes || appUpdateReceived);
+    appUpdateTotal = appUpdateReceived;
+    appUpdateError = "";
+    persistReady();
+  }
+
+  async function runDownload(info, { silentStart = false } = {}) {
+    if (!info || appUpdateBusy) return;
+    appUpdateBusy = true;
+    if (!silentStart) {
+      appUpdatePhase = "downloading";
+      appUpdatePercent = 0;
+      appUpdateReceived = 0;
+      appUpdateTotal = 0;
+      appUpdateDownloadId = 0;
+      appUpdateSpeedBps = 0;
+      speedAnchorAt = 0;
+      speedAnchorBytes = 0;
+      appUpdateError = "";
+      paintDialog();
+      paintIndicator();
+      hide();
+      toast(en("更新正在后台下载"));
+    } else {
+      paintDialog();
+      paintIndicator();
+    }
+    try {
+      const got = await invoke("app_update_download", {
+        url: info.installerUrl,
+        sha256: String(info.sha256 || ""),
+      });
+      applyReadyDownload(got);
+      const box = document.getElementById("app-update-dlg");
+      const readyText = pendingAppUpdateSilent
+        ? en("安装包下载完成，点击“立即静默更新”将沿用上次安装目录并自动重启 KDock")
+        : en("安装包下载完成，请点击“启动安装程序”");
+      paintDialog();
+      toast(`${readyText}${box?.hidden ? en("，可从右上角更新按钮继续") : ""}`);
+    } catch (e) {
+      appUpdatePhase = "error";
+      appUpdatePercent = 100;
+      appUpdateError = String(e);
+      paintDialog();
+      toast(String(e));
+    } finally {
+      appUpdateBusy = false;
+      paintDialog();
+      paintIndicator();
+    }
+  }
+
+  async function syncBackendState(info = pendingAppUpdate) {
+    if (!info?.available || appUpdateBusy) return;
+    let st = null;
+    try { st = await invoke("app_update_state"); } catch (_) { return; }
+    if (!st || st.url !== info.installerUrl) return;
+    if (st.active) {
+      progress(st.phase || "download", st.pct, st.received, st.total, st.downloadId);
+      void runDownload(info, { silentStart: true });
+    } else if (st.downloaded && !pendingAppUpdateDownload) {
+      applyReadyDownload(st.downloaded);
+      paintDialog();
+      paintIndicator();
+    }
   }
 
   function open(info = pendingAppUpdate) {
@@ -313,6 +400,7 @@ export function createAppUpdateUi({
     }
     appUpdateSuppressed = reason === "skipped" && !manual;
     paintIndicator();
+    void syncBackendState(info);
   }
 
   async function launch(silent) {
@@ -348,7 +436,11 @@ export function createAppUpdateUi({
     listen("app-update://progress", (event) => {
       if (!pendingAppUpdate) return;
       const p = event.payload || {};
-      progress(p.phase, p.pct, p.received, p.total);
+      if (p.url && p.url !== pendingAppUpdate.installerUrl) return;
+      if (!appUpdateBusy && (p.phase === "download" || p.phase === "verify")) {
+        appUpdateBusy = true;
+      }
+      progress(p.phase, p.pct, p.received, p.total, p.downloadId);
     });
     on("app-update-skip", () => {
       if (appUpdateBusy) return;
@@ -369,49 +461,7 @@ export function createAppUpdateUi({
         await launch(pendingAppUpdateSilent);
         return;
       }
-      appUpdateBusy = true;
-      appUpdatePhase = "downloading";
-      appUpdatePercent = 0;
-      appUpdateReceived = 0;
-      appUpdateTotal = 0;
-      appUpdateSpeedBps = 0;
-      speedAnchorAt = 0;
-      speedAnchorBytes = 0;
-      appUpdateError = "";
-      paintDialog();
-      paintIndicator();
-      hide();
-      toast(en("更新正在后台下载"));
-      try {
-        const got = await invoke("app_update_download", {
-          url: info.installerUrl,
-          sha256: String(info.sha256 || ""),
-        });
-        pendingAppUpdateDownload = got.path;
-        pendingAppUpdateSilent = Boolean(got.silentUpdate);
-        appUpdateVerified = Boolean(got.verified);
-        appUpdatePhase = "ready";
-        appUpdatePercent = 100;
-        appUpdateReceived = Number(got.bytes || appUpdateReceived);
-        appUpdateTotal = appUpdateReceived;
-        appUpdateError = "";
-        persistReady();
-        const readyText = pendingAppUpdateSilent
-          ? en("安装包下载完成，点击“立即静默更新”将沿用上次安装目录并自动重启 KDock")
-          : en("安装包下载完成，请点击“启动安装程序”");
-        paintDialog();
-        toast(`${readyText}${box.hidden ? en("，可从右上角更新按钮继续") : ""}`);
-      } catch (e) {
-        appUpdatePhase = "error";
-        appUpdatePercent = 100;
-        appUpdateError = String(e);
-        paintDialog();
-        toast(String(e));
-      } finally {
-        appUpdateBusy = false;
-        paintDialog();
-        paintIndicator();
-      }
+      await runDownload(info);
     });
     on("app-update-manual", async () => {
       await launch(false);

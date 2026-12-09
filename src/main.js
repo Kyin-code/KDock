@@ -15095,6 +15095,7 @@ async function main() {
   bindUsb();                    // USB 诊断
   setTimeout(envFirstRunCheck, 900);       // 首次运行检查：缺必需驱动才提示一次（不挡启动）
   setTimeout(checkAppUpdateOnStartup, 8000); // 启动后检查；在线/恢复窗口/每 6 小时再补查
+  invoke("app_update_state").then((s) => { if (s?.active || s?.downloaded) checkAppUpdateOnStartup(false); }).catch(() => {});
   listen("debug://gdb", (ev) => { if (window.__dbgOnGdb) window.__dbgOnGdb(String(ev.payload || "")); });
   listen("debug://server", (ev) => { dbgPrint("[server] " + String(ev.payload || "") + "\n"); });
   bindScrollFollow();

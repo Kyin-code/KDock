@@ -118,6 +118,9 @@ try {
       text: document.getElementById("app-update-status").textContent,
       buttonText: downloadButton.textContent,
     };
+    // Out-of-order / regressive progress on same download must never tick backward.
+    progressHandler({ payload: { phase: "download", pct: 28, received: 280, total: 1000, url: info.installerUrl, downloadId: 1 } });
+    const progressAfterRegress = document.getElementById("app-update-status").textContent;
     dialog.click();
     const backgroundClose = dialog.hidden;
 
@@ -157,6 +160,7 @@ try {
       dialogOpened,
       backgroundStarted,
       progressUi,
+      progressAfterRegress,
       backgroundClose,
       ready,
       readyDialog,
@@ -174,6 +178,7 @@ try {
     throw new Error(`Background download did not start correctly: ${JSON.stringify(result)}`);
   }
   if (!result.progressUi.visible || !result.progressUi.text.includes("42%")
+      || !result.progressAfterRegress.includes("42%")
       || result.progressUi.buttonText !== "后台下载中…" || !result.backgroundClose) {
     throw new Error(`Background progress/reopen is wrong: ${JSON.stringify(result)}`);
   }
