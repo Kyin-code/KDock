@@ -592,6 +592,35 @@ export async function createTransferTabsBridge(ctx) {
   const initial = readStoredTabsState(storage, fallback);
   let lastPorts = [];
   let compareRenderer = null;
+  let compareCtrlPromise = null;
+
+  function ensureCompareCtrl() {
+    if (compareCtrlPromise) return compareCtrlPromise;
+    compareCtrlPromise = import("./transfer-compare.js").then(({ createTransferCompareController }) =>
+      createTransferCompareController({
+        hostEl: $("xfer-compare-host"),
+        invoke,
+        doc,
+        en,
+        getLinkTabs: () => manager.linkTabs(),
+        getLogText,
+        getTabMeta: (id) => {
+          const t = manager.getLinkTab(id);
+          if (!t) return { title: `${en("主连接")}#${id}`, sub: "", alive: false };
+          const sub = formatTabSubLabel(t, lastPorts);
+          return {
+            title: t.alias || `${en("主连接")}#${t.id}`,
+            sub: sub.text || "",
+            alive: true,
+          };
+        },
+        onPairChange: () => {
+          ui.render();
+        },
+      }),
+    );
+    return compareCtrlPromise;
+  }
 
   const manager = createTransferTabsManager({
     initialState: initial,
@@ -650,8 +679,28 @@ export async function createTransferTabsBridge(ctx) {
       Array.from(portSel.options).forEach((o) => { if (o.dataset.missing === "1") o.remove(); });
     }
     restoreRuntime(tab);
+    if ($("tx")) $("tx").value = tab.txDraft || "";
+    if ($("pause")) $("pause").checked = !!tab.rxPaused;
+    if ($("ascii-mode")) $("ascii-mode").checked = !!tab.asciiMode;
+    if ($("rx")) $("rx").classList.toggle("typing", !!tab.asciiMode);
+    if ($("rx-hint")) $("rx-hint").hidden = !tab.asciiMode;
     if (Object.keys(p).length) {
-      prefsMod.applyTransferPrefsToDom(p, { ...applyHooks(), doc, storage });
+      const hooks = applyHooks();
+      prefsMod.applyTransferPrefsToDom(p, {
+        ...hooks,
+        setBaud: (v, isCustom) => {
+          hooks.setBaud(v, isCustom);
+          if (isCustom && $("baud-custom")) $("baud-custom").oninput?.();
+          else for (const id of ["upg-baud", "fl-baud", "sq-baud"]) { if ($(id)) $(id).value = String(v); }
+        },
+        setRxMode: (v) => {
+          hooks.setRxMode(v);
+          if ($("tx")) $("tx").placeholder = v === "hex" ? en("HEX 输入：41 54 0D 0A") : en("输入文本");
+          if ($("line-ending")) $("line-ending").disabled = v === "hex";
+        },
+        doc,
+        storage,
+      });
     }
     if (portSel && p.port && lastPorts.length && !lastPorts.includes(p.port)) {
       ensureMissingPort(portSel, p.port);
@@ -661,7 +710,7 @@ export async function createTransferTabsBridge(ctx) {
     onSyncFraming?.(false);
   }
 
-  async function switchTo(key) {
+  async function switchTo(key, { refreshCompare = false } = {}) {
     const prev = manager.activeTab();
     if (prev && prev.kind === "link") captureActive();
     const next = manager.activate(key);
@@ -672,7 +721,12 @@ export async function createTransferTabsBridge(ctx) {
       if (termHost) termHost.hidden = true;
       if (cmpHost) cmpHost.hidden = false;
       ui.render();
-      await compareRenderer?.(next);
+      if (compareRenderer) {
+        await compareRenderer(next);
+      } else {
+        const ctrl = await ensureCompareCtrl();
+        await ctrl.renderTab(next, { refreshSnapshot: refreshCompare });
+      }
       return;
     }
     if (termHost) termHost.hidden = false;
@@ -681,6 +735,13 @@ export async function createTransferTabsBridge(ctx) {
     restoreTab(next);
     ui.render();
     await onRefreshStats?.();
+  }
+
+  async function openCompare(leftId, rightId) {
+    captureActive();
+    const cmpTab = manager.openCompareTab({ leftId, rightId });
+    await switchTo(cmpTab.key, { refreshCompare: true });
+    return cmpTab;
   }
 
   function saveCurrentPrefs() {
@@ -698,13 +759,21 @@ export async function createTransferTabsBridge(ctx) {
     if (slotId === manager.activeLinkId) captureActive();
     const tab = manager.getLinkTab(slotId);
     if (!tab) return "";
-    const showTs = $("show-ts") ? $("show-ts").checked : true;
-    const showDir = $("show-dir") ? $("show-dir").checked : false;
-    const isHex = getRxMode() === "hex";
-    return (tab.rxBuffer || []).map((e) => {
+    const p = tab.prefs || {};
+    const showTs = typeof p.showTs === "boolean" ? p.showTs : ($("show-ts") ? $("show-ts").checked : true);
+    const showDir = typeof p.showDir === "boolean" ? p.showDir : ($("show-dir") ? $("show-dir").checked : false);
+    const isHex = (p.rxMode || getRxMode()) === "hex";
+    const entries = [...(tab.rxBuffer || []), ...(tab.rxPending || [])];
+    const lines = [];
+    for (const e of entries) {
       const prefix = (showTs ? `[${fmtTs(e.ts_ms)}] ` : "") + (showDir ? `${e.dir} ` : "");
-      return prefix + (isHex ? (e.hex || e.text || "") : (e.text || ""));
-    }).join("\n");
+      const body = String(isHex ? (e.hex || e.text || "") : (e.text || "")).replace(/\r?\n$/, "");
+      const parts = body.split(/\r?\n/);
+      for (const part of parts) {
+        lines.push(prefix + part);
+      }
+    }
+    return lines.join("\n");
   }
 
   const ui = mountTransferTabsUi({
@@ -730,13 +799,17 @@ export async function createTransferTabsBridge(ctx) {
       if (target.kind === "link") {
         if (manager.linkTabs().length <= 1) return;
         await invoke("main_slot_remove", { slotId: target.id }).catch(() => {});
+      } else if (target.kind === "compare" && compareCtrlPromise) {
+        const ctrl = await compareCtrlPromise.catch(() => null);
+        ctrl?.removeTab(target.key);
       }
       const { nextActive } = manager.closeTab(key);
       if (nextActive) await switchTo(nextActive.key);
       else ui.render();
     },
     onCompare: (leftTab, rightTab) => {
-      onCompare?.(leftTab, rightTab);
+      if (onCompare) onCompare(leftTab, rightTab);
+      else void openCompare(leftTab.id, rightTab.id);
     },
   });
 
@@ -749,6 +822,7 @@ export async function createTransferTabsBridge(ctx) {
     manager,
     ui,
     switchTo,
+    openCompare,
     saveCurrentPrefs,
     resolvePath,
     refreshPreview,

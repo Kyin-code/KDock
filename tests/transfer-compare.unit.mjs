@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import {
+  buildDisplayRows,
+  computeTextDiffJs,
+  stripLeadingTimestamp,
+} from "../src/transfer-compare.js";
+
+// 1. 时间戳前缀识别：不误伤 [SFUD] / [main] 等普通日志标签
+{
+  assert.deepEqual(stripLeadingTimestamp("[17:40:42.280] [SFUD] Found flash"), {
+    prefix: "[17:40:42.280] ",
+    rest: "[SFUD] Found flash",
+  });
+  assert.deepEqual(stripLeadingTimestamp("[2026-12-09 17:40:42.280] boot ok"), {
+    prefix: "[2026-12-09 17:40:42.280] ",
+    rest: "boot ok",
+  });
+  assert.deepEqual(stripLeadingTimestamp("[SFUD] init ok"), {
+    prefix: "",
+    rest: "[SFUD] init ok",
+  });
+  assert.deepEqual(stripLeadingTimestamp("[main] tick=1000Hz"), {
+    prefix: "",
+    rest: "[main] tick=1000Hz",
+  });
+}
+
+// 2. 完全一致文本 -> 单个 context 块
+{
+  const res = computeTextDiffJs("a\nb\nc", "a\nb\nc");
+  assert.equal(res.identical, true);
+  assert.equal(res.hunkCount, 0);
+  assert.equal(res.added, 0);
+  assert.equal(res.deleted, 0);
+  assert.equal(res.modified, 0);
+  assert.equal(res.blocks.length, 1);
+  assert.equal(res.blocks[0].type, "context");
+}
+
+// 3. 修改行词级高亮 + 新增/删除计数
+{
+  const left = "header\nI/main: baud=115200 ok\nold_only\nfooter";
+  const right = "header\nI/main: baud=921600 ok\nnew_a\nnew_b\nfooter";
+  const res = computeTextDiffJs(left, right);
+  assert.equal(res.identical, false);
+  assert.equal(res.hunkCount, 1);
+  assert.equal(res.modified, 2);
+  assert.equal(res.added, 1);
+  assert.equal(res.deleted, 0);
+  const hunk = res.blocks.find((b) => b.type === "hunk");
+  assert.ok(hunk);
+  const modRow = hunk.rows.find((r) => r.kind === "mod");
+  assert.ok(modRow);
+  assert.ok(modRow.leftSegments.some((s) => s.changed && s.text === "115200"));
+  assert.ok(modRow.rightSegments.some((s) => s.changed && s.text === "921600"));
+  assert.ok(modRow.leftSegments.some((s) => !s.changed && s.text.includes("baud=")));
+}
+
+// 4. 忽略时间戳 / 忽略大小写 / 忽略空白，同时保留原始文本显示
+{
+  const left = [
+    "[17:40:42.280] [SFUD] Found flash chip",
+    "[17:40:42.375] I/main: tick=1000Hz",
+    "[17:40:42.400] OK   Ready",
+  ].join("\n");
+  const right = [
+    "[18:01:05.910] [SFUD] Found flash chip",
+    "[18:01:06.002] I/main: tick=2000Hz",
+    "[18:01:06.100] ok ready",
+  ].join("\n");
+  const res = computeTextDiffJs(left, right, {
+    ignoreTimestamps: true,
+    ignoreCase: true,
+    ignoreWhitespace: true,
+  });
+  assert.equal(res.hunkCount, 1);
+  assert.equal(res.modified, 1);
+  const hunk = res.blocks[0];
+  assert.equal(hunk.rows[0].kind, "equal");
+  assert.equal(hunk.rows[0].leftText, "[17:40:42.280] [SFUD] Found flash chip");
+  assert.equal(hunk.rows[0].rightText, "[18:01:05.910] [SFUD] Found flash chip");
+  assert.equal(hunk.rows[1].kind, "mod");
+  assert.equal(hunk.rows[1].leftSegments[0].changed, false);
+  assert.ok(hunk.rows[1].leftSegments[0].text.startsWith("[17:40:42.375]"));
+  assert.equal(hunk.rows[2].kind, "equal");
+}
+
+// 5. 大段未改动上下文折叠与展开
+{
+  const same = Array.from({ length: 16 }, (_, i) => `same line ${i + 1}`);
+  const left = ["diff_left_top", ...same, "diff_left_bot"].join("\n");
+  const right = ["diff_right_top", ...same, "diff_right_bot"].join("\n");
+  const res = computeTextDiffJs(left, right, { contextLines: 2 });
+  assert.equal(res.hunkCount, 2);
+  const ctxIdx = res.blocks.findIndex((b) => b.type === "context");
+  assert.ok(ctxIdx >= 0);
+
+  const collapsed = buildDisplayRows(res, new Set(), false);
+  assert.ok(collapsed.some((r) => r.kind === "gap"), "expected collapsed context gap");
+
+  const expanded = buildDisplayRows(res, new Set([ctxIdx]), false);
+  assert.equal(expanded.some((r) => r.kind === "gap"), false, "gap should disappear when expanded");
+}
+
+console.log(JSON.stringify({ ok: true, tests: 5 }));

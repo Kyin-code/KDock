@@ -24,6 +24,7 @@ mod scope;
 mod shell;
 mod ssh_auth;
 mod storage;
+mod text_diff;
 mod transport;
 pub mod usb;
 pub mod usbcapture;
@@ -5604,7 +5605,8 @@ pub fn run() {
             runtime_graph::runtime_analyzer_status,
             runtime_graph::runtime_prepare,
             runtime_graph::runtime_analyze,
-            runtime_graph::runtime_stop
+            runtime_graph::runtime_stop,
+            text_diff::compare_texts
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -26,6 +26,8 @@
     "test:activity": "node tests/agent-activity.unit.mjs && node tests/agent-layout.unit.mjs",
     "test:transfer": "node tests/transfer-terminal.unit.mjs",
     "test:tabs": "node tests/transfer-tabs.unit.mjs",
+    "test:compare": "node tests/transfer-compare.unit.mjs",
+    "test:vite:compare": "node tests/transfer-compare.vite-smoke.mjs",
     "test:seq": "node tests/seq-runner.unit.mjs",
     "test:vite:transfer": "node tests/transfer-stream.vite-smoke.mjs",
     "test:ssh": "node tests/ssh-history.unit.mjs",

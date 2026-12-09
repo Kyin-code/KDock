@@ -7993,16 +7993,8 @@ async function initTransferTabs() {
     fmtTs,
     applyHooks: () => ({
       switchMode,
-      setBaud: (v, isCustom) => {
-        currentBaud = v;
-        if (isCustom && $("baud-custom")) $("baud-custom").oninput?.();
-        else for (const id of ["upg-baud", "fl-baud", "sq-baud"]) { if ($(id)) $(id).value = String(v); }
-      },
-      setRxMode: (v) => {
-        rxMode = v;
-        if ($("tx")) $("tx").placeholder = rxMode === "hex" ? en("HEX 输入：41 54 0D 0A") : en("输入文本");
-        if ($("line-ending")) $("line-ending").disabled = rxMode === "hex";
-      },
+      setBaud: (v) => { currentBaud = v; },
+      setRxMode: (v) => { rxMode = v; },
       setShowNo: (on) => logNoSet(on, true),
       setEncoding: (v) => { encMode = v; gbkCache.clear(); },
       setRxOnly: (on) => { rxOnly = on; },
@@ -8024,11 +8016,6 @@ async function initTransferTabs() {
       history = tab.history || (tab.history = []);
       rxPaused = !!tab.rxPaused;
       asciiMode = !!tab.asciiMode;
-      if ($("tx")) $("tx").value = tab.txDraft || "";
-      if ($("pause")) $("pause").checked = rxPaused;
-      if ($("ascii-mode")) $("ascii-mode").checked = asciiMode;
-      if ($("rx")) $("rx").classList.toggle("typing", asciiMode);
-      if ($("rx-hint")) $("rx-hint").hidden = !asciiMode;
       outLogPath = "";
       termRenderer?.reset();
       refreshHistory();
@@ -8040,7 +8027,6 @@ async function initTransferTabs() {
     onSyncAscii: (on, id) => { void invoke("set_ascii_mode", { enabled: !!on, slotId: id }).catch(() => {}); },
     onSyncFraming: (save) => { void rxFramingSync(save); },
     onUiPrefsSave: uiPrefsSave,
-    onCompare: (leftTab, rightTab) => { window.__kdockOpenCompareTab?.(leftTab.id, rightTab.id); },
   });
   prefsMod.bindTransferPrefListeners(saveTransferPrefs, document);
   window.__xferTabs = xferTabs;
