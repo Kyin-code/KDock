@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.51 -->
+## v0.3.51
+
+### 新增
+
+- feat(ui): add reusable right-side notification system with severity levels
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.50 -->
 ## v0.3.50
 
