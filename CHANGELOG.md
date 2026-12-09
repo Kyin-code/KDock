@@ -1,5 +1,15 @@
 # Changelog
 
+<!-- semifold:release version=0.3.55 -->
+## v0.3.55
+
+### 新增
+
+- feat(transfer): organize session history logs by device target under KDock-Sessions
+<!-- semifold:release:end -->
+
+
+
 <!-- semifold:release version=0.3.54 -->
 ## v0.3.54
 
