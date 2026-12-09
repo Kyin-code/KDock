@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.53 -->
+## v0.3.53
+
+### 修复
+
+- fix(sequencer): remove hidden serial write latency and log per-step timing (fixes #2)
+
+### Dependencies
+
+- Update kdock-core to 0.3.53.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.52 -->
 ## v0.3.52
 
