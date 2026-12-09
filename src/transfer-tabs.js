@@ -1,0 +1,765 @@
+/**
+ * 主传输页多实例（多标签页）状态管理与独立存储路径模板解析：
+ * - 每个主连接拥有稳定递增编号（主连接#1, #2, ...），关闭任意标签绝不重排其余序号；
+ * - 每个实例隔离缓冲、历史、草稿、显示/分帧设置、连接配置与存储路径模板；
+ * - 支持重启恢复，缺失串口保留「未接入」占位而不丢失配置；
+ * - 同标签栏原生支持只读「对比」标签页（CLion 风格右键与指定主连接对比）。
+ */
+
+import { sanitizeTransferPrefs } from "./transfer-prefs.js";
+
+export const TRANSFER_TABS_KEY = "kdock_transfer_tabs";
+export const DEFAULT_PATH_TEMPLATE = "{root}/{port}/{date}/{session}";
+
+export function sanitizePathSegment(raw, fallback = "default") {
+  const cleaned = String(raw ?? "")
+    .trim()
+    .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "_")
+    .replace(/\.{2,}/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^[\s.]+|[\s.]+$/g, "")
+    .slice(0, 64);
+  return cleaned || fallback;
+}
+
+export function resolveStoragePath({
+  root = "",
+  template = "",
+  index = 1,
+  name = "",
+  port = "",
+  mode = "serial",
+  now = new Date(),
+  fileName = "",
+} = {}) {
+  const cleanRoot = String(root || "").trim().replace(/[\\/]+$/, "");
+  const sep = cleanRoot.includes("\\") ? "\\" : (cleanRoot.includes("/") ? "/" : "\\");
+  const p2 = (n) => String(n).padStart(2, "0");
+  const dateStr = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
+  const timeStr = `${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`;
+  const idxStr = String(Math.max(1, Number(index) || 1));
+  const modeSeg = sanitizePathSegment(mode || "serial", "serial");
+  const portSeg = sanitizePathSegment(port || modeSeg, modeSeg);
+  const nameSeg = sanitizePathSegment(name || `main_${idxStr}`, `main_${idxStr}`);
+  const sessionSeg = `main_${idxStr}`;
+
+  const rawTpl = String(template || "").trim();
+  let dir = cleanRoot;
+  let usedTemplate = false;
+  if (rawTpl) {
+    usedTemplate = true;
+    const vars = {
+      root: cleanRoot,
+      index: idxStr,
+      name: nameSeg,
+      port: portSeg,
+      mode: modeSeg,
+      date: dateStr,
+      time: timeStr,
+      session: sessionSeg,
+    };
+    let expanded = rawTpl.replace(/\{(root|index|name|port|mode|date|time|session)\}/gi, (_, key) => {
+      return vars[key.toLowerCase()] ?? "";
+    });
+    const hasRootToken = /\{root\}/i.test(rawTpl);
+    const isAbs = /^[A-Za-z]:[\\/]/.test(expanded) || expanded.startsWith("/") || expanded.startsWith("\\\\");
+    if (!hasRootToken && !isAbs && cleanRoot) {
+      expanded = `${cleanRoot}${sep}${expanded}`;
+    }
+    // 清理相对段与多余分隔符，保留盘符 / UNC 前缀
+    const isUnc = expanded.startsWith("\\\\");
+    const parts = expanded
+      .replace(/[\\/]+/g, sep)
+      .split(sep)
+      .filter((seg, i) => {
+        if (i === 0 && seg === "" && (expanded.startsWith("/") || isUnc)) return true;
+        if (!seg || seg === "." || seg === "..") return false;
+        return true;
+      });
+    dir = isUnc
+      ? "\\\\" + parts.filter(Boolean).join("\\")
+      : (expanded.startsWith("/") && !isUnc ? "/" + parts.filter(Boolean).join("/") : parts.join(sep));
+  }
+
+  const cleanFile = String(fileName || "").trim();
+  const fullPath = cleanFile
+    ? (dir ? `${dir.replace(/[\\/]+$/, "")}${sep}${cleanFile}` : cleanFile)
+    : dir;
+  return { dir, fullPath, usedTemplate };
+}
+
+export function sanitizeTabsState(raw, fallbackPrefs = null) {
+  const fallbackClean = sanitizeTransferPrefs(fallbackPrefs) || {};
+  const list = Array.isArray(raw?.tabs) ? raw.tabs : [];
+  const seen = new Set();
+  const tabs = [];
+  let maxId = 0;
+
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    if (item.kind && item.kind !== "link") continue;
+    const id = Math.trunc(Number(item.id));
+    if (!Number.isFinite(id) || id < 1 || seen.has(id)) continue;
+    seen.add(id);
+    if (id > maxId) maxId = id;
+    const alias = typeof item.alias === "string" ? item.alias.trim().slice(0, 40) : "";
+    const prefs = sanitizeTransferPrefs(item.prefs) || {};
+    tabs.push({ id, alias, prefs });
+    if (tabs.length >= 24) break;
+  }
+
+  if (!tabs.length) {
+    tabs.push({ id: 1, alias: "", prefs: fallbackClean });
+    maxId = 1;
+  }
+
+  const rawNext = Math.trunc(Number(raw?.nextId));
+  const nextId = Number.isFinite(rawNext) && rawNext > maxId ? rawNext : maxId + 1;
+  const rawActive = Math.trunc(Number(raw?.activeId));
+  const activeId = seen.has(rawActive) ? rawActive : tabs[0].id;
+
+  return { version: 1, nextId, activeId, tabs };
+}
+
+export function readStoredTabsState(storage = localStorage, fallbackPrefs = null) {
+  try {
+    const raw = JSON.parse(storage.getItem(TRANSFER_TABS_KEY) || "null");
+    if (raw && typeof raw === "object") return sanitizeTabsState(raw, fallbackPrefs);
+  } catch (_) {}
+  return sanitizeTabsState(null, fallbackPrefs);
+}
+
+export function writeStoredTabsState(state, storage = localStorage) {
+  const clean = sanitizeTabsState(state);
+  try {
+    storage.setItem(TRANSFER_TABS_KEY, JSON.stringify(clean));
+  } catch (_) {}
+  return clean;
+}
+
+export function formatTabSubLabel(tab, availablePorts = null) {
+  const stats = tab.stats;
+  if (stats?.connected && stats.label) {
+    return { text: shortEndpointLabel(stats.label), missing: false };
+  }
+  const p = tab.prefs || {};
+  const mode = p.mode || "serial";
+  if (mode === "serial") {
+    const port = (p.port || "").trim();
+    if (!port) return { text: "", missing: false };
+    const missing = Array.isArray(availablePorts) && !availablePorts.includes(port);
+    return { text: port, missing };
+  }
+  if (mode === "tcp_client") {
+    const host = (p.tcpClientHost || "").trim();
+    const port = (p.tcpClientPort || "").trim();
+    return { text: host ? (port ? `${host}:${port}` : host) : "TCP", missing: false };
+  }
+  if (mode === "tcp_server") {
+    const port = (p.tcpServerPort || "").trim();
+    return { text: port ? `Srv:${port}` : "TCP Srv", missing: false };
+  }
+  if (mode === "udp") {
+    const port = (p.udpLocalPort || "").trim();
+    return { text: port ? `UDP:${port}` : "UDP", missing: false };
+  }
+  if (mode === "ssh") {
+    const host = (p.sshHost || "").trim();
+    return { text: host ? `SSH ${host}` : "SSH", missing: false };
+  }
+  return { text: "", missing: false };
+}
+
+function shortEndpointLabel(label) {
+  const s = String(label || "").trim();
+  const com = s.match(/\b(COM\d+)\b/i);
+  if (com) return com[1].toUpperCase();
+  return s.length > 20 ? s.slice(0, 19) + "…" : s;
+}
+
+export function createLinkTabRuntime(saved) {
+  const prefs = sanitizeTransferPrefs(saved?.prefs) || {};
+  return {
+    kind: "link",
+    key: `link:${saved.id}`,
+    id: saved.id,
+    alias: saved.alias || "",
+    prefs,
+    rxBuffer: [],
+    rxPending: [],
+    tailEntry: null,
+    clearFenceMs: 0,
+    lastLiveTs: 0,
+    history: [],
+    txDraft: "",
+    rxPaused: false,
+    asciiMode: false,
+    stats: null,
+    unread: 0,
+  };
+}
+
+export function createTransferTabsManager({
+  initialState,
+  onPersist,
+  maxRx = 5000,
+}) {
+  const clean = sanitizeTabsState(initialState);
+  let nextId = clean.nextId;
+  let compareSeq = 1;
+  const tabs = clean.tabs.map((t) => createLinkTabRuntime(t));
+  let activeKey = `link:${clean.activeId}`;
+  let activeLinkId = clean.activeId;
+
+  const linkTabs = () => tabs.filter((t) => t.kind === "link");
+  const getTabByKey = (key) => tabs.find((t) => t.key === key) || null;
+  const getLinkTab = (id) => tabs.find((t) => t.kind === "link" && t.id === id) || null;
+  const activeTab = () => getTabByKey(activeKey) || getLinkTab(activeLinkId) || linkTabs()[0];
+  const activeLinkTab = () => getLinkTab(activeLinkId) || linkTabs()[0];
+
+  function toPersistable() {
+    return sanitizeTabsState({
+      version: 1,
+      nextId,
+      activeId: activeLinkId,
+      tabs: linkTabs().map((t) => ({
+        id: t.id,
+        alias: t.alias || "",
+        prefs: t.prefs || {},
+      })),
+    });
+  }
+
+  function persist() {
+    const snap = toPersistable();
+    onPersist?.(snap);
+    return snap;
+  }
+
+  function addLinkTab({ cloneFrom = null, alias = "" } = {}) {
+    const id = nextId++;
+    const basePrefs = cloneFrom ? { ...(cloneFrom.prefs || {}) } : {};
+    // 复制串口配置到新标签时清空原串口，避免两个标签默认抢占同一个 COM 口
+    if (cloneFrom && (basePrefs.mode || "serial") === "serial") {
+      delete basePrefs.port;
+    }
+    const tab = createLinkTabRuntime({ id, alias, prefs: basePrefs });
+    tabs.push(tab);
+    activeKey = tab.key;
+    activeLinkId = tab.id;
+    persist();
+    return tab;
+  }
+
+  function openCompareTab({ leftId, rightId }) {
+    const existing = tabs.find(
+      (t) => t.kind === "compare" && t.leftId === leftId && t.rightId === rightId,
+    );
+    if (existing) {
+      activeKey = existing.key;
+      return existing;
+    }
+    const key = `cmp:${compareSeq++}`;
+    const tab = {
+      kind: "compare",
+      key,
+      leftId,
+      rightId,
+    };
+    tabs.push(tab);
+    activeKey = tab.key;
+    return tab;
+  }
+
+  function closeTab(key) {
+    const idx = tabs.findIndex((t) => t.key === key);
+    if (idx < 0) return { closed: null, nextActive: activeTab() };
+    const target = tabs[idx];
+    if (target.kind === "link" && linkTabs().length <= 1) {
+      return { closed: null, nextActive: activeTab(), blocked: "last" };
+    }
+    tabs.splice(idx, 1);
+    // 若关联的主连接被关闭，自动关闭依赖它的对比标签？保留对比快照更友好，仅更新激活项
+    if (activeKey === key) {
+      const neighbor = tabs[Math.min(idx, tabs.length - 1)] || linkTabs()[0];
+      activeKey = neighbor.key;
+      if (neighbor.kind === "link") activeLinkId = neighbor.id;
+    } else if (target.kind === "link" && activeLinkId === target.id) {
+      const first = linkTabs()[0];
+      if (first) activeLinkId = first.id;
+    }
+    if (target.kind === "link") persist();
+    return { closed: target, nextActive: activeTab() };
+  }
+
+  function activate(key) {
+    const target = getTabByKey(key);
+    if (!target) return null;
+    activeKey = target.key;
+    if (target.kind === "link") {
+      activeLinkId = target.id;
+      target.unread = 0;
+      persist();
+    }
+    return target;
+  }
+
+  function pushBackgroundEntry(slotId, entry) {
+    const tab = getLinkTab(slotId);
+    if (!tab) return null;
+    tab.rxBuffer.push(entry);
+    if (tab.rxBuffer.length > maxRx) {
+      tab.rxBuffer = tab.rxBuffer.slice(-maxRx);
+      if (tab.tailEntry && !tab.rxBuffer.includes(tab.tailEntry)) tab.tailEntry = null;
+    }
+    tab.unread = Math.min(999, (tab.unread || 0) + 1);
+    return tab;
+  }
+
+  return {
+    get tabs() { return tabs; },
+    get activeKey() { return activeKey; },
+    get activeLinkId() { return activeLinkId; },
+    get nextId() { return nextId; },
+    linkTabs,
+    getTabByKey,
+    getLinkTab,
+    activeTab,
+    activeLinkTab,
+    addLinkTab,
+    openCompareTab,
+    closeTab,
+    activate,
+    pushBackgroundEntry,
+    toPersistable,
+    persist,
+  };
+}
+
+export function mountTransferTabsUi({
+  manager,
+  doc = document,
+  en = (s) => s,
+  onSelect,
+  onAdd,
+  onClone,
+  onClose,
+  onCompare,
+}) {
+  const listEl = doc.getElementById("xfer-tabs");
+  const addBtn = doc.getElementById("xfer-tab-add");
+  let availablePorts = null;
+  let activeMenu = null;
+
+  function dismissMenu() {
+    if (activeMenu) {
+      activeMenu.remove();
+      activeMenu = null;
+    }
+  }
+
+  function showContextMenu(tab, clientX, clientY) {
+    dismissMenu();
+    if (!tab || tab.kind !== "link") return;
+    const menu = doc.createElement("div");
+    menu.className = "xfer-ctxmenu";
+    menu.setAttribute("role", "menu");
+
+    const addItem = (label, { cls = "", disabled = false, hint = "", onClick } = {}) => {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      if (cls) btn.className = cls;
+      btn.disabled = disabled;
+      const span = doc.createElement("span");
+      span.textContent = label;
+      btn.appendChild(span);
+      if (hint) {
+        const sub = doc.createElement("span");
+        sub.className = "xfer-tab-sub";
+        sub.textContent = hint;
+        btn.appendChild(sub);
+      }
+      btn.onclick = () => {
+        dismissMenu();
+        onClick?.();
+      };
+      menu.appendChild(btn);
+    };
+
+    const head = doc.createElement("div");
+    head.className = "xfer-ctxmenu-head";
+    head.textContent = tab.alias || `${en("主连接")}#${tab.id}`;
+    menu.appendChild(head);
+
+    const others = manager.linkTabs().filter((t) => t.id !== tab.id);
+    if (onCompare) {
+      const sep0 = doc.createElement("div");
+      sep0.className = "xfer-ctxmenu-sep";
+      menu.appendChild(sep0);
+      const cmpHead = doc.createElement("div");
+      cmpHead.className = "xfer-ctxmenu-head";
+      cmpHead.textContent = en("与…对比");
+      menu.appendChild(cmpHead);
+      if (others.length) {
+        for (const other of others) {
+          const sub = formatTabSubLabel(other, availablePorts);
+          const otherTitle = other.alias || `${en("主连接")}#${other.id}`;
+          addItem(`${en("与")} ${otherTitle} ${en("对比")}`, {
+            hint: sub.text,
+            onClick: () => onCompare(tab, other),
+          });
+        }
+      } else {
+        addItem(en("再开一个标签页即可对比"), { disabled: true });
+      }
+    }
+
+    const sep = doc.createElement("div");
+    sep.className = "xfer-ctxmenu-sep";
+    menu.appendChild(sep);
+
+    addItem(en("新建主连接"), { onClick: () => onAdd?.() });
+    addItem(en("复制配置到新标签"), { onClick: () => onClone?.(tab) });
+    addItem(en("关闭标签"), {
+      cls: "danger",
+      disabled: manager.linkTabs().length <= 1,
+      onClick: () => onClose?.(tab.key),
+    });
+
+    doc.body.appendChild(menu);
+    activeMenu = menu;
+    const vw = doc.documentElement.clientWidth || 1200;
+    const vh = doc.documentElement.clientHeight || 800;
+    const rect = menu.getBoundingClientRect();
+    const x = Math.max(8, Math.min(clientX, vw - rect.width - 8));
+    const y = Math.max(8, Math.min(clientY, vh - rect.height - 8));
+    menu.style.left = `${x}px`;
+    menu.style.top = `${y}px`;
+  }
+
+  function render() {
+    if (!listEl) return;
+    const linkCount = manager.linkTabs().length;
+    listEl.innerHTML = "";
+    for (const tab of manager.tabs) {
+      const isActive = tab.key === manager.activeKey;
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "xfer-tab"
+        + (tab.kind === "compare" ? " compare-tab" : "")
+        + (isActive ? " active" : "");
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", isActive ? "true" : "false");
+      btn.dataset.tabKey = tab.key;
+
+      if (tab.kind === "compare") {
+        const icon = doc.createElement("span");
+        icon.className = "xfer-tab-dot ok";
+        btn.appendChild(icon);
+        const lb = doc.createElement("span");
+        lb.className = "xfer-tab-label";
+        lb.textContent = `${en("对比")}: #${tab.leftId} ↔ #${tab.rightId}`;
+        btn.appendChild(lb);
+        btn.title = `${en("只读对比")}: ${en("主连接")}#${tab.leftId} ↔ ${en("主连接")}#${tab.rightId}`;
+        const close = doc.createElement("span");
+        close.className = "xfer-tab-close";
+        close.textContent = "×";
+        close.title = en("关闭标签");
+        close.onclick = (e) => {
+          e.stopPropagation();
+          onClose?.(tab.key);
+        };
+        btn.appendChild(close);
+      } else {
+        const sub = formatTabSubLabel(tab, availablePorts);
+        const st = tab.stats;
+        const dot = doc.createElement("span");
+        dot.className = "xfer-tab-dot"
+          + (st?.connected ? " ok"
+            : (st?.reconnecting || st?.listening) ? " warn"
+              : sub.missing ? " miss" : "");
+        btn.appendChild(dot);
+
+        const lb = doc.createElement("span");
+        lb.className = "xfer-tab-label";
+        lb.textContent = tab.alias || `${en("主连接")}#${tab.id}`;
+        btn.appendChild(lb);
+
+        if (sub.text) {
+          const subEl = doc.createElement("span");
+          subEl.className = "xfer-tab-sub" + (sub.missing ? " miss" : "");
+          subEl.textContent = sub.missing ? `${sub.text} (${en("未接入")})` : sub.text;
+          btn.appendChild(subEl);
+        }
+
+        if (!isActive && tab.unread > 0) {
+          const badge = doc.createElement("span");
+          badge.className = "xfer-tab-unread";
+          badge.textContent = tab.unread > 99 ? "99+" : String(tab.unread);
+          btn.appendChild(badge);
+        }
+
+        const statusDesc = st?.connected ? en("已连接")
+          : st?.reconnecting ? en("重连中")
+            : st?.listening ? en("监听中")
+              : sub.missing ? `${sub.text} ${en("未接入")}` : en("未连接");
+        btn.title = `${lb.textContent}${sub.text ? " · " + sub.text : ""}（${statusDesc}）· ${en("右键可对比或管理标签")}`;
+
+        if (linkCount > 1) {
+          const close = doc.createElement("span");
+          close.className = "xfer-tab-close";
+          close.textContent = "×";
+          close.title = en("关闭标签");
+          close.onclick = (e) => {
+            e.stopPropagation();
+            onClose?.(tab.key);
+          };
+          btn.appendChild(close);
+        }
+
+        btn.oncontextmenu = (e) => {
+          e.preventDefault();
+          showContextMenu(tab, e.clientX, e.clientY);
+        };
+      }
+
+      btn.onclick = () => {
+        dismissMenu();
+        onSelect?.(tab.key);
+      };
+      listEl.appendChild(btn);
+    }
+  }
+
+  if (addBtn && !addBtn.dataset.xferBound) {
+    addBtn.dataset.xferBound = "1";
+    addBtn.onclick = () => {
+      dismissMenu();
+      onAdd?.();
+    };
+  }
+
+  const onDocClick = (e) => {
+    if (activeMenu && !activeMenu.contains(e.target)) dismissMenu();
+  };
+  const onDocKey = (e) => {
+    if (e.key === "Escape") dismissMenu();
+  };
+  doc.addEventListener("pointerdown", onDocClick);
+  doc.addEventListener("keydown", onDocKey);
+
+  return {
+    render,
+    dismissMenu,
+    setAvailablePorts(ports) {
+      availablePorts = Array.isArray(ports) ? ports.slice() : null;
+      render();
+    },
+    destroy() {
+      dismissMenu();
+      doc.removeEventListener("pointerdown", onDocClick);
+      doc.removeEventListener("keydown", onDocKey);
+    },
+  };
+}
+
+export async function createTransferTabsBridge(ctx) {
+  const {
+    invoke,
+    prefsMod,
+    doc = document,
+    storage = localStorage,
+    en = (s) => s,
+    maxRx = 5000,
+    getBaud,
+    getMode,
+    getRxMode,
+    fmtTs,
+    applyHooks,
+    captureRuntime,
+    restoreRuntime,
+    ensureMissingPort,
+    onPathChange,
+    onRefreshStats,
+    onSyncAscii,
+    onSyncFraming,
+    onUiPrefsSave,
+    onCompare,
+  } = ctx;
+
+  const $ = (id) => doc.getElementById(id);
+  const fallback = prefsMod.readStoredTransferPrefs(storage);
+  const initial = readStoredTabsState(storage, fallback);
+  let lastPorts = [];
+  let compareRenderer = null;
+
+  const manager = createTransferTabsManager({
+    initialState: initial,
+    maxRx,
+    onPersist: (snap) => {
+      writeStoredTabsState(snap, storage);
+      onUiPrefsSave?.();
+    },
+  });
+
+  for (const t of manager.linkTabs()) {
+    await invoke("main_slot_ensure", { slotId: t.id }).catch(() => {});
+  }
+  await invoke("main_slot_activate", { slotId: manager.activeLinkId }).catch(() => {});
+
+  function resolvePath(fileName = "") {
+    const root = $("sess-dir")?.value.trim()
+      || $("fl-save-dir")?.value.trim()
+      || storage.getItem("kdock_output_dir")?.trim()
+      || "";
+    const tpl = $("sess-path-tpl")?.value.trim() || "";
+    const tab = manager.activeLinkTab();
+    const curMode = getMode();
+    const portVal = curMode === "serial" ? ($("ports")?.value || $("ports")?.dataset?.savedPort || "") : "";
+    return resolveStoragePath({
+      root,
+      template: tpl,
+      index: tab ? tab.id : 1,
+      name: tab ? tab.alias : "",
+      port: portVal,
+      mode: curMode,
+      fileName,
+    });
+  }
+
+  function refreshPreview() {
+    const el = $("sess-path-preview");
+    const resolved = resolvePath();
+    if (el) el.textContent = resolved.dir ? `${en("保存路径预览")}: ${resolved.dir}` : "";
+    onPathChange?.(resolved);
+  }
+
+  function captureActive() {
+    const cur = manager.activeLinkTab();
+    if (!cur) return;
+    Object.assign(cur, captureRuntime());
+    const cap = prefsMod.captureTransferPrefsFromDom(doc, getBaud());
+    if (cap) cur.prefs = cap;
+  }
+
+  function restoreTab(tab) {
+    const p = tab.prefs || {};
+    const portSel = $("ports");
+    if (portSel) {
+      portSel.dataset.savedPort = p.port || "";
+      Array.from(portSel.options).forEach((o) => { if (o.dataset.missing === "1") o.remove(); });
+    }
+    restoreRuntime(tab);
+    if (Object.keys(p).length) {
+      prefsMod.applyTransferPrefsToDom(p, { ...applyHooks(), doc, storage });
+    }
+    if (portSel && p.port && lastPorts.length && !lastPorts.includes(p.port)) {
+      ensureMissingPort(portSel, p.port);
+    }
+    refreshPreview();
+    onSyncAscii?.(tab.asciiMode, tab.id);
+    onSyncFraming?.(false);
+  }
+
+  async function switchTo(key) {
+    const prev = manager.activeTab();
+    if (prev && prev.kind === "link") captureActive();
+    const next = manager.activate(key);
+    if (!next) return;
+    const termHost = $("xfer-terminal-host");
+    const cmpHost = $("xfer-compare-host");
+    if (next.kind === "compare") {
+      if (termHost) termHost.hidden = true;
+      if (cmpHost) cmpHost.hidden = false;
+      ui.render();
+      await compareRenderer?.(next);
+      return;
+    }
+    if (termHost) termHost.hidden = false;
+    if (cmpHost) cmpHost.hidden = true;
+    await invoke("main_slot_activate", { slotId: next.id }).catch(() => {});
+    restoreTab(next);
+    ui.render();
+    await onRefreshStats?.();
+  }
+
+  function saveCurrentPrefs() {
+    const cur = manager.activeLinkTab();
+    if (cur) {
+      const cap = prefsMod.captureTransferPrefsFromDom(doc, getBaud());
+      if (cap) cur.prefs = cap;
+      manager.persist();
+    }
+    ui.render();
+    refreshPreview();
+  }
+
+  function getLogText(slotId) {
+    if (slotId === manager.activeLinkId) captureActive();
+    const tab = manager.getLinkTab(slotId);
+    if (!tab) return "";
+    const showTs = $("show-ts") ? $("show-ts").checked : true;
+    const showDir = $("show-dir") ? $("show-dir").checked : false;
+    const isHex = getRxMode() === "hex";
+    return (tab.rxBuffer || []).map((e) => {
+      const prefix = (showTs ? `[${fmtTs(e.ts_ms)}] ` : "") + (showDir ? `${e.dir} ` : "");
+      return prefix + (isHex ? (e.hex || e.text || "") : (e.text || ""));
+    }).join("\n");
+  }
+
+  const ui = mountTransferTabsUi({
+    manager,
+    doc,
+    en,
+    onSelect: (key) => { void switchTo(key); },
+    onAdd: async () => {
+      captureActive();
+      const tab = manager.addLinkTab();
+      await invoke("main_slot_ensure", { slotId: tab.id }).catch(() => {});
+      await switchTo(tab.key);
+    },
+    onClone: async (src) => {
+      captureActive();
+      const tab = manager.addLinkTab({ cloneFrom: src });
+      await invoke("main_slot_ensure", { slotId: tab.id }).catch(() => {});
+      await switchTo(tab.key);
+    },
+    onClose: async (key) => {
+      const target = manager.getTabByKey(key);
+      if (!target) return;
+      if (target.kind === "link") {
+        if (manager.linkTabs().length <= 1) return;
+        await invoke("main_slot_remove", { slotId: target.id }).catch(() => {});
+      }
+      const { nextActive } = manager.closeTab(key);
+      if (nextActive) await switchTo(nextActive.key);
+      else ui.render();
+    },
+    onCompare: (leftTab, rightTab) => {
+      onCompare?.(leftTab, rightTab);
+    },
+  });
+
+  const active = manager.activeLinkTab();
+  if (active) restoreTab(active);
+  ui.render();
+  refreshPreview();
+
+  return {
+    manager,
+    ui,
+    switchTo,
+    saveCurrentPrefs,
+    resolvePath,
+    refreshPreview,
+    getLogText,
+    setAvailablePorts(ports) {
+      lastPorts = Array.isArray(ports) ? ports.slice() : [];
+      ui.setAvailablePorts(lastPorts);
+      refreshPreview();
+    },
+    setCompareRenderer(fn) {
+      compareRenderer = fn;
+    },
+  };
+}

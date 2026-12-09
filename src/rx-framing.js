@@ -37,11 +37,13 @@ function handleChange() {
   void rxFramingSync(transportMode, true);
 }
 
-export function rxFramingSync(nextTransport = transportMode, save = false) {
+export function rxFramingSync(nextTransport = transportMode, save = false, slotId = null) {
   transportMode = nextTransport || transportMode;
   const [framing, gapSelect] = controls();
   if (!framing || !gapSelect) return Promise.resolve();
 
+  if (MODES.includes(framing.value) && save) mode = framing.value;
+  if (GAPS.includes(Number(gapSelect.value)) && save) gap = Number(gapSelect.value);
   framing.value = mode;
   gapSelect.value = String(gap);
   const configurable = transportMode === "serial" || transportMode.startsWith("tcp_");
@@ -61,7 +63,8 @@ export function rxFramingSync(nextTransport = transportMode, save = false) {
     writeSaved("kdock_rx_gap", String(gap));
   }
   syncedToBackend = true;
-  return invoke("set_rx_framing", { mode, gapMs: gap }).catch(() => {
+  const args = slotId ? { mode, gapMs: gap, slotId } : { mode, gapMs: gap };
+  return invoke("set_rx_framing", args).catch(() => {
     syncedToBackend = false;
   });
 }

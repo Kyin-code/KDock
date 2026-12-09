@@ -196,7 +196,9 @@ const rxFramingReady = import("./rx-framing.js")
     return rxFramingApply(mode);
   })
   .catch(() => {});
-const rxFramingSync = (save = false) => rxFramingReady.then(() => rxFramingApply(mode, save));
+let xferTabs = null;
+function activeMainSlotId() { return xferTabs ? xferTabs.manager.activeLinkId : 1; }
+const rxFramingSync = (save = false) => rxFramingReady.then(() => rxFramingApply(mode, save, activeMainSlotId()));
 let tailEntry = null;      // "正在长的半行"（设备还没发换行），渲染在最后一行、就地更新
 let rxEntryNo = 0;
 let rxRedrawDeferred = false;
@@ -447,6 +449,7 @@ function initControls() {
     invoke("set_serial_signals", {
       dtr: dtrEl ? dtrEl.checked : true,
       rts: rtsEl && !rtsEl.disabled ? rtsEl.checked : null,
+      slotId: activeMainSlotId(),
     }).catch((e) => toast(String(e), true));
   };
   if (dtrEl) dtrEl.onchange = pushSignals;
@@ -907,6 +910,19 @@ function pushSys(text) {
   }
 }
 
+function ensureMissingPortOption(sel, savedPort) {
+  if (!sel || !savedPort) return;
+  Array.from(sel.options).forEach((o) => { if (o.dataset.missing === "1") o.remove(); });
+  if (!Array.from(sel.options).some((o) => o.value === savedPort)) {
+    const miss = document.createElement("option");
+    miss.value = savedPort;
+    miss.dataset.missing = "1";
+    miss.textContent = `${savedPort}（${en("未接入")}）`;
+    sel.insertBefore(miss, sel.firstChild);
+  }
+  sel.value = savedPort;
+}
+
 function applyPorts(ports) {
   {
     const preferred = ports.find((p) =>
@@ -922,6 +938,7 @@ function applyPorts(ports) {
       const sel = $(id);
       if (!sel) continue;
       const prev = sel.value;
+      const saved = sel.dataset.savedPort || "";
       sel.innerHTML = "";
       for (const o of opts) {
         const n = document.createElement("option");
@@ -930,14 +947,16 @@ function applyPorts(ports) {
         if (o.value === prev) n.selected = true;
         sel.appendChild(n);
       }
-      // 第一次进来优先恢复上次选中的串口，其次开发板 DAS JDS / J-Link，最后第一个。
-      if (opts.length && !sel.value) {
-        const saved = sel.dataset.savedPort || "";
+      // 主传输页：如果恢复的标签绑定了已拔出的串口，保留「未接入」占位，绝不静默改绑到别的串口。
+      if (id === "ports" && saved && !Array.from(sel.options).some((o) => o.value === saved)) {
+        ensureMissingPortOption(sel, saved);
+      } else if (opts.length && !sel.value) {
         const has = (v) => v && Array.from(sel.options).some((o) => o.value === v);
         const pick = has(saved) ? saved : (preferred && has(preferred.port_name) ? preferred.port_name : opts[0].value);
         if (pick) sel.value = pick;
       }
     }
+    xferTabs?.setAvailablePorts(ports.map((p) => p.port_name));
   }
 }
 
@@ -1097,9 +1116,26 @@ function setMainLinkButtonsDisabled(disabled) {
 
 async function refreshStats() {
   const seq = ++statsSeq;
+  const sid = activeMainSlotId();
   try {
-    const s = await invoke("get_stats");
-    if (seq !== statsSeq) return;
+    const [s, allSlots] = await Promise.all([
+      invoke("get_stats", { slotId: sid }),
+      xferTabs && xferTabs.manager.linkTabs().length > 1
+        ? invoke("main_slots_list").catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    if (seq !== statsSeq || sid !== activeMainSlotId()) return;
+    if (xferTabs) {
+      const curTab = xferTabs.manager.getLinkTab(sid);
+      if (curTab) curTab.stats = s;
+      if (Array.isArray(allSlots)) {
+        for (const item of allSlots) {
+          const t = xferTabs.manager.getLinkTab(item.id);
+          if (t) t.stats = item;
+        }
+      }
+      xferTabs.ui.render();
+    }
     const reconnectLabel = LANG === "en"
       ? `Reconnecting ${s.reconnect_attempt || 0}/20`
       : `重连中 ${s.reconnect_attempt || 0}/20`;
@@ -1107,9 +1143,10 @@ async function refreshStats() {
       ? en("已连接")
       : s.reconnecting ? reconnectLabel
         : s.listening ? en("监听中") : en("未连接");
-    const chip = s.connected ? (s.label || en("已连接")) : state;
+    const multiPrefix = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `#${sid} · ` : "";
+    const chip = multiPrefix + (s.connected ? (s.label || en("已连接")) : state);
     chipSet(chip, s.connected);
-    $("status").textContent = s.connected ? `${state} · ${s.label || ""}` : state;
+    $("status").textContent = multiPrefix + (s.connected ? `${state} · ${s.label || ""}` : state);
     /* 只看收/发字符数(和字节数)，不要时长/速率 */
     $("stats").textContent =
       `${en("接收")} ${s.rx_chars ?? 0} ${en("字符")} / ${s.rx_bytes} B\n` +
@@ -1160,7 +1197,7 @@ async function doOpen() {
   try {
     await rxFramingSync(true);
     const endpoint = buildEndpoint();
-    const msg = await invoke("open_transport", { endpoint });
+    const msg = await invoke("open_transport", { endpoint, slotId: activeMainSlotId() });
     const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
     toast(shown, false);
     void notify({ level: "success", title: en("已连接"), message: shown, duration: 3200, dedupeKey: "main-link" });
@@ -1190,7 +1227,7 @@ async function doClose() {
   linkBusyOp = true;
   setMainLinkButtonsDisabled(true);
   try {
-    const msg = await invoke("close_transport");
+    const msg = await invoke("close_transport", { slotId: activeMainSlotId() });
     toast(window.kdockTranslateText ? window.kdockTranslateText(msg) : msg);
     pushSys(msg);
   } catch (e) {
@@ -1240,7 +1277,7 @@ async function doSend() {
   const txEntry = beginTxLog(payload);
   try {
     // 后端返回真正写到线上的字节，TX 行直接用它渲染
-    const ack = await invoke("write_data", { payload, mode: txm, lineEnding: le });
+    const ack = await invoke("write_data", { payload, mode: txm, lineEnding: le, slotId: activeMainSlotId() });
     finishTxLog(txEntry, ack);
 
     if (payload && history[0] !== payload) {
@@ -1291,7 +1328,7 @@ function toggleLoop() {
 }
 
 async function reloadFromBackend() {
-  const lines = await invoke("get_log");
+  const lines = await invoke("get_log", { slotId: activeMainSlotId() });
   stopReplay();
   if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
   rxPending = [];
@@ -4894,7 +4931,8 @@ const dirOfPath = (p) => { const d = String(p).replace(/[\\/][^\\/]*$/, ""); ret
 function outHeadRefresh() {
   const box = $("out-crumbs");
   if (!box) return;
-  const p = outLogPath || $("sess-dir").value.trim() || $("fl-save-dir").value.trim();
+  const resolved = xferTabs ? xferTabs.resolvePath() : { dir: "" };
+  const p = outLogPath || resolved.dir || $("sess-dir").value.trim() || $("fl-save-dir").value.trim();
   box.innerHTML = "";
   const push = (txt2, cls) => {
     const sp = document.createElement("span");
@@ -6346,7 +6384,7 @@ async function sendPayload(payload, hex) {
   const txEntry = beginTxLog(payload);
   try {
     const le = hex ? "none" : $("line-ending").value;
-    const ack = await invoke("write_data", { payload, mode: hex ? "hex" : "text", lineEnding: le });
+    const ack = await invoke("write_data", { payload, mode: hex ? "hex" : "text", lineEnding: le, slotId: activeMainSlotId() });
     finishTxLog(txEntry, ack);
     if ($("history") && !hex && history[0] !== payload) {
       history.unshift(payload);
@@ -7919,11 +7957,15 @@ function bindTheme() {
 
 /* ── 界面偏好与传输页配置落盘（后端 app_data/ui-prefs.json + localStorage） ── */
 let prefsStore = null;
+let prefsMod = null;
 function uiPrefsSave() { prefsStore?.save(); }
-function saveTransferPrefs() { prefsStore?.saveTransfer(); }
+function saveTransferPrefs() {
+  xferTabs?.saveCurrentPrefs();
+  prefsStore?.saveTransfer();
+}
 async function uiPrefsLoad() {
-  const { createPrefsStore } = await import("./transfer-prefs.js");
-  prefsStore = createPrefsStore({
+  prefsMod = await import("./transfer-prefs.js");
+  prefsStore = prefsMod.createPrefsStore({
     invoke,
     getLang: () => LANG,
     getBaud: () => currentBaud,
@@ -7936,6 +7978,72 @@ async function uiPrefsLoad() {
     syncUiScaleControls,
   });
   await prefsStore.load();
+}
+async function initTransferTabs() {
+  const { createTransferTabsBridge } = await import("./transfer-tabs.js");
+  if (!prefsMod) prefsMod = await import("./transfer-prefs.js");
+  xferTabs = await createTransferTabsBridge({
+    invoke,
+    prefsMod,
+    en,
+    maxRx: MAX_RX,
+    getBaud: () => currentBaud,
+    getMode: () => mode,
+    getRxMode: () => rxMode,
+    fmtTs,
+    applyHooks: () => ({
+      switchMode,
+      setBaud: (v, isCustom) => {
+        currentBaud = v;
+        if (isCustom && $("baud-custom")) $("baud-custom").oninput?.();
+        else for (const id of ["upg-baud", "fl-baud", "sq-baud"]) { if ($(id)) $(id).value = String(v); }
+      },
+      setRxMode: (v) => {
+        rxMode = v;
+        if ($("tx")) $("tx").placeholder = rxMode === "hex" ? en("HEX 输入：41 54 0D 0A") : en("输入文本");
+        if ($("line-ending")) $("line-ending").disabled = rxMode === "hex";
+      },
+      setShowNo: (on) => logNoSet(on, true),
+      setEncoding: (v) => { encMode = v; gbkCache.clear(); },
+      setRxOnly: (on) => { rxOnly = on; },
+      redrawRx,
+    }),
+    captureRuntime: () => ({
+      rxBuffer, rxPending, tailEntry, clearFenceMs: rxClearAfter, history,
+      txDraft: $("tx") ? $("tx").value : "", rxPaused, asciiMode,
+    }),
+    restoreRuntime: (tab) => {
+      stopLoop(); stopReplay();
+      if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
+      if (rxRaf !== null) { cancelAnimationFrame(rxRaf); rxRaf = null; }
+      rxDirty = false;
+      rxBuffer = tab.rxBuffer || (tab.rxBuffer = []);
+      rxPending = tab.rxPending || (tab.rxPending = []);
+      tailEntry = tab.tailEntry || null;
+      rxClearAfter = tab.clearFenceMs || 0;
+      history = tab.history || (tab.history = []);
+      rxPaused = !!tab.rxPaused;
+      asciiMode = !!tab.asciiMode;
+      if ($("tx")) $("tx").value = tab.txDraft || "";
+      if ($("pause")) $("pause").checked = rxPaused;
+      if ($("ascii-mode")) $("ascii-mode").checked = asciiMode;
+      if ($("rx")) $("rx").classList.toggle("typing", asciiMode);
+      if ($("rx-hint")) $("rx-hint").hidden = !asciiMode;
+      outLogPath = "";
+      termRenderer?.reset();
+      refreshHistory();
+      redrawRx(true);
+    },
+    ensureMissingPort: ensureMissingPortOption,
+    onPathChange: () => outHeadRefresh(),
+    onRefreshStats: refreshStats,
+    onSyncAscii: (on, id) => { void invoke("set_ascii_mode", { enabled: !!on, slotId: id }).catch(() => {}); },
+    onSyncFraming: (save) => { void rxFramingSync(save); },
+    onUiPrefsSave: uiPrefsSave,
+    onCompare: (leftTab, rightTab) => { window.__kdockOpenCompareTab?.(leftTab.id, rightTab.id); },
+  });
+  prefsMod.bindTransferPrefListeners(saveTransferPrefs, document);
+  window.__xferTabs = xferTabs;
 }
 
 // ---------------- 内嵌调试（GDB/MI + GDB Server） ----------------
@@ -8139,7 +8247,7 @@ async function sendRawText(text) {
   try {
     // raw:true —— 后端不做任何行尾加工，敲什么发什么（回车就是一个 \r）
     const ack = await invoke("write_data", {
-      payload: text, mode: "text", lineEnding: "none", raw: true,
+      payload: text, mode: "text", lineEnding: "none", raw: true, slotId: activeMainSlotId(),
     });
     if (!rxPaused) pushAsciiTx(text, ack);
   } catch (e) {
@@ -8224,14 +8332,14 @@ function bindAsciiMode() {
     asciiMode = e.target.checked;
     $("rx").classList.toggle("typing", asciiMode);
     $("rx-hint").hidden = !asciiMode;         // 顶栏那个小标只在真开着的时候亮
-    void invoke("set_ascii_mode", { enabled: asciiMode }).catch(() => {});
+    void invoke("set_ascii_mode", { enabled: asciiMode, slotId: activeMainSlotId() }).catch(() => {});
     if (asciiMode) {
       try {
         await ensureTerminalKeys();
       } catch (error) {
         e.target.checked = false;
         asciiMode = false;
-        void invoke("set_ascii_mode", { enabled: false }).catch(() => {});
+        void invoke("set_ascii_mode", { enabled: false, slotId: activeMainSlotId() }).catch(() => {});
         $("rx").classList.remove("typing");
         $("rx-hint").hidden = true;
         toast(String(error));
@@ -14579,6 +14687,7 @@ function applyLang(lang) {
     safe(agRenderAbout, "agRenderAbout");
     safe(agUpdateAdvancedSummary, "agUpdateAdvancedSummary");
     safe(refreshHistory, "refreshHistory");
+    safe(() => { xferTabs?.ui.render(); xferTabs?.refreshPreview(); }, "xferTabs");
     safe(() => redrawRx(true), "redrawRx");
     safe(sqRender, "sqRender");            // 画布节点正文 + 右侧配置面板，都是运行时拼的
     safe(netipPaint, "netipPaint"); // 顶栏归属地 / 设置摘要按当前语言重画
@@ -14931,7 +15040,7 @@ async function main() {
   $("clear").onclick = async () => {
     clearRxView();
     try {
-      await invoke("clear_log");
+      await invoke("clear_log", { slotId: activeMainSlotId() });
     } catch (e) {
       toast(String(e));
     } finally {
@@ -15024,14 +15133,8 @@ async function main() {
       redrawRx();
     };
   }
-  // 会话：保存/加载/导出 —— 都用系统原生对话框选路径（目录输入框只当"默认目录"）
-  const sessFile = (name) => joinFile(
-    $("sess-dir").value.trim()
-      || $("fl-save-dir").value.trim()
-      || localStorage.getItem("kdock_output_dir")?.trim()
-      || "",
-    name,
-  );
+  // 会话：保存/加载/导出 —— 都用系统原生对话框选路径（按当前标签的路径模板解析默认目录）
+  const sessFile = (name) => xferTabs ? xferTabs.resolvePath(name).fullPath : joinFile($("sess-dir").value.trim(), name);
   const rememberDir = (p) => {
     const d0 = String(p).replace(/[\\/][^\\/]*$/, "");
     if (d0) localStorage.setItem("kdock_sess_dir", d0);
@@ -15041,7 +15144,7 @@ async function main() {
       const p = await dlgSave({ title: "保存会话日志", defaultPath: sessFile("session.jsonl") });
       if (!p) return;
       rememberDir(p);
-      const n = await invoke("save_session", { path: p });
+      const n = await invoke("save_session", { path: p, slotId: activeMainSlotId() });
       outPathSet(p);
       toast(`已保存 ${n} 行到 ${p}`);
       pushSys(`[会话] 已保存 ${n} 行到 ${p}`);
@@ -15054,7 +15157,7 @@ async function main() {
       if (!p) return;
       const path0 = typeof p === "string" ? p : p.path;
       rememberDir(path0);
-      const n = await invoke("load_session", { path: path0 });
+      const n = await invoke("load_session", { path: path0, slotId: activeMainSlotId() });
       outPathSet(path0);
       toast(`已从 ${path0} 加载 ${n} 行`);
       pushSys(`[会话] 已从 ${path0} 加载 ${n} 行`);
@@ -15066,7 +15169,7 @@ async function main() {
       const p = await dlgSave({ title: "导出 CSV", defaultPath: sessFile("session.csv") });
       if (!p) return;
       rememberDir(p);
-      const n = await invoke("export_csv", { path: p });
+      const n = await invoke("export_csv", { path: p, slotId: activeMainSlotId() });
       outPathSet(p);
       toast(`已导出 ${n} 行到 ${p}`);
       pushSys(`[会话] 已导出 ${n} 行到 ${p}`);
@@ -15215,20 +15318,40 @@ async function main() {
     const list = ev.payload || [];
     pushSys(`串口列表变化: ${list.length ? list.join(", ") : "（无串口）"}`);
   });
+  const pushBgSys = (slotId, text) => {
+    xferTabs?.manager.pushBackgroundEntry(slotId, { dir: "SYS", ts_ms: Date.now(), text, hex: "", ascii: "" });
+    xferTabs?.ui.render();
+  };
   await listen("link://data", (ev) => {
     const p = ev.payload || {};
-    // 中控的步骤可以用"主连接"发；主连接的收包走 link://data，这里同步进 sqRx，
-    // 否则主连接上写的 expect 永远等不到（只有中控自建的 extra 连接在推 seq://data）。
-    sqPushRx("main", p.text, p.hex);
-    chartFeed(p.text);                                    // 数值行顺便喂给图表
-    if (rxPaused || isStaleRxEvent(p.ts_ms)) return;
+    const slotId = Number(p.slot_id) || activeMainSlotId();
+    const isActive = slotId === activeMainSlotId();
+    sqPushRx(`main#${slotId}`, p.text, p.hex);
+    if (isActive) {
+      sqPushRx("main", p.text, p.hex);
+      chartFeed(p.text);
+    }
     const entry = {
       dir: "RX",
-      ts_ms: liveTs(p.ts_ms),
+      ts_ms: isActive ? liveTs(p.ts_ms) : (p.ts_ms || Date.now()),
       text: p.text || "",
       hex: p.hex || "",
       ascii: p.ascii || "",
     };
+    if (!isActive) {
+      const bg = xferTabs?.manager.getLinkTab(slotId);
+      if (!bg || bg.rxPaused || (bg.clearFenceMs && p.ts_ms && p.ts_ms <= bg.clearFenceMs)) return;
+      if (bg.tailEntry) {
+        completeTransferTail({ pending: bg.rxPending, buffer: bg.rxBuffer, tail: bg.tailEntry, entry });
+        bg.tailEntry = null;
+        bg.unread = Math.min(999, (bg.unread || 0) + 1);
+      } else {
+        xferTabs.manager.pushBackgroundEntry(slotId, entry);
+      }
+      xferTabs.ui.render();
+      return;
+    }
+    if (rxPaused || isStaleRxEvent(p.ts_ms)) return;
     if (tailEntry) {
       completeTransferTail({ pending: rxPending, buffer: rxBuffer, tail: tailEntry, entry });
       tailEntry = null;
@@ -15238,61 +15361,85 @@ async function main() {
       pushEntry(entry);
     }
   });
-  // agent 用 port_open 连上了主连接：界面里的连接参数也跟着切过去
   await listen("main://opened", (ev) => {
     const p = ev.payload || {};
     if (p.by !== "agent" || !p.endpoint) return;
-    applyEndpointToUi(p.endpoint);
+    const slotId = Number(p.slot_id) || activeMainSlotId();
+    if (slotId === activeMainSlotId()) applyEndpointToUi(p.endpoint);
     const desc = p.endpoint.port ? `${p.endpoint.mode} ${p.endpoint.port}` : (p.endpoint.mode || "");
-    pushSys(`[Agent] 已打开主连接：${desc}`);
+    const line = `[Agent] 已打开主连接#${slotId}：${desc}`;
+    if (slotId === activeMainSlotId()) pushSys(line);
+    else pushBgSys(slotId, line);
     toast(en("agent 连上了主连接：") + (p.endpoint.mode || ""));
   });
-  // agent 用 port_write 往"主连接"里发的东西：也补一条 TX 行进用户的日志（不然用户不知道它发了啥）
   await listen("log://tx", (ev) => {
     const p = ev.payload || {};
+    const slotId = Number(p.slot_id) || activeMainSlotId();
+    const entry = { dir: "TX", ts_ms: p.ts_ms || Date.now(), text: p.text || "", hex: p.hex || "", ascii: p.ascii || "" };
+    if (slotId !== activeMainSlotId()) {
+      const bg = xferTabs?.manager.getLinkTab(slotId);
+      if (bg && !bg.rxPaused) { xferTabs.manager.pushBackgroundEntry(slotId, entry); xferTabs.ui.render(); }
+      return;
+    }
     if (rxPaused) return;
-    pushEntry({ dir: "TX", ts_ms: liveTs(p.ts_ms || Date.now()), text: p.text || "", hex: p.hex || "", ascii: p.ascii || "" });
+    pushEntry({ ...entry, ts_ms: liveTs(entry.ts_ms) });
   });
   await listen("link://tail", (ev) => {
-    let p = ev.payload;
-    if (typeof p === "string") {
-      if (!p) p = null;
-      else {
-        try { p = JSON.parse(p); } catch (_) { p = null; }
-      }
+    let raw = ev.payload, slotId = activeMainSlotId(), chunk = null;
+    if (raw && typeof raw === "object" && "slot_id" in raw) { slotId = Number(raw.slot_id) || slotId; chunk = raw.chunk || null; }
+    else if (typeof raw === "string" && raw) { try { chunk = JSON.parse(raw); } catch (_) {} }
+    else if (raw && typeof raw === "object") chunk = raw;
+    if (slotId !== activeMainSlotId()) {
+      const bg = xferTabs?.manager.getLinkTab(slotId);
+      if (!bg || (chunk && bg.rxPaused) || (!chunk && !bg.tailEntry)) return;
+      bg.tailEntry = updateTransferTail({
+        pending: bg.rxPending, buffer: bg.rxBuffer, tail: bg.tailEntry,
+        partial: chunk ? { ts_ms: chunk.ts_ms || Date.now(), text: chunk.text || "", hex: chunk.hex || "", ascii: chunk.ascii || "" } : null,
+        nextNo: () => ++rxEntryNo,
+      });
+      return;
     }
-    setRxTail(p);
+    setRxTail(chunk);
   });
   await listen("link://reconnecting", (ev) => {
-    chipSet(LANG === "en" ? `Reconnecting ${ev.payload}/20` : `重连中 ${ev.payload}/20`, false);
-    pushSys(`[链路] 连接断了，1.5s 后重连（第 ${ev.payload} 次）...`);
+    const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
+    const attempt = (raw && typeof raw === "object") ? raw.attempt : raw;
+    const line = `[链路] 连接断了，1.5s 后重连（第 ${attempt} 次）...`;
+    if (slotId !== activeMainSlotId()) { pushBgSys(slotId, line); refreshStats(); return; }
+    chipSet(LANG === "en" ? `Reconnecting ${attempt}/20` : `重连中 ${attempt}/20`, false);
+    pushSys(line);
   });
   await listen("link://reconnected", (ev) => {
-    toast(LANG === "en" ? `Reconnected automatically (attempt ${ev.payload})` : `断线后自动重连成功（第 ${ev.payload} 次）`);
-    pushSys(`[链路] 重连成功（第 ${ev.payload} 次）`);
+    const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
+    const attempt = (raw && typeof raw === "object") ? raw.attempt : raw;
+    toast(LANG === "en" ? `Reconnected automatically (attempt ${attempt})` : `断线后自动重连成功（第 ${attempt} 次）`);
+    const line = `[链路] 重连成功（第 ${attempt} 次）`;
+    if (slotId === activeMainSlotId()) pushSys(line); else pushBgSys(slotId, line);
     refreshStats();
   });
   await listen("link://error", (ev) => {
-    stopLoop();
-    const shown = window.kdockTranslateText ? window.kdockTranslateText(String(ev.payload)) : String(ev.payload);
-    toast(shown, true, true);
-    void notify({ level: "error", title: en("连接异常"), message: shown, dedupeKey: "main-link-err" });
-    pushSys(String(ev.payload));
+    const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
+    const msg = (raw && typeof raw === "object" && "message" in raw) ? String(raw.message) : String(raw);
+    const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
+    const tag = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `[${en("主连接")}#${slotId}] ` : "";
+    toast(tag + shown, true, true);
+    void notify({ level: "error", title: en("连接异常"), message: tag + shown, dedupeKey: `main-link-err-${slotId}` });
+    if (slotId === activeMainSlotId()) { stopLoop(); pushSys(msg); } else pushBgSys(slotId, msg);
     refreshStats();
   });
   await listen("link://state", (ev) => {
-    const s = String(ev.payload);
-    if (s === "connected") pushSys("TCP 客户端已接入");
-    else if (s === "closed") {
-      stopLoop();
-      pushSys("对端已断开");
-    } else if (s === "reconnect-failed") {
-      stopLoop();
-      pushSys("[链路] 自动重连失败，请手动重连");
+    const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
+    const s = (raw && typeof raw === "object" && "state" in raw) ? String(raw.state) : String(raw);
+    const isActive = slotId === activeMainSlotId();
+    const emitLine = (txt) => (isActive ? pushSys(txt) : pushBgSys(slotId, txt));
+    if (s === "connected") emitLine("TCP 客户端已接入");
+    else if (s === "closed") { if (isActive) stopLoop(); emitLine("对端已断开"); }
+    else if (s === "reconnect-failed") {
+      if (isActive) stopLoop();
+      emitLine("[链路] 自动重连失败，请手动重连");
       toast(en("自动重连失败，请手动重连"), true, true);
-      void notify({ level: "error", title: en("自动重连失败"), message: en("自动重连失败，请手动重连"), dedupeKey: "main-link-err" });
-    }
-    else pushSys(`[链路] ${s}`);
+      void notify({ level: "error", title: en("自动重连失败"), message: en("自动重连失败，请手动重连"), dedupeKey: `main-link-err-${slotId}` });
+    } else emitLine(`[链路] ${s}`);
     refreshStats();
   });
 
@@ -15308,23 +15455,7 @@ async function main() {
 
   syncUpgCtl();
   switchUpgSource("local");
-  prefsStore?.restoreAndBindTransfer({
-    switchMode,
-    setBaud: (v, isCustom) => {
-      currentBaud = v;
-      if (isCustom && $("baud-custom")) $("baud-custom").oninput?.();
-      else for (const id of ["upg-baud", "fl-baud", "sq-baud"]) { if ($(id)) $(id).value = String(v); }
-    },
-    setRxMode: (v) => {
-      rxMode = v;
-      if ($("tx")) $("tx").placeholder = rxMode === "hex" ? en("HEX 输入：41 54 0D 0A") : en("输入文本");
-      if ($("line-ending")) $("line-ending").disabled = rxMode === "hex";
-    },
-    setShowNo: (on) => logNoSet(on, true),
-    setEncoding: (v) => { encMode = v; gbkCache.clear(); },
-    setRxOnly: (on) => { rxOnly = on; },
-    redrawRx,
-  });
+  await initTransferTabs();
   syncUpgCtl();
   await refreshPorts();
   await refreshNetIfaces();

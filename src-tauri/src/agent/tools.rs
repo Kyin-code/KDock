@@ -2747,7 +2747,8 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             // 让用户在传输页里实时看到 agent 发出去的东西（补一条 TX 行）
             let _ = ctx.app.emit(
                 "log://tx",
-                json!({ "ts_ms": kdock_core::session::now_ms(),
+                json!({ "slot_id": crate::active_main_slot_id(ctx.app),
+                        "ts_ms": kdock_core::session::now_ms(),
                         "hex": ack.hex, "text": ack.text, "ascii": ack.ascii }),
             );
             Ok(format!("已发 {} 字节到主连接：{}", ack.bytes, ack.hex))

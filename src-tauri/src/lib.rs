@@ -30,6 +30,7 @@ pub mod usbcapture;
 mod upgrade;
 mod webview2;
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
@@ -188,8 +189,8 @@ fn spawn_reconnect(
             {
                 break;
             }
-            // 有独占连接操作（如固件升级）持有 LINK_OP 时暂停重连，不消耗重试次数也不清 endpoint
-            if LINK_OP.try_lock().is_err() {
+            // 有独占连接操作（如固件升级）持有当前槽位 op_lock 时暂停重连，不消耗重试次数也不清 endpoint
+            if st.op_lock.try_lock().is_err() {
                 std::thread::sleep(std::time::Duration::from_millis(500));
                 continue;
             }
@@ -199,17 +200,20 @@ fn spawn_reconnect(
             }
             i += 1;
             st.reconnect_attempt.store(i, Ordering::SeqCst);
-            let _ = app.emit("link://reconnecting", i);
+            let _ = app.emit(
+                "link://reconnecting",
+                serde_json::json!({ "slot_id": st.slot_id, "attempt": i }),
+            );
             std::thread::sleep(std::time::Duration::from_millis(1500));
             if st.link_session.load(Ordering::SeqCst) != session
                 || !AUTO_RECONNECT.load(Ordering::Relaxed)
             {
                 break;
             }
-            // 先试探 LINK_OP 确认当前无独占升级/文件操作，再立刻释放锁去建连，
+            // 先试探 op_lock 确认当前槽位无独占升级/文件操作，再立刻释放锁去建连，
             // 避免 5s connect_timeout 期间卡住用户手动断开并切换新设备。
             {
-                let Ok(_probe) = LINK_OP.try_lock() else {
+                let Ok(_probe) = st.op_lock.try_lock() else {
                     continue;
                 };
                 if st.link_session.load(Ordering::SeqCst) != session
@@ -220,7 +224,7 @@ fn spawn_reconnect(
             }
             match transport::open_endpoint(&ep) {
                 Ok(mut conn) => {
-                    let Ok(guard) = LINK_OP.try_lock() else {
+                    let Ok(guard) = st.op_lock.try_lock() else {
                         conn.shutdown();
                         continue;
                     };
@@ -239,7 +243,10 @@ fn spawn_reconnect(
                     if start_reader(app.clone(), st.clone(), conn, session, stop, None).is_ok() {
                         connected = true;
                         st.reconnect_attempt.store(0, Ordering::SeqCst);
-                        let _ = app.emit("link://reconnected", i);
+                        let _ = app.emit(
+                            "link://reconnected",
+                            serde_json::json!({ "slot_id": st.slot_id, "attempt": i }),
+                        );
                         drop(guard);
                         break;
                     }
@@ -253,7 +260,7 @@ fn spawn_reconnect(
         }
         if !connected {
             let should_emit_failed = {
-                let op_guard = LINK_OP.try_lock().ok();
+                let op_guard = st.op_lock.try_lock().ok();
                 let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
                 if st.link_session.load(Ordering::SeqCst) == session {
                     st.reconnecting.store(false, Ordering::SeqCst);
@@ -271,7 +278,7 @@ fn spawn_reconnect(
                 }
             };
             if should_emit_failed {
-                let _ = app.emit("link://state", "reconnect-failed");
+                emit_link_state(&app, st.slot_id, "reconnect-failed");
             }
         }
     });
@@ -2228,6 +2235,7 @@ fn spawn_port_watcher(app: AppHandle) {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Stats {
+    pub slot_id: u32,
     pub connected: bool,
     pub listening: bool,
     pub reconnecting: bool,
@@ -2246,7 +2254,22 @@ pub struct Stats {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct MainSlotSummary {
+    pub id: u32,
+    pub connected: bool,
+    pub listening: bool,
+    pub reconnecting: bool,
+    pub reconnect_attempt: u32,
+    pub mode: Option<String>,
+    pub label: Option<String>,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+    pub log_lines: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Chunk {
+    pub slot_id: u32,
     pub ts_ms: i64,
     pub hex: String,
     pub text: String,
@@ -2265,11 +2288,14 @@ pub struct WriteAck {
 
 // ── 应用状态 ──────────────────────────────────────────────────
 
-#[derive(Default)]
 pub struct AppState {
+    /// 稳定的主连接槽位编号（主连接#1, #2, ...；关闭其他槽位永不重排）。
+    slot_id: u32,
     /// Serializes connection ownership changes. Reader shutdown, close and
     /// exclusive operations take this before touching `link`/`reader_stop`.
     lifecycle: Mutex<()>,
+    /// 本槽位的独占操作锁（升级 / 设备文件收发），不同槽位之间互不阻塞。
+    op_lock: Mutex<()>,
     /// 写端。`Some` 表示已经有可用连接。
     link: Mutex<Option<Conn>>,
     /// TCP Server 正在监听时的监听器。
@@ -2289,7 +2315,7 @@ pub struct AppState {
     /// Serialize TX logging with reader RX logging so an echo cannot be
     /// recorded before the write that caused it.
     log_order: Mutex<()>,
-    /// 串行化主连接发送，避免并发写互相报错，也不阻塞 close/reconnect 或占有全局 LINK_OP。
+    /// 串行化本槽位主连接发送，避免并发写互相报错，也不阻塞 close/reconnect 或其他槽位。
     write_lock: Mutex<()>,
     endpoint: Mutex<Option<Endpoint>>,
     opened_at: Mutex<Option<Instant>>,
@@ -2302,13 +2328,195 @@ pub struct AppState {
     ascii_mode: AtomicBool,
 }
 
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
+
 impl AppState {
+    pub fn new(slot_id: u32) -> Self {
+        Self {
+            slot_id: slot_id.max(1),
+            lifecycle: Mutex::new(()),
+            op_lock: Mutex::new(()),
+            link: Mutex::new(None),
+            listener: Mutex::new(None),
+            listener_done: Mutex::new(None),
+            reader_stop: Mutex::new(None),
+            link_session: AtomicU64::new(0),
+            reader_seq: AtomicU64::new(0),
+            reconnecting: AtomicBool::new(false),
+            reconnect_attempt: AtomicU32::new(0),
+            closing: AtomicBool::new(false),
+            log: Mutex::new(SessionLog::new()),
+            log_order: Mutex::new(()),
+            write_lock: Mutex::new(()),
+            endpoint: Mutex::new(None),
+            opened_at: Mutex::new(None),
+            counters: Mutex::new((0, 0)),
+            char_counts: Mutex::new((0, 0)),
+            rx_framing: Mutex::new(RxFramingConfig::default()),
+            ascii_mode: AtomicBool::new(false),
+        }
+    }
+
     fn is_busy(&self) -> bool {
         self.link.lock().expect("link mutex").is_some()
             || self.listener.lock().expect("listener mutex").is_some()
             || self.reconnecting.load(Ordering::Relaxed)
             || self.closing.load(Ordering::Relaxed)
     }
+
+    fn summary(&self) -> MainSlotSummary {
+        let connected = match self.link.try_lock() {
+            Ok(g) => g.is_some(),
+            Err(_) => self.endpoint.lock().map(|e| e.is_some()).unwrap_or(false),
+        };
+        let listening = self.listener.lock().expect("listener mutex").is_some();
+        let endpoint = self.endpoint.lock().expect("endpoint mutex").clone();
+        let (tx_bytes, rx_bytes) = *self.counters.lock().expect("counters mutex");
+        let log_lines = self.log.lock().expect("log mutex").len();
+        MainSlotSummary {
+            id: self.slot_id,
+            connected,
+            listening,
+            reconnecting: self.reconnecting.load(Ordering::SeqCst),
+            reconnect_attempt: self.reconnect_attempt.load(Ordering::SeqCst),
+            mode: endpoint.as_ref().map(|e| e.mode().to_string()),
+            label: endpoint.as_ref().map(|e| e.label()),
+            tx_bytes,
+            rx_bytes,
+            log_lines,
+        }
+    }
+}
+
+/// 主传输多实例连接池：按稳定序号（#1, #2, #3...）隔离每个标签页的连接、读线程、日志、分帧与统计；
+/// `active_id` 指向当前前台标签页，兼容 Agent / 升级 / 文件管理等未传 `slot_id` 的旧调用。
+pub struct MainLinks {
+    slots: Mutex<BTreeMap<u32, Arc<AppState>>>,
+    active_id: AtomicU32,
+}
+
+impl Default for MainLinks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MainLinks {
+    pub fn new() -> Self {
+        let mut map = BTreeMap::new();
+        map.insert(1, Arc::new(AppState::new(1)));
+        Self {
+            slots: Mutex::new(map),
+            active_id: AtomicU32::new(1),
+        }
+    }
+
+    pub fn active_id(&self) -> u32 {
+        self.active_id.load(Ordering::Acquire).max(1)
+    }
+
+    pub fn slot(&self, slot_id: Option<u32>) -> Arc<AppState> {
+        let id = slot_id.filter(|&v| v > 0).unwrap_or_else(|| self.active_id());
+        let mut g = self.slots.lock().expect("main slots mutex");
+        g.entry(id).or_insert_with(|| Arc::new(AppState::new(id))).clone()
+    }
+
+    pub fn activate(&self, slot_id: u32) -> Arc<AppState> {
+        let id = slot_id.max(1);
+        let st = self.slot(Some(id));
+        self.active_id.store(id, Ordering::Release);
+        st
+    }
+
+    pub fn remove(&self, slot_id: u32) -> Option<Arc<AppState>> {
+        let mut g = self.slots.lock().expect("main slots mutex");
+        let removed = g.remove(&slot_id);
+        if g.is_empty() {
+            g.insert(1, Arc::new(AppState::new(1)));
+            self.active_id.store(1, Ordering::Release);
+        } else if self.active_id.load(Ordering::Acquire) == slot_id {
+            if let Some(&first_id) = g.keys().next() {
+                self.active_id.store(first_id, Ordering::Release);
+            }
+        }
+        removed
+    }
+
+    pub fn list_summaries(&self) -> Vec<MainSlotSummary> {
+        let slots: Vec<Arc<AppState>> = {
+            let g = self.slots.lock().expect("main slots mutex");
+            g.values().cloned().collect()
+        };
+        slots.into_iter().map(|s| s.summary()).collect()
+    }
+}
+
+pub(crate) fn active_main_slot_id(app: &AppHandle) -> u32 {
+    app.try_state::<Arc<MainLinks>>()
+        .map(|p| p.active_id())
+        .unwrap_or(1)
+}
+
+fn resolve_main_slot(app: &AppHandle, slot_id: Option<u32>) -> Arc<AppState> {
+    app.state::<Arc<MainLinks>>().slot(slot_id)
+}
+
+fn emit_link_state(app: &AppHandle, slot_id: u32, state: &str) {
+    let _ = app.emit(
+        "link://state",
+        serde_json::json!({ "slot_id": slot_id, "state": state }),
+    );
+}
+
+fn emit_link_error(app: &AppHandle, slot_id: u32, message: String) {
+    let _ = app.emit(
+        "link://error",
+        serde_json::json!({ "slot_id": slot_id, "message": message }),
+    );
+}
+
+fn emit_link_tail_clear(app: &AppHandle, slot_id: u32) {
+    let _ = app.emit(
+        "link://tail",
+        serde_json::json!({ "slot_id": slot_id, "chunk": serde_json::Value::Null }),
+    );
+}
+
+#[tauri::command]
+fn main_slot_ensure(pool: State<'_, Arc<MainLinks>>, slot_id: u32) -> MainSlotSummary {
+    pool.slot(Some(slot_id.max(1))).summary()
+}
+
+#[tauri::command]
+fn main_slot_activate(pool: State<'_, Arc<MainLinks>>, slot_id: u32) -> MainSlotSummary {
+    pool.activate(slot_id.max(1)).summary()
+}
+
+#[tauri::command]
+async fn main_slot_remove(
+    app: AppHandle,
+    pool: State<'_, Arc<MainLinks>>,
+    slot_id: u32,
+) -> Result<bool, String> {
+    let existing = {
+        let g = pool.slots.lock().expect("main slots mutex");
+        g.get(&slot_id).cloned()
+    };
+    if let Some(st) = existing {
+        if st.is_busy() {
+            let _ = close_main_state(&app, st);
+        }
+    }
+    Ok(pool.remove(slot_id).is_some())
+}
+
+#[tauri::command]
+fn main_slots_list(pool: State<'_, Arc<MainLinks>>) -> Vec<MainSlotSummary> {
+    pool.list_summaries()
 }
 
 // ── reader 线程 ───────────────────────────────────────────────
@@ -2444,11 +2652,11 @@ impl RxFramer {
     }
 }
 
-fn log_rx(app: &AppHandle, data: &[u8], ts_ms: i64) {
+fn log_rx(app: &AppHandle, state: &Arc<AppState>, data: &[u8], ts_ms: i64) {
     if data.is_empty() {
         return;
     }
-    if let Some(state) = app.try_state::<Arc<AppState>>() {
+    {
         let _order = state.log_order.lock().expect("log order mutex");
         state
             .log
@@ -2457,6 +2665,7 @@ fn log_rx(app: &AppHandle, data: &[u8], ts_ms: i64) {
             .push(ts_ms, Direction::Rx, data.to_vec());
     }
     let payload = Chunk {
+        slot_id: state.slot_id,
         ts_ms,
         hex: hex::bytes_to_hex(data),
         text: String::from_utf8_lossy(data).to_string(),
@@ -2465,19 +2674,22 @@ fn log_rx(app: &AppHandle, data: &[u8], ts_ms: i64) {
     let _ = app.emit("link://data", payload);
 }
 
-fn emit_rx_tail(app: &AppHandle, framer: &RxFramer) {
-    let payload = if framer.pending.is_empty() {
-        String::new()
+fn emit_rx_tail(app: &AppHandle, slot_id: u32, framer: &RxFramer) {
+    let chunk = if framer.pending.is_empty() {
+        None
     } else {
-        serde_json::to_string(&Chunk {
+        Some(Chunk {
+            slot_id,
             ts_ms: framer.last_ts,
             hex: hex::bytes_to_hex(&framer.pending),
             text: String::from_utf8_lossy(&framer.pending).to_string(),
             ascii: hex::ascii_column(&framer.pending),
         })
-        .unwrap_or_default()
     };
-    let _ = app.emit("link://tail", payload);
+    let _ = app.emit(
+        "link://tail",
+        serde_json::json!({ "slot_id": slot_id, "chunk": chunk }),
+    );
 }
 
 fn start_reader(
@@ -2602,16 +2814,14 @@ fn start_reader(
                     // fresh response can inherit a timestamp from minutes ago.
                     let read_ts = now_ms();
                     // 统计按"实际收到的字节"算，跟后面怎么分行无关
-                    if let Some(state) = app.try_state::<Arc<AppState>>() {
-                        state.counters.lock().expect("counters mutex").1 += n as u64;
-                        state.char_counts.lock().expect("chars mutex").1 +=
-                            String::from_utf8_lossy(&buf[..n]).chars().count() as u64;
-                    }
+                    st.counters.lock().expect("counters mutex").1 += n as u64;
+                    st.char_counts.lock().expect("chars mutex").1 +=
+                        String::from_utf8_lossy(&buf[..n]).chars().count() as u64;
                     last_rx = Instant::now();
                     if is_datagram {
                         // UDP is already message-framed by the socket.
-                        log_rx(&app, &buf[..n], read_ts);
-                        let _ = app.emit("link://tail", "");
+                        log_rx(&app, &st, &buf[..n], read_ts);
+                        emit_link_tail_clear(&app, st.slot_id);
                         last_tail_at = Instant::now();
                         continue;
                     }
@@ -2619,22 +2829,22 @@ fn start_reader(
                     let records = framer.push(&buf[..n], read_ts, mode);
                     let mut emitted = records.len();
                     for record in records {
-                        log_rx(&app, &record.data, record.ts_ms);
+                        log_rx(&app, &st, &record.data, record.ts_ms);
                     }
                     while let Some(record) = framer.take_oversize(MAX_PENDING) {
-                        log_rx(&app, &record.data, record.ts_ms);
+                        log_rx(&app, &st, &record.data, record.ts_ms);
                         emitted += 1;
                     }
                     let tail_interval = if interactive { INTERACTIVE_TAIL } else { FLUSH_IDLE };
                     if emitted > 0 {
-                        emit_rx_tail(&app, &framer);
+                        emit_rx_tail(&app, st.slot_id, &framer);
                         last_tail_at = Instant::now();
                         tail_dirty = false;
                     } else if !framer.pending.is_empty() {
                         if (interactive && was_empty) || last_tail_at.elapsed() >= tail_interval {
                             // Interactive terminal mode pushes echo bytes immediately instead of
                             // holding them for FLUSH_IDLE (60ms); continuous bursts stay throttled.
-                            emit_rx_tail(&app, &framer);
+                            emit_rx_tail(&app, st.slot_id, &framer);
                             last_tail_at = Instant::now();
                             tail_dirty = false;
                         } else {
@@ -2670,15 +2880,15 @@ fn start_reader(
                     };
                     let tail_interval = if interactive { INTERACTIVE_TAIL } else { FLUSH_IDLE };
                     if let Some(record) = framer.take_idle(mode, last_rx.elapsed(), gap) {
-                        log_rx(&app, &record.data, record.ts_ms);
-                        emit_rx_tail(&app, &framer);
+                        log_rx(&app, &st, &record.data, record.ts_ms);
+                        emit_rx_tail(&app, st.slot_id, &framer);
                         last_tail_at = Instant::now();
                         tail_dirty = false;
                     } else if tail_dirty
                         && !framer.pending.is_empty()
                         && last_tail_at.elapsed() >= tail_interval
                     {
-                        emit_rx_tail(&app, &framer);
+                        emit_rx_tail(&app, st.slot_id, &framer);
                         last_tail_at = Instant::now();
                         tail_dirty = false;
                     }
@@ -2706,8 +2916,8 @@ fn start_reader(
             } else {
                 if !framer.pending.is_empty() {
                     let record = framer.take_all();
-                    log_rx(&app, &record.data, record.ts_ms);
-                    emit_rx_tail(&app, &framer);
+                    log_rx(&app, &st, &record.data, record.ts_ms);
+                    emit_rx_tail(&app, st.slot_id, &framer);
                 }
                 let will_reconnect = AUTO_RECONNECT.load(Ordering::Relaxed)
                     && matches!(ep_for_reconnect, Some(Endpoint::TcpClient { .. }));
@@ -2730,9 +2940,9 @@ fn start_reader(
             return;
         }
         if let Some(error) = read_error {
-            let _ = app.emit("link://error", format!("读取失败: {error}"));
+            emit_link_error(&app, st.slot_id, format!("读取失败: {error}"));
         } else {
-            let _ = app.emit("link://state", "closed");
+            emit_link_state(&app, st.slot_id, "closed");
         }
         if will_reconnect {
             if let Some(ep @ Endpoint::TcpClient { .. }) = ep_for_reconnect {
@@ -2756,25 +2966,46 @@ fn list_ports() -> Result<Vec<PortInfo>, String> {
 /// 打开连接。串口 / TCP Client / UDP 立刻建立；TCP Server 先监听，
 /// 有客户端连进来后再把状态推给前端。
 #[tauri::command]
-async fn open_transport(app: AppHandle, endpoint: Endpoint) -> Result<String, String> {
-    open_main(&app, endpoint, "user")
+async fn open_transport(
+    app: AppHandle,
+    endpoint: Endpoint,
+    slot_id: Option<u32>,
+) -> Result<String, String> {
+    open_main_slot(&app, slot_id, endpoint, "user")
 }
 
 /// 打开主连接。界面的「连接」按钮和 agent 的 `port_open` 共用这一条 ——
-/// agent 连的也是**用户那条连接**，所以状态、日志、按钮全都一致。
+/// agent 连的也是当前活跃主连接，所以状态、日志、按钮全都一致。
 /// `by` = "user" / "agent"：前端收到 `main://opened` 会把界面里的连接参数同步过去。
 pub(crate) fn open_main(app: &AppHandle, endpoint: Endpoint, by: &str) -> Result<String, String> {
+    open_main_slot(app, None, endpoint, by)
+}
+
+fn open_main_slot(
+    app: &AppHandle,
+    slot_id: Option<u32>,
+    endpoint: Endpoint,
+    by: &str,
+) -> Result<String, String> {
+    let st = resolve_main_slot(app, slot_id);
     let ep_json = serde_json::to_value(&endpoint).unwrap_or_default();
-    let msg = open_main_inner(app, endpoint)?;
-    let _ = app.emit("main://opened", serde_json::json!({ "by": by, "endpoint": ep_json }));
+    let msg = open_main_inner(app, st.clone(), endpoint)?;
+    let _ = app.emit(
+        "main://opened",
+        serde_json::json!({ "slot_id": st.slot_id, "by": by, "endpoint": ep_json }),
+    );
     Ok(msg)
 }
 
-fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String> {
-    let st = app.state::<Arc<AppState>>().inner().clone();
-    // File transfer and upgrade take this same lock while they exclusively own
+fn open_main_inner(
+    app: &AppHandle,
+    st: Arc<AppState>,
+    endpoint: Endpoint,
+) -> Result<String, String> {
+    // File transfer and upgrade take this slot's op_lock while they exclusively own
     // the connection, so a new link cannot silently replace their handle.
-    let _setup = LINK_OP
+    let _setup = st
+        .op_lock
         .try_lock()
         .map_err(|_| "当前有独占连接的操作正在进行，请等待完成".to_string())?;
     if st.is_busy() {
@@ -2850,8 +3081,8 @@ fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String
                             }
                         };
                         if still_current {
-                            let _ = handle.emit("link://error", format!("TCP 监听异常退出: {err}"));
-                            let _ = handle.emit("link://state", "closed");
+                            emit_link_error(&handle, st2.slot_id, format!("TCP 监听异常退出: {err}"));
+                            emit_link_state(&handle, st2.slot_id, "closed");
                         }
                         return;
                     }
@@ -2877,12 +3108,12 @@ fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String
                     if !stop.load(Ordering::Relaxed)
                         && st2.link_session.load(Ordering::SeqCst) == session
                     {
-                        let _ = handle.emit("link://error", e);
+                        emit_link_error(&handle, st2.slot_id, e);
                     }
                     continue;
                 }
                 let _ = handle.emit("srv-client", format!("接入 {addr}"));
-                let _ = handle.emit("link://state", "connected");
+                emit_link_state(&handle, st2.slot_id, "connected");
                 // 等这条连接结束（reader 会在断开时把 link 清掉）；短轮询确保断开时及时释放监听 socket
                 while st2.link.lock().expect("link mutex").is_some()
                     && !stop.load(Ordering::Relaxed)
@@ -2952,17 +3183,19 @@ fn open_main_inner(app: &AppHandle, endpoint: Endpoint) -> Result<String, String
 
 /// 断开 / 停止监听。
 #[tauri::command]
-async fn close_transport(app: AppHandle) -> Result<String, String> {
-    close_main(&app)
+async fn close_transport(app: AppHandle, slot_id: Option<u32>) -> Result<String, String> {
+    close_main_slot(&app, slot_id)
 }
 
 /// 实时切换当前已打开串口的 DTR / RTS 控制线电平（未连接串口时静默返回）。
 #[tauri::command]
 fn set_serial_signals(
-    state: State<'_, Arc<AppState>>,
+    pool: State<'_, Arc<MainLinks>>,
     dtr: Option<bool>,
     rts: Option<bool>,
+    slot_id: Option<u32>,
 ) -> Result<(), String> {
+    let state = pool.slot(slot_id);
     let hw_flow = {
         let ep = state.endpoint.lock().expect("endpoint mutex");
         match ep.as_ref() {
@@ -2999,7 +3232,15 @@ fn set_serial_signals(
 
 /// 断开主连接（界面「断开」和 agent 的 `port_close` 共用）
 pub(crate) fn close_main(app: &AppHandle) -> Result<String, String> {
-    let st = app.state::<Arc<AppState>>().inner().clone();
+    close_main_slot(app, None)
+}
+
+fn close_main_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<String, String> {
+    let st = resolve_main_slot(app, slot_id);
+    close_main_state(app, st)
+}
+
+fn close_main_state(app: &AppHandle, st: Arc<AppState>) -> Result<String, String> {
     if st.closing.swap(true, Ordering::SeqCst) {
         return Err("正在断开，请稍候".into());
     }
@@ -3055,7 +3296,7 @@ pub(crate) fn close_main(app: &AppHandle) -> Result<String, String> {
         return Err("当前没有连接".into());
     }
     let label = label.unwrap_or_else(|| "?".into());
-    let _ = app.emit("link://tail", "");
+    emit_link_tail_clear(app, st.slot_id);
     let _order = st.log_order.lock().expect("log order mutex");
     st.log.lock().expect("log mutex").push(
         now_ms(),
@@ -3073,10 +3314,11 @@ async fn write_data(
     mode: String,
     line_ending: String,
     raw: Option<bool>,
+    slot_id: Option<u32>,
 ) -> Result<WriteAck, String> {
     let is_raw = raw.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
-        write_main(&app, &payload, &mode, &line_ending, is_raw)
+        write_main_slot(&app, slot_id, &payload, &mode, &line_ending, is_raw)
     })
     .await
     .map_err(|e| format!("发送任务异常: {e}"))?
@@ -3091,7 +3333,18 @@ pub(crate) fn write_main(
     line_ending: &str,
     raw: bool,
 ) -> Result<WriteAck, String> {
-    let state = app.state::<Arc<AppState>>();
+    write_main_slot(app, None, payload, mode, line_ending, raw)
+}
+
+fn write_main_slot(
+    app: &AppHandle,
+    slot_id: Option<u32>,
+    payload: &str,
+    mode: &str,
+    line_ending: &str,
+    raw: bool,
+) -> Result<WriteAck, String> {
+    let state = resolve_main_slot(app, slot_id);
     // `raw = true`：ASCII 交互(终端)模式专用 —— 一个字符都不加工，原样写出去。
     // 关键是"不剥末尾换行"：终端里敲回车本来就只发一个 "\r"，
     // 如果交给 `LineEnding::encode`，它会把末尾换行当成"用户多打的回车"剥掉，
@@ -3103,10 +3356,10 @@ pub(crate) fn write_main(
     }
 
     let _write_guard = state.write_lock.lock().expect("write mutex");
-    // 仅短探 LINK_OP（立即释放）：有独占升级/文件操作时不抢写，也不跨阻塞写持有全局 LINK_OP
-    // 以免并发写误报忙碌或阻塞断开后立刻重连。
+    // 仅短探本槽位 op_lock（立即释放）：有独占升级/文件操作时不抢写，也不阻塞其他标签页连接。
     {
-        let _op_probe = LINK_OP
+        let _op_probe = state
+            .op_lock
             .try_lock()
             .map_err(|_| "当前有独占连接的操作正在进行，请等待完成".to_string())?;
     }
@@ -3160,8 +3413,8 @@ pub(crate) fn write_main(
 }
 
 #[tauri::command]
-fn get_log(state: State<'_, Arc<AppState>>) -> Vec<LogLine> {
-    state.log.lock().expect("log mutex").lines().to_vec()
+fn get_log(pool: State<'_, Arc<MainLinks>>, slot_id: Option<u32>) -> Vec<LogLine> {
+    pool.slot(slot_id).log.lock().expect("log mutex").lines().to_vec()
 }
 
 /// 页面缩放（设置里的"字号 × 放大"）。用 WebView 自己的页面缩放，所以控件、文本、字号一起变，
@@ -3236,7 +3489,7 @@ fn net_interfaces() -> Vec<serde_json::Value> {
 
 /// 主连接最近的收发记录（agent 的 `port_read` 读的就是用户在传输页看到的那一份）
 pub(crate) fn main_log_lines(app: &AppHandle, tail: usize) -> Vec<LogLine> {
-    let state = app.state::<Arc<AppState>>();
+    let state = resolve_main_slot(app, None);
     let log = state.log.lock().expect("log mutex");
     let lines = log.lines();
     let from = lines.len().saturating_sub(tail.max(1));
@@ -3327,18 +3580,22 @@ fn local_hms(_ts_ms: i64) -> Option<(u16, u16, u16, u16)> {
 }
 
 #[tauri::command]
-fn clear_log(state: State<'_, Arc<AppState>>) {
-    state.log.lock().expect("log mutex").clear();
+fn clear_log(pool: State<'_, Arc<MainLinks>>, slot_id: Option<u32>) {
+    pool.slot(slot_id).log.lock().expect("log mutex").clear();
 }
 
 #[tauri::command]
-async fn get_stats(app: AppHandle) -> Result<Stats, String> {
-    stats_of(&app)
+async fn get_stats(app: AppHandle, slot_id: Option<u32>) -> Result<Stats, String> {
+    stats_of_slot(&app, slot_id)
 }
 
 /// 主连接状态（界面的 get_stats 与 agent 的 port_state 共用）
 pub(crate) fn stats_of(app: &AppHandle) -> Result<Stats, String> {
-    let state = app.state::<Arc<AppState>>();
+    stats_of_slot(app, None)
+}
+
+fn stats_of_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<Stats, String> {
+    let state = resolve_main_slot(app, slot_id);
     let log = state.log.lock().expect("log mutex");
     // try_lock：设备读写/升级这类"独占连接"的操作会把 link 占住很久，
     // 而 get_stats 是前端每 500ms 轮询一次的 —— 用 lock() 会把主线程（同步命令跑在主线程）冻住，
@@ -3356,6 +3613,7 @@ pub(crate) fn stats_of(app: &AppHandle) -> Result<Stats, String> {
     let elapsed_ms = opened.map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
     let secs = elapsed_ms as f64 / 1000.0;
     Ok(Stats {
+        slot_id: state.slot_id,
         connected,
         listening,
         reconnecting: state.reconnecting.load(Ordering::SeqCst),
@@ -3374,37 +3632,65 @@ pub(crate) fn stats_of(app: &AppHandle) -> Result<Stats, String> {
 }
 
 #[tauri::command]
-fn save_session(state: State<'_, Arc<AppState>>, path: String) -> Result<usize, String> {
-    let log = state.log.lock().expect("log mutex");
+fn save_session(
+    pool: State<'_, Arc<MainLinks>>,
+    path: String,
+    slot_id: Option<u32>,
+) -> Result<usize, String> {
+    let st = pool.slot(slot_id);
+    let log = st.log.lock().expect("log mutex");
     let text = log.to_jsonl();
     let n = log.len();
     drop(log);
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
     std::fs::write(&path, text).map_err(|e| format!("写入 {path} 失败: {e}"))?;
     Ok(n)
 }
 
 #[tauri::command]
-fn load_session(state: State<'_, Arc<AppState>>, path: String) -> Result<usize, String> {
+fn load_session(
+    pool: State<'_, Arc<MainLinks>>,
+    path: String,
+    slot_id: Option<u32>,
+) -> Result<usize, String> {
     let text = std::fs::read_to_string(&path).map_err(|e| format!("读取 {path} 失败: {e}"))?;
     let loaded = SessionLog::from_jsonl(&text).map_err(|e| format!("解析 {path} 失败: {e}"))?;
     let n = loaded.len();
-    *state.log.lock().expect("log mutex") = loaded;
+    *pool.slot(slot_id).log.lock().expect("log mutex") = loaded;
     Ok(n)
 }
 
 #[tauri::command]
-fn export_csv(state: State<'_, Arc<AppState>>, path: String) -> Result<usize, String> {
-    let log = state.log.lock().expect("log mutex");
+fn export_csv(
+    pool: State<'_, Arc<MainLinks>>,
+    path: String,
+    slot_id: Option<u32>,
+) -> Result<usize, String> {
+    let st = pool.slot(slot_id);
+    let log = st.log.lock().expect("log mutex");
     let csv = log.to_csv();
     let n = log.len();
     drop(log);
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
     std::fs::write(&path, csv).map_err(|e| format!("写入 {path} 失败: {e}"))?;
     Ok(n)
 }
 
 #[tauri::command]
-fn replay_plan(state: State<'_, Arc<AppState>>, speed: f64) -> Vec<u64> {
-    state.log.lock().expect("log mutex").replay_gaps(speed)
+fn replay_plan(
+    pool: State<'_, Arc<MainLinks>>,
+    speed: f64,
+    slot_id: Option<u32>,
+) -> Vec<u64> {
+    pool.slot(slot_id).log.lock().expect("log mutex").replay_gaps(speed)
 }
 
 /// 读超时常量暴露给前端展示（也顺手证明四种传输共用同一套 reader 节奏）。
@@ -3414,8 +3700,9 @@ fn poll_timeout_ms() -> u64 {
 }
 
 #[tauri::command]
-fn get_rx_framing(state: State<'_, Arc<AppState>>) -> RxFramingView {
-    let config = *state.rx_framing.lock().expect("rx framing mutex");
+fn get_rx_framing(pool: State<'_, Arc<MainLinks>>, slot_id: Option<u32>) -> RxFramingView {
+    let st = pool.slot(slot_id);
+    let config = *st.rx_framing.lock().expect("rx framing mutex");
     RxFramingView {
         mode: config.mode.as_str(),
         gap_ms: config.gap_ms,
@@ -3424,12 +3711,14 @@ fn get_rx_framing(state: State<'_, Arc<AppState>>) -> RxFramingView {
 
 #[tauri::command]
 fn set_rx_framing(
-    state: State<'_, Arc<AppState>>,
+    pool: State<'_, Arc<MainLinks>>,
     mode: String,
     gap_ms: u64,
+    slot_id: Option<u32>,
 ) -> RxFramingView {
+    let st = pool.slot(slot_id);
     let config = RxFramingConfig::sanitized(RxFramingMode::parse(&mode), gap_ms);
-    *state.rx_framing.lock().expect("rx framing mutex") = config;
+    *st.rx_framing.lock().expect("rx framing mutex") = config;
     RxFramingView {
         mode: config.mode.as_str(),
         gap_ms: config.gap_ms,
@@ -3437,8 +3726,8 @@ fn set_rx_framing(
 }
 
 #[tauri::command]
-fn set_ascii_mode(state: State<'_, Arc<AppState>>, enabled: bool) {
-    state.ascii_mode.store(enabled, Ordering::Relaxed);
+fn set_ascii_mode(pool: State<'_, Arc<MainLinks>>, enabled: bool, slot_id: Option<u32>) {
+    pool.slot(slot_id).ascii_mode.store(enabled, Ordering::Relaxed);
 }
 
 // ── 入口 ──────────────────────────────────────────────────────
@@ -3481,7 +3770,8 @@ fn upg_set(running: bool, percent: f64, text: impl Into<String>) {
 
 /// 一行升级输出: 进主输出窗口(SessionLog 的 SYS 行) + 前端事件
 fn upg_log(app: &AppHandle, text: &str) {
-    if let Some(st) = app.try_state::<Arc<AppState>>() {
+    if let Some(pool) = app.try_state::<Arc<MainLinks>>() {
+        let st = pool.slot(None);
         let _order = st.log_order.lock().expect("log order mutex");
         st.log
             .lock()
@@ -3536,17 +3826,13 @@ fn fw_info_server(url: String) -> Result<upgrade::FwInfo, String> {
 
 // ── 设备文件: 列目录 / 把指定文件拉回本机(网口走服务通道, 串口走 cshell) ──
 
-/// 独占连接的操作用它排队：界面上"发完自动刷列表"和用户手点很容易撞一起，
-/// 撞上了第二个会拿到空连接、报一条看不懂的错。串起来就没这事了。
-static LINK_OP: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-
 /// 独占当前连接做一件事(先停 reader，做完再把连接还给 reader)
 fn with_link<T>(
     app: &AppHandle,
     st: &Arc<AppState>,
     f: impl FnOnce(Conn) -> (Result<T, String>, Conn),
 ) -> Result<T, String> {
-    let _serial = LINK_OP.lock().unwrap_or_else(|e| e.into_inner());
+    let _serial = st.op_lock.lock().unwrap_or_else(|e| e.into_inner());
     let session = st.link_session.load(Ordering::SeqCst);
     {
         let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
@@ -3591,7 +3877,7 @@ fn with_link<T>(
                 }
             };
             if cleared {
-                let _ = app.emit("link://state", "closed");
+                emit_link_state(app, st.slot_id, "closed");
             }
             return Err(format!("用完把连接还回去失败: {e}"));
         }
@@ -3680,7 +3966,7 @@ fn does_upload(
 #[tauri::command]
 async fn device_upload(
     app: AppHandle,
-    state: State<'_, Arc<AppState>>,
+    pool: State<'_, Arc<MainLinks>>,
     path: String,
     data: Vec<u8>,
 ) -> Result<u32, String> {
@@ -3690,7 +3976,7 @@ async fn device_upload(
     if data.is_empty() {
         return Err("本机文件是空的".into());
     }
-    let st = state.inner().clone();
+    let st = pool.slot(None);
     let ep = st
         .endpoint
         .lock()
@@ -3824,10 +4110,10 @@ fn open_folder(path: String) -> Result<(), String> {
 #[tauri::command]
 async fn device_list(
     app: AppHandle,
-    state: State<'_, Arc<AppState>>,
+    pool: State<'_, Arc<MainLinks>>,
     path: String,
 ) -> Result<Vec<upgrade::SvcEntry>, String> {
-    let st = state.inner().clone();
+    let st = pool.slot(None);
     let ep = st
         .endpoint
         .lock()
@@ -3844,14 +4130,14 @@ async fn device_list(
 #[tauri::command]
 async fn device_pull(
     app: AppHandle,
-    state: State<'_, Arc<AppState>>,
+    pool: State<'_, Arc<MainLinks>>,
     path: String,
     save_to: String,
 ) -> Result<upgrade::PullResult, String> {
     if save_to.trim().is_empty() {
         return Err("没给保存路径".into());
     }
-    let st = state.inner().clone();
+    let st = pool.slot(None);
     let ep = st
         .endpoint
         .lock()
@@ -3892,7 +4178,7 @@ fn server_fw_list(url: String) -> Result<Vec<upgrade::ServerItem>, String> {
 #[tauri::command]
 fn start_upgrade(
     app: AppHandle,
-    state: State<'_, Arc<AppState>>,
+    pool: State<'_, Arc<MainLinks>>,
     source: String,
     url: String,
     name: String,
@@ -3901,7 +4187,7 @@ fn start_upgrade(
     if UPG.lock().expect("upg mutex").running {
         return Err("上一次升级还没结束".into());
     }
-    let st = state.inner().clone();
+    let st = pool.slot(None);
     let (endpoint, session) = {
         let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
         let endpoint = st
@@ -3919,7 +4205,7 @@ fn start_upgrade(
     );
 
     std::thread::spawn(move || {
-        let _serial = LINK_OP.lock().unwrap_or_else(|e| e.into_inner());
+        let _serial = st.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         let a1 = app.clone();
         let mut log = move |s: &str| upg_log(&a1, s);
         let a2 = app.clone();
@@ -4124,7 +4410,7 @@ fn start_upgrade(
                             }
                         };
                         if cleared {
-                            let _ = app.emit("link://state", "closed");
+                            emit_link_state(&app, st.slot_id, "closed");
                         }
                     }
                 }
@@ -4172,7 +4458,7 @@ fn start_upgrade(
 #[tauri::command]
 async fn upgrade_delete_firmwares(
     app: AppHandle,
-    state: State<'_, Arc<AppState>>,
+    pool: State<'_, Arc<MainLinks>>,
     names: Vec<String>,
     keep_file: Option<String>,
 ) -> Result<serde_json::Value, String> {
@@ -4193,7 +4479,7 @@ async fn upgrade_delete_firmwares(
     if clean_names.is_empty() {
         return Ok(serde_json::json!({ "deleted": [], "failed": [] }));
     }
-    let st = state.inner().clone();
+    let st = pool.slot(None);
     let ep = st
         .endpoint
         .lock()
@@ -4460,8 +4746,43 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> tauri::window::Color {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_payload, hsl_to_rgb, RxFramer, RxFramingMode};
+    use super::{encode_payload, hsl_to_rgb, Direction, MainLinks, RxFramer, RxFramingConfig, RxFramingMode};
     use std::time::Duration;
+
+    #[test]
+    fn main_links_pool_isolates_slots_and_never_renumbers_remaining_tabs() {
+        let pool = MainLinks::new();
+        assert_eq!(pool.active_id(), 1);
+        let s1 = pool.slot(Some(1));
+        let s2 = pool.slot(Some(2));
+        let s3 = pool.slot(Some(3));
+        assert_eq!(s1.slot_id, 1);
+        assert_eq!(s2.slot_id, 2);
+        assert_eq!(s3.slot_id, 3);
+
+        s1.log.lock().unwrap().push(100, Direction::Rx, b"COM3_DATA".to_vec());
+        s2.log.lock().unwrap().push(101, Direction::Rx, b"COM5_DATA".to_vec());
+        s3.log.lock().unwrap().push(102, Direction::Tx, b"TCP_CMD".to_vec());
+        *s2.rx_framing.lock().unwrap() = RxFramingConfig::sanitized(RxFramingMode::Idle, 50);
+
+        // Removing slot #2 must NOT renumber slot #3.
+        pool.activate(2);
+        assert_eq!(pool.active_id(), 2);
+        assert!(pool.remove(2).is_some());
+        assert_eq!(pool.active_id(), 1, "active falls back to first remaining slot");
+
+        let ids: Vec<u32> = pool.list_summaries().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, vec![1, 3]);
+        assert_eq!(pool.slot(Some(1)).log.lock().unwrap().len(), 1);
+        assert_eq!(pool.slot(Some(3)).log.lock().unwrap().len(), 1);
+        assert_eq!(pool.slot(Some(1)).rx_framing.lock().unwrap().mode, RxFramingMode::Auto);
+
+        // Removing all slots cleanly recreates slot #1 fallback.
+        pool.remove(1);
+        pool.remove(3);
+        assert_eq!(pool.active_id(), 1);
+        assert_eq!(pool.list_summaries().len(), 1);
+    }
 
     #[test]
     fn encode_payload_hex_never_appends_line_ending() {
@@ -5030,10 +5351,14 @@ pub fn run() {
         });
     builder
         .manage(Arc::new(debug::DebugState::default()))
-        .manage(Arc::new(AppState::default()))
+        .manage(Arc::new(MainLinks::new()))
         .manage(Arc::new(agent::AgentState::default()))
         .invoke_handler(tauri::generate_handler![
             list_ports,
+            main_slot_ensure,
+            main_slot_activate,
+            main_slot_remove,
+            main_slots_list,
             open_transport,
             close_transport,
             set_serial_signals,

@@ -47,10 +47,10 @@ export function sanitizeTransferPrefs(raw) {
     "tcpServerHost", "tcpServerPort", "tcpServerIface",
     "udpLocalPort", "udpIface", "udpRemoteHost", "udpRemotePort",
     "sshHost", "sshPort", "sshUser", "sshExtra",
-    "loopMs", "sessDir",
+    "loopMs", "sessDir", "pathTemplate",
   ]) {
     if (typeof raw[k] === "string" || typeof raw[k] === "number") {
-      out[k] = str(String(raw[k]), k === "sessDir" || k === "sshExtra" ? 512 : 128);
+      out[k] = str(String(raw[k]), k === "sessDir" || k === "pathTemplate" || k === "sshExtra" ? 512 : 128);
     }
   }
   if (VALID_RX_MODES.has(raw.rxMode)) out.rxMode = raw.rxMode;
@@ -143,6 +143,7 @@ export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200
     loopMs: val("loop-ms", "1000"),
     localEcho: checked("local-echo", false),
     sessDir: val("sess-dir"),
+    pathTemplate: val("sess-path-tpl"),
   });
 }
 
@@ -296,6 +297,7 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
     byId("local-echo").checked = p.localEcho;
   }
   if (p.sessDir != null) setInput("sess-dir", p.sessDir);
+  if (p.pathTemplate != null) setInput("sess-path-tpl", p.pathTemplate);
 
   hooks.redrawRx?.();
   return true;
@@ -314,7 +316,7 @@ const INPUT_IDS = [
   "tcp-server-host", "tcp-server-port",
   "udp-local-port", "udp-remote-host", "udp-remote-port",
   "ssh-host", "ssh-port", "ssh-user", "ssh-extra",
-  "loop-ms", "sess-dir",
+  "loop-ms", "sess-dir", "sess-path-tpl",
 ];
 
 export function bindTransferPrefListeners(onSave, doc = document) {
@@ -374,12 +376,18 @@ export function createPrefsStore({
   let lastKey = "";
 
   function snapshot() {
-    let shortcuts = {}, transfer = null;
+    let shortcuts = {}, transfer = null, transferTabs = null;
     try {
       const parsed = JSON.parse(storage.getItem("kdock_shortcuts") || "{}");
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) shortcuts = parsed;
     } catch (_) {}
     transfer = readStoredTransferPrefs(storage);
+    try {
+      const parsedTabs = JSON.parse(storage.getItem("kdock_transfer_tabs") || "null");
+      if (parsedTabs && typeof parsedTabs === "object" && Array.isArray(parsedTabs.tabs)) {
+        transferTabs = parsedTabs;
+      }
+    } catch (_) {}
     return {
       theme: storage.getItem("kdock_theme") || "dark",
       scheme: storage.getItem("kdock_scheme") || "ocean",
@@ -390,11 +398,12 @@ export function createPrefsStore({
       outputDir: storage.getItem("kdock_output_dir") || "",
       shortcuts,
       transfer,
+      transferTabs,
     };
   }
 
   function keyOf(p) {
-    return JSON.stringify([p.theme, p.scheme, p.lang, p.fontScale, p.zoom, p.font, p.outputDir, p.shortcuts, p.transfer]);
+    return JSON.stringify([p.theme, p.scheme, p.lang, p.fontScale, p.zoom, p.font, p.outputDir, p.shortcuts, p.transfer, p.transferTabs]);
   }
 
   function save() {
@@ -415,7 +424,7 @@ export function createPrefsStore({
   async function load() {
     let p = null;
     try { p = await invoke("ui_prefs_get"); } catch (_) { ready = true; return; }
-    if (!p || typeof p !== "object" || (!p.theme && !p.scheme && !p.lang && !p.outputDir && !p.transfer)) {
+    if (!p || typeof p !== "object" || (!p.theme && !p.scheme && !p.lang && !p.outputDir && !p.transfer && !p.transferTabs)) {
       ready = true;
       save();
       return;
@@ -437,6 +446,9 @@ export function createPrefsStore({
     }
     if (p.transfer && typeof p.transfer === "object" && !Array.isArray(p.transfer)) {
       writeStoredTransferPrefs(p.transfer, storage);
+    }
+    if (p.transferTabs && typeof p.transferTabs === "object" && Array.isArray(p.transferTabs.tabs)) {
+      try { storage.setItem("kdock_transfer_tabs", JSON.stringify(p.transferTabs)); } catch (_) {}
     }
     ready = true;
     applyTheme(storage.getItem("kdock_theme") || "dark");

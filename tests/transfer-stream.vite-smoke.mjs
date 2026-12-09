@@ -63,8 +63,8 @@ try {
 
   const main = await readFile(resolve(root, "src/main.js"), "utf8");
   assert.match(main, /completeTransferTail\(\{ pending: rxPending, buffer: rxBuffer, tail: tailEntry, entry \}\)/);
-  assert.match(main, /await listen\("link:\/\/tail"[\s\S]{0,260}?setRxTail\(p\)/);
-  assert.match(main, /\$\("clear"\)\.onclick = async \(\) => \{[\s\S]{0,500}?clearRxView\(\);[\s\S]{0,300}?await invoke\("clear_log"\)[\s\S]{0,300}?clearRxView\(\)/);
+  assert.match(main, /await listen\("link:\/\/tail"[\s\S]{0,950}?setRxTail\((?:p|chunk)\)/);
+  assert.match(main, /\$\("clear"\)\.onclick = async \(\) => \{[\s\S]{0,500}?clearRxView\(\);[\s\S]{0,300}?await invoke\("clear_log"[\s\S]{0,80}?\)[\s\S]{0,300}?clearRxView\(\)/);
 
   console.log(JSON.stringify({ ok: true, ...state }, null, 2));
 } finally {
