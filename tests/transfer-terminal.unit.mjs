@@ -14,6 +14,7 @@ import {
 import { EN } from "../src/locales/en.js";
 import { translateTransportText } from "../src/transport-i18n.js";
 import { createTermRenderer, termFeed, termHtml, termModes, termNew, termText } from "../src/terminal.js";
+import { classifyConnectionError } from "../src/notify.js";
 import { createPrefsStore, readStoredTransferPrefs, sanitizeTransferPrefs, writeStoredTransferPrefs } from "../src/transfer-prefs.js";
 import { terminalKeySequence, terminalPastePayload } from "../src/terminal-keys.js";
 
@@ -439,6 +440,29 @@ function feed(text) {
   writeStoredTransferPrefs({ ...restored, baud: 460800 }, fakeStorage);
   store.save();
   assert.equal(backendPrefs.transfer.baud, 460800, "saving prefs must persist transfer settings back to ui-prefs.json");
+}
+
+{
+  // Connection error classifier must distinguish busy port warnings vs fatal errors.
+  const busy = classifyConnectionError("打开 COM7 失败: Access is denied（端口可能正被其他串口软件或 IDE 占用）");
+  assert.equal(busy.level, "warn");
+  assert.equal(busy.title, "串口被占用");
+  assert.equal(busy.suggestRefreshPorts, true);
+
+  const missing = classifyConnectionError("打开 COM9 失败: 系统找不到指定的文件");
+  assert.equal(missing.level, "warn");
+  assert.equal(missing.title, "串口不可用");
+  assert.equal(missing.suggestRefreshPorts, true);
+
+  const incomplete = classifyConnectionError("先选一个串口");
+  assert.equal(incomplete.level, "warn");
+  assert.equal(incomplete.title, "参数未就绪");
+  assert.equal(incomplete.suggestRefreshPorts, false);
+
+  const netErr = classifyConnectionError("TCP 连接超时: connection refused");
+  assert.equal(netErr.level, "error");
+  assert.equal(netErr.title, "连接失败");
+  assert.equal(netErr.suggestRefreshPorts, false);
 }
 
 console.log(JSON.stringify({ ok: true, terminal: "VT erase semantics", asciiHistory: true }));

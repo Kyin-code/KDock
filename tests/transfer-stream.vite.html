@@ -18,6 +18,7 @@
       updateTransferTail,
     } from "/src/transfer-log.js";
     import { createTermRenderer } from "/src/terminal.js";
+    import { createNotifier } from "/src/notify.js";
     import { translateTransportText } from "/src/transport-i18n.js";
     import { EN } from "/src/locales/en.js";
 
@@ -83,6 +84,29 @@
     const midRect = midCursor.getBoundingClientRect();
     const blurredStyle = getComputedStyle(midCursor);
 
+    const notifier = createNotifier({ mountSelector: "body" });
+    let refreshClicked = 0;
+    notifier.connectionError("打开 COM7 失败: Access is denied（端口正被其他软件占用）", {
+      onRefreshPorts: () => { refreshClicked += 1; },
+      dedupeKey: "main-link",
+    });
+    // Second call with same dedupeKey must update in place instead of duplicating cards.
+    notifier.connectionError("打开 COM7 失败: Access is denied（端口正被其他软件占用）", {
+      onRefreshPorts: () => { refreshClicked += 1; },
+      dedupeKey: "main-link",
+    });
+    notifier.info("提示消息", { title: "状态提示" });
+    notifier.error("连接被对端重置", { title: "连接失败" });
+    const stack = document.getElementById("kd-notify-stack");
+    const cards = [...stack.querySelectorAll(".kdn-card")];
+    const warnCard = stack.querySelector(".kdn-card.kdn-warn");
+    const warnRect = warnCard.getBoundingClientRect();
+    const stackStyle = getComputedStyle(stack);
+    const warnBorder = getComputedStyle(warnCard).borderColor;
+    const errBorder = getComputedStyle(stack.querySelector(".kdn-card.kdn-error")).borderColor;
+    const infoBorder = getComputedStyle(stack.querySelector(".kdn-card.kdn-info")).borderColor;
+    warnCard.querySelector(".kdn-act")?.click();
+
     clearTransferEntries(pending, buffer);
     window.__transferStream = {
       order,
@@ -98,6 +122,14 @@
         midHeight: Math.round(midRect.height),
         blurredBg: blurredStyle.backgroundColor,
         blurredOutline: blurredStyle.boxShadow,
+      },
+      notifyUi: {
+        cardCount: cards.length,
+        position: stackStyle.position,
+        rightEdgeGap: Math.round(window.innerWidth - warnRect.right),
+        warnTitle: warnCard.querySelector(".kdn-title")?.textContent,
+        refreshClicked,
+        distinctColors: new Set([warnBorder, errBorder, infoBorder]).size,
       },
       translated,
       selection,

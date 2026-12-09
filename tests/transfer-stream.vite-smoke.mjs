@@ -47,6 +47,12 @@ try {
   assert.equal(state.termCursor.midChar, "l", "mid-line cursor must highlight the exact character at st.col");
   assert.equal(state.termCursor.blurredBg, "rgba(0, 0, 0, 0)", "unfocused terminal cursor must switch to hollow outline");
   assert.notEqual(state.termCursor.blurredOutline, "none", "unfocused terminal cursor must keep visible outline");
+  assert.equal(state.notifyUi.cardCount, 3, "duplicate dedupeKey must update in place rather than stacking");
+  assert.equal(state.notifyUi.position, "fixed", "notification stack must float over all KDock pages");
+  assert.ok(state.notifyUi.rightEdgeGap >= 0 && state.notifyUi.rightEdgeGap <= 32, "notification cards must anchor to right edge");
+  assert.equal(state.notifyUi.warnTitle, "串口被占用", "busy serial error must classify as warning");
+  assert.equal(state.notifyUi.refreshClicked, 1, "quick refresh action button must fire callback");
+  assert.equal(state.notifyUi.distinctColors, 3, "warn/error/info notifications must have distinct severity colors");
   assert.equal(
     state.translated,
     "Connected to UDP 192.168.2.48:9001 <-> 192.168.2.178:23 (local port 9001)",

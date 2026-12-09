@@ -201,6 +201,150 @@ body {
 .toast.err { color: hsl(var(--destructive)); font-weight: 500; }
 .grow { flex: 1; min-width: 0; }
 
+/* ── 全局右侧弹出通知系统（跨所有页面复用：info / success / warn / error） ── */
+.kdn-stack {
+  position: fixed;
+  top: 48px;
+  right: 14px;
+  z-index: 2100;
+  width: min(368px, calc(100vw - 28px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+@keyframes kdn-in {
+  from { opacity: 0; transform: translateX(26px) scale(0.97); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+@keyframes kdn-bump {
+  0%, 100% { transform: translateX(0); }
+  30% { transform: translateX(-4px); }
+  65% { transform: translateX(2px); }
+}
+@keyframes kdn-countdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}
+.kdn-card {
+  --kdn-accent: var(--primary);
+  position: relative;
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 22px;
+  align-items: start;
+  gap: 10px;
+  padding: 11px 12px 13px 14px;
+  border-radius: 12px;
+  border: 1px solid hsl(var(--kdn-accent) / 0.36);
+  background: color-mix(in srgb, hsl(var(--kdn-accent)) 7%, var(--surface-overlay));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 12px 30px rgba(10, 16, 30, 0.28), 0 2px 8px rgba(10, 16, 30, 0.14);
+  color: hsl(var(--foreground));
+  pointer-events: auto;
+  animation: kdn-in 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+.kdn-card::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3.5px;
+  background: hsl(var(--kdn-accent));
+}
+.kdn-card.kdn-info { --kdn-accent: var(--primary); }
+.kdn-card.kdn-success { --kdn-accent: var(--success); }
+.kdn-card.kdn-warn { --kdn-accent: var(--warning); }
+.kdn-card.kdn-error { --kdn-accent: var(--destructive); }
+.kdn-card.kdn-bump { animation: kdn-bump 0.26s ease both; }
+.kdn-card.kdn-out { opacity: 0; transform: translateX(22px); pointer-events: none; }
+.kdn-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  background: hsl(var(--kdn-accent) / 0.16);
+  color: hsl(var(--kdn-accent));
+  flex: none;
+}
+.kdn-ico svg { width: 17px; height: 17px; display: block; }
+.kdn-body { min-width: 0; display: flex; flex-direction: column; gap: 3px; padding-top: 1px; }
+.kdn-title {
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.35;
+  color: hsl(var(--foreground));
+}
+.kdn-msg {
+  font-size: 12px;
+  line-height: 1.5;
+  color: hsl(var(--muted-foreground));
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.kdn-msg-solo { font-size: 12.5px; color: hsl(var(--foreground)); }
+.kdn-detail {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: hsl(var(--muted-foreground) / 0.85);
+  overflow-wrap: anywhere;
+}
+.kdn-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; }
+.kdn-act {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid hsl(var(--kdn-accent) / 0.4);
+  background: hsl(var(--kdn-accent) / 0.12);
+  color: hsl(var(--foreground));
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+.kdn-act:hover { background: hsl(var(--kdn-accent) / 0.22); border-color: hsl(var(--kdn-accent) / 0.65); }
+.kdn-act.primary {
+  background: hsl(var(--kdn-accent));
+  border-color: hsl(var(--kdn-accent));
+  color: hsl(var(--primary-foreground));
+}
+.kdn-close {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.kdn-close:hover { background: hsl(var(--muted) / 0.65); color: hsl(var(--foreground)); }
+.kdn-bar {
+  position: absolute;
+  left: 3.5px;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: hsl(var(--kdn-accent) / 0.72);
+  transform-origin: left center;
+  animation: kdn-countdown var(--kdn-dur, 5000ms) linear forwards;
+}
+.kdn-card:hover .kdn-bar,
+.kdn-card:focus-within .kdn-bar { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) {
+  .kdn-card { animation: none; }
+  .kdn-card.kdn-bump { animation: none; }
+  .kdn-bar { animation: none; }
+}
+
 /* 状态药丸 */
 .chip {
   display: inline-flex; align-items: center; gap: 6px;

@@ -377,18 +377,29 @@ function bindScrollFollow() {
 // ASCII 交互(终端)模式：直接在输出区敲键盘，收到的字节原样铺开
 let asciiMode = false;
 
-function toast(msg, isErr) {
+let notifyP = null;
+const notifier = () => (notifyP ||= import("./notify.js")
+  .then((m) => (window.kdockNotify = m.createNotifier({ translate: en })))
+  .catch((e) => { notifyP = null; throw e; }));
+const notify = (o) => notifier().then((a) => a.show(o)).catch(() => null);
+window.kdockNotify = new Proxy({}, {
+  get: (_, k) => (...a) => notifier().then((n) => n[k]?.(...a)).catch(() => null),
+});
+
+function toast(msg, isErr, silentPopup) {
   const el = $("toast");
-  if (!el) return;
-  const text = String(msg == null ? "" : msg);
-  const err = isErr === true || (isErr !== false && /(失败|错误|拒绝访问|Access is denied|PermissionDenied|os error|Error:|Failed)/i.test(text));
-  el.classList.toggle("err", err);
-  el.textContent = text;
-  clearTimeout(toast._t);
-  toast._t = setTimeout(() => {
-    el.textContent = "";
-    el.classList.remove("err");
-  }, err ? 9000 : 6000);
+  const text = String(msg ?? "");
+  const isWarn = isErr === "warn";
+  const err = isErr === true || (isErr !== false && !isWarn && /(失败|错误|拒绝访问|Access is denied|PermissionDenied|os error|Error:|Failed)/i.test(text));
+  if (el) {
+    el.classList.toggle("err", err || isWarn);
+    el.textContent = text;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { el.textContent = ""; el.classList.remove("err"); }, err || isWarn ? 9000 : 6000);
+  }
+  if (text && !silentPopup && (err || isWarn)) {
+    void notify({ level: isWarn ? "warn" : "error", message: text, dedupeKey: `t:${text.slice(0, 64)}` });
+  }
 }
 
 function fillSelect(el, items, selected) {
@@ -985,27 +996,13 @@ function chipSet(text, ok) {
 let agNetip = null;
 // 国家/地区名不进后端持久化：只保存 country code，按当前界面语言现场生成。
 // 这样切语言时不会残留上一次语言的国家名，也不会把中文写死进 netip.json。
-const NETIP_REGION_ZH = {
-  CN: "中国", HK: "中国香港", MO: "中国澳门", TW: "中国台湾",
-  US: "美国", JP: "日本", KR: "韩国", SG: "新加坡", MY: "马来西亚", TH: "泰国",
-  VN: "越南", PH: "菲律宾", ID: "印度尼西亚", IN: "印度", AU: "澳大利亚", NZ: "新西兰",
-  GB: "英国", IE: "爱尔兰", DE: "德国", FR: "法国", NL: "荷兰", BE: "比利时", CH: "瑞士",
-  AT: "奥地利", SE: "瑞典", NO: "挪威", DK: "丹麦", FI: "芬兰", PL: "波兰", CZ: "捷克",
-  ES: "西班牙", PT: "葡萄牙", IT: "意大利", GR: "希腊", TR: "土耳其", RU: "俄罗斯", UA: "乌克兰",
-  CA: "加拿大", MX: "墨西哥", BR: "巴西", AR: "阿根廷", CL: "智利", ZA: "南非", AE: "阿联酋",
-  SA: "沙特阿拉伯", IL: "以色列", EG: "埃及", NG: "尼日利亚", PK: "巴基斯坦", BD: "孟加拉国",
-  LK: "斯里兰卡", NP: "尼泊尔", KH: "柬埔寨", LA: "老挝", MM: "缅甸", MN: "蒙古",
-  KZ: "哈萨克斯坦", IR: "伊朗", IQ: "伊拉克", QA: "卡塔尔", KW: "科威特", BH: "巴林",
-  OM: "阿曼", JO: "约旦", LB: "黎巴嫩", HU: "匈牙利", RO: "罗马尼亚", BG: "保加利亚",
-  HR: "克罗地亚", RS: "塞尔维亚", SK: "斯洛伐克", SI: "斯洛文尼亚",
-};
+const NETIP_REGION_ZH = { HK: "中国香港", MO: "中国澳门", TW: "中国台湾" };
 function netipCountryLabel(code) {
   const cc = String(code || "").trim().toUpperCase();
   if (!cc) return en("未知");
-  if (LANG === "zh") return NETIP_REGION_ZH[cc] || cc;
+  if (LANG === "zh" && NETIP_REGION_ZH[cc]) return NETIP_REGION_ZH[cc];
   try {
-    const names = new Intl.DisplayNames(["en"], { type: "region" });
-    return names.of(cc) || cc;
+    return new Intl.DisplayNames([LANG === "zh" ? "zh-CN" : "en"], { type: "region" }).of(cc) || cc;
   } catch (_) {
     return cc;
   }
@@ -1164,7 +1161,9 @@ async function doOpen() {
     await rxFramingSync(true);
     const endpoint = buildEndpoint();
     const msg = await invoke("open_transport", { endpoint });
-    toast(window.kdockTranslateText ? window.kdockTranslateText(msg) : msg);
+    const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
+    toast(shown, false);
+    void notify({ level: "success", title: en("已连接"), message: shown, duration: 3200, dedupeKey: "main-link" });
     pushSys(msg);
     if (endpoint.mode === "ssh") {
       try {
@@ -1174,7 +1173,9 @@ async function doOpen() {
     saveTransferPrefs();
     return true;
   } catch (e) {
-    toast(String(e), true);
+    const text = window.kdockTranslateText ? window.kdockTranslateText(String(e)) : String(e);
+    toast(text, true, true);
+    void window.kdockNotify.connectionError(text, { onRefreshPorts: () => { void refreshPorts(); } });
     return false;
   } finally {
     linkBusyOp = false;
@@ -15459,8 +15460,9 @@ async function main() {
   });
   await listen("link://error", (ev) => {
     stopLoop();
-    const message = String(ev.payload);
-    toast(window.kdockTranslateText ? window.kdockTranslateText(message) : message, true);
+    const shown = window.kdockTranslateText ? window.kdockTranslateText(String(ev.payload)) : String(ev.payload);
+    toast(shown, true, true);
+    void notify({ level: "error", title: en("连接异常"), message: shown, dedupeKey: "main-link-err" });
     pushSys(String(ev.payload));
     refreshStats();
   });
@@ -15473,7 +15475,8 @@ async function main() {
     } else if (s === "reconnect-failed") {
       stopLoop();
       pushSys("[链路] 自动重连失败，请手动重连");
-      toast(en("自动重连失败，请手动重连"), true);
+      toast(en("自动重连失败，请手动重连"), true, true);
+      void notify({ level: "error", title: en("自动重连失败"), message: en("自动重连失败，请手动重连"), dedupeKey: "main-link-err" });
     }
     else pushSys(`[链路] ${s}`);
     refreshStats();
