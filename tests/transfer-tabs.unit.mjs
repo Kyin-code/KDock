@@ -314,4 +314,40 @@ import {
   assert.equal(logWithTsDirOut, "[04:05:03.867 RX] ready");
 }
 
-console.log(JSON.stringify({ ok: true, tests: 6 }));
+// 6) SSH / network tab label shows user@ip (or ip when long), never username-only (Issue #7)
+{
+  const sshConnected = formatTabSubLabel({
+    prefs: { mode: "ssh" },
+    stats: { connected: true, label: "SSH pi@192.168.1.50:22" },
+  });
+  assert.equal(sshConnected.text, "pi@192.168.1.50");
+  assert.equal(sshConnected.full, "SSH pi@192.168.1.50:22");
+
+  const sshCustomPort = formatTabSubLabel({
+    prefs: { mode: "ssh" },
+    stats: { connected: true, label: "SSH root@10.0.0.8:2222" },
+  });
+  assert.equal(sshCustomPort.text, "root@10.0.0.8:2222");
+
+  const sshLongUser = formatTabSubLabel({
+    prefs: { mode: "ssh" },
+    stats: { connected: true, label: "SSH administrator@192.168.100.250:22" },
+  });
+  assert.equal(sshLongUser.text, "192.168.100.250", "When user@ip is too long, prioritize showing IP in tab");
+  assert.equal(sshLongUser.full, "SSH administrator@192.168.100.250:22", "Hover tooltip keeps full user@ip:port");
+
+  const sshDisconnected = formatTabSubLabel({
+    prefs: { mode: "ssh", sshUser: "ubuntu", sshHost: "192.168.2.88", sshPort: "22" },
+    stats: null,
+  });
+  assert.equal(sshDisconnected.text, "ubuntu@192.168.2.88");
+  assert.equal(sshDisconnected.full, "SSH ubuntu@192.168.2.88:22");
+
+  const tcpConnected = formatTabSubLabel({
+    prefs: { mode: "tcp_client" },
+    stats: { connected: true, label: "TCP 192.168.1.66:9000" },
+  });
+  assert.equal(tcpConnected.text, "192.168.1.66:9000");
+}
+
+console.log(JSON.stringify({ ok: true, tests: 7 }));

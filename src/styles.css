@@ -1915,7 +1915,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   align-items: center;
   gap: 6px;
   height: 31px;
-  max-width: 240px;
+  max-width: 290px;
   padding: 0 9px;
   border: none;
   border-right: 1px solid var(--surface-line-soft);
@@ -1963,7 +1963,8 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   padding: 0 5px;
   border-radius: 4px;
   background: hsl(var(--foreground) / .06);
-  max-width: 110px;
+  max-width: 180px;
+  font-variant-numeric: tabular-nums;
   overflow: hidden;
   text-overflow: ellipsis;
 }

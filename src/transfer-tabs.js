@@ -138,44 +138,74 @@ export function writeStoredTabsState(state, storage = localStorage) {
   return clean;
 }
 
+function formatSshSubLabel(user, host, port) {
+  const h = String(host || "").trim();
+  const u = String(user || "").trim();
+  const p = String(port || "").trim();
+  if (!h) return { text: "SSH", full: "SSH" };
+  const hostPort = p && p !== "22" ? `${h}:${p}` : h;
+  const full = u ? `SSH ${u}@${h}${p ? `:${p}` : ""}` : `SSH ${h}${p ? `:${p}` : ""}`;
+  if (u) {
+    const userHost = `${u}@${hostPort}`;
+    // 兼顾身份与主机：短长度优先显示 user@ip；过长时退回只显示 ip/host，完整 user@ip:port 放悬停提示。
+    return {
+      text: userHost.length <= 22 ? userHost : hostPort,
+      full,
+    };
+  }
+  return { text: hostPort, full };
+}
+
 export function formatTabSubLabel(tab, availablePorts = null) {
   const stats = tab.stats;
   if (stats?.connected && stats.label) {
-    return { text: shortEndpointLabel(stats.label), missing: false };
+    const ep = shortEndpointLabel(stats.label);
+    return { text: ep.text, full: ep.full, missing: false };
   }
   const p = tab.prefs || {};
   const mode = p.mode || "serial";
   if (mode === "serial") {
     const port = (p.port || "").trim();
-    if (!port) return { text: "", missing: false };
+    if (!port) return { text: "", full: "", missing: false };
     const missing = Array.isArray(availablePorts) && !availablePorts.includes(port);
-    return { text: port, missing };
+    return { text: port, full: port, missing };
   }
   if (mode === "tcp_client") {
     const host = (p.tcpClientHost || "").trim();
     const port = (p.tcpClientPort || "").trim();
-    return { text: host ? (port ? `${host}:${port}` : host) : "TCP", missing: false };
+    const text = host ? (port ? `${host}:${port}` : host) : "TCP";
+    return { text, full: host ? `TCP ${text}` : "TCP", missing: false };
   }
   if (mode === "tcp_server") {
     const port = (p.tcpServerPort || "").trim();
-    return { text: port ? `Srv:${port}` : "TCP Srv", missing: false };
+    const text = port ? `Srv:${port}` : "TCP Srv";
+    return { text, full: text, missing: false };
   }
   if (mode === "udp") {
     const port = (p.udpLocalPort || "").trim();
-    return { text: port ? `UDP:${port}` : "UDP", missing: false };
+    const rHost = (p.udpRemoteHost || "").trim();
+    const rPort = (p.udpRemotePort || "").trim();
+    const text = rHost ? (rPort ? `${rHost}:${rPort}` : rHost) : (port ? `UDP:${port}` : "UDP");
+    return { text, full: port && rHost ? `UDP :${port} <-> ${text}` : text, missing: false };
   }
   if (mode === "ssh") {
-    const host = (p.sshHost || "").trim();
-    return { text: host ? `SSH ${host}` : "SSH", missing: false };
+    const ssh = formatSshSubLabel(p.sshUser, p.sshHost, p.sshPort);
+    return { text: ssh.text, full: ssh.full, missing: false };
   }
-  return { text: "", missing: false };
+  return { text: "", full: "", missing: false };
 }
 
 function shortEndpointLabel(label) {
   const s = String(label || "").trim();
   const com = s.match(/\b(COM\d+)\b/i);
-  if (com) return com[1].toUpperCase();
-  return s.length > 20 ? s.slice(0, 19) + "…" : s;
+  if (com) return { text: com[1].toUpperCase(), full: s };
+  const ssh = s.match(/^SSH\s+(?:([^@\s]+)@)?(\[[^\]]+\]|[^\s:]+)(?::(\d+))?$/i);
+  if (ssh) return formatSshSubLabel(ssh[1], ssh[2], ssh[3]);
+  const tcp = s.match(/^TCP\s+(\S+)$/i);
+  if (tcp) return { text: tcp[1], full: s };
+  const udp = s.match(/^UDP\s+\S+\s*<->\s*(\S+)/i);
+  if (udp) return { text: udp[1], full: s };
+  return { text: s.length > 22 ? s.slice(0, 21) + "…" : s, full: s };
 }
 
 export function createLinkTabRuntime(saved) {
