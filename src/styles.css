@@ -5438,6 +5438,33 @@ html[data-tab="usb"] .params {
   border: 1px solid var(--surface-line-soft); border-radius: 13px;
   background: var(--surface-2);
 }
+#settings-modal .setpane > .trow.theme-scale-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  align-items: center;
+  gap: 10px 18px;
+  padding: 10px 14px;
+}
+#settings-modal .theme-scale-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
+}
+#settings-modal .theme-scale-item > .lb {
+  flex: 0 0 auto;
+  color: hsl(var(--foreground));
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+}
+#settings-modal .theme-scale-item > select {
+  flex: 1 1 132px;
+  width: auto;
+  min-width: min(132px, 100%);
+  max-width: 100%;
+}
 #settings-modal .setpane > .trow .btn,
 #settings-modal .setpane > .field .btn { flex: 0 0 auto; }
 .fontstudio {
@@ -5455,8 +5482,9 @@ html[data-tab="usb"] .params {
 .fontstudio-head > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .fontstudio-head strong { font-size: 13px; font-weight: 650; }
 .fontstudio-head span:not(.fontstudio-badge) { color: hsl(var(--muted-foreground)); font-size: 11.5px; line-height: 1.55; }
-.fontstudio-row { display: flex; align-items: center; gap: 9px; }
-.fontstudio-row select { min-width: 0; }
+.fontstudio-row { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+.fontstudio-row > .lb { flex: 0 0 auto; white-space: nowrap; }
+.fontstudio-row select { flex: 1 1 180px; min-width: min(180px, 100%); }
 .fontstudio-custom { margin-top: 8px; }
 .fontstudio-preview {
   display: flex; flex-direction: column; gap: 3px;
@@ -5513,6 +5541,10 @@ html[data-tab="usb"] .params {
 #settings-modal .modalcontent input:not([type]),
 #settings-modal .modalcontent select {
   height: 38px; padding: 0 12px; border-radius: 10px; font-size: 13px;
+}
+#settings-modal .modalcontent select:not(.list):not([multiple]):not([size]) {
+  padding-right: 34px;
+  background-position: calc(100% - 17px) center, calc(100% - 12px) center;
 }
 #settings-modal .modalcontent textarea { border-radius: 10px; font-size: 12.5px; line-height: 1.55; }
 #settings-modal .modalcontent .btn { min-height: 32px; height: 32px; padding: 0 14px; border-radius: 10px; font-size: 12.5px; }

@@ -195,6 +195,24 @@ try {
       preview: document.getElementById("ui-font-preview")?.textContent.trim() || "",
       bodyFamily: getComputedStyle(document.body).fontFamily,
     };
+    const fsSel = document.getElementById("ui-font-scale");
+    const zmSel = document.getElementById("ui-zoom");
+    fsSel.innerHTML = "";
+    for (const [v, t] of [["small", "小"], ["normal", "标准"], ["large", "大"], ["xlarge", "Extra large"]]) {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = t;
+      fsSel.appendChild(o);
+    }
+    fsSel.value = "xlarge";
+    zmSel.innerHTML = "";
+    for (const [v, t] of [["1", "100%"], ["1.25", "125%"], ["1.6", "160%"]]) {
+      const o = document.createElement("option");
+      o.value = v;
+      o.textContent = t;
+      zmSel.appendChild(o);
+    }
+    zmSel.value = "1.25";
     show("cache");
     const cache = {
       hero: !!document.querySelector(".cachehero"),
@@ -253,8 +271,86 @@ try {
       || settingsPages.layer.cacheZ <= settingsPages.layer.settingsZ) {
     throw new Error(`Settings pages failed: ${JSON.stringify(settingsPages)}`);
   }
+  const themeScaleProfiles = [
+    { name: "1366x768@100", width: 1366, height: 768, scale: 1 },
+    { name: "1366x768@125", width: 1366, height: 768, scale: 1.25 },
+    { name: "1366x768@150", width: 1366, height: 768, scale: 1.5 },
+    { name: "1366x768@175", width: 1366, height: 768, scale: 1.75 },
+    { name: "1366x768@200", width: 1366, height: 768, scale: 2 },
+    { name: "900x600@175", width: 900, height: 600, scale: 1.75 },
+  ];
+  const themeScaleResults = [];
+  for (const profile of themeScaleProfiles) {
+    await page.setViewportSize({ width: profile.width, height: profile.height });
+    await page.evaluate(({ scale, width, height }) => {
+      const root = document.documentElement;
+      root.style.setProperty("--ui-scale", String(scale));
+      root.style.setProperty("--app-vw", `${width / scale / 100}px`);
+      root.style.setProperty("--app-vh", `${height / scale / 100}px`);
+      root.dataset.uiScale = scale.toFixed(3);
+      document.getElementById("settings-modal").hidden = false;
+      document.querySelectorAll(".setpane").forEach((pane) => {
+        pane.hidden = pane.dataset.setpane !== "theme";
+      });
+      document.querySelector(".theme-scale-row")?.scrollIntoView({ block: "center" });
+    }, profile);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const check = await page.evaluate(() => {
+      const row = document.querySelector(".theme-scale-row");
+      const panes = document.querySelector("#settings-modal .settings-panes");
+      const fs = document.getElementById("ui-font-scale");
+      const zm = document.getElementById("ui-zoom");
+      const fsLb = document.querySelector('label[for="ui-font-scale"]');
+      const zmLb = document.querySelector('label[for="ui-zoom"]');
+      const els = [fsLb, fs, zmLb, zm];
+      const rects = els.map((el) => el.getBoundingClientRect());
+      let overlaps = 0;
+      for (let i = 0; i < rects.length; i++) {
+        for (let j = i + 1; j < rects.length; j++) {
+          const a = rects[i], b = rects[j];
+          const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+          const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+          if (ox > 0.5 && oy > 0.5) overlaps++;
+        }
+      }
+      const rowRect = row.getBoundingClientRect();
+      const outsideRow = rects.some(
+        (r) => r.left < rowRect.left - 1 || r.right > rowRect.right + 1
+          || r.top < rowRect.top - 1 || r.bottom > rowRect.bottom + 1,
+      );
+      const fsStyle = getComputedStyle(fs);
+      const zmStyle = getComputedStyle(zm);
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      const textWidth = (sel, style) => {
+        ctx.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        return ctx.measureText(sel.options[sel.selectedIndex]?.textContent || "").width;
+      };
+      const fsInner = parseFloat(fsStyle.width) - parseFloat(fsStyle.paddingLeft) - parseFloat(fsStyle.paddingRight);
+      const zmInner = parseFloat(zmStyle.width) - parseFloat(zmStyle.paddingLeft) - parseFloat(zmStyle.paddingRight);
+      return {
+        overlaps,
+        outsideRow,
+        rowOverflow: row.scrollWidth - row.clientWidth,
+        panesOverflow: panes.scrollWidth - panes.clientWidth,
+        fsPaddingRight: parseFloat(fsStyle.paddingRight),
+        zmPaddingRight: parseFloat(zmStyle.paddingRight),
+        fsInner,
+        fsText: textWidth(fs, fsStyle),
+        zmInner,
+        zmText: textWidth(zm, zmStyle),
+      };
+    });
+    if (check.overlaps > 0 || check.outsideRow
+        || check.rowOverflow > 2 || check.panesOverflow > 2
+        || check.fsPaddingRight < 30 || check.zmPaddingRight < 30
+        || check.fsInner < check.fsText + 4 || check.zmInner < check.zmText + 4) {
+      throw new Error(`Theme scale layout failed at ${profile.name}: ${JSON.stringify(check)}`);
+    }
+    themeScaleResults.push({ profile: profile.name, ...check });
+  }
   if (errors.length) throw new Error(`Settings page errors: ${errors.join("; ")}`);
-  console.log(JSON.stringify({ ok: true, profiles: results, settingsPages }, null, 2));
+  console.log(JSON.stringify({ ok: true, profiles: results, settingsPages, themeScaleResults }, null, 2));
 } finally {
   await browser?.close();
   await server.close();
