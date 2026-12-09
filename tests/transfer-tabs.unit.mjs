@@ -108,6 +108,7 @@ import {
     const el = {
       id,
       _html: "",
+      parent: null,
       get innerHTML() { return this._html; },
       set innerHTML(v) { this._html = String(v); if (!v) this.children = []; },
       textContent: "",
@@ -120,12 +121,32 @@ import {
       options: [],
       children: [],
       className: "",
+      attrs: {},
       classList: { toggle() {}, add() {}, remove() {} },
-      setAttribute() {},
-      removeAttribute() {},
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      removeAttribute(k) { delete this.attrs[k]; },
       contains: () => false,
-      appendChild(child) { this.children.push(child); return child; },
-      remove() {},
+      appendChild(child) {
+        if (child.parent) child.remove();
+        child.parent = this;
+        this.children.push(child);
+        return child;
+      },
+      insertBefore(child, ref) {
+        if (child.parent) child.remove();
+        child.parent = this;
+        const idx = ref ? this.children.indexOf(ref) : -1;
+        if (idx >= 0) this.children.splice(idx, 0, child);
+        else this.children.push(child);
+        return child;
+      },
+      remove() {
+        if (!this.parent) return;
+        const i = this.parent.children.indexOf(this);
+        if (i >= 0) this.parent.children.splice(i, 1);
+        this.parent = null;
+      },
       getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
       addEventListener(ev, fn) { listeners.set(`${id}:${ev}`, fn); },
       removeEventListener() {},
@@ -214,6 +235,28 @@ import {
   assert.equal(rxBuffer[0].text.includes("raspberrypi"), false, "Tab #2 must never contain Pi output");
 
   // Close active Tab #2 -> Tab #1 MUST keep Pi's output and NOT be overwritten by closed Tab #2
+  const tab1BtnBefore = els.get("xfer-tabs").children[0];
+  bridge.ui.render();
+  bridge.ui.render();
+  assert.equal(els.get("xfer-tabs").children[0], tab1BtnBefore, "Repeated ui.render() must patch tab DOM in place so clicks never get dropped (Issue #4)");
+
+  // Right-clicking blank area of tabbar must open menu with「新建主连接」(Issue #4)
+  const ctxHandler = listeners.get("xfer-tabbar:contextmenu");
+  assert.ok(ctxHandler, "tabbar must register blank-area contextmenu listener");
+  let prevented = false;
+  ctxHandler({
+    target: els.get("xfer-tabs"),
+    clientX: 300,
+    clientY: 12,
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, true);
+  const blankMenu = doc.body.children.find((c) => c.className === "xfer-ctxmenu");
+  assert.ok(blankMenu, "Right-clicking tabbar blank space must open context menu");
+  const newTabMenuItem = blankMenu.children.find((c) => c.children?.[0]?.textContent === "新建主连接");
+  assert.ok(newTabMenuItem, "Blank-area context menu must offer 新建主连接");
+  bridge.ui.dismissMenu();
+
   const closeBtn = els.get("xfer-tabs").children[1]?.children?.find((c) => c.className === "xfer-tab-close");
   assert.ok(closeBtn, "Tab #2 close button should exist");
   await closeBtn.onclick({ stopPropagation() {} });
@@ -222,4 +265,4 @@ import {
   assert.ok(rxBuffer[0].text.includes("pi@raspberrypi"), "Closing Tab #2 must never overwrite Tab #1's buffer");
 }
 
-console.log(JSON.stringify({ ok: true, tests: 4 }));
+console.log(JSON.stringify({ ok: true, tests: 5 }));

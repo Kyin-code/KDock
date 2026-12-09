@@ -256,6 +256,25 @@ try {
   assert.equal(afterClose.termHidden, false);
   assert.equal(afterClose.cmpHidden, true);
 
+  // Issue #4 回归：1) 页签栏空白处右键应弹出新建菜单；2) 高频 ui.render() 期间单击页签必须 100% 切换
+  const barBox = await page.locator("#xfer-tabs").boundingBox();
+  await page.mouse.click(barBox.x + barBox.width - 18, barBox.y + barBox.height / 2, { button: "right" });
+  const blankNewBtn = page.locator(".xfer-ctxmenu button", { hasText: "新建主连接" });
+  await blankNewBtn.waitFor({ state: "visible" });
+  await blankNewBtn.click();
+  await page.waitForSelector('.xfer-tab[data-tab-key="link:3"].active');
+
+  // 模拟 500ms/高频 refreshStats 在 mousedown 与 mouseup 之间触发 ui.render()，点击仍必须一次切成功
+  const tab1Box = await page.locator('.xfer-tab[data-tab-key="link:1"]').boundingBox();
+  await page.mouse.move(tab1Box.x + tab1Box.width / 2, tab1Box.y + tab1Box.height / 2);
+  await page.mouse.down();
+  await page.evaluate(() => {
+    window.__cmpBridge.ui.render();
+    window.__cmpBridge.ui.render();
+  });
+  await page.mouse.up();
+  await page.waitForSelector('.xfer-tab[data-tab-key="link:1"].active');
+
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({
     ok: true,

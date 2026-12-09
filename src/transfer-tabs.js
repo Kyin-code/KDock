@@ -354,10 +354,13 @@ export function mountTransferTabsUi({
   onClose,
   onCompare,
 }) {
+  const barEl = doc.getElementById("xfer-tabbar");
   const listEl = doc.getElementById("xfer-tabs");
   const addBtn = doc.getElementById("xfer-tab-add");
   let availablePorts = null;
   let activeMenu = null;
+  const tabNodes = new Map();
+  let initialized = false;
 
   function dismissMenu() {
     if (activeMenu) {
@@ -366,9 +369,17 @@ export function mountTransferTabsUi({
     }
   }
 
+  function setTipText(el, text) {
+    if (!el) return;
+    if (el.dataset && el.dataset.tip !== undefined) {
+      if (el.dataset.tip !== text) el.dataset.tip = text;
+    } else if (el.title !== text) {
+      el.title = text;
+    }
+  }
+
   function showContextMenu(tab, clientX, clientY) {
     dismissMenu();
-    if (!tab || tab.kind !== "link") return;
     const menu = doc.createElement("div");
     menu.className = "xfer-ctxmenu";
     menu.setAttribute("role", "menu");
@@ -389,50 +400,75 @@ export function mountTransferTabsUi({
       }
       btn.onclick = () => {
         dismissMenu();
-        onClick?.();
+        return onClick?.();
       };
       menu.appendChild(btn);
     };
 
-    const head = doc.createElement("div");
-    head.className = "xfer-ctxmenu-head";
-    head.textContent = tab.alias || `${en("主连接")}#${tab.id}`;
-    menu.appendChild(head);
+    const addSep = () => {
+      const sep = doc.createElement("div");
+      sep.className = "xfer-ctxmenu-sep";
+      menu.appendChild(sep);
+    };
 
-    const others = manager.linkTabs().filter((t) => t.id !== tab.id);
-    if (onCompare) {
-      const sep0 = doc.createElement("div");
-      sep0.className = "xfer-ctxmenu-sep";
-      menu.appendChild(sep0);
-      const cmpHead = doc.createElement("div");
-      cmpHead.className = "xfer-ctxmenu-head";
-      cmpHead.textContent = en("与…对比");
-      menu.appendChild(cmpHead);
-      if (others.length) {
-        for (const other of others) {
-          const sub = formatTabSubLabel(other, availablePorts);
-          const otherTitle = other.alias || `${en("主连接")}#${other.id}`;
-          addItem(`${en("与")} ${otherTitle} ${en("对比")}`, {
-            hint: sub.text,
-            onClick: () => onCompare(tab, other),
-          });
-        }
-      } else {
-        addItem(en("再开一个标签页即可对比"), { disabled: true });
+    if (!tab) {
+      // 页签栏空白区域右键菜单：支持直接新建或复制当前主连接配置
+      const head = doc.createElement("div");
+      head.className = "xfer-ctxmenu-head";
+      head.textContent = en("主传输标签页");
+      menu.appendChild(head);
+      addItem(en("新建主连接"), { onClick: () => onAdd?.() });
+      const activeLink = manager.activeLinkTab();
+      if (activeLink) {
+        addItem(en("复制配置到新标签"), { onClick: () => onClone?.(activeLink) });
       }
+    } else if (tab.kind === "compare") {
+      const head = doc.createElement("div");
+      head.className = "xfer-ctxmenu-head";
+      head.textContent = `${en("对比")}: #${tab.leftId} ↔ #${tab.rightId}`;
+      menu.appendChild(head);
+      addItem(en("新建主连接"), { onClick: () => onAdd?.() });
+      addSep();
+      addItem(en("关闭标签"), {
+        cls: "danger",
+        onClick: () => onClose?.(tab.key),
+      });
+    } else {
+      const head = doc.createElement("div");
+      head.className = "xfer-ctxmenu-head";
+      head.textContent = tab.alias || `${en("主连接")}#${tab.id}`;
+      menu.appendChild(head);
+
+      const others = manager.linkTabs().filter((t) => t.id !== tab.id);
+      if (onCompare) {
+        addSep();
+        const cmpHead = doc.createElement("div");
+        cmpHead.className = "xfer-ctxmenu-head";
+        cmpHead.textContent = en("与…对比");
+        menu.appendChild(cmpHead);
+        if (others.length) {
+          for (const other of others) {
+            const sub = formatTabSubLabel(other, availablePorts);
+            const otherTitle = other.alias || `${en("主连接")}#${other.id}`;
+            addItem(`${en("与")} ${otherTitle} ${en("对比")}`, {
+              hint: sub.text,
+              onClick: () => onCompare(tab, other),
+            });
+          }
+        } else {
+          addItem(en("再开一个标签页即可对比"), { disabled: true });
+        }
+      }
+
+      addSep();
+      addItem(en("新建主连接"), { onClick: () => onAdd?.() });
+      addItem(en("复制配置到新标签"), { onClick: () => onClone?.(tab) });
+      addItem(en("关闭标签"), {
+        cls: "danger",
+        disabled: manager.linkTabs().length <= 1,
+        onClick: () => onClose?.(tab.key),
+      });
     }
-
-    const sep = doc.createElement("div");
-    sep.className = "xfer-ctxmenu-sep";
-    menu.appendChild(sep);
-
-    addItem(en("新建主连接"), { onClick: () => onAdd?.() });
-    addItem(en("复制配置到新标签"), { onClick: () => onClone?.(tab) });
-    addItem(en("关闭标签"), {
-      cls: "danger",
-      disabled: manager.linkTabs().length <= 1,
-      onClick: () => onClose?.(tab.key),
-    });
 
     doc.body.appendChild(menu);
     activeMenu = menu;
@@ -445,98 +481,161 @@ export function mountTransferTabsUi({
     menu.style.top = `${y}px`;
   }
 
+  function createTabNode(tab) {
+    const btn = doc.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.dataset.tabKey = tab.key;
+
+    const dot = doc.createElement("span");
+    dot.className = "xfer-tab-dot";
+    btn.appendChild(dot);
+
+    const label = doc.createElement("span");
+    label.className = "xfer-tab-label";
+    btn.appendChild(label);
+
+    const sub = doc.createElement("span");
+    sub.className = "xfer-tab-sub";
+    sub.hidden = true;
+    btn.appendChild(sub);
+
+    const badge = doc.createElement("span");
+    badge.className = "xfer-tab-unread";
+    badge.hidden = true;
+    btn.appendChild(badge);
+
+    const close = doc.createElement("span");
+    close.className = "xfer-tab-close";
+    close.textContent = "×";
+    close.title = en("关闭标签");
+    close.hidden = true;
+    close.onclick = (e) => {
+      e.stopPropagation();
+      return onClose?.(tab.key);
+    };
+    btn.appendChild(close);
+
+    btn.onclick = () => {
+      dismissMenu();
+      return onSelect?.(tab.key);
+    };
+    btn.oncontextmenu = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const latest = manager.getTabByKey(tab.key);
+      if (latest) showContextMenu(latest, e.clientX, e.clientY);
+    };
+    return { btn, dot, label, sub, badge, close, lastTip: null };
+  }
+
   function render() {
     if (!listEl) return;
+    // 仅在首次挂载时清空静态 HTML 占位；后续全部就地更新，绝不重建按钮节点：
+    // 1) 杜绝 500ms 轮询/数据刷屏时在 mousedown->mouseup 间销毁按钮导致单击失灵（#4）
+    // 2) 杜绝悬停在页签上时 tooltip 每 500ms 被迫重置跳动（#5）
+    if (!initialized) {
+      listEl.innerHTML = "";
+      initialized = true;
+    }
     const linkCount = manager.linkTabs().length;
-    listEl.innerHTML = "";
-    for (const tab of manager.tabs) {
+    const aliveKeys = new Set(manager.tabs.map((t) => t.key));
+    for (const [key, node] of tabNodes.entries()) {
+      if (!aliveKeys.has(key)) {
+        node.btn.remove();
+        tabNodes.delete(key);
+      }
+    }
+
+    manager.tabs.forEach((tab, index) => {
       const isActive = tab.key === manager.activeKey;
-      const btn = doc.createElement("button");
-      btn.type = "button";
-      btn.className = "xfer-tab"
+      let node = tabNodes.get(tab.key);
+      if (!node) {
+        node = createTabNode(tab);
+        tabNodes.set(tab.key, node);
+      }
+      const { btn, dot, label, sub, badge, close } = node;
+
+      const nextBtnCls = "xfer-tab"
         + (tab.kind === "compare" ? " compare-tab" : "")
         + (isActive ? " active" : "");
-      btn.setAttribute("role", "tab");
-      btn.setAttribute("aria-selected", isActive ? "true" : "false");
-      btn.dataset.tabKey = tab.key;
+      if (btn.className !== nextBtnCls) btn.className = nextBtnCls;
+      const ariaSel = isActive ? "true" : "false";
+      if (btn.getAttribute?.("aria-selected") !== ariaSel) btn.setAttribute("aria-selected", ariaSel);
 
+      let nextTip = "";
       if (tab.kind === "compare") {
-        const icon = doc.createElement("span");
-        icon.className = "xfer-tab-dot ok";
-        btn.appendChild(icon);
-        const lb = doc.createElement("span");
-        lb.className = "xfer-tab-label";
-        lb.textContent = `${en("对比")}: #${tab.leftId} ↔ #${tab.rightId}`;
-        btn.appendChild(lb);
-        btn.title = `${en("只读对比")}: ${en("主连接")}#${tab.leftId} ↔ ${en("主连接")}#${tab.rightId}`;
-        const close = doc.createElement("span");
-        close.className = "xfer-tab-close";
-        close.textContent = "×";
-        close.title = en("关闭标签");
-        close.onclick = (e) => {
-          e.stopPropagation();
-          return onClose?.(tab.key);
-        };
-        btn.appendChild(close);
+        if (dot.className !== "xfer-tab-dot ok") dot.className = "xfer-tab-dot ok";
+        const lbText = `${en("对比")}: #${tab.leftId} ↔ #${tab.rightId}`;
+        if (label.textContent !== lbText) label.textContent = lbText;
+        if (!sub.hidden) sub.hidden = true;
+        if (!badge.hidden) badge.hidden = true;
+        if (close.hidden) close.hidden = false;
+        nextTip = `${en("只读对比")}: ${en("主连接")}#${tab.leftId} ↔ ${en("主连接")}#${tab.rightId}`;
       } else {
-        const sub = formatTabSubLabel(tab, availablePorts);
+        const subInfo = formatTabSubLabel(tab, availablePorts);
         const st = tab.stats;
-        const dot = doc.createElement("span");
-        dot.className = "xfer-tab-dot"
+        const dotCls = "xfer-tab-dot"
           + (st?.connected ? " ok"
             : (st?.reconnecting || st?.listening) ? " warn"
-              : sub.missing ? " miss" : "");
-        btn.appendChild(dot);
+              : subInfo.missing ? " miss" : "");
+        if (dot.className !== dotCls) dot.className = dotCls;
 
-        const lb = doc.createElement("span");
-        lb.className = "xfer-tab-label";
-        lb.textContent = tab.alias || `${en("主连接")}#${tab.id}`;
-        btn.appendChild(lb);
+        const lbText = tab.alias || `${en("主连接")}#${tab.id}`;
+        if (label.textContent !== lbText) label.textContent = lbText;
 
-        if (sub.text) {
-          const subEl = doc.createElement("span");
-          subEl.className = "xfer-tab-sub" + (sub.missing ? " miss" : "");
-          subEl.textContent = sub.missing ? `${sub.text} (${en("未接入")})` : sub.text;
-          btn.appendChild(subEl);
+        if (subInfo.text) {
+          const subCls = "xfer-tab-sub" + (subInfo.missing ? " miss" : "");
+          const subText = subInfo.missing ? `${subInfo.text} (${en("未接入")})` : subInfo.text;
+          if (sub.className !== subCls) sub.className = subCls;
+          if (sub.textContent !== subText) sub.textContent = subText;
+          if (sub.hidden) sub.hidden = false;
+        } else if (!sub.hidden) {
+          sub.hidden = true;
         }
 
-        if (!isActive && tab.unread > 0) {
-          const badge = doc.createElement("span");
-          badge.className = "xfer-tab-unread";
-          badge.textContent = tab.unread > 99 ? "99+" : String(tab.unread);
-          btn.appendChild(badge);
+        const showUnread = !isActive && tab.unread > 0;
+        if (showUnread) {
+          const unreadText = tab.unread > 99 ? "99+" : String(tab.unread);
+          if (badge.textContent !== unreadText) badge.textContent = unreadText;
+          if (badge.hidden) badge.hidden = false;
+        } else if (!badge.hidden) {
+          badge.hidden = true;
         }
+
+        const showClose = linkCount > 1;
+        if (close.hidden !== !showClose) close.hidden = !showClose;
 
         const statusDesc = st?.connected ? en("已连接")
           : st?.reconnecting ? en("重连中")
             : st?.listening ? en("监听中")
-              : sub.missing ? `${sub.text} ${en("未接入")}` : en("未连接");
-        btn.title = `${lb.textContent}${sub.text ? " · " + sub.text : ""}（${statusDesc}）· ${en("右键可对比或管理标签")}`;
-
-        if (linkCount > 1) {
-          const close = doc.createElement("span");
-          close.className = "xfer-tab-close";
-          close.textContent = "×";
-          close.title = en("关闭标签");
-          close.onclick = (e) => {
-            e.stopPropagation();
-            return onClose?.(tab.key);
-          };
-          btn.appendChild(close);
-        }
-
-        btn.oncontextmenu = (e) => {
-          e.preventDefault();
-          showContextMenu(tab, e.clientX, e.clientY);
-        };
+              : subInfo.missing ? `${subInfo.text} ${en("未接入")}` : en("未连接");
+        const tipDetail = subInfo.full || subInfo.text;
+        nextTip = `${lbText}${tipDetail ? " · " + tipDetail : ""}（${statusDesc}）· ${en("右键可对比或管理标签")}`;
       }
 
-      btn.onclick = () => {
-        dismissMenu();
-        onSelect?.(tab.key);
-      };
-      listEl.appendChild(btn);
-    }
+      if (node.lastTip !== nextTip) {
+        node.lastTip = nextTip;
+        setTipText(btn, nextTip);
+      }
+
+      const curAt = listEl.children?.[index];
+      if (curAt !== btn) {
+        if (typeof listEl.insertBefore === "function") listEl.insertBefore(btn, curAt || null);
+        else listEl.appendChild(btn);
+      }
+    });
+  }
+
+  const onBarContextMenu = (e) => {
+    if (e.target?.closest?.(".xfer-tab")) return;
+    e.preventDefault();
+    showContextMenu(null, e.clientX, e.clientY);
+  };
+  const menuTarget = barEl || listEl;
+  if (menuTarget && !menuTarget.dataset?.xferCtxBound) {
+    if (menuTarget.dataset) menuTarget.dataset.xferCtxBound = "1";
+    menuTarget.addEventListener("contextmenu", onBarContextMenu);
   }
 
   if (addBtn && !addBtn.dataset.xferBound) {
@@ -565,6 +664,7 @@ export function mountTransferTabsUi({
     },
     destroy() {
       dismissMenu();
+      menuTarget?.removeEventListener("contextmenu", onBarContextMenu);
       doc.removeEventListener("pointerdown", onDocClick);
       doc.removeEventListener("keydown", onDocKey);
     },
