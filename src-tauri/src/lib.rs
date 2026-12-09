@@ -2298,6 +2298,8 @@ pub struct AppState {
     char_counts: Mutex<(u64, u64)>,
     /// 串口/TCP 的 RX 消息分帧。UDP 始终按数据报，SSH 始终按终端。
     rx_framing: Mutex<RxFramingConfig>,
+    /// 前端是否处于 ASCII 交互模式：开启时 reader 切到低延迟尾包直推，消除敲字回显卡顿。
+    ascii_mode: AtomicBool,
 }
 
 impl AppState {
@@ -2490,8 +2492,11 @@ fn start_reader(
     let is_datagram = !conn.is_stream();
     let is_terminal = conn.is_ssh();
     let initial_framing = *st.rx_framing.lock().expect("rx framing mutex");
+    let initial_interactive = is_terminal || st.ascii_mode.load(Ordering::Relaxed);
     let initial_poll = if is_datagram || is_terminal {
         transport::POLL_TIMEOUT
+    } else if initial_interactive {
+        Duration::from_millis(8)
     } else {
         initial_framing.poll_timeout()
     };
@@ -2528,18 +2533,22 @@ fn start_reader(
         // link://data is a completed RX message (multi-line text stays in one
         // record); link://tail is only a live preview of the unfinished one.
         const FLUSH_IDLE: Duration = Duration::from_millis(60);
+        const INTERACTIVE_POLL: Duration = Duration::from_millis(8);
+        const INTERACTIVE_GAP: Duration = Duration::from_millis(16);
+        const INTERACTIVE_TAIL: Duration = Duration::from_millis(8);
         const MAX_PENDING: usize = 64 * 1024;
         // UDP 数据报最大 65,507 B；用 4096 B 缓冲会导致 Windows 下收到 >4KB 报文直接报 WSAEMSGSIZE 断线
         let mut buf = vec![0u8; if is_datagram { 65_535 } else { READ_CHUNK }];
         let mut framer = RxFramer::default();
-        if is_terminal {
-            // SSH 保持按行切分，同时允许无换行提示符（如 `root@dev:~# `）在空闲时落盘与推送 link://data，
+        if initial_interactive {
+            // SSH / ASCII 交互保持按行切分，同时允许无换行提示符（如 `root@dev:~# `）在空闲时落盘与推送 link://data，
             // 让序列器 expect 与 Agent port_read 都能读到终端提示符。
             framer.auto_saw_line = true;
         }
         let is_serial = reader.is_serial();
         let mut last_rx = Instant::now();
         let mut last_tail_at = Instant::now();
+        let mut tail_dirty = false;
         let mut applied_poll = initial_poll;
         let mut fast_idle_streak: u32 = 0;
         let mut read_error: Option<String> = None;
@@ -2551,13 +2560,22 @@ fn start_reader(
                 break;
             }
             let framing = *st.rx_framing.lock().expect("rx framing mutex");
-            let mode = if is_terminal {
+            let interactive = is_terminal || st.ascii_mode.load(Ordering::Relaxed);
+            if interactive {
+                framer.auto_idle = false;
+                framer.auto_saw_line = true;
+            }
+            let mode = if interactive {
                 RxFramingMode::Auto
             } else {
                 framing.mode
             };
             if !is_datagram && !is_terminal {
-                let wanted = framing.poll_timeout();
+                let wanted = if interactive {
+                    INTERACTIVE_POLL
+                } else {
+                    framing.poll_timeout()
+                };
                 if wanted != applied_poll {
                     if reader.set_read_timeout(wanted).is_ok() {
                         applied_poll = wanted;
@@ -2597,6 +2615,7 @@ fn start_reader(
                         last_tail_at = Instant::now();
                         continue;
                     }
+                    let was_empty = framer.pending.is_empty();
                     let records = framer.push(&buf[..n], read_ts, mode);
                     let mut emitted = records.len();
                     for record in records {
@@ -2606,16 +2625,21 @@ fn start_reader(
                         log_rx(&app, &record.data, record.ts_ms);
                         emitted += 1;
                     }
+                    let tail_interval = if interactive { INTERACTIVE_TAIL } else { FLUSH_IDLE };
                     if emitted > 0 {
                         emit_rx_tail(&app, &framer);
                         last_tail_at = Instant::now();
-                    } else if !framer.pending.is_empty()
-                        && last_tail_at.elapsed() >= FLUSH_IDLE
-                    {
-                        // A continuous no-gap stream must stay one message, but
-                        // the UI still needs a live snapshot while it grows.
-                        emit_rx_tail(&app, &framer);
-                        last_tail_at = Instant::now();
+                        tail_dirty = false;
+                    } else if !framer.pending.is_empty() {
+                        if (interactive && was_empty) || last_tail_at.elapsed() >= tail_interval {
+                            // Interactive terminal mode pushes echo bytes immediately instead of
+                            // holding them for FLUSH_IDLE (60ms); continuous bursts stay throttled.
+                            emit_rx_tail(&app, &framer);
+                            last_tail_at = Instant::now();
+                            tail_dirty = false;
+                        } else {
+                            tail_dirty = true;
+                        }
                     }
                 }
                 // 空闲（读超时 / 被打断 / 非阻塞无数据）不算错误。
@@ -2639,20 +2663,24 @@ fn start_reader(
                     if is_datagram {
                         continue;
                     }
-                    let gap = if is_terminal {
-                        FLUSH_IDLE
+                    let gap = if interactive {
+                        INTERACTIVE_GAP
                     } else {
                         Duration::from_millis(framing.gap_ms)
                     };
+                    let tail_interval = if interactive { INTERACTIVE_TAIL } else { FLUSH_IDLE };
                     if let Some(record) = framer.take_idle(mode, last_rx.elapsed(), gap) {
                         log_rx(&app, &record.data, record.ts_ms);
                         emit_rx_tail(&app, &framer);
                         last_tail_at = Instant::now();
-                    } else if !framer.pending.is_empty()
-                        && last_tail_at.elapsed() >= FLUSH_IDLE
+                        tail_dirty = false;
+                    } else if tail_dirty
+                        && !framer.pending.is_empty()
+                        && last_tail_at.elapsed() >= tail_interval
                     {
                         emit_rx_tail(&app, &framer);
                         last_tail_at = Instant::now();
+                        tail_dirty = false;
                     }
                 }
                 // UDP 收到 ICMP Port Unreachable 时 Windows 可能返回 ConnectionReset，不中断监听
@@ -3097,11 +3125,13 @@ pub(crate) fn write_main(
             .ok_or("还没有连接（TCP Server 需要先等客户端接入）")?;
         conn.try_clone()?
     };
-    writer
-        .write_paced_until(&bytes, || {
-            state.link_session.load(Ordering::SeqCst) != session
-        })
-        .map_err(|e| format!("发送失败: {e}"))?;
+    let cancel = || state.link_session.load(Ordering::SeqCst) != session;
+    if raw {
+        writer.write_interactive_until(&bytes, cancel)
+    } else {
+        writer.write_paced_until(&bytes, cancel)
+    }
+    .map_err(|e| format!("发送失败: {e}"))?;
     drop(writer);
 
     let _order = state.log_order.lock().expect("log order mutex");
@@ -3404,6 +3434,11 @@ fn set_rx_framing(
         mode: config.mode.as_str(),
         gap_ms: config.gap_ms,
     }
+}
+
+#[tauri::command]
+fn set_ascii_mode(state: State<'_, Arc<AppState>>, enabled: bool) {
+    state.ascii_mode.store(enabled, Ordering::Relaxed);
 }
 
 // ── 入口 ──────────────────────────────────────────────────────
@@ -5013,6 +5048,7 @@ pub fn run() {
             poll_timeout_ms,
             get_rx_framing,
             set_rx_framing,
+            set_ascii_mode,
             fw_info_local,
             fw_info_server,
             server_fw_list,

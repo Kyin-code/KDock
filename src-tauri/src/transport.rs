@@ -640,6 +640,8 @@ struct SshInner {
     /// stdout / stderr 两条泵线都往这里塞，读的一方从这里取 ——
     /// 合成一路的好处：密码提示、指纹确认（走 stderr）和正文（stdout）在同一处按顺序显示
     rx: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
+    /// 有新字节入队或进程退出时立刻唤醒读线程，避免 8ms 空转睡眠带来的交互回显延迟。
+    rx_cv: std::sync::Arc<std::sync::Condvar>,
     dead: std::sync::Arc<AtomicBool>,
 }
 
@@ -704,11 +706,13 @@ impl SshConn {
         };
         let rx: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>> =
             std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
+        let rx_cv = std::sync::Arc::new(std::sync::Condvar::new());
         let dead = std::sync::Arc::new(AtomicBool::new(false));
         let pumps: Vec<Box<dyn Read + Send>> = [Some(stdout), stderr].into_iter().flatten().collect();
         let active_pumps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(pumps.len()));
         for mut f in pumps {
             let q = rx.clone();
+            let cv = rx_cv.clone();
             let d = dead.clone();
             let rem = active_pumps.clone();
             std::thread::spawn(move || {
@@ -722,12 +726,14 @@ impl SshConn {
                                 while g.len() > 8 * 1024 * 1024 {
                                     g.pop_front(); // 前端不看了也不能把内存吃光
                                 }
+                                cv.notify_all();
                             }
                         }
                     }
                 }
                 if rem.fetch_sub(1, Ordering::AcqRel) == 1 {
                     d.store(true, Ordering::Release);
+                    cv.notify_all();
                 }
             });
         }
@@ -735,6 +741,7 @@ impl SshConn {
             child: std::sync::Mutex::new(child),
             stdin: std::sync::Mutex::new(Some(stdin)),
             rx,
+            rx_cv,
             dead,
         });
         Ok(SshConn(inner))
@@ -743,6 +750,7 @@ impl SshConn {
     /// 结束这个会话（杀 ssh.exe；远端 shell 会跟着退）
     pub fn kill(&self) {
         self.0.dead.store(true, Ordering::Release);
+        self.0.rx_cv.notify_all();
         if let Ok(mut c) = self.0.child.lock() {
             let _ = c.kill();
         }
@@ -751,21 +759,27 @@ impl SshConn {
         }
     }
 
-    /// 从合并后的接收队列里取数据；队列空就报"空闲超时"（上层按空闲处理，不会当成断开）
+    /// 从合并后的接收队列里取数据；队列空时用 Condvar 等待最多 8ms，新字节到达立即唤醒。
     fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if let Ok(mut q) = self.0.rx.lock() {
-            if !q.is_empty() {
-                let n = buf.len().min(q.len());
-                for slot in buf.iter_mut().take(n) {
-                    *slot = q.pop_front().unwrap_or(0);
-                }
-                return Ok(n);
+        let mut q = self.0.rx.lock().unwrap_or_else(|e| e.into_inner());
+        if q.is_empty() && !self.0.dead.load(Ordering::Acquire) {
+            let (guard, _) = self
+                .0
+                .rx_cv
+                .wait_timeout(q, Duration::from_millis(8))
+                .unwrap_or_else(|e| e.into_inner());
+            q = guard;
+        }
+        if !q.is_empty() {
+            let n = buf.len().min(q.len());
+            for slot in buf.iter_mut().take(n) {
+                *slot = q.pop_front().unwrap_or(0);
             }
+            return Ok(n);
         }
         if self.0.dead.load(Ordering::Acquire) {
             return Ok(0);
         }
-        std::thread::sleep(Duration::from_millis(8)); // 别空转烧 CPU：约 120Hz 的轮询
         Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "ssh 空闲"))
     }
 
@@ -935,6 +949,20 @@ impl Conn {
             }
         }
         self.flush()
+    }
+
+    /// ASCII 交互模式的短输入快速写路径：串口跳过 `FlushFileBuffers`（避免每个按键被 USB-UART
+    /// 驱动同步等待排空 FIFO 拖慢 5~16ms+）；超过单块上限的大段粘贴继续走分片限速写。
+    pub fn write_interactive_until(
+        &mut self,
+        data: &[u8],
+        should_stop: impl Fn() -> bool,
+    ) -> std::io::Result<()> {
+        const FAST_LIMIT: usize = 16;
+        if matches!(self, Conn::Serial(_)) && data.len() <= FAST_LIMIT {
+            return self.write_all_until(data, &should_stop);
+        }
+        self.write_paced_until(data, should_stop)
     }
 
     pub fn flush(&mut self) -> std::io::Result<()> {
@@ -1495,5 +1523,30 @@ mod tests {
         assert!(!is_plink_hostkey_not_cached(
             "WARNING - POTENTIAL SECURITY BREACH! The host key is not cached"
         ));
+    }
+
+    #[test]
+    fn write_interactive_until_sends_single_keystrokes_immediately() {
+        let server = TcpServer::bind("127.0.0.1", 0).expect("bind server");
+        let port = server.local_addr().port();
+        let mut client = open_endpoint(&Endpoint::TcpClient {
+            host: "127.0.0.1".into(),
+            port,
+            local_addr: None,
+        })
+        .expect("connect");
+        let mut peer = loop {
+            if let Some(p) = server.try_accept().expect("accept") {
+                break p;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        client
+            .write_interactive_until(b"h", || false)
+            .expect("interactive write");
+        let mut buf = [0u8; 8];
+        let n = peer.read(&mut buf).expect("peer read");
+        assert_eq!(&buf[..n], b"h");
+        client.shutdown();
     }
 }
