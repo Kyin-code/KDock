@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.49 -->
+## v0.3.49
+
+### 新增
+
+- feat(terminal): add blinking VT cursor and incremental O(1) rendering for ASCII mode
+
+### Dependencies
+
+- Update kdock-core to 0.3.49.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.48 -->
 ## v0.3.48
 
