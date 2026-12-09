@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+#[cfg(not(windows))]
 use serialport::SerialPort;
 
 use kdock_core::net::{connect_tcp_from, NetError, TcpServer, UdpEndpoint};
@@ -146,9 +147,10 @@ fn net_to_io(e: NetError) -> std::io::Error {
     }
 }
 
-/// 平台串口句柄：Windows 直接用原生 `COMPort`，以便通过 `AsRawHandle` 单独设置读超时而不压低写超时。
+/// 平台串口句柄：Windows 使用 `FILE_FLAG_OVERLAPPED` 异步重叠句柄实现真正的全双工收发，
+/// 彻底消除同步 `ReadFile`（20~50ms 轮询超时）在内核 `FILE_OBJECT` 锁上阻塞并发 `WriteFile` 的额外延时。
 #[cfg(windows)]
-pub type PlatformSerial = serialport::COMPort;
+pub type PlatformSerial = WinSerialPort;
 #[cfg(not(windows))]
 pub type PlatformSerial = Box<dyn SerialPort>;
 
@@ -167,7 +169,7 @@ fn clamp_win_timeout_ms(d: Duration) -> u32 {
 }
 
 /// 构造 Windows `COMMTIMEOUTS`：读超时跟随分帧轮询周期（4~50ms），写超时固定维持 `WRITE_TIMEOUT`（5s）。
-/// 避免 `serialport::COMPort::set_timeout` 把共享句柄的 `WriteTotalTimeoutConstant` 一起压到 4~20ms，
+/// 避免共享句柄的 `WriteTotalTimeoutConstant` 跟着读轮询超时一起压到 4~20ms，
 /// 导致低波特率或开启 RTS/CTS / XON/XOFF 流控时 `WriteFile` 提前返回 0 字节（`WriteZero`）。
 fn build_win_serial_timeouts(read_timeout: Duration, write_timeout: Duration) -> WinCommTimeouts {
     WinCommTimeouts {
@@ -180,20 +182,370 @@ fn build_win_serial_timeouts(read_timeout: Duration, write_timeout: Duration) ->
 }
 
 #[cfg(windows)]
+fn format_win_serial_path(port: &str) -> Vec<u16> {
+    let mut name = Vec::<u16>::with_capacity(4 + port.len() + 1);
+    if !port.starts_with('\\') {
+        name.extend(r"\\.\".encode_utf16());
+    }
+    name.extend(port.encode_utf16());
+    name.push(0);
+    name
+}
+
+#[cfg(windows)]
+fn set_dcb_bit(dcb: &mut windows_sys::Win32::Devices::Communication::DCB, bit: u32, value: bool) {
+    if value {
+        dcb._bitfield |= 1 << bit;
+    } else {
+        dcb._bitfield &= !(1 << bit);
+    }
+}
+
+#[cfg(windows)]
+fn set_dcb_2bit(dcb: &mut windows_sys::Win32::Devices::Communication::DCB, shift: u32, value: u32) {
+    dcb._bitfield &= !(0b11 << shift);
+    dcb._bitfield |= (value & 0b11) << shift;
+}
+
+#[cfg(windows)]
+fn configure_win_dcb(
+    dcb: &mut windows_sys::Win32::Devices::Communication::DCB,
+    params: &kdock_core::PortParams,
+) {
+    use windows_sys::Win32::Devices::Communication::{
+        EVENPARITY, NOPARITY, ODDPARITY, ONESTOPBIT, TWOSTOPBITS,
+    };
+    dcb.DCBlength = std::mem::size_of::<windows_sys::Win32::Devices::Communication::DCB>() as u32;
+    dcb.BaudRate = params.baud;
+    dcb.ByteSize = match params.data_bits {
+        serialport::DataBits::Five => 5,
+        serialport::DataBits::Six => 6,
+        serialport::DataBits::Seven => 7,
+        serialport::DataBits::Eight => 8,
+    };
+    dcb.Parity = match params.parity {
+        serialport::Parity::None => NOPARITY,
+        serialport::Parity::Odd => ODDPARITY,
+        serialport::Parity::Even => EVENPARITY,
+    };
+    dcb.StopBits = match params.stop_bits {
+        serialport::StopBits::One => ONESTOPBIT,
+        serialport::StopBits::Two => TWOSTOPBITS,
+    };
+    dcb.XonChar = 17;
+    dcb.XoffChar = 19;
+    dcb.ErrorChar = 0;
+    dcb.EofChar = 26;
+
+    set_dcb_bit(dcb, 0, true); // fBinary
+    set_dcb_bit(dcb, 1, params.parity != serialport::Parity::None); // fParity
+    set_dcb_bit(dcb, 3, false); // fOutxDsrFlow
+    set_dcb_2bit(dcb, 4, if params.dtr { 1 } else { 0 }); // fDtrControl (Enable / Disable)
+    set_dcb_bit(dcb, 6, false); // fDsrSensitivity
+    set_dcb_bit(dcb, 10, false); // fErrorChar
+    set_dcb_bit(dcb, 11, false); // fNull
+    set_dcb_bit(dcb, 14, false); // fAbortOnError
+
+    match params.flow_control {
+        serialport::FlowControl::None => {
+            set_dcb_bit(dcb, 2, false); // fOutxCtsFlow
+            set_dcb_2bit(dcb, 12, if params.rts { 1 } else { 0 }); // fRtsControl
+            set_dcb_bit(dcb, 8, false); // fOutX
+            set_dcb_bit(dcb, 9, false); // fInX
+        }
+        serialport::FlowControl::Software => {
+            set_dcb_bit(dcb, 2, false);
+            set_dcb_2bit(dcb, 12, if params.rts { 1 } else { 0 });
+            set_dcb_bit(dcb, 8, true);
+            set_dcb_bit(dcb, 9, true);
+        }
+        serialport::FlowControl::Hardware => {
+            set_dcb_bit(dcb, 2, true);
+            set_dcb_2bit(dcb, 12, 1); // RTS_CONTROL_ENABLE（与 serialport-rs 保持一致）
+            set_dcb_bit(dcb, 8, false);
+            set_dcb_bit(dcb, 9, false);
+        }
+    }
+}
+
+#[cfg(windows)]
+struct WinSerialHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for WinSerialHandle {}
+#[cfg(windows)]
+unsafe impl Sync for WinSerialHandle {}
+
+#[cfg(windows)]
+impl Drop for WinSerialHandle {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::IO::CancelIoEx;
+        unsafe {
+            CancelIoEx(self.0, std::ptr::null());
+            CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+struct WinEvent(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+unsafe impl Send for WinEvent {}
+
+#[cfg(windows)]
+impl WinEvent {
+    fn new() -> std::io::Result<Self> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let h = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if h.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(Self(h))
+    }
+
+    fn reset(&self) -> std::io::Result<()> {
+        use windows_sys::Win32::System::Threading::ResetEvent;
+        if unsafe { ResetEvent(self.0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WinEvent {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        unsafe {
+            CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+pub struct WinSerialPort {
+    inner: std::sync::Arc<WinSerialHandle>,
+    read_event: Option<WinEvent>,
+    write_event: Option<WinEvent>,
+}
+
+#[cfg(windows)]
+impl WinSerialPort {
+    fn from_overlapped_handle(handle: windows_sys::Win32::Foundation::HANDLE) -> Self {
+        Self {
+            inner: std::sync::Arc::new(WinSerialHandle(handle)),
+            read_event: None,
+            write_event: None,
+        }
+    }
+
+    pub fn open(
+        port: &str,
+        params: &kdock_core::PortParams,
+        read_timeout: Duration,
+    ) -> std::io::Result<Self> {
+        use windows_sys::Win32::Devices::Communication::{
+            EscapeCommFunction, GetCommState, SetCommState, CLRDTR, CLRRTS, DCB, SETDTR, SETRTS,
+        };
+        use windows_sys::Win32::Foundation::{
+            GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+        };
+
+        let path = format_win_serial_path(port);
+        let handle = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut com = Self::from_overlapped_handle(handle);
+
+        let mut dcb: DCB = unsafe { std::mem::zeroed() };
+        dcb.DCBlength = std::mem::size_of::<DCB>() as u32;
+        if unsafe { GetCommState(com.inner.0, &mut dcb) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        configure_win_dcb(&mut dcb, params);
+        if unsafe { SetCommState(com.inner.0, &dcb) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        com.set_read_timeout(read_timeout)?;
+        let _ = unsafe {
+            EscapeCommFunction(com.inner.0, if params.dtr { SETDTR } else { CLRDTR })
+        };
+        if params.flow_control != serialport::FlowControl::Hardware {
+            let _ = unsafe {
+                EscapeCommFunction(com.inner.0, if params.rts { SETRTS } else { CLRRTS })
+            };
+        }
+        Ok(com)
+    }
+
+    pub fn try_clone(&self) -> std::io::Result<Self> {
+        Ok(Self {
+            inner: self.inner.clone(),
+            read_event: None,
+            write_event: None,
+        })
+    }
+
+    pub fn cancel_io(&self) {
+        use windows_sys::Win32::System::IO::CancelIoEx;
+        unsafe {
+            CancelIoEx(self.inner.0, std::ptr::null());
+        }
+    }
+
+    pub fn set_read_timeout(&mut self, read_timeout: Duration) -> std::io::Result<()> {
+        use windows_sys::Win32::Devices::Communication::{SetCommTimeouts, COMMTIMEOUTS};
+        let t = build_win_serial_timeouts(read_timeout, WRITE_TIMEOUT);
+        let raw = COMMTIMEOUTS {
+            ReadIntervalTimeout: t.read_interval_timeout,
+            ReadTotalTimeoutMultiplier: t.read_total_timeout_multiplier,
+            ReadTotalTimeoutConstant: t.read_total_timeout_constant,
+            WriteTotalTimeoutMultiplier: t.write_total_timeout_multiplier,
+            WriteTotalTimeoutConstant: t.write_total_timeout_constant,
+        };
+        if unsafe { SetCommTimeouts(self.inner.0, &raw) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn write_data_terminal_ready(&mut self, level: bool) -> std::io::Result<()> {
+        use windows_sys::Win32::Devices::Communication::{EscapeCommFunction, CLRDTR, SETDTR};
+        if unsafe { EscapeCommFunction(self.inner.0, if level { SETDTR } else { CLRDTR }) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn write_request_to_send(&mut self, level: bool) -> std::io::Result<()> {
+        use windows_sys::Win32::Devices::Communication::{EscapeCommFunction, CLRRTS, SETRTS};
+        if unsafe { EscapeCommFunction(self.inner.0, if level { SETRTS } else { CLRRTS }) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    pub fn bytes_to_read(&self) -> std::io::Result<u32> {
+        use windows_sys::Win32::Devices::Communication::{ClearCommError, COMSTAT};
+        let mut errors: u32 = 0;
+        let mut stat: COMSTAT = unsafe { std::mem::zeroed() };
+        if unsafe { ClearCommError(self.inner.0, &mut errors, &mut stat) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(stat.cbInQue)
+    }
+
+    pub fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_IO_PENDING};
+        use windows_sys::Win32::Storage::FileSystem::ReadFile;
+        use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.read_event.is_none() {
+            self.read_event = Some(WinEvent::new()?);
+        }
+        let ev = self.read_event.as_ref().expect("read event");
+        ev.reset()?;
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = ev.0;
+        let mut len: u32 = 0;
+        let ok = unsafe {
+            ReadFile(
+                self.inner.0,
+                buf.as_mut_ptr(),
+                buf.len().min(u32::MAX as usize) as u32,
+                &mut len,
+                &mut ov,
+            )
+        };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_IO_PENDING {
+                if unsafe { GetOverlappedResult(self.inner.0, &ov, &mut len, 1) } == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else {
+                return Err(std::io::Error::from_raw_os_error(err as i32));
+            }
+        }
+        if len > 0 {
+            Ok(len as usize)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "Operation timed out",
+            ))
+        }
+    }
+
+    pub fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use windows_sys::Win32::Foundation::{GetLastError, ERROR_IO_PENDING};
+        use windows_sys::Win32::Storage::FileSystem::WriteFile;
+        use windows_sys::Win32::System::IO::{GetOverlappedResult, OVERLAPPED};
+
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.write_event.is_none() {
+            self.write_event = Some(WinEvent::new()?);
+        }
+        let ev = self.write_event.as_ref().expect("write event");
+        ev.reset()?;
+        let mut ov: OVERLAPPED = unsafe { std::mem::zeroed() };
+        ov.hEvent = ev.0;
+        let mut len: u32 = 0;
+        let ok = unsafe {
+            WriteFile(
+                self.inner.0,
+                buf.as_ptr(),
+                buf.len().min(u32::MAX as usize) as u32,
+                &mut len,
+                &mut ov,
+            )
+        };
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_IO_PENDING {
+                if unsafe { GetOverlappedResult(self.inner.0, &ov, &mut len, 1) } == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            } else {
+                return Err(std::io::Error::from_raw_os_error(err as i32));
+            }
+        }
+        Ok(len as usize)
+    }
+
+    pub fn flush(&mut self) -> std::io::Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::FlushFileBuffers;
+        if unsafe { FlushFileBuffers(self.inner.0) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
 fn set_serial_read_timeout(port: &mut PlatformSerial, read_timeout: Duration) -> std::io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    extern "system" {
-        fn SetCommTimeouts(
-            hfile: *mut std::ffi::c_void,
-            lp_comm_timeouts: *const WinCommTimeouts,
-        ) -> i32;
-    }
-    let timeouts = build_win_serial_timeouts(read_timeout, WRITE_TIMEOUT);
-    let ok = unsafe { SetCommTimeouts(port.as_raw_handle(), &timeouts) };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok(())
+    port.set_read_timeout(read_timeout)
 }
 
 #[cfg(not(windows))]
@@ -808,7 +1160,7 @@ impl Conn {
         match self {
             #[cfg(windows)]
             Conn::Serial(p) => p
-                .try_clone_native()
+                .try_clone()
                 .map(Conn::Serial)
                 .map_err(|e| format!("克隆串口句柄失败: {e}")),
             #[cfg(not(windows))]
@@ -910,21 +1262,23 @@ impl Conn {
         Ok(())
     }
 
-    /// 写出去。串口**一段一段发**：设备那边的 UART 接收没有流控，
-    /// 一次性灌几千字节会把它的接收缓冲冲掉(丢字节甚至丢命令)，
-    /// 所以按 16 字节 / 2ms 的节奏喂 —— 大约 8KB/s，比 115200 的线速还低一点，
-    /// 对长报文不会额外变慢，短报文也几乎无感(像人一个一个敲)。
-    /// 分段发送串口数据时每块之间检查取消条件，断开或切换连接时可在 2ms 内中止发送并尽快释放克隆句柄。
+    /// 写出去。串口短/中报文（≤ 64 字节，覆盖绝大多数控制指令与协议帧）直接整帧提交给内核串口驱动，
+    /// 不做分片 `sleep` 也不调用阻塞式 `FlushFileBuffers`（Windows 下 `sleep(2ms)` 实际停顿 ~15.6ms，
+    /// `FlushFileBuffers` 在 USB-UART 驱动上会额外卡住 10~60ms+）；仅对超过 64 字节的大段粘贴/发送
+    /// 按 64 字节分片限速，保护无流控 MCU 接收缓冲（常见默认 64B）不溢出。
     pub fn write_paced_until(
         &mut self,
         data: &[u8],
         should_stop: impl Fn() -> bool,
     ) -> std::io::Result<()> {
-        const CHUNK: usize = 16;
+        const CHUNK: usize = 64;
         const GAP_MS: u64 = 2;
         if !matches!(self, Conn::Serial(_)) {
             self.write_all_until(data, &should_stop)?;
             return self.flush();
+        }
+        if data.len() <= CHUNK {
+            return self.write_all_until(data, &should_stop);
         }
         let mut off = 0;
         while off < data.len() {
@@ -948,20 +1302,15 @@ impl Conn {
                 std::thread::sleep(std::time::Duration::from_millis(GAP_MS));
             }
         }
-        self.flush()
+        Ok(())
     }
 
-    /// ASCII 交互模式的短输入快速写路径：串口跳过 `FlushFileBuffers`（避免每个按键被 USB-UART
-    /// 驱动同步等待排空 FIFO 拖慢 5~16ms+）；超过单块上限的大段粘贴继续走分片限速写。
+    /// ASCII 交互模式的短输入快速写路径：与 `write_paced_until` 共用免 `FlushFileBuffers` 路径。
     pub fn write_interactive_until(
         &mut self,
         data: &[u8],
         should_stop: impl Fn() -> bool,
     ) -> std::io::Result<()> {
-        const FAST_LIMIT: usize = 16;
-        if matches!(self, Conn::Serial(_)) && data.len() <= FAST_LIMIT {
-            return self.write_all_until(data, &should_stop);
-        }
         self.write_paced_until(data, should_stop)
     }
 
@@ -978,6 +1327,8 @@ impl Conn {
 
     pub fn shutdown(&mut self) {
         match self {
+            #[cfg(windows)]
+            Conn::Serial(p) => p.cancel_io(),
             Conn::Tcp(s) => {
                 let _ = s.shutdown(std::net::Shutdown::Both);
             }
@@ -1037,12 +1388,27 @@ impl Conn {
     }
 }
 
+#[cfg(any(not(windows), test))]
 fn format_serial_open_error(port: &str, err: &serialport::Error) -> String {
     let msg = err.to_string();
     let busy = matches!(
         err.kind(),
         serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied)
     ) || msg.contains("Access is denied")
+        || msg.contains("拒绝访问");
+    if busy {
+        format!("打开 {port} 失败: {msg}（端口可能正被其他串口软件或 IDE 占用，请先关闭后重试）")
+    } else {
+        format!("打开 {port} 失败: {msg}")
+    }
+}
+
+#[cfg(windows)]
+fn format_serial_open_io_error(port: &str, err: &std::io::Error) -> String {
+    let msg = err.to_string();
+    let busy = err.kind() == std::io::ErrorKind::PermissionDenied
+        || err.raw_os_error() == Some(5)
+        || msg.contains("Access is denied")
         || msg.contains("拒绝访问");
     if busy {
         format!("打开 {port} 失败: {msg}（端口可能正被其他串口软件或 IDE 占用，请先关闭后重试）")
@@ -1061,27 +1427,26 @@ pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
             let params = config
                 .to_port_params()
                 .map_err(|e| format!("串口参数非法: {e}"))?;
-            let builder = serialport::new(port, params.baud)
-                .data_bits(params.data_bits)
-                .stop_bits(params.stop_bits)
-                .parity(params.parity)
-                .flow_control(params.flow_control)
-                .dtr_on_open(params.dtr)
-                .timeout(POLL_TIMEOUT);
             #[cfg(windows)]
-            let mut p = builder
-                .open_native()
-                .map_err(|e| format_serial_open_error(port, &e))?;
+            let p = WinSerialPort::open(port, &params, POLL_TIMEOUT)
+                .map_err(|e| format_serial_open_io_error(port, &e))?;
             #[cfg(not(windows))]
-            let mut p = builder
-                .open()
-                .map_err(|e| format_serial_open_error(port, &e))?;
-            // 立刻把写超时恢复到 WRITE_TIMEOUT，避免 Windows 共享句柄的写超时跟着 POLL_TIMEOUT 一起缩小。
-            let _ = set_serial_read_timeout(&mut p, POLL_TIMEOUT);
-            // 按配置设置 RTS（默认 DTR=true、RTS=false，与 SSCOM 一致；硬件流控时 RTS 由驱动接管，不手动覆盖）。
-            if params.flow_control != serialport::FlowControl::Hardware {
-                let _ = p.write_request_to_send(params.rts);
-            }
+            let mut p = {
+                let mut p = serialport::new(port, params.baud)
+                    .data_bits(params.data_bits)
+                    .stop_bits(params.stop_bits)
+                    .parity(params.parity)
+                    .flow_control(params.flow_control)
+                    .dtr_on_open(params.dtr)
+                    .timeout(POLL_TIMEOUT)
+                    .open()
+                    .map_err(|e| format_serial_open_error(port, &e))?;
+                let _ = set_serial_read_timeout(&mut p, POLL_TIMEOUT);
+                if params.flow_control != serialport::FlowControl::Hardware {
+                    let _ = p.write_request_to_send(params.rts);
+                }
+                p
+            };
             Ok(Conn::Serial(p))
         }
         Endpoint::TcpClient {
@@ -1548,5 +1913,139 @@ mod tests {
         let n = peer.read(&mut buf).expect("peer read");
         assert_eq!(&buf[..n], b"h");
         client.shutdown();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win_serial_path_dcb_and_busy_io_error() {
+        let p3: String = String::from_utf16_lossy(&format_win_serial_path("COM3"));
+        assert_eq!(p3, "\\\\.\\COM3\0");
+        let p10: String = String::from_utf16_lossy(&format_win_serial_path(r"\\.\COM10"));
+        assert_eq!(p10, "\\\\.\\COM10\0");
+
+        let cfg = kdock_core::SerialConfig::default();
+        let params = cfg.to_port_params().expect("default serial params");
+        let mut dcb: windows_sys::Win32::Devices::Communication::DCB =
+            unsafe { std::mem::zeroed() };
+        configure_win_dcb(&mut dcb, &params);
+        assert_eq!(dcb.BaudRate, 115200);
+        assert_eq!(dcb.ByteSize, 8);
+        assert_eq!((dcb._bitfield >> 4) & 0b11, 1, "default DTR=true");
+        assert_eq!((dcb._bitfield >> 12) & 0b11, 0, "default RTS=false");
+        assert_eq!(dcb._bitfield & 1, 1, "fBinary=1");
+
+        let err = std::io::Error::from_raw_os_error(5);
+        let msg = format_serial_open_io_error("COM9", &err);
+        assert!(msg.contains("COM9") && msg.contains("占用"), "msg={msg}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win_overlapped_serial_write_never_blocks_behind_pending_read() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, ReadFile, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_OVERLAPPED, OPEN_EXISTING,
+            PIPE_ACCESS_DUPLEX,
+        };
+        use windows_sys::Win32::System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+
+        let pipe_name = format!(
+            r"\\.\pipe\kdock-overlapped-test-{}-{}",
+            std::process::id(),
+            kdock_core::now_ms()
+        );
+        let wide: Vec<u16> = pipe_name.encode_utf16().chain(std::iter::once(0)).collect();
+        let server = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                std::ptr::null(),
+            )
+        };
+        assert_ne!(server, INVALID_HANDLE_VALUE, "create named pipe");
+
+        let client_handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(client_handle, INVALID_HANDLE_VALUE, "open overlapped client");
+        unsafe {
+            let _ = ConnectNamedPipe(server, std::ptr::null_mut());
+        }
+
+        let mut reader = WinSerialPort::from_overlapped_handle(client_handle);
+        let writer = reader.try_clone().expect("clone overlapped handle");
+        let cancel_handle = reader.try_clone().expect("clone cancel handle");
+        let read_started = std::sync::Arc::new(AtomicBool::new(false));
+        let read_started_bg = read_started.clone();
+        let reader_thread = std::thread::spawn(move || {
+            let mut buf = [0u8; 64];
+            read_started_bg.store(true, Ordering::Release);
+            reader.read(&mut buf)
+        });
+        while !read_started.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(Duration::from_millis(25));
+
+        // 42-byte command (<= 64B): must complete immediately even while reader is blocked in ReadFile.
+        let payload = b"SWITCH_MATRIX_INPUT_PORT_HDMI_CHANNEL_01\r\n";
+        let mut conn = Conn::Serial(writer);
+        let t0 = std::time::Instant::now();
+        conn.write_paced_until(payload, || false)
+            .expect("overlapped serial write");
+        let write_elapsed = t0.elapsed();
+        assert!(
+            write_elapsed < Duration::from_millis(25),
+            "write unexpectedly stalled for {write_elapsed:?}"
+        );
+
+        let mut got = [0u8; 64];
+        let mut got_len: u32 = 0;
+        let ok = unsafe {
+            ReadFile(
+                server,
+                got.as_mut_ptr(),
+                got.len() as u32,
+                &mut got_len,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(ok, 0, "server read");
+        assert_eq!(&got[..got_len as usize], payload);
+
+        // Cancelling overlapped I/O unblocks the parked reader immediately.
+        let cancel_t0 = std::time::Instant::now();
+        cancel_handle.cancel_io();
+        let read_res = reader_thread.join().expect("reader thread join");
+        assert!(read_res.is_err(), "cancelled read should return error");
+        assert!(
+            cancel_t0.elapsed() < Duration::from_millis(50),
+            "cancel took {:?}",
+            cancel_t0.elapsed()
+        );
+
+        drop(conn);
+        drop(cancel_handle);
+        unsafe {
+            CloseHandle(server);
+        }
     }
 }

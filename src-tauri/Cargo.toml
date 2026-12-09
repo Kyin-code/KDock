@@ -54,6 +54,7 @@ winreg = "0.56"
 # USB 诊断页：SetupAPI（枚举设备）+ Hub IOCTL（端口 / 设备描述符）。不装驱动。
 windows-sys = { version = "0.60", features = [
   "Win32_Foundation",
+  "Win32_Devices_Communication",
   "Win32_Devices_Usb",
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Storage_FileSystem",

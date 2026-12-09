@@ -2889,4 +2889,9 @@ export const EN = {
   "控制线": "Signals",
   "默认开启（与 SSCOM 一致）；连接后可实时切换": "Enabled by default (matches SSCOM); toggle live while connected",
   "默认关闭（与 SSCOM 一致）；硬件流控下由驱动接管": "Disabled by default (matches SSCOM); controlled by driver under hardware flow control",
+  "执行本机命令…": "Running local command…",
+  "等待远端就绪…": "Waiting for remote shell…",
+  "发送中…": "Sending…",
+  "等待设备响应…": "Waiting for device response…",
+  "发送后延时": "Post-send delay",
 };

@@ -5011,8 +5011,8 @@ let sqView = { x: 60, y: 34, k: 1 };
 let sqRunning = false, sqStop = false;
 let sqSeq = 1;
 let sqTemp = null, sqRunNode = null, sqDrag = null, sqSnap = null;
-let sqRunConns = {};                    // 运行时临时开的 TCP 连接 {"host:port": id}
-const sqRx = [];                        // 各连接收到的文本 {id,text}
+let sqRunnerMod = null, sqActiveWaiter = null, sqRxSeq = 0;
+const sqRx = [];                        // 各连接收到的文本 {id,text,hex,seq}
 
 const SQ_NS = "http://www.w3.org/2000/svg";
 const SQ_KINDS = {
@@ -5039,20 +5039,33 @@ function sqOuts(n) {
 function sqHasOut(n, port) {
   return !!n && sqOuts(n).some((o) => o[0] === port);
 }
-const sqSleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sqNewId = () => "n" + (sqSeq++);
 const sqNode = (id) => sqGraph.nodes.find((n) => n.id === id);
 const sqKey = (e) => e.from + "|" + e.port + "|" + e.to;
 function sqEdgesFrom(id, port) { return sqGraph.edges.filter((e) => e.from === id && e.port === port); }
 function sqEdgeFrom(id, port) { return sqEdgesFrom(id, port)[0]; }
 function sqEdgesInto(id) { return sqGraph.edges.filter((e) => e.to === id); }
+function sqNowTag() {
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `[${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, "0")}] `;
+}
 function sqLog(text, cls) {
   const box = $("sq-log");
   box.classList.toggle("with-no", logNoOn());
   applyLogNoWidth(box, sqLogNo + 1);
-  box.insertAdjacentHTML("beforeend", logRowHtml(++sqLogNo, escapeHtml(text), "l" + (cls ? " " + cls : "")));
+  box.insertAdjacentHTML("beforeend", logRowHtml(++sqLogNo, escapeHtml(sqNowTag() + text), "l" + (cls ? " " + cls : "")));
   box.scrollTop = box.scrollHeight;
   while (box.childElementCount > 400) box.removeChild(box.firstChild);
+}
+function sqRequestStop() {
+  sqStop = true;
+  sqActiveWaiter?.abort();
+}
+function sqPushRx(id, text, hex) {
+  sqRx.push({ id, text: text || "", hex: hex || "", seq: ++sqRxSeq });
+  if (sqRx.length > 4000) sqRx.splice(0, 1000);
+  sqActiveWaiter?.wakeRx();
 }
 function sqSave() { localStorage.setItem("kdock_seq_graph", JSON.stringify(sqGraph)); }
 /** 体检：丢掉不认识的节点类型（比如老版本存的 send/wait）、重复 id 和悬空连线 */
@@ -5814,61 +5827,6 @@ function sqMark(id) {
   sqRunNode = id;
   document.querySelectorAll(".seqnode").forEach((el) => el.classList.toggle("running", sqRunning && el.dataset.id === id));
 }
-function sqRxText() { return sqRx.map((x) => x.text).join(""); }
-/** 从第 i 条收包起拼文本：base 用"第几条收包"当下标，比用字符长度稳 */
-function sqRxTextFrom(i) { return sqRx.slice(i).map((x) => x.text).join(""); }
-/** 同上，拼的是十六进制流（设备回二进制帧时用它做位判断/找帧头） */
-function sqRxHexFrom(i) { return sqRx.slice(i).map((x) => x.hex || "").join(""); }
-
-/** "A0 00 28" / "a00028" / "0xA0,0x00" 都当十六进制串解；解不出或者奇数位返回 null */
-function sqHexBytes(str) {
-  const t = String(str == null ? "" : str).replace(/0[xX]/g, "").replace(/[^0-9a-fA-F]/g, "");
-  if (!t.length || t.length % 2) return null;
-  const out = new Uint8Array(t.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(t.substr(i * 2, 2), 16);
-  return out;
-}
-
-/**
- * 期待匹配。模式 n.waitMode：
- *   contains —— 收到的文本里包含 expect（默认）
- *   regex    —— expect 当正则表达式（expectIc = 忽略大小写）
- *   any      —— 收到任意数据就算命中
- *   mask     —— 位判断：在收到的**字节流**里找一段，使 (数据 & 掩码) == (期望值 & 掩码)；
- *               期望值 = expect（HEX），掩码 = maskMask（HEX，留空 = 全 F，即逐字节比较）
- * 返回 "hit" / null / "bad"（参数写错了）
- */
-function sqMatch(n, text, hexText) {
-  const mode = n.waitMode || "contains";
-  if (mode === "any") return (text.length || hexText.length) ? "hit" : null;
-  if (mode === "regex") {
-    let re;
-    try { re = new RegExp(n.expect || "", n.expectIc ? "i" : ""); }
-    catch (_) { return "bad"; }
-    return re.test(text) ? "hit" : null;
-  }
-  if (mode === "mask") {
-    const v = sqHexBytes(n.expect);
-    if (!v || !v.length) return "bad";
-    const m = n.maskMask ? sqHexBytes(n.maskMask) : null;
-    if (n.maskMask && (!m || m.length !== v.length)) return "bad";
-    const data = sqHexBytes(hexText);
-    if (!data || data.length < v.length) return null;
-    for (let i = 0; i + v.length <= data.length; i++) {
-      let ok = true;
-      for (let j = 0; j < v.length; j++) {
-        const mk = m ? m[j] : 0xff;
-        if ((data[i + j] & mk) !== (v[j] & mk)) { ok = false; break; }
-      }
-      if (ok) return "hit";
-    }
-    return null;
-  }
-  const pat = n.expect || "";
-  if (!pat) return (text.length || hexText.length) ? "hit" : null;   // 留空 = 任意数据
-  return text.includes(pat) ? "hit" : null;
-}
-
 /** 给日志/节点正文用的一行描述 */
 function sqExpectLabel(n) {
   const m = n.waitMode || "contains";
@@ -5877,186 +5835,44 @@ function sqExpectLabel(n) {
   if (m === "mask") return en("位判断") + " " + (n.expect || "?") + " & " + (n.maskMask || "FF");
   return n.expect ? "“" + n.expect + "”" : en("任意数据");
 }
-
-/** 等数据；返回 "hit" | "timeout" | "stopped" | "bad" */
-async function sqWaitFor(n, timeoutMs, base) {
-  const t0 = Date.now();
-  while (!sqStop) {
-    const r = sqMatch(n, sqRxTextFrom(base), sqRxHexFrom(base));
-    if (r === "bad") return "bad";
-    if (r === "hit") return "hit";
-    if (Date.now() - t0 >= timeoutMs) return "timeout";
-    await sqSleep(50);
-  }
-  return "stopped";
-}
-/** 拿这一步要用的连接；临时 TCP 按需开一条并缓存 */
-async function sqResolveConn(n) {
-  if (n.conn === "serial") {
-    const skey = "serial:" + String(n.comPort || "");
-    if (sqRunConns[skey]) return sqRunConns[skey];
-    const r = await invoke("extra_open", { endpoint: { mode: "serial", port: n.comPort,
-      config: { baud: Number(n.comBaud) || 115200, data_bits: "eight", stop_bits: "one", parity: "none", flow_control: "none" } } });
-    sqRunConns[skey] = r.id;
-    sqLog("临时串口已打开 #" + r.id + " " + r.label);
-    return r.id;
-  }
-  if (n.conn === "tcp" || n.conn === "udp") {
-    const key = n.conn + ":" + String(n.localAddr || "") + ":" + String(n.host || "") + ":" + String(n.port || 0);
-    if (sqRunConns[key]) return sqRunConns[key];
-    const ep = n.conn === "udp"
-      ? { mode: "udp", local_addr: n.localAddr || null, local_port: Number(n.localPort) || 0, remote_host: n.host, remote_port: Number(n.port) }
-      : { mode: "tcp_client", local_addr: n.localAddr || null, host: n.host, port: Number(n.port) };
-    const r = await invoke("extra_open", { endpoint: ep });
-    sqRunConns[key] = r.id;
-    sqLog("临时 " + n.conn.toUpperCase() + " 已连接 #" + r.id + " " + r.label);
-    return r.id;
-  }
-  if (n.conn === "ssh") {
-    const key = "ssh:" + String(n.sshHost || "") + ":" + String(n.sshPort || 22) + ":" + String(n.sshUser || "");
-    if (sqRunConns[key]) return sqRunConns[key];
-    const r = await invoke("extra_open", { endpoint: {
-      mode: "ssh", host: n.sshHost || "", port: Number(n.sshPort) || 22,
-      user: n.sshUser || "", password: n.sshPass || "", extra: n.sshExtra || "",
-    } });
-    sqRunConns[key] = r.id;
-    sqLog("临时 SSH 已连接 #" + r.id + " " + r.label);
-    // 等远端 shell 就绪（提示符 / banner）：不然第一条命令会赶在 shell 起来之前发出去，白丢
-    const base0 = sqRx.length;
-    const t0 = Date.now();
-    const budget = Number(n.sshReady) || 6000;
-    while (!sqStop && Date.now() - t0 < budget) {
-      const txt = sqRxTextFrom(base0);
-      if (/[$#>%]\s*$/.test(txt.trim()) || /\n/.test(txt)) break;
-      await sqSleep(100);
-    }
-    if (sqRxTextFrom(base0)) sqLog("   远端已就绪（" + (Date.now() - t0) + "ms）");
-    return r.id;
-  }
-  return n.conn || "main";
-}
-function sqSendBy(id, payload, mode) {
-  const lineEnding = mode === "hex" ? "none" : $("line-ending").value;
-  if (id === "main") return invoke("write_data", { payload, mode, lineEnding });
-  return invoke("extra_write", { id: Number(id), payload, mode, lineEnding });
-}
-/** 跑一步，返回走哪个出口端口 */
-async function sqRunStep(n, idx) {
-  if (n.conn === "local") {
-    sqLog(idx + ". 本机命令：" + n.cmd);
-    let r;
-    try { r = await invoke("local_run", { cmd: n.cmd, timeoutMs: Number(n.cmdTimeout) || 4000 }); }
-    catch (e) { sqLog("命令失败：" + e, "err"); return "err"; }
-    const out = String(r.stdout || "");
-    const tail = out.split(/\r?\n/).filter((l) => l.trim()).slice(-1)[0] || "";
-    const hit = !n.expectOut || out.includes(n.expectOut);
-    sqLog("   退出码 " + r.code + (tail ? " · " + tail.trim() : ""), r.code === 0 && hit ? "ok" : "err");
-    return (r.code === 0 && hit) ? "ok" : "err";
-  }
-  let conn;
-  try { conn = await sqResolveConn(n); }
-  catch (e) {
-    const s = String(e);
-    if (s.includes("10061") || s.toLowerCase().includes("refused")) {
-      sqLog("   连不上：" + s + "  → 对端没在监听这个端口（设备上对应服务没起来 / 端口不对）", "err");
-    } else {
-      sqLog("   连不上：" + s, "err");
-    }
-    return "err";
-  }
-  const base = sqRx.length;
-  sqLog(idx + ". 发送 → " + sqConnText(n) + "：" + JSON.stringify(n.payload || "") + (n.hex ? " [HEX]" : ""));
-  try { await sqSendBy(conn, n.payload || "", n.hex ? "hex" : "text"); }
-  catch (e) { sqLog("   发送失败：" + e, "err"); return "err"; }
-  let port = "ok";
-  if (n.wait) {
-    sqLog("   等 " + sqExpectLabel(n) + "（" + (n.timeout || 0) + "ms）");
-    const r = await sqWaitFor(n, Number(n.timeout) || 5000, base);
-    if (r === "stopped") return "stopped";
-    if (r === "bad") {
-      sqLog("   期待匹配写错了（正则不合法 / HEX 位数不对 / 掩码长度不一致），这一步按失败处理", "err");
-      return "err";
-    }
-    sqLog(r === "hit" ? "   收到数据" : "   超时没等到", r === "hit" ? "ok" : "err");
-    if (r === "timeout") port = "timeout";
-  }
-  if (n.after) {
-    sqLog("   延时 " + n.after + " ms");
-    await sqSleep(n.after);
-  }
-  return port;
-}
 let sqLastRunResult = "空闲";
 async function sqRunGraph() {
   if (sqRunning) return;
   const start = sqGraph.nodes.find((n) => n.type === "start");
   if (!start) return toast("画布上没有「开始」节点");
-  sqRunning = true; sqStop = false; sqRunConns = {};
+  sqRunning = true; sqStop = false;
   sqLastRunResult = "完成";
   $("sq-run").disabled = true;
-  $("sq-state").textContent = "运行中";
-  sqLog("──── 开始运行（" + sqGraph.nodes.length + " 节点 / " + sqGraph.edges.length + " 连线）", "ok");
-  sqMark(start.id);
-  const queue = sqEdgesFrom(start.id, "out").map((e) => e.to);
-  if (!queue.length) sqLog("「开始」没有连线，流程结束");
-  let guard = 0;
+  $("sq-state").textContent = en("运行中");
   try {
-    while (queue.length && !sqStop && guard++ < 400) {
-      const cur = queue.shift();
-      const n = sqNode(cur);
-      if (!n) continue;
-      sqMark(n.id);
-      if (n.type === "end" || n.type === "fail") {
-        if (n.type === "fail") sqLastRunResult = "失败结束";
-        sqLog(n.type === "end" ? "✔ 正常结束" : "✘ 失败结束", n.type === "end" ? "ok" : "err");
-        const backs = sqEdgesFrom(n.id, "out");
-        if (!backs.length) {
-          if (!queue.length) break;          // 这条分支到这儿完了；还有别的分支就继续
-          continue;
-        }
-        if (guard > 200) { sqLastRunResult = "超过 200 步中止"; sqLog("   已经跑了 200 步，像是死循环，先停下", "err"); break; }
-        sqLog("   ↻ 回流：从「" + SQ_KINDS[n.type].name + "」继续（第 " + guard + " 步）");
-        queue.push(...backs.map((e) => e.to));
-        continue;
-      }
-      let port = "out";
-      if (n.type === "delay") {
-        sqLog("延时 " + (n.ms || 0) + " ms");
-        await sqSleep(n.ms || 0);
-      } else if (n.type === "branch") {
-        const tail = sqRxText().slice(-600);
-        let ok = false;
-        if (n.mode === "nonempty") ok = !!tail.trim();
-        else if (n.mode === "regex") { try { ok = new RegExp(n.value || "").test(tail); } catch (_) { ok = false; } }
-        else ok = tail.includes(n.value || "");
-        port = ok ? "true" : "false";
-        sqLog("条件判断 → " + (ok ? "是" : "否"), "ok");
-      } else if (n.type === "step") {
-        port = await sqRunStep(n, guard);
-        if (port === "stopped") break;
-      }
-      const nx = sqEdgesFrom(n.id, port);
-      if (!nx.length) {
-        sqLog("「" + SQ_KINDS[n.type].name + "」的「" + port + "」没有连线 —— 这条分支结束");
-        continue;                             // 别把整轮停掉：其它分支/队列里还有事
-      }
-      if (nx.length > 1) sqLog("   扇出 " + nx.length + " 条 → 依次执行");
-      queue.push(...nx.map((e) => e.to));
-    }
-    if (sqStop) { sqLastRunResult = "已停止"; sqLog("已停止", "err"); }
+    if (!sqRunnerMod) sqRunnerMod = await import("./seq-runner.js");
+    sqActiveWaiter = sqRunnerMod.createSeqWaiter({ isStopped: () => sqStop });
+    const out = await sqRunnerMod.runSeqGraph({
+      graph: sqGraph,
+      kinds: SQ_KINDS,
+      rx: sqRx,
+      invoke,
+      lineEnding: () => $("line-ending").value,
+      connText: sqConnText,
+      expectLabel: sqExpectLabel,
+      mark: sqMark,
+      log: sqLog,
+      setState: (s) => { $("sq-state").textContent = s; },
+      en,
+      isStopped: () => sqStop,
+      waiter: sqActiveWaiter,
+    });
+    sqLastRunResult = out.result;
   } catch (err) {
     sqLastRunResult = "出错：" + err;
     sqLog("运行出错：" + err, "err");
   } finally {
+    sqActiveWaiter?.abort();
+    sqActiveWaiter = null;
     sqRunning = false; sqStop = false;
     $("sq-run").disabled = false;
-    $("sq-state").textContent = "空闲";
+    $("sq-state").textContent = en("空闲");
     sqMark(null);
-    for (const k of Object.keys(sqRunConns)) {
-      invoke("extra_close", { id: sqRunConns[k] }).catch(() => {});
-      sqLog("临时连接已断开 " + k);
-    }
-    sqRunConns = {};
   }
 }
 
@@ -6128,7 +5944,7 @@ function bindSeq() {
   $("sq-fit").onclick = (e) => { closeSeqPop(e.currentTarget); sqFit(); };
   $("sq-tidy").onclick = (e) => { closeSeqPop(e.currentTarget); sqAutoLayout(); };
   $("sq-run").onclick = sqRunGraph;
-  $("sq-stop").onclick = () => { sqStop = true; sqLog("收到停止请求"); };
+  $("sq-stop").onclick = () => { sqRequestStop(); sqLog("收到停止请求"); };
   $("sq-clear-log").onclick = () => { $("sq-log").innerHTML = ""; sqLogNo = 0; };
   $("sq-clear").onclick = () => {
     sqGraph = { nodes: [], edges: [] };
@@ -14341,7 +14157,7 @@ const AG_HOST = {
     return "已显示到右侧「文本」页";
   },
   async flow_stop() {
-    sqStop = true;
+    sqRequestStop();
     return "已发停止";
   },
   async capture_save(a, ctx) {
@@ -14441,7 +14257,7 @@ async function bindAgentEvents() {
   // 优先挂 host_call 与 host_cancel，避免启动瞬间定时任务触发的 host 工具丢失事件
   await agOn("agent://host_call", (ev) => { agHostCall(ev.payload || {}); });
   await agOn("agent://host_cancel", () => {
-    if (sqRunning) sqStop = true;
+    if (sqRunning) sqRequestStop();
   });
   await agOn("agent://state", (ev) => {
     const p = ev.payload || {};
@@ -15385,8 +15201,7 @@ async function main() {
   });
   await listen("seq://data", (ev) => {
     const p = ev.payload || {};
-    sqRx.push({ id: p.id, text: p.text || "", hex: p.hex || "" });
-    if (sqRx.length > 4000) sqRx.splice(0, 1000);
+    sqPushRx(p.id, p.text, p.hex);
   });
   window.__sqRx = sqRx;      // 便于自测/排障看中控收包
   await listen("seq://closed", (ev) => {
@@ -15404,8 +15219,7 @@ async function main() {
     const p = ev.payload || {};
     // 中控的步骤可以用"主连接"发；主连接的收包走 link://data，这里同步进 sqRx，
     // 否则主连接上写的 expect 永远等不到（只有中控自建的 extra 连接在推 seq://data）。
-    sqRx.push({ id: "main", text: p.text || "", hex: p.hex || "" });
-    if (sqRx.length > 4000) sqRx.splice(0, 1000);
+    sqPushRx("main", p.text, p.hex);
     chartFeed(p.text);                                    // 数值行顺便喂给图表
     if (rxPaused || isStaleRxEvent(p.ts_ms)) return;
     const entry = {
