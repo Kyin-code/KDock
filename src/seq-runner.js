@@ -147,12 +147,16 @@ export async function runSeqGraph(ctx) {
 
   const nodeById = (id) => graph.nodes.find((n) => n.id === id);
   const edgesFrom = (id, port) => graph.edges.filter((e) => e.from === id && e.port === port);
-  const rxSince = (baseSeq) => {
+  const matchRxConn = (itemId, connId) => {
+    if (connId == null || connId === "") return true;
+    return String(itemId) === String(connId);
+  };
+  const rxSince = (baseSeq, connId = null) => {
     let text = "";
     let hex = "";
     for (let i = 0; i < rx.length; i++) {
       const item = rx[i];
-      if ((item.seq == null ? i + 1 : item.seq) > baseSeq) {
+      if ((item.seq == null ? i + 1 : item.seq) > baseSeq && matchRxConn(item.id, connId)) {
         text += item.text || "";
         hex += item.hex || "";
       }
@@ -164,7 +168,17 @@ export async function runSeqGraph(ctx) {
     const last = rx[rx.length - 1];
     return last.seq == null ? rx.length : last.seq;
   };
-  const rxAllText = () => rx.map((x) => x.text || "").join("");
+  let lastConnId = null;
+  const rxAllText = (connId = lastConnId) => {
+    if (connId != null && connId !== "") {
+      return rx.filter((x) => matchRxConn(x.id, connId)).map((x) => x.text || "").join("");
+    }
+    // 未指定连接时去重：link://data 会同时推 main#<id> 与 main，避免分支判断重复拼接两份
+    return rx.filter((x) => !/^main#\d+$/.test(String(x.id || ""))).map((x) => x.text || "").join("");
+  };
+  const stripEsc = (s) => String(s || "")
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\u001b\[[0-9;?><!]*[ -/]*[@-~]/g, "");
 
   const start = graph.nodes.find((n) => n.type === "start");
   if (!start) return { result: "无开始节点", totalMs: 0 };
@@ -230,7 +244,8 @@ export async function runSeqGraph(ctx) {
         log("   等待远端 shell 就绪（超时 " + budget + " ms）");
         const w0 = now();
         const ready = await waiter.waitUntil(() => {
-          const txt = rxSince(base0).text;
+          const rawTxt = rxSince(base0, r.id).text;
+          const txt = stripEsc(rawTxt);
           return (/[$#>%]\s*$/.test(txt.trim()) || /\n/.test(txt)) ? "hit" : null;
         }, budget);
         const wMs = now() - w0;
@@ -245,6 +260,10 @@ export async function runSeqGraph(ctx) {
   function sendBy(id, payload, mode) {
     const le = mode === "hex" ? "none" : lineEnding();
     if (id === "main") return invoke("write_data", { payload, mode, lineEnding: le });
+    const slotMatch = /^main#(\d+)$/.exec(String(id));
+    if (slotMatch) {
+      return invoke("write_data", { payload, mode, lineEnding: le, slotId: Number(slotMatch[1]) });
+    }
     return invoke("extra_write", { id: Number(id), payload, mode, lineEnding: le });
   }
 
@@ -275,6 +294,7 @@ export async function runSeqGraph(ctx) {
       return "err";
     }
     if (isStopped()) return "stopped";
+    lastConnId = conn;
     const base = rxLatestSeq();
     const head = idx + ". 发送 → " + connText(n) + "：" + JSON.stringify(n.payload || "") + (n.hex ? " [HEX]" : "");
     setState(en("发送中…"));
@@ -296,7 +316,7 @@ export async function runSeqGraph(ctx) {
       log("   等待设备响应：" + expectLabel(n) + "（超时 " + timeoutMs + " ms）");
       const w0 = now();
       const r = await waiter.waitUntil(() => {
-        const snap = rxSince(base);
+        const snap = rxSince(base, conn);
         return sqMatch(n, snap.text, snap.hex);
       }, timeoutMs);
       const wMs = now() - w0;

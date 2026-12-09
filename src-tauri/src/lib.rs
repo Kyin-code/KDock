@@ -2976,13 +2976,8 @@ async fn open_transport(
 }
 
 /// 打开主连接。界面的「连接」按钮和 agent 的 `port_open` 共用这一条 ——
-/// agent 连的也是当前活跃主连接，所以状态、日志、按钮全都一致。
 /// `by` = "user" / "agent"：前端收到 `main://opened` 会把界面里的连接参数同步过去。
-pub(crate) fn open_main(app: &AppHandle, endpoint: Endpoint, by: &str) -> Result<String, String> {
-    open_main_slot(app, None, endpoint, by)
-}
-
-fn open_main_slot(
+pub(crate) fn open_main_slot(
     app: &AppHandle,
     slot_id: Option<u32>,
     endpoint: Endpoint,
@@ -3232,11 +3227,7 @@ fn set_serial_signals(
 }
 
 /// 断开主连接（界面「断开」和 agent 的 `port_close` 共用）
-pub(crate) fn close_main(app: &AppHandle) -> Result<String, String> {
-    close_main_slot(app, None)
-}
-
-fn close_main_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<String, String> {
+pub(crate) fn close_main_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<String, String> {
     let st = resolve_main_slot(app, slot_id);
     close_main_state(app, st)
 }
@@ -3327,17 +3318,7 @@ async fn write_data(
 
 /// 主连接写数据的核心：前端"发送"按钮和 agent 的 `port_write` 工具共用这一条 ——
 /// agent 也走这里发，它的 TX 才会落进用户在传输页看到的那份日志。
-pub(crate) fn write_main(
-    app: &AppHandle,
-    payload: &str,
-    mode: &str,
-    line_ending: &str,
-    raw: bool,
-) -> Result<WriteAck, String> {
-    write_main_slot(app, None, payload, mode, line_ending, raw)
-}
-
-fn write_main_slot(
+pub(crate) fn write_main_slot(
     app: &AppHandle,
     slot_id: Option<u32>,
     payload: &str,
@@ -3488,9 +3469,86 @@ fn net_interfaces() -> Vec<serde_json::Value> {
     }
 }
 
+/// 剥离 ANSI / OSC / ConPTY 光标定位序列并应用退格，把终端流整理为可读纯文本：
+/// - CSI 行列定位（如 `\x1b[4;1H`）和清屏（`\x1b[2J`）转成换行，避免 Windows ConPTY 把多行粘成一行；
+/// - 其余 CSI / OSC / ESC 序列直接移除；
+/// - 供 Agent `port_read` 与导出给文件管理器阅读的 `.log` 共用。
+pub(crate) fn strip_ansi_for_text(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == 0x1B {
+            if i + 1 >= bytes.len() {
+                break;
+            }
+            match bytes[i + 1] {
+                b']' => {
+                    // OSC: ESC ] ... BEL or ESC \
+                    i += 2;
+                    while i < bytes.len() {
+                        if bytes[i] == 0x07 {
+                            i += 1;
+                            break;
+                        }
+                        if bytes[i] == 0x1B && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                            i += 2;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                b'[' => {
+                    // CSI: ESC [ params intermediates final(@..=~)
+                    let start = i + 2;
+                    let mut j = start;
+                    while j < bytes.len() && !(0x40..=0x7E).contains(&bytes[j]) {
+                        j += 1;
+                    }
+                    if j < bytes.len() {
+                        let final_b = bytes[j];
+                        let params = &raw[start..j];
+                        if matches!(final_b, b'H' | b'f')
+                            || (final_b == b'J' && matches!(params, "2" | "3"))
+                        {
+                            if !out.is_empty() && !out.ends_with('\n') {
+                                out.push('\n');
+                            }
+                        }
+                        i = j + 1;
+                        continue;
+                    }
+                    break;
+                }
+                b'(' | b')' => {
+                    i = (i + 3).min(bytes.len());
+                    continue;
+                }
+                _ => {
+                    i = (i + 2).min(bytes.len());
+                    continue;
+                }
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+        match ch {
+            '\r' => {}
+            '\x08' => {
+                if !out.ends_with('\n') {
+                    out.pop();
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 /// 主连接最近的收发记录（agent 的 `port_read` 读的就是用户在传输页看到的那一份）
-pub(crate) fn main_log_lines(app: &AppHandle, tail: usize) -> Vec<LogLine> {
-    let state = resolve_main_slot(app, None);
+pub(crate) fn main_log_lines_slot(app: &AppHandle, slot_id: Option<u32>, tail: usize) -> Vec<LogLine> {
+    let state = resolve_main_slot(app, slot_id);
     let log = state.log.lock().expect("log mutex");
     let lines = log.lines();
     let from = lines.len().saturating_sub(tail.max(1));
@@ -3498,30 +3556,32 @@ pub(crate) fn main_log_lines(app: &AppHandle, tail: usize) -> Vec<LogLine> {
 }
 
 /// 把主连接最近的收发记录排成人话：`[14:32:05.123] RX 内容`
-pub(crate) fn main_log_text(app: &AppHandle, tail: usize) -> String {
-    let lines = main_log_lines(app, tail);
+pub(crate) fn main_log_text_slot(app: &AppHandle, slot_id: Option<u32>, tail: usize) -> String {
+    let state = resolve_main_slot(app, slot_id);
+    let actual_id = state.slot_id;
+    let lines = main_log_lines_slot(app, Some(actual_id), tail);
     if lines.is_empty() {
-        return "（主连接还没有任何收发记录 —— 用户可能还没连接，或者还没收发过）".to_string();
+        return format!(
+            "（主连接#{actual_id} 还没有任何收发记录 —— 用户可能还没连接，或者还没收发过）"
+        );
     }
     let mut out = String::new();
     for l in &lines {
-        let dir = match l.dir {
-            Direction::Rx => "RX",
-            Direction::Tx => "TX",
-            Direction::Sys => "SYS",
-        };
+        let dir = l.dir.tag();
         let stamp = match local_hms(l.ts_ms) {
             Some((h, m, s, ms)) => format!("{h:02}:{m:02}:{s:02}.{ms:03}"),
             None => format!("{}", l.ts_ms),
         };
         let text = String::from_utf8_lossy(&l.data);
-        let clean = text.replace('\r', "");
-        let printable = !clean.trim().is_empty()
-            && clean
+        let stripped = strip_ansi_for_text(&text);
+        let printable = !stripped.trim().is_empty()
+            && stripped
                 .chars()
                 .all(|c| !c.is_control() || matches!(c, '\n' | '\t'));
         let body = if printable {
-            clean.trim_end_matches('\n').replace('\n', "↵")
+            stripped.trim_matches('\n').replace('\n', "↵")
+        } else if text.trim().is_empty() {
+            hex::bytes_to_hex(&l.data)
         } else {
             hex::bytes_to_hex(&l.data)
         };
@@ -3530,9 +3590,42 @@ pub(crate) fn main_log_text(app: &AppHandle, tail: usize) -> String {
     out
 }
 
-/// 毫秒时间戳 → 本地钟点（Windows 的 FileTime 转换帮忙算时区/夏令时，不引时间库）
+/// 渲染可供文件管理器 / 记事本直接搜索阅读的纯文本会话日志（UTF-8，自动剥离 ANSI 控制码）。
+pub(crate) fn format_session_readable_log(lines: &[LogLine], header: Option<&str>) -> String {
+    let mut out = String::new();
+    if let Some(h) = header.map(str::trim).filter(|s| !s.is_empty()) {
+        out.push_str(&format!("# KDock Session Log | {h}\n"));
+    }
+    for l in lines {
+        let dir = l.dir.tag();
+        let stamp = match local_ymd_hms(l.ts_ms) {
+            Some((y, mo, d, h, m, s, ms)) => {
+                format!("{y:04}-{mo:02}-{d:02} {h:02}:{m:02}:{s:02}.{ms:03}")
+            }
+            None => format!("{}", l.ts_ms),
+        };
+        let raw = String::from_utf8_lossy(&l.data);
+        let stripped = strip_ansi_for_text(&raw);
+        let printable = !stripped.trim().is_empty()
+            && stripped
+                .chars()
+                .all(|c| !c.is_control() || matches!(c, '\n' | '\t'));
+        if printable {
+            for seg in stripped.split('\n') {
+                if seg.trim().is_empty() {
+                    continue;
+                }
+                out.push_str(&format!("[{stamp} {dir}] {seg}\n"));
+            }
+        } else {
+            out.push_str(&format!("[{stamp} {dir}] [HEX] {}\n", hex::bytes_to_hex(&l.data)));
+        }
+    }
+    out
+}
+
 #[cfg(windows)]
-fn local_hms(ts_ms: i64) -> Option<(u16, u16, u16, u16)> {
+fn local_ymd_hms(ts_ms: i64) -> Option<(u16, u16, u16, u16, u16, u16, u16)> {
     #[repr(C)]
     #[derive(Default, Clone, Copy)]
     struct FileTime {
@@ -3559,9 +3652,11 @@ fn local_hms(ts_ms: i64) -> Option<(u16, u16, u16, u16)> {
     if ts_ms <= 0 {
         return None;
     }
-    // 1601-01-01 到 1970-01-01 的 100ns 数
     let ticks = (ts_ms as i128) * 10_000 + 116_444_736_000_000_000i128;
-    let ft = FileTime { low: (ticks as u64 & 0xFFFF_FFFF) as u32, high: (ticks >> 32) as u32 };
+    let ft = FileTime {
+        low: (ticks as u64 & 0xFFFF_FFFF) as u32,
+        high: (ticks >> 32) as u32,
+    };
     let mut lt = FileTime::default();
     let mut st = SystemTimeW::default();
     unsafe {
@@ -3572,12 +3667,17 @@ fn local_hms(ts_ms: i64) -> Option<(u16, u16, u16, u16)> {
             return None;
         }
     }
-    Some((st.hour, st.minute, st.second, st.ms))
+    Some((st.year, st.month, st.day, st.hour, st.minute, st.second, st.ms))
 }
 
 #[cfg(not(windows))]
-fn local_hms(_ts_ms: i64) -> Option<(u16, u16, u16, u16)> {
+fn local_ymd_hms(_ts_ms: i64) -> Option<(u16, u16, u16, u16, u16, u16, u16)> {
     None
+}
+
+/// 毫秒时间戳 → 本地钟点
+fn local_hms(ts_ms: i64) -> Option<(u16, u16, u16, u16)> {
+    local_ymd_hms(ts_ms).map(|(_, _, _, h, m, s, ms)| (h, m, s, ms))
 }
 
 #[tauri::command]
@@ -3591,11 +3691,11 @@ async fn get_stats(app: AppHandle, slot_id: Option<u32>) -> Result<Stats, String
 }
 
 /// 主连接状态（界面的 get_stats 与 agent 的 port_state 共用）
-pub(crate) fn stats_of(app: &AppHandle) -> Result<Stats, String> {
-    stats_of_slot(app, None)
+pub(crate) fn list_main_slots(app: &AppHandle) -> Vec<MainSlotSummary> {
+    app.state::<Arc<MainLinks>>().list_summaries()
 }
 
-fn stats_of_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<Stats, String> {
+pub(crate) fn stats_of_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<Stats, String> {
     let state = resolve_main_slot(app, slot_id);
     let log = state.log.lock().expect("log mutex");
     // try_lock：设备读写/升级这类"独占连接"的操作会把 link 占住很久，
@@ -3632,6 +3732,38 @@ fn stats_of_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<Stats, String>
     })
 }
 
+fn write_session_pair(
+    lines: &[LogLine],
+    jsonl_text: &str,
+    target_path: &std::path::Path,
+    header: Option<&str>,
+) -> Result<(), String> {
+    if let Some(parent) = target_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
+        }
+    }
+    let ext = target_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "log" || ext == "txt" {
+        let readable = format_session_readable_log(lines, header);
+        std::fs::write(target_path, readable)
+            .map_err(|e| format!("写入 {} 失败: {e}", target_path.display()))?;
+    } else {
+        std::fs::write(target_path, jsonl_text)
+            .map_err(|e| format!("写入 {} 失败: {e}", target_path.display()))?;
+        // 同目录自动伴生一份纯文本 .log：用户不打开 KDock 直接进文件管理器也能用记事本/搜索看对话记录
+        let log_path = target_path.with_extension("log");
+        let readable = format_session_readable_log(lines, header);
+        let _ = std::fs::write(&log_path, readable);
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn save_session(
     pool: State<'_, Arc<MainLinks>>,
@@ -3639,17 +3771,65 @@ fn save_session(
     slot_id: Option<u32>,
 ) -> Result<usize, String> {
     let st = pool.slot(slot_id);
+    let header = st.endpoint.lock().expect("endpoint mutex").as_ref().map(|e| e.label());
     let log = st.log.lock().expect("log mutex");
-    let text = log.to_jsonl();
-    let n = log.len();
+    let lines = log.lines().to_vec();
+    let jsonl = log.to_jsonl();
+    let n = lines.len();
     drop(log);
-    if let Some(parent) = std::path::Path::new(&path).parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
+    write_session_pair(&lines, &jsonl, std::path::Path::new(&path), header.as_deref())?;
+    Ok(n)
+}
+
+/// 自动将有流量的主连接会话归档到分类目录（同时落盘可读 `.log` 与可回放 `.jsonl`）；
+/// 若 SSH 主机名随后识别出来导致目录迁移，自动清理旧路径及空文件夹。
+#[tauri::command]
+fn sync_session_archive(
+    pool: State<'_, Arc<MainLinks>>,
+    dir: String,
+    file_stem: String,
+    slot_id: Option<u32>,
+    prev_stem_path: Option<String>,
+    header: Option<String>,
+) -> Result<Option<String>, String> {
+    let clean_dir = dir.trim();
+    let clean_stem = file_stem.trim();
+    if clean_dir.is_empty() || clean_stem.is_empty() {
+        return Ok(None);
+    }
+    let st = pool.slot(slot_id);
+    let ep_label = st.endpoint.lock().expect("endpoint mutex").as_ref().map(|e| e.label());
+    let log = st.log.lock().expect("log mutex");
+    if log.is_empty() {
+        return Ok(None);
+    }
+    let lines = log.lines().to_vec();
+    let jsonl = log.to_jsonl();
+    drop(log);
+
+    let stem_path = std::path::PathBuf::from(clean_dir).join(clean_stem);
+    let jsonl_path = stem_path.with_extension("jsonl");
+    let hdr = header
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or(ep_label.as_deref());
+    write_session_pair(&lines, &jsonl, &jsonl_path, hdr)?;
+
+    let stem_str = stem_path.to_string_lossy().to_string();
+    if let Some(prev) = prev_stem_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if !prev.eq_ignore_ascii_case(&stem_str) {
+            let prev_p = std::path::PathBuf::from(prev);
+            let _ = std::fs::remove_file(prev_p.with_extension("jsonl"));
+            let _ = std::fs::remove_file(prev_p.with_extension("log"));
+            if let Some(old_dir) = prev_p.parent() {
+                if old_dir != std::path::Path::new(clean_dir) {
+                    let _ = std::fs::remove_dir(old_dir);
+                }
+            }
         }
     }
-    std::fs::write(&path, text).map_err(|e| format!("写入 {path} 失败: {e}"))?;
-    Ok(n)
+    Ok(Some(stem_str))
 }
 
 #[tauri::command]
@@ -4785,10 +4965,46 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> tauri::window::Color {
 #[cfg(test)]
 mod tests {
     use super::{
-        encode_payload, hsl_to_rgb, resolve_existing_folder, Direction, MainLinks, RxFramer,
+        encode_payload, format_session_readable_log, hsl_to_rgb, resolve_existing_folder,
+        strip_ansi_for_text, write_session_pair, Direction, LogLine, MainLinks, RxFramer,
         RxFramingConfig, RxFramingMode,
     };
     use std::time::Duration;
+
+    #[test]
+    fn strip_ansi_and_readable_log_keep_ssh_and_conpty_output_searchable() {
+        let conpty = "\x1b[?25lMicrosoft Windows\x1b[4;1H10001@HOST-PC C:\\Users\\10001>\x1b]0;conhost.exe\x07\x1b[?25hhostname\r\nHOST-PC\r\n";
+        let clean = strip_ansi_for_text(conpty);
+        assert!(clean.contains("Microsoft Windows\n10001@HOST-PC C:\\Users\\10001>hostname\nHOST-PC"));
+
+        let lines = vec![
+            LogLine::new(1_700_000_000_000, Direction::Rx, b"\x1b[?2004h\x1b]0;dev@board: ~\x07dev@board:~$ uname\r\n".to_vec()),
+            LogLine::new(1_700_000_000_050, Direction::Rx, b"Linux aarch64\r\n".to_vec()),
+            LogLine::new(1_700_000_000_100, Direction::Rx, vec![0x00, 0xFE, 0xFF]),
+        ];
+        let readable = format_session_readable_log(&lines, Some("SSH dev@10.0.0.2:22"));
+        assert!(readable.contains("# KDock Session Log | SSH dev@10.0.0.2:22"));
+        assert!(readable.contains("dev@board:~$ uname"));
+        assert!(readable.contains("Linux aarch64"));
+        assert!(readable.contains("[HEX] 00 FE FF"));
+        assert!(!readable.contains('\x1b'));
+
+        // Writing a .jsonl session automatically writes a companion readable .log file in the same folder.
+        let dir = std::env::temp_dir().join(format!("kdock_pair_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let jsonl_path = dir.join("KDock-Sessions").join("board").join("2026-12-10_05-00-00_board.jsonl");
+        let mut slog = kdock_core::session::SessionLog::new();
+        for l in &lines {
+            slog.push(l.ts_ms, l.dir, l.data.clone());
+        }
+        write_session_pair(&lines, &slog.to_jsonl(), &jsonl_path, Some("SSH dev@10.0.0.2:22")).unwrap();
+        let companion_log = jsonl_path.with_extension("log");
+        assert!(jsonl_path.is_file());
+        assert!(companion_log.is_file());
+        let log_body = std::fs::read_to_string(&companion_log).unwrap();
+        assert!(log_body.contains("Linux aarch64"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn resolve_existing_folder_falls_back_to_nearest_parent() {
@@ -5427,6 +5643,7 @@ pub fn run() {
             clear_log,
             get_stats,
             save_session,
+            sync_session_archive,
             load_session,
             export_csv,
             replay_plan,

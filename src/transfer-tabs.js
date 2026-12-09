@@ -54,15 +54,16 @@ export function extractSshHostname(entries) {
     const raw = String(e.text || "");
     if (!raw) continue;
     // 1) OSC 窗口标题：\x1b]0;user@hostname: ...\x07
-    const osc = raw.match(/\u001b\][02];[^\u0007\u001b\r\n]*?[A-Za-z_][A-Za-z0-9._-]{0,31}@([A-Za-z0-9][A-Za-z0-9._-]{0,47})(?:[: \t\u0007\u001b]|$)/);
+    const osc = raw.match(/\u001b\][02];[^\u0007\u001b\r\n]*?[A-Za-z0-9_][A-Za-z0-9._-]{0,31}@([A-Za-z0-9][A-Za-z0-9._-]{0,47})(?:[: \t\u0007\u001b]|$)/);
     if (osc && isValidHost(osc[1])) return osc[1];
-    // 2) 剥离 ANSI 后的常见提示符：`pi@raspberrypi:~$ ` / `pi@raspberrypi:~$ ls` / `[root@jetson-orin ~]# `
+    // 2) 剥离 ANSI（含 ConPTY 光标行跳转 \x1b[row;colH -> \n）后的常见提示符：
+    //    `dev@board:~$ ` / `user@linux-box:~$ ls` / `[root@arm-node ~]# ` / `10001@HOST-PC C:\Users\10001>hostname`
     const clean = stripAnsiAndBackspace(raw);
     const lines = clean.split(/\r?\n/);
     for (let j = lines.length - 1; j >= 0; j--) {
       const line = lines[j].trim();
-      if (!line || line.length > 180) continue;
-      const m = line.match(/^(?:\([^)\r\n]{1,32}\)\s*)?(?:\[)?[A-Za-z_][A-Za-z0-9._-]{0,31}@([A-Za-z0-9][A-Za-z0-9._-]{0,47})(?:[: \t][^\r\n]{0,80}?)?(?:\])?[#$%>](?:\s|$)/);
+      if (!line || line.length > 220) continue;
+      const m = line.match(/^(?:\([^)\r\n]{1,32}\)\s*)?(?:\[)?[A-Za-z0-9_][A-Za-z0-9._-]{0,31}@([A-Za-z0-9][A-Za-z0-9._-]{0,47})(?:[: \t][^\r\n]{0,80}?)?(?:\])?(?:[#$%](?:\s|$)|>(?:\s|$|\S))/);
       if (m && isValidHost(m[1])) return m[1];
     }
   }
@@ -670,7 +671,7 @@ export function mountTransferTabsUi({
           for (const other of others) {
             const sub = formatTabSubLabel(other, availablePorts);
             const otherTitle = other.alias || `${en("主连接")}#${other.id}`;
-            addItem(`${en("与")} ${otherTitle} ${en("对比")}`, {
+            addItem(`${en("对比")} ${otherTitle}`, {
               hint: sub.text,
               onClick: () => onCompare(tab, other),
             });
@@ -896,8 +897,15 @@ function stripAnsiAndBackspace(text) {
   const out = [];
   for (let i = 0; i < s.length; ) {
     if (s[i] === "\u001b") {
-      const m = /^\u001b(?:\[[0-9;?><!]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[()][0-9A-Za-z]|[@-Z\\-_])/.exec(s.slice(i));
+      const m = /^\u001b(?:\[([0-9;?><!]*)[ -/]*([@-~])|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[()][0-9A-Za-z]|[@-Z\\-_])/.exec(s.slice(i));
       if (m) {
+        const csiParams = m[1] || "";
+        const csiFinal = m[2] || "";
+        // ConPTY 常用 CSI CUP (\x1b[4;1H) 或清屏 (\x1b[2J) 换行而非输出 \n：补一个换行防止把两行粘在一起
+        if ((csiFinal === "H" || csiFinal === "f" || (csiFinal === "J" && (csiParams === "2" || csiParams === "3")))
+            && out.length && out[out.length - 1] !== "\n") {
+          out.push("\n");
+        }
         i += m[0].length;
         continue;
       }
@@ -1039,25 +1047,34 @@ export async function createTransferTabsBridge(ctx) {
   }
   await invoke("main_slot_activate", { slotId: manager.activeLinkId }).catch(() => {});
 
-  function resolvePath(fileName = "") {
-    const root = $("sess-dir")?.value.trim()
+  function resolvePathForTab(tab, fileName = "") {
+    const isMounted = !!(tab && tab.id === mountedLinkId);
+    const p = tab?.prefs || {};
+    const root = (isMounted ? $("sess-dir")?.value.trim() : (p.sessDir || "").trim())
+      || $("sess-dir")?.value.trim()
       || storage.getItem("kdock_sess_dir")?.trim()
       || $("fl-save-dir")?.value.trim()
       || storage.getItem("kdock_output_dir")?.trim()
       || "";
-    const tpl = $("sess-path-tpl")?.value.trim() || "";
-    const tab = manager.activeLinkTab();
-    const p = tab?.prefs || {};
-    const curMode = getMode();
-    const portVal = curMode === "serial" ? ($("ports")?.value || $("ports")?.dataset?.savedPort || p.port || "") : "";
+    const tpl = (isMounted ? $("sess-path-tpl")?.value.trim() : (p.pathTemplate || "").trim()) || "";
+    const curMode = isMounted ? getMode() : (p.mode || "serial");
+    const portVal = curMode === "serial"
+      ? (isMounted ? ($("ports")?.value || $("ports")?.dataset?.savedPort || p.port || "") : (p.port || ""))
+      : "";
     const hostVal = curMode === "ssh"
-      ? ($("ssh-host")?.value.trim() || p.sshHost || "")
+      ? (isMounted ? ($("ssh-host")?.value.trim() || p.sshHost || "") : (p.sshHost || ""))
       : curMode === "tcp_client"
-        ? ($("tcp-client-host")?.value.trim() || p.tcpClientHost || "")
+        ? (isMounted ? ($("tcp-client-host")?.value.trim() || p.tcpClientHost || "") : (p.tcpClientHost || ""))
         : "";
-    const remoteHost = curMode === "udp" ? ($("udp-remote-host")?.value.trim() || p.udpRemoteHost || "") : "";
-    const localPort = curMode === "udp" ? ($("udp-local-port")?.value.trim() || p.udpLocalPort || "") : "";
-    const serverPort = curMode === "tcp_server" ? ($("tcp-server-port")?.value.trim() || p.tcpServerPort || "") : "";
+    const remoteHost = curMode === "udp"
+      ? (isMounted ? ($("udp-remote-host")?.value.trim() || p.udpRemoteHost || "") : (p.udpRemoteHost || ""))
+      : "";
+    const localPort = curMode === "udp"
+      ? (isMounted ? ($("udp-local-port")?.value.trim() || p.udpLocalPort || "") : (p.udpLocalPort || ""))
+      : "";
+    const serverPort = curMode === "tcp_server"
+      ? (isMounted ? ($("tcp-server-port")?.value.trim() || p.tcpServerPort || "") : (p.tcpServerPort || ""))
+      : "";
     const statsLabel = (tab?.stats?.connected || tab?.stats?.listening) ? (tab.stats.label || "") : "";
 
     let detectedHostname = "";
@@ -1070,7 +1087,7 @@ export async function createTransferTabsBridge(ctx) {
         tab._hostScanCount = 0;
       }
       if (!tab.detectedHostname && (!sshHostNow || isIpLiteral(sshHostNow))) {
-        const rt = tab.id === mountedLinkId ? captureRuntime() : tab;
+        const rt = isMounted ? captureRuntime() : tab;
         const bufLen = (rt?.rxBuffer?.length || 0) + (rt?.rxPending?.length || 0);
         if (bufLen > 0 && bufLen !== tab._hostScanCount) {
           tab._hostScanCount = bufLen;
@@ -1099,6 +1116,104 @@ export async function createTransferTabsBridge(ctx) {
       mode: curMode,
       fileName,
     });
+  }
+
+  function resolvePath(fileName = "") {
+    return resolvePathForTab(manager.activeLinkTab(), fileName);
+  }
+
+  const archiveTimers = new Map();
+  function formatStamp(now = new Date()) {
+    const p2 = (n) => String(n).padStart(2, "0");
+    return `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}_${p2(now.getHours())}-${p2(now.getMinutes())}-${p2(now.getSeconds())}`;
+  }
+
+  async function flushArchive(slotId, resetAfter = false) {
+    const tmr = archiveTimers.get(slotId);
+    if (tmr) {
+      clearTimeout(tmr);
+      archiveTimers.delete(slotId);
+    }
+    const tab = manager.getLinkTab(slotId);
+    if (!tab) return null;
+    const resolved = resolvePathForTab(tab);
+    if (!resolved.dir) {
+      if (resetAfter) {
+        tab.archiveStamp = "";
+        tab.archivePrevStem = "";
+      }
+      return null;
+    }
+    if (!tab.archiveStamp) tab.archiveStamp = formatStamp();
+    const stem = `${tab.archiveStamp}_${sanitizePathSegment(resolved.target, "session")}`;
+    const header = tab.stats?.label || resolved.target;
+    try {
+      const savedStem = await invoke("sync_session_archive", {
+        slotId: tab.id,
+        dir: resolved.dir,
+        fileStem: stem,
+        prevStemPath: tab.archivePrevStem || null,
+        header,
+      });
+      if (savedStem) tab.archivePrevStem = savedStem;
+    } catch (_) {}
+    if (resetAfter) {
+      tab.archiveStamp = "";
+      tab.archivePrevStem = "";
+    }
+    return tab.archivePrevStem || null;
+  }
+
+  function noteTraffic(slotId) {
+    const tab = manager.getLinkTab(slotId);
+    if (!tab) return;
+    if (!tab.archiveStamp) tab.archiveStamp = formatStamp();
+    if (archiveTimers.has(slotId)) return;
+    const tmr = setTimeout(() => {
+      archiveTimers.delete(slotId);
+      void flushArchive(slotId, false);
+    }, 2000);
+    archiveTimers.set(slotId, tmr);
+  }
+
+  function syncAgentOpened(slotId, ep, applyEndpointToUi) {
+    if (!ep) return;
+    const tab = manager.getLinkTab(slotId);
+    if (tab) {
+      tab.archiveStamp = "";
+      tab.archivePrevStem = "";
+      tab.detectedHostname = "";
+      tab.detectedHostKey = "";
+      tab._hostScanCount = 0;
+    }
+    if (slotId === mountedLinkId) {
+      applyEndpointToUi?.(ep);
+      saveCurrentPrefs();
+      return;
+    }
+    if (!tab) return;
+    const nextPrefs = { ...(tab.prefs || {}), mode: ep.mode || tab.prefs?.mode || "serial" };
+    if (ep.mode === "serial") {
+      if (ep.port) nextPrefs.port = ep.port;
+      if (ep.config?.baud) nextPrefs.baud = Number(ep.config.baud);
+    } else if (ep.mode === "tcp_client") {
+      nextPrefs.tcpClientHost = ep.host || "";
+      nextPrefs.tcpClientPort = String(ep.port ?? "");
+    } else if (ep.mode === "tcp_server") {
+      nextPrefs.tcpServerHost = ep.host || "0.0.0.0";
+      nextPrefs.tcpServerPort = String(ep.port ?? "");
+    } else if (ep.mode === "udp") {
+      nextPrefs.udpLocalPort = String(ep.local_port ?? "");
+      nextPrefs.udpRemoteHost = ep.remote_host || "";
+      nextPrefs.udpRemotePort = String(ep.remote_port ?? "");
+    } else if (ep.mode === "ssh") {
+      nextPrefs.sshHost = ep.host || "";
+      nextPrefs.sshPort = String(ep.port ?? 22);
+      nextPrefs.sshUser = ep.user || "";
+    }
+    tab.prefs = nextPrefs;
+    manager.persist();
+    ui.render();
   }
 
   function refreshPreview(force = false) {
@@ -1263,7 +1378,7 @@ export async function createTransferTabsBridge(ctx) {
     onSyncFraming?.(false);
   }
 
-  async function switchTo(key, { refreshCompare = false, capturePrev = true } = {}) {
+  async function switchTo(key, { refreshCompare = true, capturePrev = true } = {}) {
     const seq = ++switchSeq;
     if (capturePrev && mountedLinkId !== null) captureActive();
     const next = manager.activate(key);
@@ -1351,6 +1466,7 @@ export async function createTransferTabsBridge(ctx) {
       const closingMounted = target.kind === "link" && target.id === mountedLinkId;
       if (target.kind === "link") {
         if (manager.linkTabs().length <= 1) return;
+        await flushArchive(target.id, true);
         await invoke("main_slot_remove", { slotId: target.id }).catch(() => {});
       } else if (target.kind === "compare" && compareCtrlPromise) {
         const ctrl = await compareCtrlPromise.catch(() => null);
@@ -1397,6 +1513,24 @@ export async function createTransferTabsBridge(ctx) {
     });
   }
 
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("pagehide", () => {
+      for (const t of manager.linkTabs()) {
+        if (t.archiveStamp || (t.stats?.log_lines || 0) > 0) void flushArchive(t.id, false);
+      }
+    });
+  }
+
+  function listWorkflowSlots() {
+    return manager.linkTabs().map((t) => ({
+      conn: `main#${t.id}`,
+      id: t.id,
+      active: t.id === manager.activeLinkId,
+      connected: !!t.stats?.connected,
+      label: t.stats?.label || t.prefs?.port || t.prefs?.sshHost || t.prefs?.tcpClientHost || "",
+    }));
+  }
+
   return {
     manager,
     ui,
@@ -1404,6 +1538,7 @@ export async function createTransferTabsBridge(ctx) {
     openCompare,
     saveCurrentPrefs,
     resolvePath,
+    resolvePathForTab,
     refreshPreview,
     prepareSaveTarget,
     defaultLoadDir,
@@ -1411,6 +1546,10 @@ export async function createTransferTabsBridge(ctx) {
     saveSession,
     loadSession,
     exportCsv,
+    noteTraffic,
+    flushArchive,
+    syncAgentOpened,
+    listWorkflowSlots,
     getLogText,
     pushBgEntry,
     pushBgTail,

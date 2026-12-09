@@ -2921,6 +2921,7 @@ export const EN = {
   "两侧内容完全一致": "Both sides are identical",
   "上一处差异": "Previous diff",
   "下一处差异": "Next diff",
+  "隐藏时间戳": "Hide timestamps",
   "忽略时间戳": "Ignore timestamps",
   "忽略空白": "Ignore whitespace",
   "忽略大小写": "Ignore case",

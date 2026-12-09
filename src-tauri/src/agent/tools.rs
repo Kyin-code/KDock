@@ -100,21 +100,28 @@ pub fn catalog() -> Vec<ToolDef> {
     );
     push(
         "port_state",
-        "看**用户在传输页开的那条主连接**的状态：类型 / 参数 / 是否连着 / 收发字节数。",
-        json!({"type":"object","properties":{}}),
+        "看**用户在传输页开的主连接**状态（支持多标签页）：类型 / 参数 / 是否连着 / 收发字节数；不传 slot_id 时同时列出所有已打开的主连接标签。",
+        json!({"type":"object","properties":{
+            "slot_id":{"type":"integer","description":"可选：指定主连接标签序号（如 1、2）；留空查看当前活跃标签并列出全部标签"}
+        }}),
         false,
     );
-    push("port_write", "往**主连接**（用户在传输页开的那条）发数据，文本或 HEX。发出去的内容会实时显示在用户的传输页里（TX 行），所以这是「用户看得见」的通道。**主连接是多会话共享的，写入会串行化**；要让多个会话各自独立操作设备，用 link_*。",
+    push("port_write", "往**主连接**（用户在传输页开的那条）发数据，文本或 HEX。发出去的内容会实时显示在用户的传输页里（TX 行），所以这是「用户看得见」的通道。多标签时可传 slot_id 指定发给哪一条主连接。",
         json!({"type":"object","properties":{
             "data":{"type":"string","description":"要发的内容"},
             "hex":{"type":"boolean","description":"true 表示 data 是十六进制，如 '41 54'"},
-            "line_ending":{"type":"string","enum":["none","cr","lf","crlf"],"description":"行尾，默认 cr"}
+            "line_ending":{"type":"string","enum":["none","cr","lf","crlf"],"description":"行尾，默认 cr"},
+            "slot_id":{"type":"integer","description":"可选：目标主连接标签序号（留空发往当前活跃标签）"}
         },"required":["data"]}), false);
-    push("port_read", "读**主连接**最近的收发记录（用户在传输页看到的就是这一份）：每行给方向 + 毫秒时间戳 + 内容。",
-        json!({"type":"object","properties":{"tail":{"type":"integer","description":"取最近多少条，默认 40，最多 400"}}}), false);
-    push("port_open", "打开**主连接**（用户在传输页那条）：串口 / TCP 客户端 / TCP 服务端 / UDP。连上之后界面里的方式和参数会同步过去，用户看得见。已经连着时要先 port_close。**主连接是多会话共享的**；要隔离设备操作请用 link_*。",
+    push("port_read", "读**主连接**最近的收发记录（用户在传输页看到的就是这一份）：每行给方向 + 本地时间戳 + 已清理 ANSI 的可读文本。多标签时可传 slot_id 指定读取哪一条。",
+        json!({"type":"object","properties":{
+            "tail":{"type":"integer","description":"取最近多少条，默认 40，最多 400"},
+            "slot_id":{"type":"integer","description":"可选：目标主连接标签序号（留空读当前活跃标签）"}
+        }}), false);
+    push("port_open", "打开**主连接**（用户在传输页那条）：串口 / TCP 客户端 / TCP 服务端 / UDP。连上之后界面里的方式和参数会同步过去，用户看得见。已经连着时要先 port_close。多标签时可传 slot_id 指定槽位。",
         json!({"type":"object","properties":{
             "mode":{"type":"string","enum":["serial","tcp_client","tcp_server","udp"],"description":"连接类型"},
+            "slot_id":{"type":"integer","description":"可选：目标主连接标签序号（留空操作当前活跃标签）"},
             "port":{"type":"string","description":"串口名（mode=serial），如 COM7；先用 port_list 看有哪些"},
             "baud":{"type":"integer","description":"波特率（serial），默认 115200"},
             "data_bits":{"type":"string","enum":["five","six","seven","eight"],"description":"数据位，默认 eight（8）"},
@@ -131,8 +138,10 @@ pub fn catalog() -> Vec<ToolDef> {
         },"required":["mode"]}), false);
     push(
         "port_close",
-        "断开**主连接**（用户在传输页那条）。",
-        json!({"type":"object","properties":{}}),
+        "断开**主连接**（用户在传输页那条，可传 slot_id 指定标签序号）。",
+        json!({"type":"object","properties":{
+            "slot_id":{"type":"integer","description":"可选：目标主连接标签序号（留空断开当前活跃标签）"}
+        }}),
         false,
     );
     push("net_local_ips", "列本机 IPv4 地址：开 TCP 服务端 / UDP 时该填哪个本机地址、该让用户连哪个地址，用这个看（0.0.0.0 表示所有网卡）。",
@@ -2413,6 +2422,7 @@ mod tests {
         let props = po.schema["properties"].as_object().unwrap();
         for k in [
             "mode",
+            "slot_id",
             "port",
             "baud",
             "data_bits",
@@ -2701,10 +2711,16 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                 .join("\n"))
         }
         "port_state" => {
-            let st = crate::stats_of(ctx.app)?;
+            let slot_id = args
+                .get("slot_id")
+                .and_then(|v| v.as_u64())
+                .filter(|&v| v > 0)
+                .map(|v| v as u32);
+            let st = crate::stats_of_slot(ctx.app, slot_id)?;
             let mut s = String::new();
             s.push_str(&format!(
-                "主连接：{}\n",
+                "主连接#{}：{}\n",
+                st.slot_id,
                 if st.connected {
                     "已连接"
                 } else if st.listening {
@@ -2726,6 +2742,33 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                     st.elapsed_ms as f64 / 1000.0
                 ));
             }
+            if slot_id.is_none() {
+                let all = crate::list_main_slots(ctx.app);
+                if all.len() > 1 {
+                    let active_id = crate::active_main_slot_id(ctx.app);
+                    s.push_str("\n全部主连接标签：\n");
+                    for item in all {
+                        let flag = if item.id == active_id { " [当前]" } else { "" };
+                        let st_txt = if item.connected {
+                            "已连接"
+                        } else if item.listening {
+                            "监听中"
+                        } else if item.reconnecting {
+                            "重连中"
+                        } else {
+                            "未连接"
+                        };
+                        let desc = item.label.as_deref().unwrap_or("");
+                        s.push_str(&format!(
+                            "- #{}{flag}：{st_txt}{}{}（日志 {} 行）\n",
+                            item.id,
+                            if desc.is_empty() { "" } else { " · " },
+                            desc,
+                            item.log_lines
+                        ));
+                    }
+                }
+            }
             Ok(s)
         }
         "port_write" => {
@@ -2734,32 +2777,44 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                 .port_gate
                 .lock()
                 .map_err(|_| "port gate mutex".to_string())?;
+            let slot_id = args
+                .get("slot_id")
+                .and_then(|v| v.as_u64())
+                .filter(|&v| v > 0)
+                .map(|v| v as u32);
+            let target_id = slot_id.unwrap_or_else(|| crate::active_main_slot_id(ctx.app));
             let data = arg_str_raw(args, "data").ok_or("缺少 data")?;
             let is_hex = args.get("hex").and_then(|v| v.as_bool()).unwrap_or(false);
             let le = arg_str(args, "line_ending").unwrap_or_else(|| "cr".to_string());
-            let ack = crate::write_main(
+            let ack = crate::write_main_slot(
                 ctx.app,
+                Some(target_id),
                 &data,
                 if is_hex { "hex" } else { "text" },
                 &le,
                 false,
             )?;
-            // 让用户在传输页里实时看到 agent 发出去的东西（补一条 TX 行）
+            // 让用户在传输页里实时看到 agent 发出去的东西（补一条 TX 行到对应标签槽位）
             let _ = ctx.app.emit(
                 "log://tx",
-                json!({ "slot_id": crate::active_main_slot_id(ctx.app),
+                json!({ "slot_id": target_id,
                         "ts_ms": kdock_core::session::now_ms(),
                         "hex": ack.hex, "text": ack.text, "ascii": ack.ascii }),
             );
-            Ok(format!("已发 {} 字节到主连接：{}", ack.bytes, ack.hex))
+            Ok(format!("已发 {} 字节到主连接#{target_id}：{}", ack.bytes, ack.hex))
         }
         "port_read" => {
+            let slot_id = args
+                .get("slot_id")
+                .and_then(|v| v.as_u64())
+                .filter(|&v| v > 0)
+                .map(|v| v as u32);
             let tail = args
                 .get("tail")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(40)
                 .clamp(1, 400) as usize;
-            Ok(crate::main_log_text(ctx.app, tail))
+            Ok(crate::main_log_text_slot(ctx.app, slot_id, tail))
         }
         "port_open" => {
             let _gate = ctx
@@ -2767,6 +2822,11 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                 .port_gate
                 .lock()
                 .map_err(|_| "port gate mutex".to_string())?;
+            let slot_id = args
+                .get("slot_id")
+                .and_then(|v| v.as_u64())
+                .filter(|&v| v > 0)
+                .map(|v| v as u32);
             let mode = arg_str(args, "mode").ok_or("缺少 mode")?;
             let mut ep = json!({ "mode": mode });
             let sarg = |k: &str| arg_str(args, k);
@@ -2815,7 +2875,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             }
             let endpoint: crate::transport::Endpoint =
                 serde_json::from_value(ep).map_err(|e| format!("参数不对: {e}"))?;
-            crate::open_main(ctx.app, endpoint, "agent")
+            crate::open_main_slot(ctx.app, slot_id, endpoint, "agent")
         }
         "port_close" => {
             let _gate = ctx
@@ -2823,7 +2883,12 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                 .port_gate
                 .lock()
                 .map_err(|_| "port gate mutex".to_string())?;
-            crate::close_main(ctx.app)
+            let slot_id = args
+                .get("slot_id")
+                .and_then(|v| v.as_u64())
+                .filter(|&v| v > 0)
+                .map(|v| v as u32);
+            crate::close_main_slot(ctx.app, slot_id)
         }
         "net_local_ips" => {
             let ips = crate::local_ips();

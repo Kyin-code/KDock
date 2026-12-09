@@ -443,6 +443,14 @@ import {
     extractSshHostname([{ dir: "RX", text: "\u001b]0;ubuntu@arm-box-01: /work\u0007" }]),
     "arm-box-01",
   );
+  // Windows ConPTY prompt with numeric username + CSI cursor positioning (\x1b[4;1H) + echoed command without space after >
+  assert.equal(
+    extractSshHostname([{
+      dir: "RX",
+      text: "\u001b[2JMicrosoft Windows\r\n(c) Corp.\u001b[4;1H10001@WORKSTATION-PC C:\\Users\\10001>\u001b]0;conhost.exe\u0007\u001b[?25hhostname\r\n",
+    }]),
+    "WORKSTATION-PC",
+  );
   assert.equal(
     extractSshHostname([{ dir: "RX", text: "root@localhost:~# \r\n" }]),
     "",
@@ -537,6 +545,24 @@ import {
 
   // defaultLoadDir resolves existing parent cleanly
   assert.equal(await bridge.defaultLoadDir(), "D:\\Downloads\\KDock-Sessions");
+
+  // Auto-archive migrates from ssh_<ip> -> detected hostname cleanly via prevStemPath
+  const t1 = bridge.manager.getLinkTab(1);
+  t1.archivePrevStem = "D:\\Downloads\\KDock-Sessions\\ssh_192.168.1.50\\2026-12-10_05-00-00_ssh_192.168.1.50";
+  t1.archiveStamp = "2026-12-10_05-00-00";
+  await bridge.flushArchive(1, false);
+  const archCall = calls.find((c) => c.cmd === "sync_session_archive");
+  assert.ok(archCall, "flushArchive must invoke sync_session_archive");
+  assert.equal(archCall.args.dir, "D:\\Downloads\\KDock-Sessions\\raspberrypi");
+  assert.equal(archCall.args.fileStem, "2026-12-10_05-00-00_raspberrypi");
+  assert.equal(archCall.args.prevStemPath, "D:\\Downloads\\KDock-Sessions\\ssh_192.168.1.50\\2026-12-10_05-00-00_ssh_192.168.1.50");
+
+  // Agent port_open syncs background slot prefs without disrupting active tab
+  const t2 = bridge.manager.addLinkTab({ activate: false });
+  bridge.syncAgentOpened(t2.id, { mode: "tcp_client", host: "10.0.0.9", port: 8080 }, () => {});
+  assert.equal(t2.prefs.mode, "tcp_client");
+  assert.equal(t2.prefs.tcpClientHost, "10.0.0.9");
+  assert.equal(bridge.resolvePathForTab(t2).dir, "D:\\Downloads\\KDock-Sessions\\tcp_10.0.0.9");
 }
 
 console.log(JSON.stringify({ ok: true, tests: 8 }));

@@ -23,6 +23,14 @@ import {
     prefix: "",
     rest: "[main] tick=1000Hz",
   });
+  assert.deepEqual(stripLeadingTimestamp("[17:40:42.280 RX] HELLO_CASE_TEST"), {
+    prefix: "[17:40:42.280 RX] ",
+    rest: "HELLO_CASE_TEST",
+  });
+  assert.deepEqual(stripLeadingTimestamp("[2026-12-10 04:50:12.345 TX] hostname"), {
+    prefix: "[2026-12-10 04:50:12.345 TX] ",
+    rest: "hostname",
+  });
 }
 
 // 2. 完全一致文本 -> 单个 context 块
@@ -102,4 +110,16 @@ import {
   assert.equal(expanded.some((r) => r.kind === "gap"), false, "gap should disappear when expanded");
 }
 
-console.log(JSON.stringify({ ok: true, tests: 5 }));
+// 6. 带方向的时间戳 + 忽略大小写联合比对
+{
+  const left = "[04:50:01.100 RX] HELLO_CASE_TEST\n[04:50:01.200 RX] Linux 5.15";
+  const right = "[04:51:09.999 RX] hello_case_test\n[04:51:10.005 RX] Linux 6.12";
+  const sensitive = computeTextDiffJs(left, right, { ignoreTimestamps: true, ignoreCase: false });
+  assert.equal(sensitive.modified, 2);
+  const insensitive = computeTextDiffJs(left, right, { ignoreTimestamps: true, ignoreCase: true });
+  assert.equal(insensitive.modified, 1);
+  assert.equal(insensitive.blocks[0].rows[0].kind, "equal");
+  assert.equal(insensitive.blocks[0].rows[1].kind, "mod");
+}
+
+console.log(JSON.stringify({ ok: true, tests: 6 }));

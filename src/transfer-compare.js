@@ -34,11 +34,22 @@ function looksLikeTimestamp(inner) {
   return colons >= 2 && digits >= 4;
 }
 
+function looksLikeTimestampTag(inner) {
+  const trimmed = String(inner || "").trim();
+  if (looksLikeTimestamp(trimmed)) return true;
+  for (const sfx of [" RX", " TX", " SYS"]) {
+    if (trimmed.endsWith(sfx) && looksLikeTimestamp(trimmed.slice(0, -sfx.length).trimEnd())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function stripLeadingTimestamp(line) {
   const s = String(line || "");
   if (s.startsWith("[")) {
     const close = s.indexOf("]");
-    if (close > 1 && looksLikeTimestamp(s.slice(1, close))) {
+    if (close > 1 && looksLikeTimestampTag(s.slice(1, close))) {
       let rest = close + 1;
       while (rest < s.length && (s[rest] === " " || s[rest] === "\t")) rest++;
       return { prefix: s.slice(0, rest), rest: s.slice(rest) };
@@ -49,6 +60,11 @@ export function stripLeadingTimestamp(line) {
     return { prefix: bare[1], rest: s.slice(bare[1].length) };
   }
   return { prefix: "", rest: s };
+}
+
+function stripAllTimestamps(text) {
+  if (!text) return "";
+  return splitLines(text).map((line) => stripLeadingTimestamp(line).rest).join("\n");
 }
 
 function normalizeLine(line, opts) {
@@ -556,6 +572,7 @@ export function createTransferCompareController({
         ignoreCase: false,
         ignoreWhitespace: false,
         ignoreTimestamps: false,
+        hideTimestamps: false,
         expandAll: false,
         expanded: new Set(),
         activeHunk: 0,
@@ -597,7 +614,7 @@ export function createTransferCompareController({
       right: rightText,
       ignoreCase: st.ignoreCase,
       ignoreWhitespace: st.ignoreWhitespace,
-      ignoreTimestamps: st.ignoreTimestamps,
+      ignoreTimestamps: st.ignoreTimestamps || st.hideTimestamps,
       contextLines: 3,
     };
     if (typeof invoke === "function") {
@@ -633,7 +650,11 @@ export function createTransferCompareController({
       st.snapshot = next;
     }
 
-    const diff = await computeDiff(st.snapshot.leftText, st.snapshot.rightText, st);
+    const effLeft = st.hideTimestamps ? stripAllTimestamps(st.snapshot.leftText) : st.snapshot.leftText;
+    const effRight = st.hideTimestamps ? stripAllTimestamps(st.snapshot.rightText) : st.snapshot.rightText;
+    st.displayLeftText = effLeft;
+    st.displayRightText = effRight;
+    const diff = await computeDiff(effLeft, effRight, st);
     if (seq !== reqSeq || !activeTab || activeTab.key !== tab.key) return;
     st.diff = diff;
     st.expanded = new Set();
@@ -872,6 +893,7 @@ export function createTransferCompareController({
       bar2.appendChild(btn);
     };
 
+    addToggle(en("隐藏时间戳"), "hideTimestamps", { act: "hide-ts" });
     addToggle(en("忽略时间戳"), "ignoreTimestamps", { act: "ignore-ts" });
     addToggle(en("忽略空白"), "ignoreWhitespace", { act: "ignore-ws" });
     addToggle(en("忽略大小写"), "ignoreCase", { act: "ignore-case" });
@@ -947,8 +969,10 @@ export function createTransferCompareController({
       return col;
     };
 
-    cols.appendChild(mkColHead(snap.leftLabel, snap.leftSub, diff.leftLines, snap.leftText, snap.leftAlive, "cmp-side-l"));
-    cols.appendChild(mkColHead(snap.rightLabel, snap.rightSub, diff.rightLines, snap.rightText, snap.rightAlive, "cmp-side-r"));
+    const leftCopy = st.displayLeftText ?? snap.leftText;
+    const rightCopy = st.displayRightText ?? snap.rightText;
+    cols.appendChild(mkColHead(snap.leftLabel, snap.leftSub, diff.leftLines, leftCopy, snap.leftAlive, "cmp-side-l"));
+    cols.appendChild(mkColHead(snap.rightLabel, snap.rightSub, diff.rightLines, rightCopy, snap.rightAlive, "cmp-side-r"));
     root.appendChild(cols);
 
     // ── 主体区：并排差异视图 + 右侧差异密度标尺 ──

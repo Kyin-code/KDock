@@ -163,9 +163,64 @@ const KINDS = {
   assert.ok(logs.some((l) => l.includes("延时已中止")));
 }
 
-// 4) Formatters & matcher sanity
+// 4) Multi-tab main#<id> slot targeting + RX isolation (background tab traffic must NEVER false-hit)
+{
+  const graph = {
+    nodes: [
+      { id: "n1", type: "start" },
+      { id: "n2", type: "step", conn: "main#2", payload: "hostname", wait: true, waitMode: "contains", expect: "BOARD_B", timeout: 400, after: 0 },
+      { id: "n3", type: "branch", mode: "contains", value: "BOARD_B" },
+      { id: "n4", type: "end" },
+      { id: "n5", type: "fail" },
+    ],
+    edges: [
+      { from: "n1", port: "out", to: "n2" },
+      { from: "n2", port: "ok", to: "n3" },
+      { from: "n3", port: "true", to: "n4" },
+      { from: "n3", port: "false", to: "n5" },
+    ],
+  };
+  const rx = [];
+  const calls = [];
+  const waiter = createSeqWaiter({ isStopped: () => false });
+  const out = await runSeqGraph({
+    graph,
+    kinds: KINDS,
+    rx,
+    invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+      // Tab #1 emits matching token FIRST — must be ignored because step targets main#2!
+      setTimeout(() => {
+        rx.push({ id: "main#1", text: "BOARD_B_WRONG_TAB\r\n", hex: "", seq: 1 });
+        rx.push({ id: "main", text: "BOARD_B_WRONG_TAB\r\n", hex: "", seq: 2 });
+        waiter.wakeRx();
+      }, 10);
+      // Tab #2 emits real response slightly later
+      setTimeout(() => {
+        rx.push({ id: "main#2", text: "BOARD_B\r\n", hex: "", seq: 3 });
+        waiter.wakeRx();
+      }, 40);
+      return { bytes: args.payload.length };
+    },
+    lineEnding: () => "lf",
+    connText: (n) => n.conn,
+    expectLabel: () => "“BOARD_B”",
+    mark: () => {},
+    log: () => {},
+    setState: () => {},
+    isStopped: () => false,
+    waiter,
+  });
+  assert.equal(out.result, "完成");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cmd, "write_data");
+  assert.equal(calls[0].args.slotId, 2);
+  assert.ok(out.totalMs >= 30, `must wait for main#2 rather than false-hitting main#1, got ${out.totalMs}ms`);
+}
+
+// 5) Formatters & matcher sanity
 assert.equal(formatSqMs(0.44), "0.4 ms");
 assert.equal(formatSqMs(51.4), "51 ms");
 assert.equal(sqMatch({ waitMode: "mask", expect: "A0 01", maskMask: "FF 0F" }, "", "55 A0 F1 99"), "hit");
 
-console.log(JSON.stringify({ ok: true, tests: 4 }));
+console.log(JSON.stringify({ ok: true, tests: 5 }));

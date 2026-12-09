@@ -1246,6 +1246,7 @@ async function doClose() {
   setMainLinkButtonsDisabled(true);
   const sid = activeMainSlotId();
   try {
+    await xferTabs?.flushArchive(sid, true);
     const msg = await invoke("close_transport", { slotId: sid });
     toast(window.kdockTranslateText ? window.kdockTranslateText(msg) : msg);
     if (sid === activeMainSlotId()) pushSys(msg);
@@ -5427,6 +5428,12 @@ function sqCenterOn(id) {
 function sqConnLabel(id) {
   const s = String(id == null ? "main" : id);
   if (s === "main") return "主连接";
+  const m = /^main#(\d+)$/.exec(s);
+  if (m) {
+    const t = xferTabs?.manager.getLinkTab(Number(m[1]));
+    const lbl = t?.stats?.label || t?.prefs?.port || t?.prefs?.sshHost || t?.prefs?.tcpClientHost || "";
+    return lbl ? `主连接#${m[1]} ${lbl}` : `主连接#${m[1]}`;
+  }
   const c = sqConns.find((x) => String(x.id) === s);
   return c ? ("#" + c.id + " " + c.label) : ("#" + s);
 }
@@ -5623,6 +5630,9 @@ function sqRenderCfgInner() {
     const sel = document.createElement("select");
     const add = (v, t2) => { const o = document.createElement("option"); o.value = v; o.textContent = t2; sel.appendChild(o); };
     add("main", "主连接（传输页）");
+    for (const s of (xferTabs ? xferTabs.listWorkflowSlots() : [])) {
+      add(s.conn, s.label ? `主连接#${s.id} · ${s.label}` : `主连接#${s.id}`);
+    }
     for (const c of sqConns) add(String(c.id), "#" + c.id + " " + c.label);
     add("tcp", "临时 TCP（本步指定 IP:端口）");
     add("udp", "临时 UDP（本步指定 IP:端口）");
@@ -14179,8 +14189,9 @@ const AG_HOST = {
   async flow_get() {
     return JSON.stringify({
       graph: sqGraph,
+      mainSlots: xferTabs ? xferTabs.listWorkflowSlots() : [],
       kinds: agFlowKindsBrief(),
-      note: "edges 是 {from:'节点id',port:'输出端口名',to:'节点id'}；端口名取自上面 kinds 里各类型的 outs。",
+      note: "edges 是 {from:'节点id',port:'输出端口名',to:'节点id'}；step.conn 可用 'main' 或 mainSlots 里的 'main#1'/'main#2'。",
     });
   },
   async flow_set(a) {
@@ -15316,6 +15327,7 @@ async function main() {
       sqPushRx("main", p.text, p.hex);
       chartFeed(p.text);
     }
+    xferTabs?.noteTraffic(slotId);
     const entry = {
       dir: "RX",
       ts_ms: isActive ? liveTs(p.ts_ms) : (p.ts_ms || Date.now()),
@@ -15341,16 +15353,19 @@ async function main() {
     const p = ev.payload || {};
     if (p.by !== "agent" || !p.endpoint) return;
     const slotId = Number(p.slot_id) || activeMainSlotId();
-    if (slotId === activeMainSlotId()) applyEndpointToUi(p.endpoint);
+    if (xferTabs) xferTabs.syncAgentOpened(slotId, p.endpoint, applyEndpointToUi);
+    else if (slotId === activeMainSlotId()) applyEndpointToUi(p.endpoint);
     const desc = p.endpoint.port ? `${p.endpoint.mode} ${p.endpoint.port}` : (p.endpoint.mode || "");
     const line = `[Agent] 已打开主连接#${slotId}：${desc}`;
     if (slotId === activeMainSlotId()) pushSys(line);
     else pushBgSys(slotId, line);
     toast(en("agent 连上了主连接：") + (p.endpoint.mode || ""));
+    refreshStats();
   });
   await listen("log://tx", (ev) => {
     const p = ev.payload || {};
     const slotId = Number(p.slot_id) || activeMainSlotId();
+    xferTabs?.noteTraffic(slotId);
     const entry = { dir: "TX", ts_ms: p.ts_ms || Date.now(), text: p.text || "", hex: p.hex || "", ascii: p.ascii || "" };
     if (slotId !== activeMainSlotId()) {
       xferTabs?.pushBgEntry(slotId, entry);
@@ -15402,7 +15417,7 @@ async function main() {
     const isActive = slotId === activeMainSlotId();
     const emitLine = (txt) => (isActive ? pushSys(txt) : pushBgSys(slotId, txt));
     if (s === "connected") emitLine("TCP 客户端已接入");
-    else if (s === "closed") { if (isActive) stopLoop(); emitLine("对端已断开"); }
+    else if (s === "closed") { if (isActive) stopLoop(); emitLine("对端已断开"); void xferTabs?.flushArchive(slotId, true); }
     else if (s === "reconnect-failed") {
       if (isActive) stopLoop();
       emitLine("[链路] 自动重连失败，请手动重连");

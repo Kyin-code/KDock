@@ -89,14 +89,14 @@ fn split_lines(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// 拆分行首时间戳前缀（例如 `[17:40:42.280] `、`[2026-12-09 17:40:42.280] `、`17:40:42.280 `），
+/// 拆分行首时间戳前缀（例如 `[17:40:42.280] `、`[17:40:42.280 RX] `、`[2026-12-09 17:40:42.280] `、`17:40:42.280 `），
 /// 避免误伤 `[main]`、`[SFUD]` 等普通日志标签。
 fn split_timestamp_prefix(line: &str) -> (&str, &str) {
     let bytes = line.as_bytes();
     if bytes.first() == Some(&b'[') {
         if let Some(close) = line.find(']') {
             let inner = &line[1..close];
-            if looks_like_timestamp(inner) {
+            if looks_like_timestamp_tag(inner) {
                 let mut rest_idx = close + 1;
                 while rest_idx < bytes.len() && (bytes[rest_idx] == b' ' || bytes[rest_idx] == b'\t')
                 {
@@ -132,6 +132,21 @@ fn split_timestamp_prefix(line: &str) -> (&str, &str) {
         }
     }
     ("", line)
+}
+
+fn looks_like_timestamp_tag(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    if looks_like_timestamp(trimmed) {
+        return true;
+    }
+    for suffix in [" RX", " TX", " SYS"] {
+        if let Some(head) = trimmed.strip_suffix(suffix) {
+            if looks_like_timestamp(head.trim_end()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn looks_like_timestamp(inner: &str) -> bool {
@@ -691,5 +706,35 @@ mod tests {
             split_timestamp_prefix("[17:40:42.280] [SFUD] init"),
             ("[17:40:42.280] ", "[SFUD] init")
         );
+        assert_eq!(
+            split_timestamp_prefix("[17:40:42.280 RX] HELLO_CASE_TEST"),
+            ("[17:40:42.280 RX] ", "HELLO_CASE_TEST")
+        );
+        assert_eq!(
+            split_timestamp_prefix("[2026-12-10 04:50:12.345 TX] hostname"),
+            ("[2026-12-10 04:50:12.345 TX] ", "hostname")
+        );
+    }
+
+    #[test]
+    fn ignore_timestamps_with_direction_and_case_works_together() {
+        let left = "[04:50:01.100 RX] HELLO_CASE_TEST\n[04:50:01.200 RX] Linux 5.15";
+        let right = "[04:51:09.999 RX] hello_case_test\n[04:51:10.005 RX] Linux 6.12";
+        let res = build_diff(
+            left,
+            right,
+            DiffOptions {
+                ignore_timestamps: true,
+                ignore_case: true,
+                context_lines: 3,
+                ..Default::default()
+            },
+        );
+        assert_eq!(res.modified, 1);
+        let DiffBlock::Hunk { rows, .. } = &res.blocks[0] else {
+            panic!("expected hunk");
+        };
+        assert_eq!(rows[0].kind, "equal");
+        assert_eq!(rows[1].kind, "mod");
     }
 }
