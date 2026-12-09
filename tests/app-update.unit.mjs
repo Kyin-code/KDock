@@ -244,6 +244,29 @@ assert.match(
 );
 assert.match(ciWorkflow, /Get-FileHash -LiteralPath \$setup\.FullName -Algorithm SHA256/);
 assert.match(ciWorkflow, /--installer-sha256 \$installerSha256/);
+// Atomic rolling release publish order: installer & zip MUST upload before kdock-update.json,
+// and obsolete old-version assets MUST be deleted only after uploads succeed.
+const setupUploadPos = ciWorkflow.indexOf("Get-ChildItem release -Filter *setup.exe");
+const manifestUploadPos = ciWorkflow.indexOf('"release/kdock-update.json"');
+const obsoleteDeletePos = ciWorkflow.indexOf("removed obsolete asset");
+assert.ok(
+  setupUploadPos > 0 && manifestUploadPos > setupUploadPos,
+  "CI must upload the NSIS installer before kdock-update.json to avoid a 404 race window",
+);
+assert.ok(
+  obsoleteDeletePos > manifestUploadPos,
+  "CI must remove obsolete rolling assets only after uploading the new release artifacts",
+);
+assert.match(
+  appUpdateRust,
+  /\.set\("Cache-Control", "no-cache"\)/,
+  "Manifest fetch must bypass proxy caching",
+);
+assert.match(
+  appUpdateUi,
+  /refreshManifestForRetry/,
+  "Update UI must refresh the rolling manifest when a download hits 404 or retries",
+);
 
 console.log(JSON.stringify({
   ok: true,

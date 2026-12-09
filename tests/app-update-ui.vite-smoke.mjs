@@ -155,6 +155,75 @@ try {
       downloadCalls,
       launchCalls,
     };
+
+    // 回归场景：滚动 test-latest 删除旧版 0.3.50 后下载遇 404，应自动刷新清单切到 0.3.52 并完成下载。
+    const staleInfo = {
+      available: true,
+      currentVersion: "0.3.49",
+      currentBuild: "old49",
+      latestVersion: "0.3.50",
+      latestBuild: "stale50",
+      installerUrl: "https://github.com/Kyin-code/KDock/releases/download/test-latest/KDock_0.3.50_x64-setup.exe",
+      sha256: "b".repeat(64),
+      notes: "Stale build",
+    };
+    const freshInfo = {
+      available: true,
+      currentVersion: "0.3.49",
+      currentBuild: "old49",
+      latestVersion: "0.3.52",
+      latestBuild: "fresh52",
+      installerUrl: "https://github.com/Kyin-code/KDock/releases/download/test-latest/KDock_0.3.52_x64-setup.exe",
+      sha256: "c".repeat(64),
+      notes: "Fresh build",
+    };
+    const staleStorageValues = new Map();
+    const staleStorage = {
+      getItem: (k) => (staleStorageValues.has(k) ? staleStorageValues.get(k) : null),
+      setItem: (k, v) => staleStorageValues.set(k, String(v)),
+      removeItem: (k) => staleStorageValues.delete(k),
+    };
+    const attemptedUrls = [];
+    let checkCalls = 0;
+    const staleUi = createAppUpdateUi({
+      invoke: async (command, args) => {
+        if (command === "app_update_state") return { active: false, url: "" };
+        if (command === "app_update_check") {
+          checkCalls += 1;
+          return freshInfo;
+        }
+        if (command === "app_update_download") {
+          attemptedUrls.push(args.url);
+          if (args.url === staleInfo.installerUrl) {
+            throw new Error(`下载更新失败：${args.url}: status code 404`);
+          }
+          return {
+            path: "C:\\Users\\test\\AppData\\Local\\com.kyin.kdock\\updates\\KDock_0.3.52_x64-setup.exe",
+            verified: true,
+            silentUpdate: true,
+            bytes: 2048,
+          };
+        }
+        throw new Error(`unexpected command in stale test: ${command}`);
+      },
+      listen: () => {},
+      toast: () => {},
+      translate: (text) => text,
+      syncNativeView: () => {},
+      storage: staleStorage,
+    });
+    staleUi.bind();
+    staleUi.showForCheck(staleInfo, { manual: false, reason: "" });
+    staleUi.open(staleInfo);
+    downloadButton.click();
+    await waitFor(() => attemptedUrls.length === 2 && updateButton.dataset.state === "ready");
+    const staleRecovery = {
+      checkCalls,
+      attemptedUrls,
+      state: updateButton.dataset.state,
+      stored: JSON.parse(staleStorage.getItem("kdock_update_ready") || "null"),
+    };
+
     return {
       startup,
       dialogOpened,
@@ -165,6 +234,7 @@ try {
       ready,
       readyDialog,
       restored,
+      staleRecovery,
     };
   });
 
@@ -190,6 +260,14 @@ try {
       || !result.restored.dialogVisible || result.restored.downloadCalls !== 1
       || result.restored.launchCalls !== 1) {
     throw new Error(`Restored update state is wrong: ${JSON.stringify(result)}`);
+  }
+  if (result.staleRecovery.checkCalls !== 1
+      || result.staleRecovery.attemptedUrls.length !== 2
+      || !result.staleRecovery.attemptedUrls[0].includes("0.3.50")
+      || !result.staleRecovery.attemptedUrls[1].includes("0.3.52")
+      || result.staleRecovery.state !== "ready"
+      || result.staleRecovery.stored?.identity !== "0.3.52|fresh52") {
+    throw new Error(`Stale 404 auto-recovery failed: ${JSON.stringify(result.staleRecovery)}`);
   }
 
   console.log(JSON.stringify({ ok: true, ...result }, null, 2));

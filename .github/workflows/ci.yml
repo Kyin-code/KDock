@@ -387,22 +387,20 @@ jobs:
             prerelease       = -not $isStable
             target_commitish = $releaseSha
           } | ConvertTo-Json -Depth 6
-          # Existing rolling release? Then wipe its old assets and update it in place.
+          # Existing rolling release? Keep old assets downloadable while uploading
+          # new versioned artifacts; replace kdock-update.json LAST and delete
+          # obsolete old-version assets only after everything new is live.
           $existing = $null
           try {
             $existing = Invoke-RestMethod -Uri "https://api.github.com/repos/$repo/releases/tags/$tag" -Headers $head
           } catch { $existing = $null }
+          $existingByName = @{}
           if ($existing) {
             foreach ($a in @($existing.assets)) {
-              Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$repo/releases/assets/$($a.id)" -Headers $head | Out-Null
-              Write-Output "removed old asset: $($a.name)"
+              $existingByName[$a.name] = $a.id
             }
-            $rel = Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$($existing.id)" `
-              -Headers $head -ContentType "application/json" -Body ([Text.Encoding]::UTF8.GetBytes($payload))
-            # Use the id we already know: do not depend on what PATCH echoes back.
             $relId = $existing.id
-            $relUrl = if ($rel.html_url) { $rel.html_url } else { $existing.html_url }
-            Write-Output "updated release: $relUrl"
+            $relUrl = $existing.html_url
           } else {
             $rel = Invoke-RestMethod -Method Post -Uri "https://api.github.com/repos/$repo/releases" `
               -Headers $head -ContentType "application/json" -Body ([Text.Encoding]::UTF8.GetBytes($payload))
@@ -410,14 +408,36 @@ jobs:
             $relUrl = $rel.html_url
             Write-Output "created release: $relUrl"
           }
-          $assets = @("${{ steps.pack.outputs.zip }}", "release/kdock.exe", "release/kdock-update.json")
+          # Upload installer + portable zip first, then kdock.exe, and kdock-update.json LAST
+          # so the manifest never points at an installer that is still uploading (404 window).
+          $assets = @()
           $assets += (Get-ChildItem release -Filter *setup.exe -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          $assets += @("${{ steps.pack.outputs.zip }}", "release/kdock.exe", "release/kdock-update.json")
+          $uploadedNames = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
           foreach ($f in $assets) {
             $n = Split-Path $f -Leaf
+            if ($existingByName.ContainsKey($n)) {
+              Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$repo/releases/assets/$($existingByName[$n])" -Headers $head | Out-Null
+              $existingByName.Remove($n)
+              Write-Output "replaced existing asset: $n"
+            }
             Invoke-RestMethod -Method Post -Headers $head -ContentType "application/octet-stream" `
               -Uri "https://uploads.github.com/repos/$repo/releases/$relId/assets?name=$([uri]::EscapeDataString($n))" `
               -InFile $f | Out-Null
+            [void]$uploadedNames.Add($n)
             Write-Output "uploaded: $n"
+          }
+          if ($existing) {
+            $rel = Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/$repo/releases/$relId" `
+              -Headers $head -ContentType "application/json" -Body ([Text.Encoding]::UTF8.GetBytes($payload))
+            if ($rel.html_url) { $relUrl = $rel.html_url }
+            Write-Output "updated release: $relUrl"
+            foreach ($oldName in @($existingByName.Keys)) {
+              if (-not $uploadedNames.Contains($oldName)) {
+                Invoke-RestMethod -Method Delete -Uri "https://api.github.com/repos/$repo/releases/assets/$($existingByName[$oldName])" -Headers $head | Out-Null
+                Write-Output "removed obsolete asset: $oldName"
+              }
+            }
           }
           # Keep the rolling tag pointing at the build that is actually attached to it.
           if (-not $isStable) {

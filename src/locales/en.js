@@ -2931,4 +2931,5 @@ export const EN = {
   "展开未改动行": "Expand unchanged lines",
   "差异行数过多，已截断显示": "Diff is too large and was truncated",
   "差异概览标尺（点击跳转）": "Diff overview ruler (click to jump)",
+  "检测到新版更新包，已切换至最新地址继续下载": "Newer release detected, switching to latest installer",
 };

@@ -270,8 +270,28 @@ export function createAppUpdateUi({
     persistReady();
   }
 
+  function isStaleReleaseError(err) {
+    const text = String(err || "");
+    return /\bstatus\s+code\s+(?:404|410)\b|\bHTTP\s+(?:404|410)\b|\b404\b/i.test(text);
+  }
+
+  async function refreshManifestForRetry(currentInfo) {
+    try {
+      const fresh = await invoke("app_update_check");
+      if (!fresh || typeof fresh !== "object") return { status: "unchanged", info: currentInfo };
+      if (!fresh.available) return { status: "uptodate", info: fresh };
+      if (fresh.installerUrl && fresh.installerUrl !== currentInfo?.installerUrl) {
+        return { status: "updated", info: fresh };
+      }
+      return { status: "unchanged", info: fresh };
+    } catch (_) {
+      return { status: "unchanged", info: currentInfo };
+    }
+  }
+
   async function runDownload(info, { silentStart = false } = {}) {
     if (!info || appUpdateBusy) return;
+    let target = info;
     appUpdateBusy = true;
     if (!silentStart) {
       appUpdatePhase = "downloading";
@@ -292,10 +312,45 @@ export function createAppUpdateUi({
       paintIndicator();
     }
     try {
-      const got = await invoke("app_update_download", {
-        url: info.installerUrl,
-        sha256: String(info.sha256 || ""),
-      });
+      let got;
+      try {
+        got = await invoke("app_update_download", {
+          url: target.installerUrl,
+          sha256: String(target.sha256 || ""),
+        });
+      } catch (firstErr) {
+        // 滚动 test-latest 发布新版后会删除旧安装包（404）：自动刷新一次清单并切换至最新安装包续下。
+        if (!isStaleReleaseError(firstErr)) throw firstErr;
+        const refreshed = await refreshManifestForRetry(target);
+        if (refreshed.status === "uptodate") {
+          clearPersistedReady();
+          resetState();
+          hide();
+          toast(en("已是最新版本"));
+          return;
+        }
+        if (refreshed.status !== "updated") throw firstErr;
+        target = refreshed.info;
+        pendingAppUpdate = target;
+        pendingAppUpdateDownload = null;
+        pendingAppUpdateSilent = false;
+        appUpdatePhase = "downloading";
+        appUpdatePercent = 0;
+        appUpdateReceived = 0;
+        appUpdateTotal = 0;
+        appUpdateDownloadId = 0;
+        appUpdateSpeedBps = 0;
+        speedAnchorAt = 0;
+        speedAnchorBytes = 0;
+        appUpdateError = "";
+        paintDialog();
+        paintIndicator();
+        toast(en("检测到新版更新包，已切换至最新地址继续下载"));
+        got = await invoke("app_update_download", {
+          url: target.installerUrl,
+          sha256: String(target.sha256 || ""),
+        });
+      }
       applyReadyDownload(got);
       const box = document.getElementById("app-update-dlg");
       const readyText = pendingAppUpdateSilent
@@ -455,11 +510,28 @@ export function createAppUpdateUi({
       hide();
     });
     on("app-update-download", async () => {
-      const info = pendingAppUpdate;
+      let info = pendingAppUpdate;
       if (!info || appUpdateBusy) return;
       if (pendingAppUpdateDownload) {
         await launch(pendingAppUpdateSilent);
         return;
+      }
+      // 失败后点「重试下载」时，先尝试拉取最新滚动清单，避免继续请求已被覆盖的旧包。
+      if (appUpdatePhase === "error") {
+        const refreshed = await refreshManifestForRetry(info);
+        if (refreshed.status === "uptodate") {
+          clearPersistedReady();
+          resetState();
+          hide();
+          toast(en("已是最新版本"));
+          return;
+        }
+        if (refreshed.status === "updated") {
+          info = refreshed.info;
+          pendingAppUpdate = info;
+          paintDialog();
+          paintIndicator();
+        }
       }
       await runDownload(info);
     });

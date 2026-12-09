@@ -522,6 +522,8 @@ fn fetch_manifest() -> Result<String, String> {
     let response = agent
         .get(UPDATE_MANIFEST_URL)
         .set("Accept", "application/json")
+        .set("Cache-Control", "no-cache")
+        .set("Pragma", "no-cache")
         .timeout(std::time::Duration::from_secs(8))
         .call()
         .map_err(|e| format!("检查更新失败：{e}"))?;
@@ -735,15 +737,23 @@ fn save_resume_state(state_path: &Path, state: &DownloadState) {
     }
 }
 
-fn refresh_range_url(original_url: &str) -> Result<String, String> {
-    let agent = update_agent(original_url)?;
+enum RefreshUrlError {
+    Gone(u16),
+    Other,
+}
+
+fn refresh_range_url(original_url: &str) -> Result<String, RefreshUrlError> {
+    let agent = update_agent(original_url).map_err(|_| RefreshUrlError::Other)?;
     let resp = agent
         .get(original_url)
         .set("Accept", "application/octet-stream")
         .set("Range", "bytes=0-0")
         .timeout(Duration::from_secs(30))
         .call()
-        .map_err(|e| format!("刷新下载地址失败：{e}"))?;
+        .map_err(|e| match e {
+            ureq::Error::Status(code @ (404 | 410), _) => RefreshUrlError::Gone(code),
+            _ => RefreshUrlError::Other,
+        })?;
     let resolved = resp.get_url().to_string();
     let _ = std::io::copy(&mut resp.into_reader().take(16), &mut std::io::sink());
     Ok(resolved)
@@ -981,10 +991,18 @@ where
                                         .unwrap_or_else(|p| p.into_inner())
                                         .clone();
                                     if current == target_url {
-                                        if let Ok(fresh) = refresh_range_url(original_url) {
-                                            *active_url
-                                                .write()
-                                                .unwrap_or_else(|p| p.into_inner()) = fresh;
+                                        match refresh_range_url(original_url) {
+                                            Ok(fresh) => {
+                                                *active_url
+                                                    .write()
+                                                    .unwrap_or_else(|p| p.into_inner()) = fresh;
+                                            }
+                                            Err(RefreshUrlError::Gone(gone)) => {
+                                                // 滚动 Release 已覆盖旧版安装包，直接中止重试交给上层刷新清单。
+                                                last_err = format!("安装包地址已失效（status code {gone}）");
+                                                break;
+                                            }
+                                            Err(RefreshUrlError::Other) => {}
                                         }
                                     }
                                     agent = None;
