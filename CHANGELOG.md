@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.56 -->
+## v0.3.56
+
+### 修复
+
+- fix(transfer): polish compare, readable session archives, multi-slot agent tools and workflow isolation
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.55 -->
 ## v0.3.55
 
