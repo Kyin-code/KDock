@@ -10,7 +10,8 @@ import { sanitizeTransferPrefs } from "./transfer-prefs.js";
 import { formatHexDump, splitTransferLines } from "./transfer-log.js";
 
 export const TRANSFER_TABS_KEY = "kdock_transfer_tabs";
-export const DEFAULT_PATH_TEMPLATE = "{root}/{port}/{date}/{session}";
+export const SESSION_ROOT_FOLDER = "KDock-Sessions";
+export const DEFAULT_PATH_TEMPLATE = "{root}/KDock-Sessions/{target}";
 
 export function sanitizePathSegment(raw, fallback = "default") {
   const cleaned = String(raw ?? "")
@@ -18,9 +19,175 @@ export function sanitizePathSegment(raw, fallback = "default") {
     .replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "_")
     .replace(/\.{2,}/g, "_")
     .replace(/_+/g, "_")
-    .replace(/^[\s.]+|[\s.]+$/g, "")
+    .replace(/^[\s._]+|[\s._]+$/g, "")
     .slice(0, 64);
   return cleaned || fallback;
+}
+
+function isIpLiteral(raw) {
+  const s = String(raw || "").trim().replace(/^\[|\]$/g, "");
+  if (!s) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(s)) return true;
+  if (s.includes(":") && /^[0-9a-fA-F:]+$/.test(s)) return true;
+  return false;
+}
+
+/**
+ * 从 SSH 会话收到的终端提示符 / OSC 窗口标题中提取远端主机名（如 `pi@raspberrypi:~$ ` -> `raspberrypi`），
+ * 方便用 IP 连接 SSH 时仍按真实主机名归类对话历史文件夹。
+ */
+export function extractSshHostname(entries) {
+  if (!Array.isArray(entries) || !entries.length) return "";
+  const isValidHost = (h) => {
+    if (!h || h.length > 48) return false;
+    if (isIpLiteral(h)) return false;
+    if (!/[A-Za-z]/.test(h)) return false;
+    const lower = h.toLowerCase();
+    if (lower === "localhost" || lower === "unknown" || lower === "none") return false;
+    return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(h);
+  };
+  // 从近期 RX 输出倒序扫描（最近 80 条足够命中 shell 提示符或 OSC 标题）
+  const start = Math.max(0, entries.length - 80);
+  for (let i = entries.length - 1; i >= start; i--) {
+    const e = entries[i];
+    if (!e || e.dir !== "RX") continue;
+    const raw = String(e.text || "");
+    if (!raw) continue;
+    // 1) OSC 窗口标题：\x1b]0;user@hostname: ...\x07
+    const osc = raw.match(/\u001b\][02];[^\u0007\u001b\r\n]*?[A-Za-z_][A-Za-z0-9._-]{0,31}@([A-Za-z0-9][A-Za-z0-9._-]{0,47})(?:[: \t\u0007\u001b]|$)/);
+    if (osc && isValidHost(osc[1])) return osc[1];
+    // 2) 剥离 ANSI 后的常见提示符：`pi@raspberrypi:~$ ` / `pi@raspberrypi:~$ ls` / `[root@jetson-orin ~]# `
+    const clean = stripAnsiAndBackspace(raw);
+    const lines = clean.split(/\r?\n/);
+    for (let j = lines.length - 1; j >= 0; j--) {
+      const line = lines[j].trim();
+      if (!line || line.length > 180) continue;
+      const m = line.match(/^(?:\([^)\r\n]{1,32}\)\s*)?(?:\[)?[A-Za-z_][A-Za-z0-9._-]{0,31}@([A-Za-z0-9][A-Za-z0-9._-]{0,47})(?:[: \t][^\r\n]{0,80}?)?(?:\])?[#$%>](?:\s|$)/);
+      if (m && isValidHost(m[1])) return m[1];
+    }
+  }
+  return "";
+}
+
+function stripHostPort(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const v6 = s.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (v6) return v6[1];
+  const idx = s.lastIndexOf(":");
+  if (idx > 0 && /^\d+$/.test(s.slice(idx + 1)) && s.indexOf(":") === idx) {
+    return s.slice(0, idx);
+  }
+  return s;
+}
+
+/**
+ * 为当前连接生成易于追溯的分类子文件夹名：
+ * - 串口：直接用端口名（如 `COM7`）；
+ * - SSH：优先主机名（如 `raspberrypi` / `jetson-orin`），仅知 IP 时用 `ssh_<ip>`；
+ * - TCP：`tcp_<ip>`（服务端未连入时用 `tcp_server_<port>`）；
+ * - UDP：`udp_<ip>`（仅监听本地端口时用 `udp_port_<port>`）。
+ */
+export function resolveSessionTarget({
+  mode = "serial",
+  port = "",
+  host = "",
+  remoteHost = "",
+  localPort = "",
+  serverPort = "",
+  statsLabel = "",
+  detectedHostname = "",
+  index = 1,
+} = {}) {
+  const idx = Math.max(1, Number(index) || 1);
+  const label = String(statsLabel || "").trim();
+  const m = String(mode || "serial").toLowerCase();
+
+  if (m === "serial") {
+    const com = (label.match(/\b(COM\d+)\b/i) || String(port || "").match(/\b(COM\d+)\b/i));
+    if (com) return com[1].toUpperCase();
+    const dev = String(port || "").trim().split(/[\\/]/).pop();
+    if (dev) return sanitizePathSegment(dev, `serial_${idx}`);
+    return `serial_main_${idx}`;
+  }
+
+  if (m === "ssh") {
+    const mLbl = label.match(/^SSH\s+(?:[^@\s]+@)?(\[[^\]]+\]|[^\s:]+)(?::\d+)?$/i);
+    const cfgHost = stripHostPort(mLbl ? mLbl[1] : host);
+    if (cfgHost && !isIpLiteral(cfgHost)) {
+      return sanitizePathSegment(cfgHost, `ssh_${idx}`);
+    }
+    const det = String(detectedHostname || "").trim();
+    if (det && !isIpLiteral(det)) {
+      return sanitizePathSegment(det, `ssh_${idx}`);
+    }
+    if (cfgHost) {
+      return sanitizePathSegment(`ssh_${cfgHost}`, `ssh_${idx}`);
+    }
+    return `ssh_main_${idx}`;
+  }
+
+  if (m === "tcp_client") {
+    const mLbl = label.match(/^TCP\s+(?!监听)(\S+)/i);
+    const ip = stripHostPort(mLbl ? mLbl[1] : host);
+    if (ip) return sanitizePathSegment(`tcp_${ip}`, `tcp_${idx}`);
+    return `tcp_main_${idx}`;
+  }
+
+  if (m === "tcp_server") {
+    const isWildcard = (h) => !h || h === "0.0.0.0" || h === "::" || h === "[::]";
+    const mListen = label.match(/^TCP\s+监听\s+(\S+)/i);
+    if (mListen) {
+      const bound = stripHostPort(mListen[1]);
+      if (!isWildcard(bound)) return sanitizePathSegment(`tcp_${bound}`, `tcp_${idx}`);
+    } else {
+      const peer = label.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+      if (peer && !isWildcard(peer[1])) return sanitizePathSegment(`tcp_${peer[1]}`, `tcp_${idx}`);
+    }
+    const sp = String(serverPort || "").trim();
+    return sanitizePathSegment(sp ? `tcp_server_${sp}` : `tcp_server_${idx}`, `tcp_${idx}`);
+  }
+
+  if (m === "udp") {
+    const mLbl = label.match(/^UDP\s+\S+\s*<->\s*(\S+)/i);
+    const ip = stripHostPort(mLbl ? mLbl[1] : remoteHost);
+    if (ip && ip !== "0.0.0.0" && ip !== "::") return sanitizePathSegment(`udp_${ip}`, `udp_${idx}`);
+    const mLocal = label.match(/^UDP\s+本地\s+(\S+)/i);
+    const localHost = mLocal ? stripHostPort(mLocal[1]) : "";
+    if (localHost && localHost !== "0.0.0.0" && localHost !== "::") {
+      return sanitizePathSegment(`udp_${localHost}`, `udp_${idx}`);
+    }
+    const lp = String(localPort || "").trim();
+    return sanitizePathSegment(lp ? `udp_port_${lp}` : `udp_main_${idx}`, `udp_${idx}`);
+  }
+
+  return sanitizePathSegment(`${m}_${idx}`, `main_${idx}`);
+}
+
+export function buildSessionFileName({ target = "session", ext = "jsonl", now = new Date() } = {}) {
+  const p2 = (n) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}_${p2(now.getHours())}-${p2(now.getMinutes())}-${p2(now.getSeconds())}`;
+  const tag = sanitizePathSegment(target, "session");
+  const cleanExt = String(ext || "jsonl").replace(/^\.+/, "") || "jsonl";
+  return `${stamp}_${tag}.${cleanExt}`;
+}
+
+function normalizeBaseRoot(rawRoot, sep) {
+  const clean = String(rawRoot || "").trim().replace(/[\\/]+$/, "");
+  if (!clean) return { baseRoot: "", sessionsRoot: "" };
+  const escFolder = SESSION_ROOT_FOLDER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const reNested = new RegExp(`^(.*?)[\\\\/]${escFolder}(?:[\\\\/].*)?$`, "i");
+  const m = clean.match(reNested);
+  if (m) {
+    if (m[1]) {
+      const base = m[1].replace(/[\\/]+$/, "");
+      return { baseRoot: base, sessionsRoot: `${base}${sep}${SESSION_ROOT_FOLDER}` };
+    }
+    if (clean.startsWith("/")) {
+      return { baseRoot: "/", sessionsRoot: `/${SESSION_ROOT_FOLDER}` };
+    }
+  }
+  return { baseRoot: clean, sessionsRoot: `${clean}${sep}${SESSION_ROOT_FOLDER}` };
 }
 
 export function resolveStoragePath({
@@ -29,28 +196,50 @@ export function resolveStoragePath({
   index = 1,
   name = "",
   port = "",
+  host = "",
+  remoteHost = "",
+  localPort = "",
+  serverPort = "",
+  statsLabel = "",
+  detectedHostname = "",
   mode = "serial",
   now = new Date(),
   fileName = "",
 } = {}) {
-  const cleanRoot = String(root || "").trim().replace(/[\\/]+$/, "");
-  const sep = cleanRoot.includes("\\") ? "\\" : (cleanRoot.includes("/") ? "/" : "\\");
+  const rawRoot = String(root || "").trim().replace(/[\\/]+$/, "");
+  const sep = rawRoot.includes("\\") ? "\\" : (rawRoot.includes("/") ? "/" : "\\");
+  const { baseRoot, sessionsRoot } = normalizeBaseRoot(rawRoot, sep);
   const p2 = (n) => String(n).padStart(2, "0");
   const dateStr = `${now.getFullYear()}-${p2(now.getMonth() + 1)}-${p2(now.getDate())}`;
   const timeStr = `${p2(now.getHours())}${p2(now.getMinutes())}${p2(now.getSeconds())}`;
   const idxStr = String(Math.max(1, Number(index) || 1));
   const modeSeg = sanitizePathSegment(mode || "serial", "serial");
-  const portSeg = sanitizePathSegment(port || modeSeg, modeSeg);
+  const targetSeg = resolveSessionTarget({
+    mode,
+    port,
+    host,
+    remoteHost,
+    localPort,
+    serverPort,
+    statsLabel,
+    detectedHostname,
+    index,
+  });
+  const portSeg = mode === "serial" ? sanitizePathSegment(port || targetSeg, targetSeg) : targetSeg;
+  const hostSeg = sanitizePathSegment(detectedHostname || stripHostPort(host || remoteHost) || targetSeg, targetSeg);
   const nameSeg = sanitizePathSegment(name || `main_${idxStr}`, `main_${idxStr}`);
   const sessionSeg = `main_${idxStr}`;
 
   const rawTpl = String(template || "").trim();
-  let dir = cleanRoot;
+  let dir = sessionsRoot ? `${sessionsRoot}${sep}${targetSeg}` : targetSeg;
   let usedTemplate = false;
   if (rawTpl) {
     usedTemplate = true;
     const vars = {
-      root: cleanRoot,
+      root: baseRoot,
+      sessionsroot: sessionsRoot,
+      target: targetSeg,
+      host: hostSeg,
       index: idxStr,
       name: nameSeg,
       port: portSeg,
@@ -59,13 +248,13 @@ export function resolveStoragePath({
       time: timeStr,
       session: sessionSeg,
     };
-    let expanded = rawTpl.replace(/\{(root|index|name|port|mode|date|time|session)\}/gi, (_, key) => {
+    let expanded = rawTpl.replace(/\{(root|sessionsroot|target|host|index|name|port|mode|date|time|session)\}/gi, (_, key) => {
       return vars[key.toLowerCase()] ?? "";
     });
-    const hasRootToken = /\{root\}/i.test(rawTpl);
+    const hasRootToken = /\{(root|sessionsroot)\}/i.test(rawTpl);
     const isAbs = /^[A-Za-z]:[\\/]/.test(expanded) || expanded.startsWith("/") || expanded.startsWith("\\\\");
-    if (!hasRootToken && !isAbs && cleanRoot) {
-      expanded = `${cleanRoot}${sep}${expanded}`;
+    if (!hasRootToken && !isAbs && baseRoot) {
+      expanded = `${baseRoot}${sep}${expanded}`;
     }
     // 清理相对段与多余分隔符，保留盘符 / UNC 前缀
     const isUnc = expanded.startsWith("\\\\");
@@ -86,7 +275,7 @@ export function resolveStoragePath({
   const fullPath = cleanFile
     ? (dir ? `${dir.replace(/[\\/]+$/, "")}${sep}${cleanFile}` : cleanFile)
     : dir;
-  return { dir, fullPath, usedTemplate };
+  return { baseRoot, sessionsRoot, target: targetSeg, dir, fullPath, usedTemplate };
 }
 
 export function sanitizeTabsState(raw, fallbackPrefs = null) {
@@ -806,6 +995,7 @@ export async function createTransferTabsBridge(ctx) {
   // captureActive() 永远只回写到 mountedLinkId，绝不会误把旧页签数组引用覆盖到新建或刚切换的目标页签上。
   let mountedLinkId = null;
   let switchSeq = 0;
+  let lastPreviewDir = null;
 
   function ensureCompareCtrl() {
     if (compareCtrlPromise) return compareCtrlPromise;
@@ -851,29 +1041,164 @@ export async function createTransferTabsBridge(ctx) {
 
   function resolvePath(fileName = "") {
     const root = $("sess-dir")?.value.trim()
+      || storage.getItem("kdock_sess_dir")?.trim()
       || $("fl-save-dir")?.value.trim()
       || storage.getItem("kdock_output_dir")?.trim()
       || "";
     const tpl = $("sess-path-tpl")?.value.trim() || "";
     const tab = manager.activeLinkTab();
+    const p = tab?.prefs || {};
     const curMode = getMode();
-    const portVal = curMode === "serial" ? ($("ports")?.value || $("ports")?.dataset?.savedPort || "") : "";
+    const portVal = curMode === "serial" ? ($("ports")?.value || $("ports")?.dataset?.savedPort || p.port || "") : "";
+    const hostVal = curMode === "ssh"
+      ? ($("ssh-host")?.value.trim() || p.sshHost || "")
+      : curMode === "tcp_client"
+        ? ($("tcp-client-host")?.value.trim() || p.tcpClientHost || "")
+        : "";
+    const remoteHost = curMode === "udp" ? ($("udp-remote-host")?.value.trim() || p.udpRemoteHost || "") : "";
+    const localPort = curMode === "udp" ? ($("udp-local-port")?.value.trim() || p.udpLocalPort || "") : "";
+    const serverPort = curMode === "tcp_server" ? ($("tcp-server-port")?.value.trim() || p.tcpServerPort || "") : "";
+    const statsLabel = (tab?.stats?.connected || tab?.stats?.listening) ? (tab.stats.label || "") : "";
+
+    let detectedHostname = "";
+    if (curMode === "ssh" && tab) {
+      const mLbl = statsLabel.match(/^SSH\s+(?:[^@\s]+@)?(\[[^\]]+\]|[^\s:]+)(?::\d+)?$/i);
+      const sshHostNow = stripHostPort(mLbl ? mLbl[1] : hostVal);
+      if (tab.detectedHostKey !== sshHostNow) {
+        tab.detectedHostKey = sshHostNow;
+        tab.detectedHostname = "";
+        tab._hostScanCount = 0;
+      }
+      if (!tab.detectedHostname && (!sshHostNow || isIpLiteral(sshHostNow))) {
+        const rt = tab.id === mountedLinkId ? captureRuntime() : tab;
+        const bufLen = (rt?.rxBuffer?.length || 0) + (rt?.rxPending?.length || 0);
+        if (bufLen > 0 && bufLen !== tab._hostScanCount) {
+          tab._hostScanCount = bufLen;
+          const entries = rt?.rxPending?.length
+            ? [...(rt.rxBuffer || []), ...rt.rxPending]
+            : (rt?.rxBuffer || []);
+          const found = extractSshHostname(entries);
+          if (found) tab.detectedHostname = found;
+        }
+      }
+      detectedHostname = tab.detectedHostname || "";
+    }
+
     return resolveStoragePath({
       root,
       template: tpl,
       index: tab ? tab.id : 1,
       name: tab ? tab.alias : "",
       port: portVal,
+      host: hostVal,
+      remoteHost,
+      localPort,
+      serverPort,
+      statsLabel,
+      detectedHostname,
       mode: curMode,
       fileName,
     });
   }
 
-  function refreshPreview() {
+  function refreshPreview(force = false) {
     const el = $("sess-path-preview");
     const resolved = resolvePath();
-    if (el) el.textContent = resolved.dir ? `${en("保存路径预览")}: ${resolved.dir}` : "";
-    onPathChange?.(resolved);
+    const dirChanged = lastPreviewDir !== null && resolved.dir !== lastPreviewDir;
+    const text = resolved.dir ? `${en("保存路径预览")}: ${resolved.dir}` : "";
+    if (el && el.textContent !== text) el.textContent = text;
+    if (force || lastPreviewDir === null || dirChanged) {
+      lastPreviewDir = resolved.dir;
+      onPathChange?.(resolved, dirChanged);
+    }
+    return resolved;
+  }
+
+  async function prepareSaveTarget(ext = "jsonl") {
+    const base = resolvePath();
+    const fileName = buildSessionFileName({ target: base.target, ext });
+    const resolved = resolvePath(fileName);
+    if (resolved.dir) {
+      await invoke("ensure_dir", { path: resolved.dir }).catch(() => {});
+    }
+    return resolved;
+  }
+
+  async function defaultLoadDir() {
+    const r = resolvePath();
+    const candidate = r.dir || r.sessionsRoot || r.baseRoot;
+    if (!candidate) return "";
+    return (await invoke("resolve_existing_dir", { path: candidate }).catch(() => null))
+      || r.baseRoot
+      || candidate;
+  }
+
+  function rememberRootDir(filePath) {
+    const d0 = String(filePath || "").replace(/[\\/][^\\/]*$/, "").trim();
+    if (!d0) return "";
+    const cur = resolvePath();
+    const sep = d0.includes("\\") ? "\\" : (d0.includes("/") ? "/" : "\\");
+    let nextRoot = "";
+    if (cur.dir && d0.toLowerCase() === cur.dir.toLowerCase() && cur.baseRoot) {
+      nextRoot = cur.baseRoot;
+    } else {
+      nextRoot = normalizeBaseRoot(d0, sep).baseRoot || d0;
+    }
+    if (!nextRoot) return "";
+    const prevSaved = storage.getItem("kdock_sess_dir") || "";
+    try { storage.setItem("kdock_sess_dir", nextRoot); } catch (_) {}
+    const dirInput = $("sess-dir");
+    if (dirInput && (!dirInput.value.trim() || dirInput.value.trim() === prevSaved)) {
+      dirInput.value = nextRoot;
+    }
+    return nextRoot;
+  }
+
+  async function saveSession({ dlgSave, toast, pushSys, outPathSet }) {
+    try {
+      const target = await prepareSaveTarget("jsonl");
+      const p = await dlgSave({ title: "保存会话日志", defaultPath: target.fullPath });
+      if (!p) return;
+      rememberRootDir(p);
+      const n = await invoke("save_session", { path: p, slotId: manager.activeLinkId });
+      outPathSet(p);
+      toast(`已保存 ${n} 行到 ${p}`);
+      pushSys(`[会话] 已保存 ${n} 行到 ${p}`);
+    } catch (e) { toast(String(e)); }
+  }
+
+  async function loadSession({ dlgOpen, toast, pushSys, outPathSet, reloadFromBackend }) {
+    try {
+      const defaultPath = await defaultLoadDir();
+      const p = await dlgOpen({
+        title: "加载会话日志",
+        multiple: false,
+        directory: false,
+        defaultPath: defaultPath || undefined,
+        filters: [{ name: "日志", extensions: ["jsonl", "json", "txt"] }],
+      });
+      if (!p) return;
+      const path0 = typeof p === "string" ? p : p.path;
+      rememberRootDir(path0);
+      const n = await invoke("load_session", { path: path0, slotId: manager.activeLinkId });
+      outPathSet(path0);
+      toast(`已从 ${path0} 加载 ${n} 行`);
+      pushSys(`[会话] 已从 ${path0} 加载 ${n} 行`);
+      await reloadFromBackend();
+    } catch (e) { toast(String(e)); }
+  }
+
+  async function exportCsv({ dlgSave, toast, pushSys, outPathSet }) {
+    try {
+      const target = await prepareSaveTarget("csv");
+      const p = await dlgSave({ title: "导出 CSV", defaultPath: target.fullPath });
+      if (!p) return;
+      rememberRootDir(p);
+      const n = await invoke("export_csv", { path: p, slotId: manager.activeLinkId });
+      outPathSet(p);
+      toast(`已导出 ${n} 行到 ${p}`);
+      pushSys(`[会话] 已导出 ${n} 行到 ${p}`);
+    } catch (e) { toast(String(e)); }
   }
 
   function flushTabPending(tab) {
@@ -933,7 +1258,7 @@ export async function createTransferTabsBridge(ctx) {
     if (portSel && p.port && lastPorts.length && !lastPorts.includes(p.port)) {
       ensureMissingPort(portSel, p.port);
     }
-    refreshPreview();
+    refreshPreview(true);
     onSyncAscii?.(tab.asciiMode, tab.id);
     onSyncFraming?.(false);
   }
@@ -1080,6 +1405,12 @@ export async function createTransferTabsBridge(ctx) {
     saveCurrentPrefs,
     resolvePath,
     refreshPreview,
+    prepareSaveTarget,
+    defaultLoadDir,
+    rememberRootDir,
+    saveSession,
+    loadSession,
+    exportCsv,
     getLogText,
     pushBgEntry,
     pushBgTail,

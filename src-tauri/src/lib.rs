@@ -4088,15 +4088,52 @@ fn file_write_text(path: String, content: String) -> Result<serde_json::Value, S
 }
 
 #[tauri::command]
+fn ensure_dir(path: String) -> Result<String, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("目录路径不能为空".into());
+    }
+    let p = std::path::PathBuf::from(trimmed);
+    std::fs::create_dir_all(&p).map_err(|e| format!("创建目录失败 {trimmed}: {e}"))?;
+    Ok(p.to_string_lossy().to_string())
+}
+
+fn resolve_existing_folder(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if path.is_dir() {
+        return Some(path.to_path_buf());
+    }
+    if path.is_file() {
+        return path.parent().map(|p| p.to_path_buf());
+    }
+    let mut cur = path.parent();
+    while let Some(p) = cur {
+        if p.is_dir() {
+            return Some(p.to_path_buf());
+        }
+        cur = p.parent();
+    }
+    None
+}
+
+#[tauri::command]
+fn resolve_existing_dir(path: String) -> Option<String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    resolve_existing_folder(std::path::Path::new(trimmed))
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 fn open_folder(path: String) -> Result<(), String> {
     let p = std::path::PathBuf::from(&path);
-    if !p.exists() {
-        return Err(format!("目录不存在: {path}"));
-    }
+    let target = resolve_existing_folder(&p)
+        .ok_or_else(|| format!("目录不存在: {path}"))?;
     #[cfg(windows)]
     {
         std::process::Command::new("explorer")
-            .arg(&path)
+            .arg(&target)
             .spawn()
             .map_err(|e| format!("打开失败: {e}"))?;
         Ok(())
@@ -4747,8 +4784,30 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> tauri::window::Color {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_payload, hsl_to_rgb, Direction, MainLinks, RxFramer, RxFramingConfig, RxFramingMode};
+    use super::{
+        encode_payload, hsl_to_rgb, resolve_existing_folder, Direction, MainLinks, RxFramer,
+        RxFramingConfig, RxFramingMode,
+    };
     use std::time::Duration;
+
+    #[test]
+    fn resolve_existing_folder_falls_back_to_nearest_parent() {
+        let base = std::env::temp_dir().join(format!(
+            "kdock_resolve_folder_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let sessions = base.join("KDock-Sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+
+        assert_eq!(resolve_existing_folder(&sessions), Some(sessions.clone()));
+        let missing_target = sessions.join("COM7");
+        assert_eq!(resolve_existing_folder(&missing_target), Some(sessions.clone()));
+        let missing_deep = missing_target.join("nested").join("session.jsonl");
+        assert_eq!(resolve_existing_folder(&missing_deep), Some(sessions.clone()));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn main_links_pool_isolates_slots_and_never_renumbers_remaining_tabs() {
@@ -5379,6 +5438,8 @@ pub fn run() {
             fw_info_server,
             server_fw_list,
             default_save_dir,
+            ensure_dir,
+            resolve_existing_dir,
             open_folder,
             file_digest,
             file_read_text,

@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
 import {
+  buildSessionFileName,
   createTransferTabsBridge,
   createTransferTabsManager,
   DEFAULT_PATH_TEMPLATE,
+  extractSshHostname,
   formatTabSubLabel,
   formatTabVisibleText,
+  resolveSessionTarget,
   resolveStoragePath,
   sanitizePathSegment,
   sanitizeTabsState,
+  SESSION_ROOT_FOLDER,
 } from "../src/transfer-tabs.js";
 
 // 1) Monotonic non-renumbering IDs on close (#1, #2, #3 -> close #2 -> #3 stays #3, next is #4)
@@ -57,9 +61,28 @@ import {
   assert.deepEqual(mgr.linkTabs().map((t) => t.id), [3]);
 }
 
-// 2) Storage path template resolution + sanitization
+// 2) Storage path classification under KDock-Sessions + template resolution + sanitization
 {
   const fixedNow = new Date(2026, 11, 9, 20, 15, 30); // 2026-12-09 20:15:30
+
+  // Default (blank template) organizes under <root>\KDock-Sessions\<target>
+  const com7 = resolveStoragePath({
+    root: "D:\\KDockLogs",
+    template: "",
+    index: 1,
+    port: "COM7",
+    mode: "serial",
+    now: fixedNow,
+    fileName: buildSessionFileName({ target: "COM7", ext: "jsonl", now: fixedNow }),
+  });
+  assert.equal(com7.baseRoot, "D:\\KDockLogs");
+  assert.equal(com7.sessionsRoot, `D:\\KDockLogs\\${SESSION_ROOT_FOLDER}`);
+  assert.equal(com7.target, "COM7");
+  assert.equal(com7.dir, "D:\\KDockLogs\\KDock-Sessions\\COM7");
+  assert.equal(com7.fullPath, "D:\\KDockLogs\\KDock-Sessions\\COM7\\2026-12-09_20-15-30_COM7.jsonl");
+  assert.equal(com7.usedTemplate, false);
+
+  // Explicit default template also resolves identically
   const r1 = resolveStoragePath({
     root: "D:\\KDockLogs",
     template: DEFAULT_PATH_TEMPLATE,
@@ -69,12 +92,22 @@ import {
     now: fixedNow,
     fileName: "session.jsonl",
   });
-  assert.equal(r1.dir, "D:\\KDockLogs\\COM5\\2026-12-09\\main_2");
-  assert.equal(r1.fullPath, "D:\\KDockLogs\\COM5\\2026-12-09\\main_2\\session.jsonl");
+  assert.equal(r1.dir, "D:\\KDockLogs\\KDock-Sessions\\COM5");
+  assert.equal(r1.fullPath, "D:\\KDockLogs\\KDock-Sessions\\COM5\\session.jsonl");
   assert.equal(r1.usedTemplate, true);
 
+  // Already inside KDock-Sessions\<oldTarget> must NEVER double-nest KDock-Sessions
+  const noNest = resolveStoragePath({
+    root: "D:\\KDockLogs\\KDock-Sessions\\COM7",
+    template: "",
+    mode: "tcp_client",
+    host: "192.168.1.50",
+  });
+  assert.equal(noNest.baseRoot, "D:\\KDockLogs");
+  assert.equal(noNest.dir, "D:\\KDockLogs\\KDock-Sessions\\tcp_192.168.1.50");
+
   // Traversal and illegal characters sanitized
-  assert.equal(sanitizePathSegment("..\\COM:3*?/"), "_COM_3_");
+  assert.equal(sanitizePathSegment("..\\COM:3*?/"), "COM_3");
   const r2 = resolveStoragePath({
     root: "D:\\Logs",
     template: "{port}/{date}/../{index}",
@@ -350,4 +383,160 @@ import {
   assert.equal(tcpConnected.text, "192.168.1.66:9000");
 }
 
-console.log(JSON.stringify({ ok: true, tests: 7 }));
+// 7) Per-protocol session folder classification & SSH hostname auto-detection
+{
+  // Serial -> COM7
+  assert.equal(resolveSessionTarget({ mode: "serial", port: "com7" }), "COM7");
+  assert.equal(resolveSessionTarget({ mode: "serial", statsLabel: "COM12 @ 115200 8N1" }), "COM12");
+
+  // SSH -> configured hostname directly; if IP, prefer detected hostname; otherwise ssh_<ip>
+  assert.equal(resolveSessionTarget({ mode: "ssh", host: "jetson-orin.local" }), "jetson-orin.local");
+  assert.equal(
+    resolveSessionTarget({ mode: "ssh", host: "192.168.1.50", detectedHostname: "raspberrypi" }),
+    "raspberrypi",
+  );
+  assert.equal(
+    resolveSessionTarget({ mode: "ssh", statsLabel: "SSH pi@192.168.1.50:22" }),
+    "ssh_192.168.1.50",
+  );
+
+  // TCP client / server -> tcp_<ip> or tcp_server_<port> (never tcp_0.0.0.0)
+  assert.equal(resolveSessionTarget({ mode: "tcp_client", host: "192.168.1.66" }), "tcp_192.168.1.66");
+  assert.equal(
+    resolveSessionTarget({ mode: "tcp_client", statsLabel: "TCP 10.0.0.8:8080 @ 10.0.0.1" }),
+    "tcp_10.0.0.8",
+  );
+  assert.equal(
+    resolveSessionTarget({ mode: "tcp_server", statsLabel: "TCP 监听 0.0.0.0:9000", serverPort: "9000" }),
+    "tcp_server_9000",
+  );
+  assert.equal(
+    resolveSessionTarget({ mode: "tcp_server", statsLabel: "TCP 监听 192.168.1.10:9000", serverPort: "9000" }),
+    "tcp_192.168.1.10",
+  );
+
+  // UDP -> udp_<ip> or udp_port_<port>
+  assert.equal(resolveSessionTarget({ mode: "udp", remoteHost: "192.168.1.77", localPort: "5000" }), "udp_192.168.1.77");
+  assert.equal(
+    resolveSessionTarget({ mode: "udp", statsLabel: "UDP 0.0.0.0:5000 <-> 192.168.2.99:6000" }),
+    "udp_192.168.2.99",
+  );
+  assert.equal(
+    resolveSessionTarget({ mode: "udp", statsLabel: "UDP 本地 0.0.0.0:5000", localPort: "5000" }),
+    "udp_port_5000",
+  );
+
+  // SSH remote hostname detection from prompt (idle / with command / bracket / OSC title)
+  assert.equal(
+    extractSshHostname([{ dir: "RX", text: "\u001b[32mpi@raspberrypi\u001b[0m:\u001b[34m~\u001b[0m$ " }]),
+    "raspberrypi",
+  );
+  assert.equal(
+    extractSshHostname([{ dir: "RX", text: "pi@raspberrypi:~$ ls\r\nDesktop  Downloads\r\n" }]),
+    "raspberrypi",
+  );
+  assert.equal(
+    extractSshHostname([{ dir: "RX", text: "[root@jetson-orin ~]# uname -a\r\n" }]),
+    "jetson-orin",
+  );
+  assert.equal(
+    extractSshHostname([{ dir: "RX", text: "\u001b]0;ubuntu@arm-box-01: /work\u0007" }]),
+    "arm-box-01",
+  );
+  assert.equal(
+    extractSshHostname([{ dir: "RX", text: "root@localhost:~# \r\n" }]),
+    "",
+  );
+  assert.equal(
+    extractSshHostname([{ dir: "RX", text: "root@192.168.1.50:~# \r\n" }]),
+    "",
+  );
+}
+
+// 8) Bridge prepareSaveTarget / rememberRootDir / defaultLoadDir + live SSH hostname detection
+{
+  const mk = (id, value = "") => ({
+    id, value, textContent: "", innerHTML: "", hidden: false, disabled: false, checked: false,
+    dataset: {}, style: {}, options: [], children: [], className: "", attrs: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    contains: () => false,
+    appendChild(c) { this.children.push(c); return c; },
+    insertBefore(c) { this.children.push(c); return c; },
+    remove() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
+    addEventListener() {}, removeEventListener() {},
+  });
+  const els = new Map([
+    ["xfer-tabbar", mk("xfer-tabbar")],
+    ["xfer-tabs", mk("xfer-tabs")],
+    ["xfer-tab-add", mk("xfer-tab-add")],
+    ["xfer-terminal-host", mk("xfer-terminal-host")],
+    ["xfer-compare-host", mk("xfer-compare-host")],
+    ["sess-dir", mk("sess-dir", "D:\\Downloads")],
+    ["sess-path-tpl", mk("sess-path-tpl", "")],
+    ["sess-path-preview", mk("sess-path-preview")],
+    ["ssh-host", mk("ssh-host", "192.168.1.50")],
+  ]);
+  const doc = {
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    body: mk("body"),
+    getElementById: (id) => els.get(id) || null,
+    createElement: (tag) => mk(tag),
+    addEventListener() {}, removeEventListener() {},
+  };
+  const store = new Map([["kdock_sess_dir", "D:\\Downloads"]]);
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  const calls = [];
+  let rxBuffer = [];
+  let rxPending = [];
+  const bridge = await createTransferTabsBridge({
+    invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (cmd === "resolve_existing_dir") return "D:\\Downloads\\KDock-Sessions";
+      return null;
+    },
+    prefsMod: {
+      readStoredTransferPrefs: () => null,
+      captureTransferPrefsFromDom: () => ({ mode: "ssh", sshHost: "192.168.1.50" }),
+      applyTransferPrefsToDom: () => {},
+    },
+    doc,
+    storage,
+    en: (s) => s,
+    getBaud: () => 115200,
+    getMode: () => "ssh",
+    getRxMode: () => "text",
+    fmtTs: () => "00:00:00.000",
+    applyHooks: () => ({ switchMode() {}, setBaud() {}, setRxMode() {}, setShowNo() {}, setEncoding() {}, setRxOnly() {}, redrawRx() {} }),
+    captureRuntime: () => ({ rxBuffer, rxPending, tailEntry: null, rxEntryNo: 0, clearFenceMs: 0, history: [], txDraft: "", sshPassDraft: "", rxPaused: false, asciiMode: true }),
+    restoreRuntime: (tab) => { rxBuffer = tab.rxBuffer; rxPending = tab.rxPending; },
+    ensureMissingPort: () => {},
+    onRefreshStats: async () => {},
+  });
+
+  // Before prompt arrives: classified under ssh_192.168.1.50
+  assert.equal(bridge.resolvePath().dir, "D:\\Downloads\\KDock-Sessions\\ssh_192.168.1.50");
+
+  // Once SSH shell prints hostname prompt: automatically upgrades to raspberrypi!
+  rxBuffer.push({ dir: "RX", ts_ms: 1, text: "pi@raspberrypi:~$ " });
+  const saved = await bridge.prepareSaveTarget("jsonl");
+  assert.equal(saved.dir, "D:\\Downloads\\KDock-Sessions\\raspberrypi");
+  assert.match(saved.fullPath, /^D:\\Downloads\\KDock-Sessions\\raspberrypi\\\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}_raspberrypi\.jsonl$/);
+  assert.ok(calls.some((c) => c.cmd === "ensure_dir" && c.args.path === "D:\\Downloads\\KDock-Sessions\\raspberrypi"));
+
+  // Saving inside the subfolder MUST keep kdock_sess_dir at the clean base root (D:\Downloads)
+  bridge.rememberRootDir(saved.fullPath);
+  assert.equal(storage.getItem("kdock_sess_dir"), "D:\\Downloads");
+  assert.equal(els.get("sess-dir").value, "D:\\Downloads");
+
+  // defaultLoadDir resolves existing parent cleanly
+  assert.equal(await bridge.defaultLoadDir(), "D:\\Downloads\\KDock-Sessions");
+}
+
+console.log(JSON.stringify({ ok: true, tests: 8 }));

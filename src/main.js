@@ -1146,6 +1146,7 @@ async function refreshStats() {
         }
       }
       xferTabs.ui.render();
+      xferTabs.refreshPreview();
     }
     const reconnectLabel = LANG === "en"
       ? `Reconnecting ${s.reconnect_attempt || 0}/20`
@@ -4993,9 +4994,11 @@ function outClockTick() {
 function bindOutHead() {
   if ($("out-dir")) {
     $("out-dir").onclick = async () => {
-      const p = outLogPath || $("sess-dir").value.trim() || $("fl-save-dir").value.trim();
+      const p = outLogPath
+        ? dirOfPath(outLogPath)
+        : ((xferTabs && xferTabs.resolvePath().dir) || $("sess-dir").value.trim() || $("fl-save-dir").value.trim());
       if (!p) return toast(LANG === "en" ? "Pick a folder first (Options \u2192 Session)" : "先设一个目录（⋯ \u2192 会话）");
-      try { await invoke("open_folder", { path: dirOfPath(p) }); }
+      try { await invoke("open_folder", { path: p }); }
       catch (e) { toast(String(e)); }
     };
   }
@@ -8052,7 +8055,7 @@ async function initTransferTabs() {
       redrawRx(true);
     },
     ensureMissingPort: ensureMissingPortOption,
-    onPathChange: () => outHeadRefresh(),
+    onPathChange: (_, ch) => { if (ch) outLogPath = ""; outHeadRefresh(); },
     onRefreshStats: refreshStats,
     onSyncAscii: (on, id) => { void invoke("set_ascii_mode", { enabled: !!on, slotId: id }).catch(() => {}); },
     onSyncFraming: (save) => { void rxFramingSync(save); },
@@ -15156,48 +15159,11 @@ async function main() {
       redrawRx();
     };
   }
-  // 会话：保存/加载/导出 —— 都用系统原生对话框选路径（按当前标签的路径模板解析默认目录）
-  const sessFile = (name) => xferTabs ? xferTabs.resolvePath(name).fullPath : joinFile($("sess-dir").value.trim(), name);
-  const rememberDir = (p) => {
-    const d0 = String(p).replace(/[\\/][^\\/]*$/, "");
-    if (d0) localStorage.setItem("kdock_sess_dir", d0);
-  };
-  $("save").onclick = async () => {
-    try {
-      const p = await dlgSave({ title: "保存会话日志", defaultPath: sessFile("session.jsonl") });
-      if (!p) return;
-      rememberDir(p);
-      const n = await invoke("save_session", { path: p, slotId: activeMainSlotId() });
-      outPathSet(p);
-      toast(`已保存 ${n} 行到 ${p}`);
-      pushSys(`[会话] 已保存 ${n} 行到 ${p}`);
-    } catch (e) { toast(String(e)); }
-  };
-  $("load").onclick = async () => {
-    try {
-      const p = await dlgOpen({ title: "加载会话日志", multiple: false, directory: false,
-                                filters: [{ name: "日志", extensions: ["jsonl", "json", "txt"] }] });
-      if (!p) return;
-      const path0 = typeof p === "string" ? p : p.path;
-      rememberDir(path0);
-      const n = await invoke("load_session", { path: path0, slotId: activeMainSlotId() });
-      outPathSet(path0);
-      toast(`已从 ${path0} 加载 ${n} 行`);
-      pushSys(`[会话] 已从 ${path0} 加载 ${n} 行`);
-      await reloadFromBackend();
-    } catch (e) { toast(String(e)); }
-  };
-  $("export").onclick = async () => {
-    try {
-      const p = await dlgSave({ title: "导出 CSV", defaultPath: sessFile("session.csv") });
-      if (!p) return;
-      rememberDir(p);
-      const n = await invoke("export_csv", { path: p, slotId: activeMainSlotId() });
-      outPathSet(p);
-      toast(`已导出 ${n} 行到 ${p}`);
-      pushSys(`[会话] 已导出 ${n} 行到 ${p}`);
-    } catch (e) { toast(String(e)); }
-  };
+  // 会话：保存/加载/导出 —— 默认按总文件夹 KDock-Sessions/<设备分类> 自动归类，并附带时间戳文件名便于追溯
+  const sessCtx = { dlgSave, dlgOpen, toast, pushSys, outPathSet, reloadFromBackend };
+  $("save").onclick = () => xferTabs?.saveSession(sessCtx);
+  $("load").onclick = () => xferTabs?.loadSession(sessCtx);
+  $("export").onclick = () => xferTabs?.exportCsv(sessCtx);
   $("replay").onclick = doReplay;
 
   // 设备的日志是**一个字节一个事件**抛上来的，直接一行一条会刷屏；

@@ -2899,7 +2899,7 @@ export const EN = {
   "主连接": "Main",
   "主连接#1": "Main#1",
   "路径模板": "Path template",
-  "支持变量：{root} {port} {date} {time} {session} {index} {name} {mode}": "Variables: {root} {port} {date} {time} {session} {index} {name} {mode}",
+  "留空默认按设备归类到 KDock-Sessions/{target}；可用变量：{root} {target} {host} {port} {date} {time} {session} {index} {name} {mode}": "Blank organizes by target under KDock-Sessions/{target}; variables: {root} {target} {host} {port} {date} {time} {session} {index} {name} {mode}",
   "当前标签日志保存路径预览": "Resolved log path preview for this tab",
   "未接入": "Unplugged",
   "与…对比": "Compare with…",
