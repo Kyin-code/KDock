@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.50 -->
+## v0.3.50
+
+### 性能
+
+- perf(updater): add multi-connection Range download, retry, and resume
+
+### Dependencies
+
+- Update kdock-core to 0.3.50.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.49 -->
 ## v0.3.49
 
