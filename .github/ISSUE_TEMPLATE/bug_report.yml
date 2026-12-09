@@ -1,0 +1,102 @@
+name: Bug 反馈 / Bug Report
+description: 反馈 KDock 在使用过程中遇到的异常、崩溃、界面问题或升级故障
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈问题！提交前请先在 Issues 中搜索关键词，避免重复提交；如果已有相似 Issue，欢迎直接在原 Issue 下补充你的复现步骤和日志。
+
+  - type: checkboxes
+    id: precheck
+    attributes:
+      label: 提交前检查
+      options:
+        - label: 我已搜索现有 Issues（含 Open / Closed），确认暂无重复问题
+          required: true
+        - label: 我已脱敏日志与截图中的敏感信息（如 API Key、密码、内网凭据等）
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: KDock 版本
+      description: 可在应用关于页、安装包文件名或 `test-latest` 发布页查看
+      placeholder: 例如：v0.4.2 或 test-latest (2026-12-09)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: distribution
+    attributes:
+      label: 安装形态
+      options:
+        - 便携版 (KDock-*-win-x64.zip)
+        - 安装版 (KDock_*_x64-setup.exe)
+        - 源码本地构建 (npm run tauri dev / build)
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统环境
+      placeholder: 例如：Windows 11 23H2 x64 (WebView2 正常)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 所属功能模块
+      options:
+        - 连接与传输（串口 / TCP / UDP / SSH / USBPcap / tshark / FTP / TFTP）
+        - 设备与烧录（.fw 升级 / Bootloader / OpenOCD / J-Link / pyOCD / WCH-Link / ADB）
+        - 固件分析（ELF / BIN 运行结构 / 调用链 / CFG / RTOS）
+        - 仪器与数据（示波器 / 逻辑分析仪 / 实时图表 / 批量文本 / 中控编排）
+        - Agent 与自动化（工作区 / 技能 / MCP / 共享浏览器 / UI 自动化 / 沙箱 / 定时任务）
+        - 应用内更新 / 安装包（下载、SHA-256 校验、更新进度、安装）
+        - 界面 / 交互 / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 简洁清晰地描述你遇到了什么问题
+      placeholder: 例如：在应用内升级下载过程中，切换到「传输」页并右键刷新，更新进度条会频繁前进后回退。
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 请列出能够稳定复现（或偶现）的操作步骤
+      value: |
+        1. 启动 KDock 并进入「...」页面
+        2. 执行「...」操作
+        3. 观察到「...」异常现象
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_vs_actual
+    attributes:
+      label: 预期行为与实际行为
+      placeholder: |
+        预期：...
+        实际：...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志 / 截图 / 补充信息（可选）
+      description: 请粘贴已脱敏的日志片段（`log/` 目录或控制台输出），或直接拖拽上传截图/录屏
+      render: text
+    validations:
+      required: false

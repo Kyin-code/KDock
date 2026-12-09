@@ -1,0 +1,49 @@
+name: 功能建议 / Feature Request
+description: 为 KDock 提出新功能、交互改进或工具/协议支持建议
+title: "[Feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进想法！提交前请先搜索现有 Issues，看看是否已有类似需求或讨论。
+
+  - type: dropdown
+    id: module
+    attributes:
+      label: 关联模块
+      options:
+        - 连接与传输（串口 / 网络 / SSH / 抓包 / 文件传输）
+        - 设备与烧录（Bootloader / 调试器 / ADB）
+        - 固件分析（ELF / BIN / 调用链 / CFG）
+        - 仪器与数据（示波器 / 逻辑分析仪 / 图表 / 中控）
+        - Agent 与自动化（技能 / MCP / 浏览器 / 沙箱 / 定时任务）
+        - 应用内更新 / 打包分发
+        - 全局体验 / UI / 文档
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 使用场景与痛点
+      description: 你在什么嵌入式调试或日常场景下遇到了不便？
+      placeholder: 例如：在调试某款芯片/固件时，希望无需切换外部工具直接完成...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的功能方案
+      description: 描述你希望 KDock 如何实现或呈现这项能力
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 替代方案或参考实现（可选）
+      description: 是否有其他工具的类似设计、参考链接或临时替代做法？
+    validations:
+      required: false

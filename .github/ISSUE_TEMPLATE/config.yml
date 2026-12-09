@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 搜索已有 Issues（提交前先查重）
+    url: https://github.com/Kyin-code/KDock/issues?q=is%3Aissue
+    about: 查看所有 Open / Closed 状态的 Issue，避免重复提交
+  - name: 下载最新版本 (test-latest)
+    url: https://github.com/Kyin-code/KDock/releases/tag/test-latest
+    about: 确认问题是否已在最新自动构建版本中修复
