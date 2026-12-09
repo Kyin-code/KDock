@@ -1,0 +1,461 @@
+/**
+ * Persistent Transfer page configuration.
+ *
+ * Stored in BOTH localStorage (fast startup restore) and ui-prefs.json in
+ * app_data_dir (survives NSIS updates, portable/installed migration, and
+ * WebView2 origin changes). SSH passwords are never persisted here.
+ */
+
+export const TRANSFER_PREFS_KEY = "kdock_transfer_prefs";
+
+const VALID_MODES = new Set(["serial", "tcp_client", "tcp_server", "udp", "ssh"]);
+const VALID_RX_MODES = new Set(["text", "hex"]);
+const VALID_ENCODINGS = new Set(["utf-8", "gbk"]);
+const VALID_FRAMINGS = new Set(["auto", "line", "idle"]);
+const VALID_GAPS = new Set(["4", "20", "50"]);
+const VALID_LINE_ENDINGS = new Set(["none", "lf", "cr", "crlf"]);
+
+function str(v, max = 512) {
+  return typeof v === "string" ? v.slice(0, max) : "";
+}
+
+function bool(v, fallback) {
+  return typeof v === "boolean" ? v : fallback;
+}
+
+export function sanitizeTransferPrefs(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const out = {};
+  if (VALID_MODES.has(raw.mode)) out.mode = raw.mode;
+  if (typeof raw.port === "string" && raw.port.trim()) out.port = raw.port.trim().slice(0, 64);
+  const baud = Number(raw.baud);
+  if (Number.isFinite(baud) && baud >= 1 && baud <= 4_000_000) out.baud = Math.trunc(baud);
+  if (typeof raw.baudCustom === "boolean") out.baudCustom = raw.baudCustom;
+  for (const [k, allowed] of [
+    ["dataBits", new Set(["five", "six", "seven", "eight"])],
+    ["stopBits", new Set(["one", "two"])],
+    ["parity", new Set(["none", "odd", "even"])],
+    ["flow", new Set(["none", "software", "hardware"])],
+  ]) {
+    if (allowed.has(raw[k])) out[k] = raw[k];
+  }
+  if (typeof raw.dtr === "boolean") out.dtr = raw.dtr;
+  if (typeof raw.rts === "boolean") out.rts = raw.rts;
+
+  for (const k of [
+    "tcpClientHost", "tcpClientPort", "tcpClientIface",
+    "tcpServerHost", "tcpServerPort", "tcpServerIface",
+    "udpLocalPort", "udpIface", "udpRemoteHost", "udpRemotePort",
+    "sshHost", "sshPort", "sshUser", "sshExtra",
+    "loopMs", "sessDir",
+  ]) {
+    if (typeof raw[k] === "string" || typeof raw[k] === "number") {
+      out[k] = str(String(raw[k]), k === "sessDir" || k === "sshExtra" ? 512 : 128);
+    }
+  }
+  if (VALID_RX_MODES.has(raw.rxMode)) out.rxMode = raw.rxMode;
+  if (typeof raw.showTs === "boolean") out.showTs = raw.showTs;
+  if (typeof raw.showNo === "boolean") out.showNo = raw.showNo;
+  if (typeof raw.showDir === "boolean") out.showDir = raw.showDir;
+  if (VALID_ENCODINGS.has(raw.encoding)) out.encoding = raw.encoding;
+  if (VALID_FRAMINGS.has(raw.rxFraming)) out.rxFraming = raw.rxFraming;
+  if (VALID_GAPS.has(String(raw.rxGap))) out.rxGap = String(raw.rxGap);
+  if (typeof raw.autoscroll === "boolean") out.autoscroll = raw.autoscroll;
+  if (typeof raw.rxOnly === "boolean") out.rxOnly = raw.rxOnly;
+  if (VALID_LINE_ENDINGS.has(raw.lineEnding)) out.lineEnding = raw.lineEnding;
+  if (typeof raw.localEcho === "boolean") out.localEcho = raw.localEcho;
+
+  return Object.keys(out).length ? out : null;
+}
+
+export function readStoredTransferPrefs(storage = localStorage) {
+  try {
+    return sanitizeTransferPrefs(JSON.parse(storage.getItem(TRANSFER_PREFS_KEY) || "null"));
+  } catch (_) {
+    return null;
+  }
+}
+
+export function writeStoredTransferPrefs(prefs, storage = localStorage) {
+  const clean = sanitizeTransferPrefs(prefs);
+  if (!clean) return null;
+  try {
+    storage.setItem(TRANSFER_PREFS_KEY, JSON.stringify(clean));
+  } catch (_) {}
+  return clean;
+}
+
+export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200) {
+  const byId = (id) => doc.getElementById(id);
+  const val = (id, fallback = "") => {
+    const el = byId(id);
+    return el ? String(el.value ?? "") : fallback;
+  };
+  const checked = (id, fallback) => {
+    const el = byId(id);
+    return el ? !!el.checked : fallback;
+  };
+  const rxRadio = doc.querySelector('input[name="rx-mode"]:checked');
+  const baudCustom = checked("baud-custom-chk", false);
+  const customBaudVal = Number(val("baud-custom"));
+  const stdBaudVal = Number(val("baud"));
+  const baud = baudCustom && customBaudVal > 0
+    ? customBaudVal
+    : (stdBaudVal > 0 ? stdBaudVal : currentBaud);
+  const portEl = byId("ports");
+  const port = (portEl?.value || portEl?.dataset?.savedPort || "").trim();
+
+  return sanitizeTransferPrefs({
+    mode: val("mode", "serial"),
+    port,
+    baud,
+    baudCustom,
+    dataBits: val("data-bits", "eight"),
+    stopBits: val("stop-bits", "one"),
+    parity: val("parity", "none"),
+    flow: val("flow", "none"),
+    dtr: checked("serial-dtr", true),
+    rts: checked("serial-rts", false),
+    tcpClientHost: val("tcp-client-host"),
+    tcpClientPort: val("tcp-client-port"),
+    tcpClientIface: val("tcp-client-iface") || byId("tcp-client-iface")?.dataset?.savedVal || "",
+    tcpServerHost: val("tcp-server-host"),
+    tcpServerPort: val("tcp-server-port"),
+    tcpServerIface: val("tcp-server-iface") || byId("tcp-server-iface")?.dataset?.savedVal || "",
+    udpLocalPort: val("udp-local-port"),
+    udpIface: val("udp-iface") || byId("udp-iface")?.dataset?.savedVal || "",
+    udpRemoteHost: val("udp-remote-host"),
+    udpRemotePort: val("udp-remote-port"),
+    sshHost: val("ssh-host"),
+    sshPort: val("ssh-port"),
+    sshUser: val("ssh-user"),
+    sshExtra: val("ssh-extra"),
+    rxMode: rxRadio ? rxRadio.value : "text",
+    showTs: checked("show-ts", true),
+    showNo: checked("show-no", true),
+    showDir: checked("show-dir", false),
+    encoding: val("encoding", "utf-8"),
+    rxFraming: val("rx-framing", "auto"),
+    rxGap: val("rx-gap", "20"),
+    autoscroll: checked("autoscroll", true),
+    rxOnly: checked("rx-only", false),
+    lineEnding: val("line-ending", "crlf"),
+    loopMs: val("loop-ms", "1000"),
+    localEcho: checked("local-echo", false),
+    sessDir: val("sess-dir"),
+  });
+}
+
+export function applyTransferPrefsToDom(raw, hooks = {}) {
+  const p = sanitizeTransferPrefs(raw);
+  if (!p) return false;
+  const doc = hooks.doc || document;
+  const storage = hooks.storage || localStorage;
+  const byId = (id) => doc.getElementById(id);
+
+  const setSelect = (id, value) => {
+    const el = byId(id);
+    if (!el || value == null || value === "") return;
+    if ([...el.options].some((o) => o.value === String(value))) {
+      el.value = String(value);
+    }
+  };
+  const setInput = (id, value) => {
+    const el = byId(id);
+    if (el && value != null) el.value = String(value);
+  };
+  const setIface = (id, value) => {
+    const el = byId(id);
+    if (!el || value == null) return;
+    el.dataset.savedVal = String(value);
+    if ([...el.options].some((o) => o.value === String(value))) {
+      el.value = String(value);
+    }
+  };
+
+  if (p.mode) {
+    setSelect("mode", p.mode);
+    hooks.switchMode?.(p.mode);
+  }
+
+  if (p.port) {
+    const portSel = byId("ports");
+    if (portSel) {
+      portSel.dataset.savedPort = p.port;
+      if ([...portSel.options].some((o) => o.value === p.port)) {
+        portSel.value = p.port;
+      }
+    }
+  }
+
+  if (p.baud) {
+    const baudSel = byId("baud");
+    const chk = byId("baud-custom-chk");
+    const custom = byId("baud-custom");
+    const isStd = baudSel && [...baudSel.options].some((o) => Number(o.value) === p.baud);
+    if (p.baudCustom || !isStd) {
+      if (chk) chk.checked = true;
+      if (custom) {
+        custom.disabled = false;
+        custom.value = String(p.baud);
+      }
+      if (baudSel) baudSel.disabled = true;
+      hooks.setBaud?.(p.baud, true);
+    } else {
+      if (chk) chk.checked = false;
+      if (custom) {
+        custom.disabled = true;
+        custom.value = "";
+      }
+      if (baudSel) {
+        baudSel.disabled = false;
+        baudSel.value = String(p.baud);
+      }
+      hooks.setBaud?.(p.baud, false);
+    }
+  }
+
+  setSelect("data-bits", p.dataBits);
+  setSelect("stop-bits", p.stopBits);
+  setSelect("parity", p.parity);
+  setSelect("flow", p.flow);
+  if (typeof p.dtr === "boolean") {
+    const el = byId("serial-dtr");
+    if (el) el.checked = p.dtr;
+    try { storage.setItem("kdock_serial_dtr", p.dtr ? "1" : "0"); } catch (_) {}
+  }
+  if (typeof p.rts === "boolean") {
+    const el = byId("serial-rts");
+    if (el) el.checked = p.rts;
+    try { storage.setItem("kdock_serial_rts", p.rts ? "1" : "0"); } catch (_) {}
+  }
+  if (byId("serial-rts")) byId("serial-rts").disabled = byId("flow")?.value === "hardware";
+
+  setInput("tcp-client-host", p.tcpClientHost);
+  setInput("tcp-client-port", p.tcpClientPort);
+  setIface("tcp-client-iface", p.tcpClientIface);
+  setInput("tcp-server-host", p.tcpServerHost);
+  setInput("tcp-server-port", p.tcpServerPort);
+  setIface("tcp-server-iface", p.tcpServerIface);
+  setInput("udp-local-port", p.udpLocalPort);
+  setIface("udp-iface", p.udpIface);
+  setInput("udp-remote-host", p.udpRemoteHost);
+  setInput("udp-remote-port", p.udpRemotePort);
+  setInput("ssh-host", p.sshHost);
+  setInput("ssh-port", p.sshPort);
+  setInput("ssh-user", p.sshUser);
+  setInput("ssh-extra", p.sshExtra);
+
+  if (p.rxMode) {
+    const radio = doc.querySelector(`input[name="rx-mode"][value="${p.rxMode}"]`);
+    if (radio) radio.checked = true;
+    hooks.setRxMode?.(p.rxMode);
+  }
+  if (typeof p.showTs === "boolean" && byId("show-ts")) {
+    byId("show-ts").checked = p.showTs;
+    try { storage.setItem("kdock_show_ts", p.showTs ? "1" : "0"); } catch (_) {}
+  }
+  if (typeof p.showNo === "boolean") {
+    hooks.setShowNo?.(p.showNo);
+  }
+  if (typeof p.showDir === "boolean" && byId("show-dir")) {
+    byId("show-dir").checked = p.showDir;
+    try { storage.setItem("kdock_show_dir", p.showDir ? "1" : "0"); } catch (_) {}
+  }
+  if (p.encoding) {
+    setSelect("encoding", p.encoding);
+    try { storage.setItem("kdock_enc", p.encoding); } catch (_) {}
+    hooks.setEncoding?.(p.encoding);
+  }
+  if (p.rxFraming) {
+    setSelect("rx-framing", p.rxFraming);
+    try { storage.setItem("kdock_rx_framing", p.rxFraming); } catch (_) {}
+  }
+  if (p.rxGap) {
+    setSelect("rx-gap", p.rxGap);
+    try { storage.setItem("kdock_rx_gap", p.rxGap); } catch (_) {}
+  }
+  if (p.rxFraming || p.rxGap) {
+    const sel = byId("rx-framing");
+    if (sel) sel.dispatchEvent(new Event("change"));
+  }
+  if (typeof p.autoscroll === "boolean" && byId("autoscroll")) {
+    byId("autoscroll").checked = p.autoscroll;
+  }
+  if (typeof p.rxOnly === "boolean" && byId("rx-only")) {
+    byId("rx-only").checked = p.rxOnly;
+    try { storage.setItem("kdock_rx_only", p.rxOnly ? "1" : "0"); } catch (_) {}
+    hooks.setRxOnly?.(p.rxOnly);
+  }
+  if (p.lineEnding) {
+    setSelect("line-ending", p.lineEnding);
+    try { storage.setItem("kdock_le", p.lineEnding); } catch (_) {}
+  }
+  if (p.loopMs) setInput("loop-ms", p.loopMs);
+  if (typeof p.localEcho === "boolean" && byId("local-echo")) {
+    byId("local-echo").checked = p.localEcho;
+  }
+  if (p.sessDir != null) setInput("sess-dir", p.sessDir);
+
+  hooks.redrawRx?.();
+  return true;
+}
+
+const CHANGE_IDS = [
+  "mode", "ports", "baud", "baud-custom-chk", "data-bits", "stop-bits", "parity", "flow",
+  "serial-dtr", "serial-rts",
+  "tcp-client-iface", "tcp-server-iface", "udp-iface",
+  "show-ts", "show-no", "show-dir", "encoding", "rx-framing", "rx-gap",
+  "autoscroll", "rx-only", "line-ending", "local-echo",
+];
+const INPUT_IDS = [
+  "baud-custom",
+  "tcp-client-host", "tcp-client-port",
+  "tcp-server-host", "tcp-server-port",
+  "udp-local-port", "udp-remote-host", "udp-remote-port",
+  "ssh-host", "ssh-port", "ssh-user", "ssh-extra",
+  "loop-ms", "sess-dir",
+];
+
+export function bindTransferPrefListeners(onSave, doc = document) {
+  let timer = null;
+  const immediate = () => {
+    clearTimeout(timer);
+    onSave();
+  };
+  const debounced = () => {
+    clearTimeout(timer);
+    timer = setTimeout(onSave, 260);
+  };
+  for (const id of CHANGE_IDS) {
+    const el = doc.getElementById(id);
+    if (!el || el.dataset.tpBound) continue;
+    el.dataset.tpBound = "1";
+    el.addEventListener("change", () => {
+      if (id === "ports" && el.value) el.dataset.savedPort = el.value;
+      if (id.endsWith("-iface")) el.dataset.savedVal = el.value;
+      immediate();
+    });
+  }
+  for (const id of INPUT_IDS) {
+    const el = doc.getElementById(id);
+    if (!el || el.dataset.tpBound) continue;
+    el.dataset.tpBound = "1";
+    el.addEventListener("input", debounced);
+    el.addEventListener("change", immediate);
+  }
+  doc.querySelectorAll('input[name="rx-mode"]').forEach((r) => {
+    if (r.dataset.tpBound) return;
+    r.dataset.tpBound = "1";
+    r.addEventListener("change", immediate);
+  });
+}
+
+export function shouldHydrateSavedPort(portSelect, opts) {
+  const saved = portSelect?.dataset?.savedPort || "";
+  return Boolean(saved && opts.some((o) => o.value === saved)) ? saved : "";
+}
+
+export function createPrefsStore({
+  invoke,
+  getLang,
+  getBaud,
+  uiFontCustomPrefix,
+  sanitizeUiFontName,
+  applyTheme,
+  applyScheme,
+  applyLang,
+  applyUiScale,
+  syncUiScaleControls,
+  storage = typeof localStorage !== "undefined" ? localStorage : null,
+  doc = typeof document !== "undefined" ? document : null,
+}) {
+  let ready = false;
+  let lastKey = "";
+
+  function snapshot() {
+    let shortcuts = {}, transfer = null;
+    try {
+      const parsed = JSON.parse(storage.getItem("kdock_shortcuts") || "{}");
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) shortcuts = parsed;
+    } catch (_) {}
+    transfer = readStoredTransferPrefs(storage);
+    return {
+      theme: storage.getItem("kdock_theme") || "dark",
+      scheme: storage.getItem("kdock_scheme") || "ocean",
+      lang: getLang(),
+      fontScale: storage.getItem("kdock_font_scale") || "normal",
+      zoom: storage.getItem("kdock_ui_zoom") || "1",
+      font: storage.getItem("kdock_ui_font") || "system",
+      outputDir: storage.getItem("kdock_output_dir") || "",
+      shortcuts,
+      transfer,
+    };
+  }
+
+  function keyOf(p) {
+    return JSON.stringify([p.theme, p.scheme, p.lang, p.fontScale, p.zoom, p.font, p.outputDir, p.shortcuts, p.transfer]);
+  }
+
+  function save() {
+    if (!ready) return;
+    const p = snapshot();
+    const key = keyOf(p);
+    if (key === lastKey) return;
+    lastKey = key;
+    invoke("ui_prefs_set", { prefs: p }).catch(() => {});
+  }
+
+  function saveTransfer() {
+    const captured = captureTransferPrefsFromDom(doc, getBaud());
+    if (captured) writeStoredTransferPrefs(captured, storage);
+    save();
+  }
+
+  async function load() {
+    let p = null;
+    try { p = await invoke("ui_prefs_get"); } catch (_) { ready = true; return; }
+    if (!p || typeof p !== "object" || (!p.theme && !p.scheme && !p.lang && !p.outputDir && !p.transfer)) {
+      ready = true;
+      save();
+      return;
+    }
+    if (p.theme) storage.setItem("kdock_theme", p.theme);
+    if (p.scheme) storage.setItem("kdock_scheme", p.scheme);
+    if (p.lang) storage.setItem("kdock_lang", p.lang);
+    if (p.fontScale) storage.setItem("kdock_font_scale", p.fontScale);
+    if (p.zoom) storage.setItem("kdock_ui_zoom", p.zoom);
+    if (p.font) {
+      storage.setItem("kdock_ui_font", p.font);
+      if (String(p.font).startsWith(uiFontCustomPrefix)) {
+        storage.setItem("kdock_ui_font_custom", sanitizeUiFontName(String(p.font).slice(uiFontCustomPrefix.length)));
+      }
+    }
+    if (typeof p.outputDir === "string") storage.setItem("kdock_output_dir", p.outputDir);
+    if (p.shortcuts && typeof p.shortcuts === "object" && !Array.isArray(p.shortcuts)) {
+      storage.setItem("kdock_shortcuts", JSON.stringify(p.shortcuts));
+    }
+    if (p.transfer && typeof p.transfer === "object" && !Array.isArray(p.transfer)) {
+      writeStoredTransferPrefs(p.transfer, storage);
+    }
+    ready = true;
+    applyTheme(storage.getItem("kdock_theme") || "dark");
+    applyScheme(storage.getItem("kdock_scheme") || "ocean");
+    if (p.lang && p.lang !== getLang()) applyLang(p.lang);
+    applyUiScale();
+    syncUiScaleControls();
+    lastKey = keyOf(snapshot());
+  }
+
+  function restoreAndBindTransfer(hooks) {
+    const saved = readStoredTransferPrefs(storage);
+    if (saved) {
+      applyTransferPrefsToDom(saved, { ...hooks, doc, storage });
+    } else {
+      saveTransfer();
+    }
+    bindTransferPrefListeners(saveTransfer, doc);
+  }
+
+  return { load, save, saveTransfer, restoreAndBindTransfer };
+}

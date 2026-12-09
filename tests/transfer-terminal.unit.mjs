@@ -14,6 +14,7 @@ import {
 import { EN } from "../src/locales/en.js";
 import { translateTransportText } from "../src/transport-i18n.js";
 import { createTermRenderer, termFeed, termHtml, termModes, termNew, termText } from "../src/terminal.js";
+import { createPrefsStore, readStoredTransferPrefs, sanitizeTransferPrefs, writeStoredTransferPrefs } from "../src/transfer-prefs.js";
 import { terminalKeySequence, terminalPastePayload } from "../src/terminal-keys.js";
 
 const mainSource = await readFile(new URL("../src/main.js", import.meta.url), "utf8");
@@ -375,6 +376,69 @@ function feed(text) {
     /entryLines\(e\)\.filter\(Boolean\)\.map\(/,
     "lineRows must not stamp timestamp/direction prefixes onto empty lines",
   );
+}
+
+{
+  // Transfer prefs sanitization and cross-update persistence via ui_prefs_get/ui_prefs_set.
+  const clean = sanitizeTransferPrefs({
+    mode: "tcp_client",
+    port: "COM7",
+    baud: 921600,
+    baudCustom: true,
+    dtr: false,
+    rts: true,
+    tcpClientHost: "10.0.0.8",
+    tcpClientPort: 8080,
+    sshHost: "192.168.1.50",
+    sshUser: "root",
+    sshPass: "secret-must-not-persist",
+    showTs: false,
+    rxMode: "hex",
+    encoding: "gbk",
+    rxFraming: "idle",
+    rxGap: 50,
+    lineEnding: "lf",
+    localEcho: true,
+  });
+  assert.equal(clean.mode, "tcp_client");
+  assert.equal(clean.port, "COM7");
+  assert.equal(clean.baud, 921600);
+  assert.equal(clean.showTs, false);
+  assert.equal(clean.rxMode, "hex");
+  assert.equal(clean.rxGap, "50");
+  assert.equal("sshPass" in clean, false, "SSH password must never be saved in transfer prefs");
+
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  let backendPrefs = { theme: "dark", transfer: clean };
+  const store = createPrefsStore({
+    invoke: async (cmd, args) => {
+      if (cmd === "ui_prefs_get") return backendPrefs;
+      if (cmd === "ui_prefs_set") { backendPrefs = args.prefs; return null; }
+      return null;
+    },
+    getLang: () => "zh",
+    getBaud: () => 921600,
+    uiFontCustomPrefix: "custom:",
+    sanitizeUiFontName: (x) => x,
+    applyTheme: () => {},
+    applyScheme: () => {},
+    applyLang: () => {},
+    applyUiScale: () => {},
+    syncUiScaleControls: () => {},
+    storage: fakeStorage,
+  });
+  await store.load();
+  const restored = readStoredTransferPrefs(fakeStorage);
+  assert.equal(restored.port, "COM7", "transfer prefs from backend ui-prefs.json must hydrate localStorage on update");
+  assert.equal(restored.baud, 921600);
+  assert.equal(restored.showTs, false);
+  writeStoredTransferPrefs({ ...restored, baud: 460800 }, fakeStorage);
+  store.save();
+  assert.equal(backendPrefs.transfer.baud, 460800, "saving prefs must persist transfer settings back to ui-prefs.json");
 }
 
 console.log(JSON.stringify({ ok: true, terminal: "VT erase semantics", asciiHistory: true }));

@@ -919,11 +919,11 @@ function applyPorts(ports) {
         if (o.value === prev) n.selected = true;
         sel.appendChild(n);
       }
-      // 第一次进来优先选开发板的 DAS JDS 串口，否则选第一个。
+      // 第一次进来优先恢复上次选中的串口，其次开发板 DAS JDS / J-Link，最后第一个。
       if (opts.length && !sel.value) {
-        const pick = preferred && Array.from(sel.options).some((o) => o.value === preferred.port_name)
-          ? preferred.port_name
-          : opts[0].value;
+        const saved = sel.dataset.savedPort || "";
+        const has = (v) => v && Array.from(sel.options).some((o) => o.value === v);
+        const pick = has(saved) ? saved : (preferred && has(preferred.port_name) ? preferred.port_name : opts[0].value);
         if (pick) sel.value = pick;
       }
     }
@@ -966,7 +966,8 @@ async function refreshNetIfaces(force) {
       o.textContent = `${it.InterfaceAlias || "网卡"} — ${ip}`;
       sel.appendChild(o);
     }
-    if (Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
+    const want = prev || sel.dataset.savedVal || "";
+    if (want && Array.from(sel.options).some((o) => o.value === want)) sel.value = want;
   });
 }
 
@@ -1170,6 +1171,7 @@ async function doOpen() {
         await (await sshHistoryController()).record(endpoint);
       } catch (_) { /* history is best-effort; connection stays usable */ }
     }
+    saveTransferPrefs();
     return true;
   } catch (e) {
     toast(String(e), true);
@@ -8098,70 +8100,25 @@ function bindTheme() {
   bindUiScale();
 }
 
-/* ── 界面偏好落一份到后端 ─────────────────────────────────────────
- * 主题/配色/语言除了 localStorage 再存一份 JSON（后端 app_data 目录）：
- * localStorage 按 origin 隔离（dev 是 localhost:1420、exe 是 tauri.localhost），
- * 只存 localStorage 的话，开发时挑的配色换成 exe 就"没了"。启动时以文件为准。
- */
-let uiPrefsReady = false;     // 读完之后才允许往回写，免得启动时用旧值把文件覆盖掉
-let uiPrefsLast = "";
-function uiPrefsSnapshot() {
-  let shortcuts = {};
-  try {
-    const parsed = JSON.parse(localStorage.getItem("kdock_shortcuts") || "{}");
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) shortcuts = parsed;
-  } catch (_) {}
-  return {
-    theme: localStorage.getItem("kdock_theme") || "dark",
-    scheme: localStorage.getItem("kdock_scheme") || "ocean",
-    lang: LANG,
-    fontScale: localStorage.getItem("kdock_font_scale") || "normal",
-    zoom: localStorage.getItem("kdock_ui_zoom") || "1",
-    font: localStorage.getItem("kdock_ui_font") || "system",
-    outputDir: localStorage.getItem("kdock_output_dir") || "",
-    shortcuts,
-  };
-}
-function uiPrefsSave() {
-  if (!uiPrefsReady) return;
-  const p = uiPrefsSnapshot();
-  const key = [p.theme, p.scheme, p.lang, p.fontScale, p.zoom, p.font, p.outputDir, JSON.stringify(p.shortcuts)].join("|");
-  if (key === uiPrefsLast) return;      // 没变就不写盘
-  uiPrefsLast = key;
-  invoke("ui_prefs_set", { prefs: p }).catch(() => {});
-}
+/* ── 界面偏好与传输页配置落盘（后端 app_data/ui-prefs.json + localStorage） ── */
+let prefsStore = null;
+function uiPrefsSave() { prefsStore?.save(); }
+function saveTransferPrefs() { prefsStore?.saveTransfer(); }
 async function uiPrefsLoad() {
-  let p = null;
-  try { p = await invoke("ui_prefs_get"); } catch (_) { uiPrefsReady = true; return; }
-  if (!p || (typeof p !== "object") || (!p.theme && !p.scheme && !p.lang && !p.outputDir)) {
-    // 第一次跑这个版本：把已有的选择（localStorage 里那份）迁上去
-    uiPrefsReady = true;
-    uiPrefsSave();
-    return;
-  }
-  if (p.theme) localStorage.setItem("kdock_theme", p.theme);
-  if (p.scheme) localStorage.setItem("kdock_scheme", p.scheme);
-  if (p.lang) localStorage.setItem("kdock_lang", p.lang);
-  if (p.fontScale) localStorage.setItem("kdock_font_scale", p.fontScale);
-  if (p.zoom) localStorage.setItem("kdock_ui_zoom", p.zoom);
-  if (p.font) {
-    localStorage.setItem("kdock_ui_font", p.font);
-    if (String(p.font).startsWith(UI_FONT_CUSTOM)) {
-      localStorage.setItem("kdock_ui_font_custom", sanitizeUiFontName(String(p.font).slice(UI_FONT_CUSTOM.length)));
-    }
-  }
-  if (typeof p.outputDir === "string") localStorage.setItem("kdock_output_dir", p.outputDir);
-  if (p.shortcuts && typeof p.shortcuts === "object" && !Array.isArray(p.shortcuts)) {
-    localStorage.setItem("kdock_shortcuts", JSON.stringify(p.shortcuts));
-  }
-  uiPrefsReady = true;
-  applyTheme(localStorage.getItem("kdock_theme") || "dark");   // 里面会带上 applyScheme
-  applyScheme(localStorage.getItem("kdock_scheme") || "ocean");
-  if (p.lang && p.lang !== LANG) applyLang(p.lang);
-  applyUiScale();
-  syncUiScaleControls();
-  const s2 = uiPrefsSnapshot();
-  uiPrefsLast = [s2.theme, s2.scheme, s2.lang, s2.fontScale, s2.zoom, s2.font, s2.outputDir, JSON.stringify(s2.shortcuts)].join("|");
+  const { createPrefsStore } = await import("./transfer-prefs.js");
+  prefsStore = createPrefsStore({
+    invoke,
+    getLang: () => LANG,
+    getBaud: () => currentBaud,
+    uiFontCustomPrefix: UI_FONT_CUSTOM,
+    sanitizeUiFontName,
+    applyTheme,
+    applyScheme,
+    applyLang,
+    applyUiScale,
+    syncUiScaleControls,
+  });
+  await prefsStore.load();
 }
 
 // ---------------- 内嵌调试（GDB/MI + GDB Server） ----------------
@@ -8333,7 +8290,14 @@ function bindDebug() {
 }
 // ---------------- 时间戳 / 方向标记开关 ----------------
 function bindTimestamp() {
-  $("show-ts").onchange = () => redrawRx();
+  if ($("show-ts")) {
+    const tsSaved = localStorage.getItem("kdock_show_ts");
+    if (tsSaved !== null) $("show-ts").checked = tsSaved !== "0";
+    $("show-ts").onchange = () => {
+      localStorage.setItem("kdock_show_ts", $("show-ts").checked ? "1" : "0");
+      redrawRx();
+    };
+  }
   if ($("show-no")) {
     $("show-no").checked = logNoOn();
     $("show-no").onchange = () => logNoSet($("show-no").checked);
@@ -15526,6 +15490,24 @@ async function main() {
 
   syncUpgCtl();
   switchUpgSource("local");
+  prefsStore?.restoreAndBindTransfer({
+    switchMode,
+    setBaud: (v, isCustom) => {
+      currentBaud = v;
+      if (isCustom && $("baud-custom")) $("baud-custom").oninput?.();
+      else for (const id of ["upg-baud", "fl-baud", "sq-baud"]) { if ($(id)) $(id).value = String(v); }
+    },
+    setRxMode: (v) => {
+      rxMode = v;
+      if ($("tx")) $("tx").placeholder = rxMode === "hex" ? en("HEX 输入：41 54 0D 0A") : en("输入文本");
+      if ($("line-ending")) $("line-ending").disabled = rxMode === "hex";
+    },
+    setShowNo: (on) => logNoSet(on, true),
+    setEncoding: (v) => { encMode = v; gbkCache.clear(); },
+    setRxOnly: (on) => { rxOnly = on; },
+    redrawRx,
+  });
+  syncUpgCtl();
   await refreshPorts();
   await refreshNetIfaces();
   await refreshStats();
