@@ -40,6 +40,13 @@ try {
     "[17:40:42.280] I/main main: app=0x08020000",
     "[17:40:42.280] [main] tick=1000Hz",
   ], "RT-Thread \\r\\r\\n and leading \\r\\n must not emit blank timestamped rows");
+  assert.equal(state.termCursor.eolCopy, "msh >", "EOL cursor must not append phantom spaces to copied text");
+  assert.ok(state.termCursor.eolWidth >= 6 && state.termCursor.eolHeight >= 12, "EOL block cursor must be visibly sized");
+  assert.notEqual(state.termCursor.focusedBg, "rgba(0, 0, 0, 0)", "focused terminal cursor must have solid fill");
+  assert.equal(state.termCursor.midCopy, "msh >help", "mid-line cursor must preserve exact copied text");
+  assert.equal(state.termCursor.midChar, "l", "mid-line cursor must highlight the exact character at st.col");
+  assert.equal(state.termCursor.blurredBg, "rgba(0, 0, 0, 0)", "unfocused terminal cursor must switch to hollow outline");
+  assert.notEqual(state.termCursor.blurredOutline, "none", "unfocused terminal cursor must keep visible outline");
   assert.equal(
     state.translated,
     "Connected to UDP 192.168.2.48:9001 <-> 192.168.2.178:23 (local port 9001)",

@@ -13,7 +13,7 @@ import {
 } from "../src/transfer-log.js";
 import { EN } from "../src/locales/en.js";
 import { translateTransportText } from "../src/transport-i18n.js";
-import { termFeed, termModes, termNew, termText } from "../src/terminal.js";
+import { createTermRenderer, termFeed, termHtml, termModes, termNew, termText } from "../src/terminal.js";
 import { terminalKeySequence, terminalPastePayload } from "../src/terminal-keys.js";
 
 const mainSource = await readFile(new URL("../src/main.js", import.meta.url), "utf8");
@@ -227,6 +227,105 @@ function feed(text) {
   const huge = feed("\u001b[99999;99999Hx\u001b[99999@y");
   assert.ok(huge.lines.length <= 25, "huge CSI H row must be clamped to screenRows");
   assert.ok(huge.lines[huge.row].length <= 4096, "huge CSI H col / @ insert must be clamped");
+}
+
+{
+  // Terminal HTML cursor placement, escaping, and DECTCEM (?25l / ?25h) visibility.
+  const eol = feed("msh >");
+  assert.equal(
+    termHtml(eol),
+    'msh &gt;<span class="term-cur term-cur-eol" data-term-cursor="1"></span>',
+    "EOL cursor renders after prompt with escaped HTML",
+  );
+
+  const mid = feed("msh >help\u001b[2D");
+  assert.equal(
+    termHtml(mid),
+    'msh &gt;he<span class="term-cur" data-term-cursor="1">l</span>p',
+    "ArrowLeft / CSI D places block cursor over the target character",
+  );
+
+  const bs = feed("abc\b");
+  assert.equal(
+    termHtml(bs),
+    'ab<span class="term-cur" data-term-cursor="1">c</span>',
+    "BS moves cursor onto the previous character",
+  );
+
+  const pastEol = feed("hi\u001b[3C");
+  assert.equal(
+    termHtml(pastEol),
+    'hi   <span class="term-cur term-cur-eol" data-term-cursor="1"></span>',
+    "CSI C past EOL pads spaces up to cursor column",
+  );
+
+  const hidden = feed("wait\u001b[?25l");
+  assert.equal(termHtml(hidden), "wait", "DECTCEM ?25l hides cursor");
+  termFeed(hidden, "\u001b[?25h");
+  assert.match(termHtml(hidden), /data-term-cursor="1"/, "DECTCEM ?25h restores cursor");
+
+  const xss = feed("<script>\u001b[8D");
+  assert.equal(
+    termHtml(xss),
+    '<span class="term-cur" data-term-cursor="1">&lt;</span>script&gt;',
+    "HTML metacharacters under and around cursor are escaped",
+  );
+}
+
+{
+  // Incremental terminal renderer must match fresh full replay across tail updates,
+  // local echo deduplication, buffer trimming, and clearing.
+  const incremental = createTermRenderer();
+  const fullReplay = (entries, localEcho) => {
+    const fresh = createTermRenderer();
+    return fresh.render(entries, { localEcho, key: `full:${localEcho ? 1 : 0}` });
+  };
+
+  const buf = [
+    { dir: "SYS", ts_ms: 1, text: "已连接 COM3" },
+    { dir: "RX", ts_ms: 10, text: "msh >" },
+  ];
+  let r1 = incremental.render(buf, { localEcho: false, key: "0:0:utf-8" });
+  let f1 = fullReplay(buf, false);
+  assert.equal(r1.html, f1.html);
+  assert.equal(r1.col, 5);
+
+  // Live partial tail grows character-by-character without invalidating base state.
+  const tail = { dir: "RX", ts_ms: 20, text: "h", partial: true };
+  buf.push(tail);
+  assert.equal(incremental.render(buf, { localEcho: false, key: "0:0:utf-8" }).html, fullReplay(buf, false).html);
+  tail.text = "help\u001b[2D";
+  r1 = incremental.render(buf, { localEcho: false, key: "0:0:utf-8" });
+  f1 = fullReplay(buf, false);
+  assert.equal(r1.html, f1.html);
+  assert.equal(r1.col, 7);
+
+  // Completing tail in place commits cleanly.
+  buf[buf.length - 1] = { dir: "RX", ts_ms: 25, text: "help\r\n" };
+  buf.push({ dir: "RX", ts_ms: 30, text: "msh >" });
+  assert.equal(incremental.render(buf, { localEcho: false, key: "0:0:utf-8" }).html, fullReplay(buf, false).html);
+
+  // Sliding-window trim drops front element and rebuilds cleanly.
+  const trimmed = buf.slice(1);
+  assert.equal(incremental.render(trimmed, { localEcho: false, key: "0:0:utf-8" }).html, fullReplay(trimmed, false).html);
+
+  // Local echo + open interactive TX entry must stay accurate while mutating.
+  const echoBuf = [
+    { dir: "RX", ts_ms: 100, text: "msh >" },
+    { dir: "TX", ts_ms: 110, text: "ls", interactive: true },
+    { dir: "RX", ts_ms: 120, text: "ls", partial: true },
+  ];
+  assert.equal(
+    incremental.render(echoBuf, { localEcho: true, key: "1:0:utf-8" }).text,
+    "msh >ls",
+    "local echo deduplicates matching RX echo in incremental mode",
+  );
+  echoBuf[1].text = "ls -l";
+  echoBuf[2].text = "ls -l";
+  assert.equal(
+    incremental.render(echoBuf, { localEcho: true, key: "1:0:utf-8" }).text,
+    fullReplay(echoBuf, true).text,
+  );
 }
 
 {

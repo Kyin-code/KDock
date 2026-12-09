@@ -8,6 +8,7 @@
 </head>
 <body>
   <pre id="rx" class="rx lognum"></pre>
+  <pre id="rx-term" class="rx typing" tabindex="0"></pre>
   <select id="history"><option value="" data-en="History…">历史记录…</option></select>
   <script type="module">
     import {
@@ -16,6 +17,7 @@
       splitTransferLines,
       updateTransferTail,
     } from "/src/transfer-log.js";
+    import { createTermRenderer } from "/src/terminal.js";
     import { translateTransportText } from "/src/transport-i18n.js";
     import { EN } from "/src/locales/en.js";
 
@@ -61,10 +63,42 @@
     const rttLines = splitTransferLines(rttSample).filter(Boolean);
     const rttWithTs = rttLines.map((line) => `[17:40:42.280] ${line}`);
 
+    const termBox = document.getElementById("rx-term");
+    const renderer = createTermRenderer();
+    const eolRender = renderer.render([{ dir: "RX", ts_ms: 1, text: "msh >" }], { key: "0" });
+    termBox.innerHTML = eolRender.html;
+    termBox.focus();
+    const eolCursor = termBox.querySelector("[data-term-cursor]");
+    const eolRect = eolCursor.getBoundingClientRect();
+    const eolCopy = termBox.textContent;
+    const focusedBg = getComputedStyle(eolCursor).backgroundColor;
+
+    const midRender = renderer.render(
+      [{ dir: "RX", ts_ms: 1, text: "msh >" }, { dir: "RX", ts_ms: 2, text: "help\u001b[2D", partial: true }],
+      { key: "0" },
+    );
+    termBox.innerHTML = midRender.html;
+    termBox.blur();
+    const midCursor = termBox.querySelector("[data-term-cursor]");
+    const midRect = midCursor.getBoundingClientRect();
+    const blurredStyle = getComputedStyle(midCursor);
+
     clearTransferEntries(pending, buffer);
     window.__transferStream = {
       order,
       rttWithTs,
+      termCursor: {
+        eolCopy,
+        eolWidth: Math.round(eolRect.width),
+        eolHeight: Math.round(eolRect.height),
+        focusedBg,
+        midCopy: termBox.textContent,
+        midChar: midCursor.textContent,
+        midWidth: Math.round(midRect.width),
+        midHeight: Math.round(midRect.height),
+        blurredBg: blurredStyle.backgroundColor,
+        blurredOutline: blurredStyle.boxShadow,
+      },
       translated,
       selection,
       gutter,

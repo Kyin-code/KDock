@@ -209,6 +209,7 @@ let sshHistoryControllerPromise = null;
 let terminalKeysPromise = null;
 let terminalKeys = null;
 let termMod = null;
+let termRenderer = null;
 let flLogNo = 0;            // 烧录日志的行号
 let sqLogNo = 0;            // 编排运行日志的行号
 
@@ -312,6 +313,7 @@ function clearRxView() {
   }
   rxDirty = false;
   clearTransferEntries(rxPending, rxBuffer);
+  termRenderer?.reset();
   tailEntry = null;
   rxEntryNo = 0;
   rxRedrawDeferred = false;
@@ -594,6 +596,7 @@ async function ensureTerminalKeys() {
   const [keys, term] = await terminalKeysPromise;
   terminalKeys = keys;
   termMod = term;
+  if (!termRenderer) termRenderer = term.createTermRenderer();
   return terminalKeys;
 }
 
@@ -763,85 +766,52 @@ function pushAsciiTx(text, ack) {
       && last.interactive
       && !/[\r\n\u0003]$/.test(last.text || "");
   };
+  const needsRedraw = !asciiMode || !!$("local-echo")?.checked;
   const pendingTail = rxPending[rxPending.length - 1];
   if (pendingTail && openAsciiTx(rxPending)) {
     appendAsciiTxEntry(rxPending, entry);
-    rxDirty = true;
-    scheduleRxFlush();
+    if (needsRedraw) {
+      rxDirty = true;
+      scheduleRxFlush();
+    }
     return;
   }
   if (!pendingTail && rxBuffer.length && openAsciiTx(rxBuffer)) {
     appendAsciiTxEntry(rxBuffer, entry);
-    rxDirty = true;
-    scheduleRxFlush();
+    if (needsRedraw) {
+      rxDirty = true;
+      scheduleRxFlush();
+    }
     return;
   }
-  pushEntry(entry);
+  if (needsRedraw || rxPending.length) {
+    pushEntry(entry);
+    return;
+  }
+  entry.no = ++rxEntryNo;
+  rxBuffer.push(entry);
+  if (rxBuffer.length > MAX_RX) {
+    rxBuffer = rxBuffer.slice(-MAX_RX);
+    rxTrimmed = true;
+    if (tailEntry && !rxBuffer.includes(tailEntry)) tailEntry = null;
+  }
 }
 
-/* 本地回显与设备回显的严格前缀去重：
- *  - 默认关闭 local-echo 时，完全绕过去重逻辑，零额外分配直接送入终端状态机；
- *  - 开启 local-echo 时，仅当紧随其后的 RX 开头严格按顺序匹配刚发出的字符（ECHO_WIN_MS 内）
- *    才视为重复回显并吃掉；一旦遇到不匹配字符即判定为设备真实响应，立即清空待匹配队列，
- *    绝不会从后续真实输出中间（例如 `file_list.txt`）乱吃字母。 */
-const ECHO_WIN_MS = 500;
-
-function stripLeadingEcho(text, ts, mine) {
-  let start = mine.head;
-  while (start < mine.items.length && ts - mine.items[start].ts > ECHO_WIN_MS) start++;
-  mine.head = start;
-  if (start >= mine.items.length) {
-    mine.items.length = 0;
-    mine.head = 0;
-    return text;
-  }
-  let i = 0;
-  while (i < text.length && mine.head < mine.items.length) {
-    const ch = text[i];
-    if (ch === mine.items[mine.head].ch && ts - mine.items[mine.head].ts <= ECHO_WIN_MS) {
-      mine.head++;
-      i++;
-      continue;
-    }
-    // 首字符已与发送内容不符：说明设备正在输出真实响应而非回显，停止去重避免误吞正文
-    mine.items.length = 0;
-    mine.head = 0;
-    break;
-  }
-  if (mine.head >= mine.items.length) {
-    mine.items.length = 0;
-    mine.head = 0;
-  }
-  return i > 0 ? text.slice(i) : text;
-}
-
-/** 把整段日志重放成一块终端屏（RX 原样，SYS 补一个换行） */
+/** 增量重放终端屏（RX 原样，SYS 补换行，并在 (row, col) 渲染实时光标） */
 function termRender() {
-  if (!termMod) {
+  if (!termRenderer) {
     void ensureTerminalKeys().then(() => { if (asciiMode) redrawRx(); });
     return "";
   }
-  const st = termMod.termNew();
   const localEcho = !!$("local-echo")?.checked;
-  const mine = localEcho ? { items: [], head: 0 } : null;
-  for (const e of visibleEntries(rxBuffer)) {
-    const t = displayEntryText(e);
-    if (e.dir === "TX") {
-      if (!localEcho) continue;                  // Remote echo is authoritative.
-      const ts = e.ts_ms || 0;
-      termMod.termFeed(st, t);
-      for (const ch of t) mine.items.push({ ch, ts });
-      continue;
-    }
-    if (e.dir === "RX") {
-      termMod.termFeed(st, localEcho ? stripLeadingEcho(t, e.ts_ms || 0, mine) : t);
-      continue;
-    }
-    termMod.termFeed(st, t);
-    if (!t.endsWith("\n")) termMod.termFeed(st, "\r\n");
-  }
-  currentTermModes = termMod.termModes(st);
-  return termMod.termText(st, 1000);                            // 只渲染最后 1000 行
+  const res = termRenderer.render(visibleEntries(rxBuffer), {
+    localEcho,
+    key: `${localEcho ? 1 : 0}:${rxOnly ? 1 : 0}:${encMode}`,
+    decode: displayEntryText,
+    maxLines: 1000,
+  });
+  currentTermModes = res.modes;
+  return res.html;
 }
 
 /** 一行日志的 HTML：左边一格是行号栏（不可选），右边是正文 —— 折行只缩进正文那一列 */
@@ -907,7 +877,7 @@ function redrawRx(force = false) {
   box.classList.toggle("with-no", logNoOn());            // 只管左边那一列显不显示
   const maxNo = Math.max(rxEntryNo, ...shown.map((e) => Number(e.no) || 0));
   applyLogNoWidth(box, maxNo);
-  if (asciiMode) box.textContent = termRender();          // 终端就是纯文本，不走 HTML
+  if (asciiMode) box.innerHTML = termRender();          // 终端走转义 HTML 以显示实时光标
   else box.innerHTML = shown.map(lineRows).join("");
   if (wasBottom && $("autoscroll").checked) {
     box.scrollTop = box.scrollHeight;
@@ -1322,6 +1292,7 @@ async function reloadFromBackend() {
   stopReplay();
   if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
   rxPending = [];
+  termRenderer?.reset();
   tailEntry = null;
   rxEntryNo = 0;
   const slice = lines.length > MAX_RX ? lines.slice(-MAX_RX) : lines;
@@ -8401,7 +8372,8 @@ function bindAsciiMode() {
   let asciiLine = "";
   let asciiCursor = 0;
   let asciiLineKnown = true;
-  let writeChain = Promise.resolve();
+  let rawBuf = "";
+  let rawBusy = false;
 
   const lineEnding = () => {
     // SSH 远端 PTY 会自行把 CR 映射成换行；发 \r\n 会导致双回车（重复提示符 / 跳过确认）
@@ -8409,9 +8381,24 @@ function bindAsciiMode() {
     const le = $("line-ending").value;
     return le === "crlf" ? "\r\n" : le === "lf" ? "\n" : "\r";
   };
+  const drainRaw = async () => {
+    if (rawBusy) return;
+    rawBusy = true;
+    try {
+      while (rawBuf) {
+        const chunk = rawBuf;
+        rawBuf = "";
+        await sendRawText(chunk);
+      }
+    } finally {
+      rawBusy = false;
+    }
+  };
   const queueRaw = (text) => {
-    writeChain = writeChain.then(() => sendRawText(text));
-    return writeChain;
+    if (!text) return;
+    if ($("autoscroll")?.checked) stickBottom = true;
+    rawBuf += text;
+    void drainRaw();
   };
   const paintResend = () => {
     const button = $("ascii-resend");
@@ -8456,12 +8443,14 @@ function bindAsciiMode() {
     asciiMode = e.target.checked;
     $("rx").classList.toggle("typing", asciiMode);
     $("rx-hint").hidden = !asciiMode;         // 顶栏那个小标只在真开着的时候亮
+    void invoke("set_ascii_mode", { enabled: asciiMode }).catch(() => {});
     if (asciiMode) {
       try {
         await ensureTerminalKeys();
       } catch (error) {
         e.target.checked = false;
         asciiMode = false;
+        void invoke("set_ascii_mode", { enabled: false }).catch(() => {});
         $("rx").classList.remove("typing");
         $("rx-hint").hidden = true;
         toast(String(error));
