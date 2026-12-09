@@ -569,9 +569,13 @@ export function createTransferCompareController({
     return st;
   }
 
-  function captureSnapshot(tab) {
+  async function captureSnapshot(tab) {
     const leftMeta = getTabMeta(tab.leftId);
     const rightMeta = getTabMeta(tab.rightId);
+    const [leftText, rightText] = await Promise.all([
+      leftMeta.alive ? Promise.resolve(getLogText(tab.leftId)) : Promise.resolve(""),
+      rightMeta.alive ? Promise.resolve(getLogText(tab.rightId)) : Promise.resolve(""),
+    ]);
     return {
       leftId: tab.leftId,
       rightId: tab.rightId,
@@ -581,8 +585,8 @@ export function createTransferCompareController({
       rightSub: rightMeta.sub,
       leftAlive: leftMeta.alive,
       rightAlive: rightMeta.alive,
-      leftText: leftMeta.alive ? getLogText(tab.leftId) : "",
-      rightText: rightMeta.alive ? getLogText(tab.rightId) : "",
+      leftText: String(leftText || ""),
+      rightText: String(rightText || ""),
       capturedAt: new Date(),
     };
   }
@@ -610,9 +614,11 @@ export function createTransferCompareController({
   async function recomputeAndRender(tab, { refreshSnapshot = false } = {}) {
     activeTab = tab;
     const st = ensureState(tab);
+    const seq = ++reqSeq;
     if (refreshSnapshot || !st.snapshot || st.snapshot.leftId !== tab.leftId || st.snapshot.rightId !== tab.rightId) {
       const prev = st.snapshot;
-      const next = captureSnapshot(tab);
+      const next = await captureSnapshot(tab);
+      if (seq !== reqSeq || !activeTab || activeTab.key !== tab.key) return;
       // 若某一侧主连接刚被关闭，尽量保留之前快照避免变空
       if (!next.leftAlive && prev && prev.leftId === tab.leftId) {
         next.leftText = prev.leftText;
@@ -627,7 +633,6 @@ export function createTransferCompareController({
       st.snapshot = next;
     }
 
-    const seq = ++reqSeq;
     const diff = await computeDiff(st.snapshot.leftText, st.snapshot.rightText, st);
     if (seq !== reqSeq || !activeTab || activeTab.key !== tab.key) return;
     st.diff = diff;
@@ -1074,10 +1079,10 @@ export function createTransferCompareController({
     scrollEl.appendChild(content);
     body.appendChild(scrollEl);
 
-    // 右侧差异密度标尺（CLion Overview Ruler）
+    // 右侧差异密度标尺（CLion Overview Ruler）：用 aria-label 而非全高元素 title，避免悬停时提示框跳到屏顶/屏底
     const ruler = doc.createElement("div");
     ruler.className = "cmp-ruler";
-    ruler.title = en("差异概览标尺（点击跳转）");
+    ruler.setAttribute("aria-label", en("差异概览标尺（点击跳转）"));
 
     const viewportThumb = doc.createElement("div");
     viewportThumb.className = "cmp-ruler-thumb";

@@ -169,6 +169,7 @@ try {
       cmpHidden: cmpHost.hidden,
       activeTabText: activeTab?.textContent?.trim() || "",
       editableCount: scroll.querySelectorAll("input, textarea, [contenteditable='true']").length,
+      contentTips: cmpHost.querySelectorAll(".cmp-body [title], .cmp-body [data-tip]").length,
       gutterInline: Boolean(firstLeftLn && firstLeftCode && firstLeftCode.left >= firstLeftLn.right - 1 && Math.abs(firstLeftCode.top - firstLeftLn.top) < 4),
       hunkPos: cmpHost.querySelector(".cmp-hunk-pos")?.textContent?.trim(),
       wordHighlights: cmpHost.querySelectorAll(".cmp-word").length,
@@ -181,6 +182,7 @@ try {
   assert.equal(initialCheck.cmpHidden, false, "compare host must be visible");
   assert.ok(initialCheck.activeTabText.includes("#1 ↔ #2"), `unexpected compare tab label: ${initialCheck.activeTabText}`);
   assert.equal(initialCheck.editableCount, 0, "compare view must be strictly read-only");
+  assert.equal(initialCheck.contentTips, 0, "compare body and full-height ruler must not attach jumping title tooltips (Issue #5)");
   assert.equal(initialCheck.gutterInline, true, "line number gutter must sit inline to the left of code");
   assert.ok(initialCheck.wordHighlights > 0, "expected word-level inline highlights");
   assert.ok(initialCheck.rulerMarks > 0, "expected overview density ruler markers");

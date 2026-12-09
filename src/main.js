@@ -78,7 +78,7 @@ function lazyPageError(page, error) {
      · 悬停 380ms 才出（"停一下才出来"）；移开 / 滚动 / 点击 / 按键立刻收
    翻译：langWalk 认 dataset.tip（见那里的注释）。 */
 const TIP_DELAY = 380;
-let tipBox = null, tipTimer = null, tipOwner = null;
+let tipBox = null, tipTimer = null, tipOwner = null, tipPtrY = 0;
 
 function tipOf(el) {
   if (!el || el.nodeType !== 1) return "";
@@ -102,7 +102,7 @@ function tipShow() {
   const el = tipOwner;
   if (!el) return;
   const text = tipOf(el);
-  if (!text || !el.isConnected || !el.getClientRects().length) { tipHide(); return; }
+  if (!text || !el.isConnected || !el.getClientRects().length || !el.matches?.(":hover")) { tipHide(); return; }
   if (!tipBox) {
     tipBox = document.createElement("div");
     tipBox.className = "kdtip";
@@ -115,8 +115,12 @@ function tipShow() {
   const r = el.getBoundingClientRect();
   const b = tipBox.getBoundingClientRect();
   const gap = 8;
-  let top = r.bottom + gap;
-  if (top + b.height > window.innerHeight - 6 && r.top - gap - b.height > 6) top = r.top - gap - b.height;
+  let top = r.height > 120 && tipPtrY > 0 ? tipPtrY + 14 : r.bottom + gap;
+  if (top + b.height > window.innerHeight - 6) {
+    top = r.height > 120 && tipPtrY > 0
+      ? tipPtrY - gap - b.height
+      : (r.top - gap - b.height > 6 ? r.top - gap - b.height : window.innerHeight - b.height - 6);
+  }
   let left = r.width < 240 ? r.left + r.width / 2 - b.width / 2 : r.left;
   left = Math.max(6, Math.min(left, window.innerWidth - b.width - 6));
   tipBox.style.top = Math.max(6, Math.round(top)) + "px";
@@ -140,6 +144,7 @@ function bindTooltips() {
   }).observe(document.body, { attributes: true, attributeFilter: ["title"], childList: true, subtree: true });
 
   document.addEventListener("pointerover", (e) => {
+    tipPtrY = e.clientY || 0;
     const el = e.target instanceof Element ? e.target.closest("[data-tip],[title]") : null;
     if (el === tipOwner) return;              // 在同一个元素内部挪动：别闪
     tipHide();
@@ -147,11 +152,14 @@ function bindTooltips() {
     tipOwner = el;
     tipTimer = setTimeout(() => { tipTimer = null; tipShow(); }, TIP_DELAY);
   });
-  // 用户已经在干别的了：立刻把气泡收掉
+  // 用户已经在干别的了：立刻把气泡收掉（scroll 仅在滚动容器包含 tipOwner 时关闭，避免后台重绘误触发）
   document.addEventListener("pointerdown", tipHide, true);
   document.addEventListener("keydown", tipHide, true);
   document.addEventListener("wheel", tipHide, true);
-  document.addEventListener("scroll", tipHide, true);
+  document.addEventListener("scroll", (e) => {
+    if (tipOwner && (!e.target || e.target === document || e.target.contains?.(tipOwner))) tipHide();
+  }, true);
+  document.addEventListener("pointerleave", tipHide);
   window.addEventListener("blur", tipHide);
 }
 
@@ -1175,7 +1183,8 @@ async function refreshStats() {
       if (openBtn.textContent !== en(label)) openBtn.textContent = en(label);
       openBtn.className = busy ? "btn connected" : "btn primary";
       openBtn.disabled = busy || linkBusyOp;
-      openBtn.title = busy ? en("已连上，要换连接先点「断开」") : "";
+      const openTip = busy ? en("已连上，要换连接先点「断开」") : "";
+      if (tipOf(openBtn) !== openTip) openBtn.dataset.tip = openTip;
     }
     const closeBtn = $("close");
     if (closeBtn) closeBtn.disabled = !busy || linkBusyOp;
@@ -8008,6 +8017,7 @@ async function initTransferTabs() {
     getMode: () => mode,
     getRxMode: () => rxMode,
     fmtTs,
+    decodeEntry: displayEntryText,
     applyHooks: () => ({
       switchMode,
       setBaud: (v) => { currentBaud = v; },

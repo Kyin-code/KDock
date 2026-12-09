@@ -7,6 +7,7 @@
  */
 
 import { sanitizeTransferPrefs } from "./transfer-prefs.js";
+import { formatHexDump, splitTransferLines } from "./transfer-log.js";
 
 export const TRANSFER_TABS_KEY = "kdock_transfer_tabs";
 export const DEFAULT_PATH_TEMPLATE = "{root}/{port}/{date}/{session}";
@@ -671,6 +672,75 @@ export function mountTransferTabsUi({
   };
 }
 
+function stripAnsiAndBackspace(text) {
+  const s = String(text || "");
+  const out = [];
+  for (let i = 0; i < s.length; ) {
+    if (s[i] === "\u001b") {
+      const m = /^\u001b(?:\[[0-9;?><!]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[()][0-9A-Za-z]|[@-Z\\-_])/.exec(s.slice(i));
+      if (m) {
+        i += m[0].length;
+        continue;
+      }
+    }
+    const ch = s[i++];
+    if (ch === "\b") {
+      if (out.length && out[out.length - 1] !== "\n") out.pop();
+    } else {
+      out.push(ch);
+    }
+  }
+  return out.join("");
+}
+
+/**
+ * 按主传输界面实际渲染规则生成页签的所见文本（供只读对比页使用）：
+ * - ASCII 交互模式下走 VT 终端渲染（与 #rx 完全一致：无时间戳、不逐字符拆行、TX/RX 回显去重）；
+ * - 普通日志模式下严格遵循 rxOnly / showTs / showDir / rxMode(TEXT|HEX) / 退格与 ANSI 清理。
+ */
+export async function formatTabVisibleText(tab, {
+  fmtTs = () => "",
+  decode = (e) => String(e?.text ?? ""),
+  fallback = {},
+  loadTerminal = () => import("./terminal.js"),
+} = {}) {
+  if (!tab) return "";
+  const entries = [...(tab.rxBuffer || []), ...(tab.rxPending || [])];
+  if (!entries.length) return "";
+  const p = tab.prefs || {};
+  const rxOnly = typeof p.rxOnly === "boolean" ? p.rxOnly : !!fallback.rxOnly;
+  const shown = rxOnly ? entries.filter((e) => e.dir === "RX") : entries;
+  if (!shown.length) return "";
+
+  if (tab.asciiMode) {
+    const localEcho = typeof p.localEcho === "boolean" ? p.localEcho : !!fallback.localEcho;
+    const { createTermRenderer } = await loadTerminal();
+    const renderer = createTermRenderer();
+    return renderer.render(shown, {
+      localEcho,
+      decode,
+      maxLines: 5000,
+    }).text;
+  }
+
+  const showTs = typeof p.showTs === "boolean" ? p.showTs : !!fallback.showTs;
+  const showDir = typeof p.showDir === "boolean" ? p.showDir : !!fallback.showDir;
+  const isHex = (p.rxMode || fallback.rxMode) === "hex";
+  const lines = [];
+  for (const e of shown) {
+    const pfx = showTs
+      ? `[${fmtTs(e.ts_ms)}${showDir ? " " + e.dir : ""}] `
+      : showDir ? `${e.dir} ` : "";
+    const parts = (isHex && e.dir !== "SYS")
+      ? formatHexDump(e.hex, { text: decode(e) })
+      : splitTransferLines(stripAnsiAndBackspace(decode(e))).filter(Boolean);
+    for (const part of parts) {
+      lines.push(pfx + part);
+    }
+  }
+  return lines.join("\n");
+}
+
 export async function createTransferTabsBridge(ctx) {
   const {
     invoke,
@@ -683,6 +753,7 @@ export async function createTransferTabsBridge(ctx) {
     getMode,
     getRxMode,
     fmtTs,
+    decodeEntry,
     applyHooks,
     captureRuntime,
     restoreRuntime,
@@ -886,25 +957,21 @@ export async function createTransferTabsBridge(ctx) {
     refreshPreview();
   }
 
-  function getLogText(slotId) {
+  async function getLogText(slotId) {
     if (slotId === mountedLinkId) captureActive();
     const tab = manager.getLinkTab(slotId);
     if (!tab) return "";
-    const p = tab.prefs || {};
-    const showTs = typeof p.showTs === "boolean" ? p.showTs : ($("show-ts") ? $("show-ts").checked : true);
-    const showDir = typeof p.showDir === "boolean" ? p.showDir : ($("show-dir") ? $("show-dir").checked : false);
-    const isHex = (p.rxMode || getRxMode()) === "hex";
-    const entries = [...(tab.rxBuffer || []), ...(tab.rxPending || [])];
-    const lines = [];
-    for (const e of entries) {
-      const prefix = (showTs ? `[${fmtTs(e.ts_ms)}] ` : "") + (showDir ? `${e.dir} ` : "");
-      const body = String(isHex ? (e.hex || e.text || "") : (e.text || "")).replace(/\r?\n$/, "");
-      const parts = body.split(/\r?\n/);
-      for (const part of parts) {
-        lines.push(prefix + part);
-      }
-    }
-    return lines.join("\n");
+    return formatTabVisibleText(tab, {
+      fmtTs,
+      decode: decodeEntry || ((e) => String(e?.text ?? "")),
+      fallback: {
+        showTs: !!$("show-ts")?.checked,
+        showDir: !!$("show-dir")?.checked,
+        rxOnly: !!$("rx-only")?.checked,
+        localEcho: !!$("local-echo")?.checked,
+        rxMode: getRxMode(),
+      },
+    });
   }
 
   const ui = mountTransferTabsUi({

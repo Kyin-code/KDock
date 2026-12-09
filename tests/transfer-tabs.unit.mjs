@@ -4,6 +4,7 @@ import {
   createTransferTabsManager,
   DEFAULT_PATH_TEMPLATE,
   formatTabSubLabel,
+  formatTabVisibleText,
   resolveStoragePath,
   sanitizePathSegment,
   sanitizeTabsState,
@@ -265,4 +266,52 @@ import {
   assert.ok(rxBuffer[0].text.includes("pi@raspberrypi"), "Closing Tab #2 must never overwrite Tab #1's buffer");
 }
 
-console.log(JSON.stringify({ ok: true, tests: 5 }));
+// 5) Compare WYSIWYG text extraction (Issue #5):
+//    - ASCII mode replays VT terminal screen (no timestamps, no l/l/s/s per-char split/duplication)
+//    - Log mode respects showTs=false and strips ANSI/backspaces
+{
+  const asciiTab = {
+    asciiMode: true,
+    prefs: { showTs: false, localEcho: false, rxOnly: false, rxMode: "text" },
+    rxBuffer: [
+      { dir: "TX", ts_ms: 1000, text: "l", interactive: true },
+      { dir: "RX", ts_ms: 1001, text: "l" },
+      { dir: "TX", ts_ms: 1100, text: "s", interactive: true },
+      { dir: "RX", ts_ms: 1101, text: "s" },
+      { dir: "TX", ts_ms: 1200, text: "\r", interactive: true },
+      { dir: "RX", ts_ms: 1205, text: "\r\n\u001b[32mDesktop\u001b[0m  Downloads\r\n" },
+    ],
+    rxPending: [],
+  };
+  const asciiOut = await formatTabVisibleText(asciiTab, {
+    fmtTs: () => "04:05:03.867",
+  });
+  assert.equal(asciiOut.includes("[04:05:03.867]"), false, "ASCII compare must never leak timestamps");
+  assert.equal(asciiOut.trim(), "ls\nDesktop  Downloads", "ASCII compare must match VT terminal view without per-char duplication");
+
+  const logNoTsTab = {
+    asciiMode: false,
+    prefs: { showTs: false, showDir: false, rxOnly: false, rxMode: "text" },
+    rxBuffer: [
+      { dir: "RX", ts_ms: 1000, text: "\u001b[31mbootx\b ok\u001b[0m\r\n" },
+    ],
+    rxPending: [],
+  };
+  const logNoTsOut = await formatTabVisibleText(logNoTsTab, {
+    fmtTs: () => "04:05:03.867",
+  });
+  assert.equal(logNoTsOut, "boot ok", "When showTs is off, compare must omit timestamps and clean ANSI/backspace");
+
+  const logWithTsDirTab = {
+    asciiMode: false,
+    prefs: { showTs: true, showDir: true, rxOnly: false, rxMode: "text" },
+    rxBuffer: [{ dir: "RX", ts_ms: 1000, text: "ready\r\n" }],
+    rxPending: [],
+  };
+  const logWithTsDirOut = await formatTabVisibleText(logWithTsDirTab, {
+    fmtTs: () => "04:05:03.867",
+  });
+  assert.equal(logWithTsDirOut, "[04:05:03.867 RX] ready");
+}
+
+console.log(JSON.stringify({ ok: true, tests: 6 }));
