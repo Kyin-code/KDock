@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.52 -->
+## v0.3.52
+
+### 修复
+
+- docs: add GitHub Issue Form templates for bug reports and feature requests
+
+### Dependencies
+
+- Update kdock-core to 0.3.52.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.51 -->
 ## v0.3.51
 
