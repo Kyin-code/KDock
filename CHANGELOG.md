@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.54 -->
+## v0.3.54
+
+### 修复
+
+- fix(updater): auto-refresh manifest on 404 and publish rolling assets atomically
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.53 -->
 ## v0.3.53
 
