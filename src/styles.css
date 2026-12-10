@@ -5,17 +5,21 @@
   --font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   /* 深色底跟着配色走（applyScheme 会按当前色相覆盖；这里给的是"默认海洋蓝"那一档，
      免得 JS 跑起来之前先闪一帧蓝黑） */
-  --background: 205 24% 10%;
+  --scheme-h: 205;
+  --scheme-sd: 72%;
+  --scheme-sl: 74%;
+  --scheme-ll: 40%;
+  --background: var(--scheme-h) 24% 10%;
   --foreground: 214 38% 96%;
-  --card: 205 22% 13.5%;
+  --card: var(--scheme-h) 22% 13.5%;
   --card-foreground: 214 38% 96%;
-  --primary: 217 92% 74%;
+  --primary: var(--scheme-h) var(--scheme-sd) 72%;
   --primary-foreground: 226 30% 14%;
   --secondary: 223 20% 20%;
   --secondary-foreground: 214 38% 96%;
   --muted: 223 18% 18%;
   --muted-foreground: 217 16% 72%;
-  --accent: 224 18% 20%;
+  --accent: var(--scheme-h) 20% 20%;
   --accent-foreground: 214 38% 96%;
   --destructive: 0 82% 68%;
   --destructive-foreground: 0 0% 100%;
@@ -25,7 +29,7 @@
   --warning-foreground: 226 30% 14%;
   --border: 224 14% 28%;
   --input: var(--border);
-  --ring: 217 92% 74%;
+  --ring: var(--primary);
   --radius: 1.1rem;
 
   /* 层级递进：页面 --background < 面板 surface-1 < 卡片/工作区 surface-2 < 控件 surface-3
@@ -61,23 +65,23 @@
   --foreground: 228 18% 18%;
   --card: 0 0% 100%;
   --card-foreground: 228 18% 18%;
-  --primary: 224 72% 56%;
+  --primary: var(--scheme-h) var(--scheme-sl) var(--scheme-ll);
   --primary-foreground: 0 0% 100%;
   --secondary: 217 40% 93%;
   --secondary-foreground: 226 20% 24%;
   --muted: 220 32% 92%;
   --muted-foreground: 222 15% 38%;
-  --accent: 210 80% 92%;
+  --accent: var(--scheme-h) 60% 92%;
   --accent-foreground: 225 28% 22%;
-  --destructive: 0 72% 56%;
+  --destructive: 0 72% 52%;
   --destructive-foreground: 0 0% 100%;
-  --success: 150 55% 42%;
+  --success: 150 55% 38%;
   --success-foreground: 0 0% 100%;
-  --warning: 38 92% 52%;
+  --warning: 38 92% 46%;
   --warning-foreground: 28 92% 12%;
   --border: 220 26% 84%;
   --input: var(--border);
-  --ring: 224 72% 56%;
+  --ring: var(--primary);
 
   --tint-h: 220;
   --surface-0: hsl(var(--tint-h) 55% 96%);
@@ -89,8 +93,8 @@
   --bar-bg: hsl(var(--tint-h) 52% 94.5%);
   --bar-fg: hsl(var(--tint-h) 45% 20%);
   --bar-line: hsl(var(--tint-h) 38% 84%);
-  --bottombar-bg: hsl(var(--tint-h) 35% 83.5%);
-  --bottombar-fg: hsl(var(--tint-h) 45% 22%);
+  --bottombar-bg: var(--bar-bg);
+  --bottombar-fg: hsl(var(--tint-h) 35% 24%);
   --surface-overlay: hsl(var(--card));
   --shadow-1: 0 10px 30px rgba(73, 93, 142, 0.12);
   --shadow-2: 0 20px 50px rgba(57, 75, 119, 0.16);
@@ -105,23 +109,23 @@
     --foreground: 228 18% 18%;
     --card: 0 0% 100%;
     --card-foreground: 228 18% 18%;
-    --primary: 224 72% 56%;
+    --primary: var(--scheme-h) var(--scheme-sl) var(--scheme-ll);
     --primary-foreground: 0 0% 100%;
     --secondary: 217 40% 93%;
     --secondary-foreground: 226 20% 24%;
     --muted: 220 32% 92%;
     --muted-foreground: 222 15% 38%;
-    --accent: 210 80% 92%;
+    --accent: var(--scheme-h) 60% 92%;
     --accent-foreground: 225 28% 22%;
-    --destructive: 0 72% 56%;
+    --destructive: 0 72% 52%;
     --destructive-foreground: 0 0% 100%;
-    --success: 150 55% 42%;
+    --success: 150 55% 38%;
     --success-foreground: 0 0% 100%;
-    --warning: 38 92% 52%;
+    --warning: 38 92% 46%;
     --warning-foreground: 28 92% 12%;
     --border: 220 26% 84%;
     --input: var(--border);
-    --ring: 224 72% 56%;
+    --ring: var(--primary);
     --tint-h: 220;
     --surface-0: hsl(var(--background));
     --surface-1: hsl(var(--tint-h) 45% 99.6%);
@@ -132,8 +136,8 @@
     --bar-bg: hsl(var(--tint-h) 52% 94.5%);
     --bar-fg: hsl(var(--tint-h) 45% 20%);
     --bar-line: hsl(var(--tint-h) 38% 84%);
-    --bottombar-bg: hsl(var(--tint-h) 35% 83.5%);
-    --bottombar-fg: hsl(var(--tint-h) 45% 22%);
+    --bottombar-bg: var(--bar-bg);
+    --bottombar-fg: hsl(var(--tint-h) 35% 24%);
     --surface-overlay: hsl(var(--card));
     --shadow-1: 0 10px 30px rgba(73, 93, 142, 0.12);
     --shadow-2: 0 20px 50px rgba(57, 75, 119, 0.16);
@@ -371,7 +375,7 @@ body {
 /* 左中右：导航 | 操作区 | 参数区（两条拖动条都能调宽） */
 .split {
   flex: 1; display: grid;
-  grid-template-columns: var(--nav-w, 152px) 5px minmax(0, 1fr) 5px var(--param-w, 330px);
+  grid-template-columns: var(--nav-w, 176px) 5px minmax(0, 1fr) 5px var(--param-w, 330px);
   grid-template-rows: minmax(0, 1fr);      /* 内容为零高度的页(如捕获)也要撑满，否则会塌成一条 */
   gap: 4px; min-height: 0; padding: 0 10px 10px;
 }
@@ -609,7 +613,8 @@ html[data-fs="1"] .capbar { display: none; }
 .field { display: grid; grid-template-columns: 68px minmax(0, 1fr); align-items: center; gap: 8px; margin-bottom: 8px; }
 .field > label { color: hsl(var(--muted-foreground)); font-size: 12.5px; }
 .inline { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.inline > select, .inline > input { flex: 1; min-width: 0; }
+.inline > select, .inline > input:not([type="checkbox"]):not([type="radio"]) { flex: 1; min-width: 0; }
+.inline > input[type="checkbox"], .inline > input[type="radio"] { flex: 0 0 auto; width: auto; }
 .btnrow { display: flex; gap: 8px; margin: 10px 0 4px; }
 .btnrow > .btn { flex: 1; }
 
@@ -681,7 +686,7 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 .parampane .chk > input { flex: 0 0 auto; }
 .parampane .chk > span { min-width: 0; overflow-wrap: anywhere; }
 .parampane .serial-signals { flex-wrap: nowrap; gap: 14px; }
-.parampane .serial-signals > .chk { flex: 0 0 auto; white-space: nowrap; overflow-wrap: normal; word-break: keep-all; }
+.parampane .serial-signals > label.chk { flex: 0 0 auto; padding-left: 0; white-space: nowrap; overflow-wrap: normal; word-break: keep-all; }
 .parampane .trow:has(> label.chk #fl-tftp-write) { flex: 1 1 12rem; min-width: 12rem; }
 .params .parampane[data-param="files"] .trow:has(#fl-tftp-write) { flex: 1 1 100%; }
 .parampane .field { max-width: 100%; }
@@ -737,7 +742,7 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 .parampane .dirinput { font-size: 12.5px; }
 /* 没有标签的行（按钮行 / 复选框 / 状态）也缩进到控件列，跟上面的输入框对齐；
    列表 / 表格 / 快捷发送那种数据行不缩进，它们本来就该占满宽 */
-.parampane :is(.btnrow, .trow, label.chk, .state):not(.cmdhead):not(.qslist *):not(.qsrow *):not(.cmdtable *):not(.agentlist *) { padding-left: calc(var(--plb) + var(--pgap)); }
+.parampane :is(.btnrow, .trow, label.chk, .state):not(.cmdhead):not(.serial-signals *):not(.qslist *):not(.qsrow *):not(.cmdtable *):not(.agentlist *) { padding-left: calc(var(--plb) + var(--pgap)); }
 /* 按钮行排成等宽网格（一排排对齐，长短不一的按钮不会把行尾拉得参差不齐） */
 .parampane .btnrow {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(6.4rem, 1fr));
@@ -1056,7 +1061,7 @@ input.qsinput, .qsinput { flex: 1 1 auto; width: auto; min-width: 0; height: 26p
    这样窗口缩一点不会突然跳上去/跳下来（以前 1180 就跳，作者那套缩放下约等于物理 1480px）；
    用户自己拖过的宽度也尊重，只是在这段里加个上限，别把中间挤没。 */
 @container app (max-width: 1180px) {
-  .split { grid-template-columns: min(var(--nav-w, 152px), 15rem) 5px minmax(0, 1fr) 5px min(var(--param-w, 330px), 19rem); }
+  .split { grid-template-columns: min(var(--nav-w, 176px), 15rem) 5px minmax(0, 1fr) 5px min(var(--param-w, 330px), 19rem); }
   .nav { padding: 6px 5px; }
 }
 
@@ -1563,10 +1568,17 @@ html.noparam[data-tab="agent"] .split {
 .lamark-t { color: hsl(var(--muted-foreground)); }
 .lamark-x { padding-left: 2px; color: hsl(var(--muted-foreground)); }
 .lamark-x:hover { color: hsl(var(--destructive)); }
-.ladeclist { display: flex; flex-direction: column; gap: 4px; }
-.ladecrow { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ladeclist { display: flex; flex-direction: column; gap: 6px; }
+.ladecrow {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 6px 8px; border: 1px solid var(--surface-line-soft); border-radius: 9px;
+  background: var(--surface-2);
+}
+.ladechead { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .ladecrow .laname { font-weight: 600; font-size: 12px; }
-.ladecrow select.tight { min-width: 4.4rem; }
+.ladecparams { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 8px; }
+.ladecparam { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+.ladecrow select.tight { min-width: 4.2rem; }
 /* 逻辑分析仪：真机采集那一行（设备 / 采样率 / 点数 / 通道 / 采集） */
 .ladevbar .la-devnum { width: 7.2em; height: 26px; padding: 0 6px; }
 .ladevchans { display: inline-flex; align-items: center; gap: 7px; flex-wrap: wrap; }
@@ -1666,7 +1678,7 @@ html.noparam[data-tab="agent"] .split {
 .bottombar .status, .bottombar .toast { color: var(--bottombar-fg); font-size: 12px; }
 .bottombar .toast { color: hsl(var(--success)); }
 .bottombar .toast.err { color: hsl(var(--destructive)); font-weight: 500; }
-.bottombar .errbar { color: hsl(var(--destructive)); }
+.bottombar .errbar { color: hsl(var(--destructive)); cursor: pointer; }
 
 /* ================= 自绘标题栏（无系统边框）+ 菜单栏 ================= */
 .titlebar {
@@ -1705,6 +1717,11 @@ html.noparam[data-tab="agent"] .split {
   width: 100%; height: 28px; padding: 0 9px; border: none; border-radius: 7px; background: transparent;
   color: hsl(var(--foreground)); font: inherit; font-size: 12px; text-align: left; cursor: pointer;
   display: flex; align-items: center; justify-content: space-between; gap: 22px;
+}
+.tb-menu-item .tb-lbl-wrap { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+.tb-menu-item .tb-chk {
+  display: inline-block; width: 14px; flex: 0 0 14px; text-align: center;
+  color: hsl(var(--success)); font-size: 11px; font-weight: 700;
 }
 .tb-menu-item:hover { background: var(--surface-3); }
 .tb-menu-item .kbd { color: hsl(var(--muted-foreground)); font-size: 11px; font-family: Consolas, monospace; }
@@ -1814,8 +1831,8 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   transition: transform .14s ease;
 }
 #nav-advanced-toggle.open .navchev { transform: rotate(90deg); }
-.navadvanced .navgroup { padding-left: 26px; }
-.navadvanced .navitem { padding-left: 27px; }
+.navadvanced .navgroup { padding-left: 22px; }
+.navadvanced .navitem { padding-left: 22px; }
 /* 日志框：默认高度 + 拖拽把手 */
 .framebox.logbox { flex: 0 0 auto; height: 148px; min-height: 66px; }
 .framebox.logbox .seqlog { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
@@ -1846,7 +1863,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .params { background: var(--surface-1); border: none; border-radius: 0; padding: 12px 12px 18px; }
 
 /* ========== 左栏二级菜单：紧凑一点 + 底部设置齿轮 ========== */
-.navitem { height: 30px; font-size: 13.5px; gap: 9px; padding: 0 12px; border-radius: 0 8px 8px 0; }
+.navitem { height: 30px; font-size: 13px; gap: 8px; padding: 0 10px 0 12px; border-radius: 0 8px 8px 0; }
 .navitem > .navico { width: 17px; height: 17px; flex-basis: 17px; }
 .navgroup { font-size: 11px; padding: 8px 12px 3px; letter-spacing: .7px; }
 .navsec { margin-bottom: 4px; }
@@ -2681,7 +2698,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 
 /* 通用表单弹窗 */
 .kdmodal {
-  position: fixed; inset: 0; z-index: 90; background: rgba(0, 0, 0, .45);
+  position: fixed; inset: 0; z-index: 90; background: rgba(8, 12, 22, 0.52);
   display: flex; align-items: center; justify-content: center;
 }
 .kdbox {
@@ -2691,13 +2708,15 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   display: flex; flex-direction: column; gap: 10px;
 }
 .kdbox.wide { min-width: 460px; }
-.kdttl { font-size: 14px; font-weight: 650; }
+.kdttl { font-size: 15px; font-weight: 650; }
 .kdfield { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: center; gap: 8px; }
 .kdfield label { font-size: 12.5px; color: hsl(var(--muted-foreground)); }
-.kdfield input {
+.kdfield input:not([type="checkbox"]):not([type="radio"]) {
   height: 30px; padding: 0 10px; border-radius: 9px;
   border: 1px solid var(--surface-line); background: var(--surface-2);
 }
+.kdfield input.mono { font-family: var(--font-mono); }
+.kdfield input[type="checkbox"] { justify-self: start; }
 .kdacts { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .kdlist { display: flex; flex-direction: column; gap: 6px; max-height: calc(var(--app-vh) * 46); overflow: auto; }
 .kditem {
@@ -3378,7 +3397,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .modal {
   position: fixed; inset: 0; z-index: 1500;
   display: flex; align-items: center; justify-content: center;
-  background: rgba(8, 12, 22, 0.45);
+  background: rgba(8, 12, 22, 0.52);
 }
 .modalbox {
   width: min(880px, calc(var(--app-vw) * 92)); height: min(640px, calc(var(--app-vh) * 88));
@@ -3538,6 +3557,8 @@ input.num.ag-token-input,
   height: 32px; font-size: 12.5px;
 }
 .modalcontent .hint { font-size: 11.5px; line-height: 1.6; margin: 2px 0 10px; color: hsl(var(--muted-foreground)); }
+.modalcontent .hint a { color: hsl(var(--primary)); text-decoration: underline; text-underline-offset: 2px; }
+.modalcontent .hint a:hover { opacity: .85; }
 .modalcontent .cardtitle + .hint { margin-top: -4px; }
 .modalcontent .trow.grow { flex: 1 1 auto; min-width: 0; }
 /* 设置 → 快捷键：动作清单 + 键帽 + 冲突提示，按 JetBrains 的配置习惯排列。 */
@@ -3547,9 +3568,8 @@ input.num.ag-token-input,
 }
 .sc-search { flex: 1 1 auto; min-width: 160px; max-width: 430px; height: 30px !important; }
 .sc-custom-count {
-  flex: 0 0 auto; padding: 2px 8px; border-radius: 999px;
-  border: 1px solid var(--surface-line); color: hsl(var(--muted-foreground));
-  font: 10.5px/1.55 var(--font-mono);
+  flex: 0 0 auto; padding: 0 4px; color: hsl(var(--muted-foreground));
+  font: 11px/1.4 var(--font-mono);
 }
 .sc-summary { margin: 9px 2px 7px; color: hsl(var(--muted-foreground)); font-size: 11.5px; }
 .sc-message { min-height: 0; margin: 0 2px 7px; font-size: 11.5px; }
@@ -3765,7 +3785,7 @@ input.num.ag-token-input,
   font: inherit;
 }
 .agcmdrow:hover, .agcmdrow.active { background: hsl(var(--primary) / .1); }
-.agcmdname { color: hsl(var(--primary)); font-size: 12px; font-weight: 700; }
+.agcmdname { font-family: var(--font-mono); color: hsl(var(--primary)); font-size: 12px; font-weight: 700; }
 .agcmddesc {
   min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: hsl(var(--muted-foreground)); font-size: 11.5px;
@@ -3913,6 +3933,15 @@ input.num.ag-token-input,
           max-width: 34%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .agmorepop { width: 210px; left: auto; right: 0; }
 .agmorepop .row { cursor: pointer; }
+.agmorepop .row.info {
+  cursor: default; pointer-events: none; color: hsl(var(--muted-foreground));
+  border-bottom: 1px solid var(--surface-line-soft); padding-bottom: 6px; margin-bottom: 3px; border-radius: 0;
+}
+.agmorepop .row.danger {
+  border-top: 1px solid var(--surface-line-soft); margin-top: 4px; padding-top: 7px;
+  color: hsl(var(--destructive));
+}
+.agmorepop .row.danger:hover { background: hsl(var(--destructive) / .12); color: hsl(var(--destructive)); }
 
 /* 用户消息再往左挪一点 */
 .agentchat > .agmsg.user { padding-right: 26px; }
@@ -3950,10 +3979,17 @@ input.num.ag-token-input,
    ========================================================================== */
 .dlgbox {
   width: min(440px, calc(var(--app-vw) * 88)); display: flex; flex-direction: column; gap: 10px;
-  padding: 14px 16px 12px; background: var(--surface-1);
+  padding: 16px 18px 14px; background: var(--surface-1);
   border: 1px solid var(--surface-line); border-radius: 14px; box-shadow: var(--shadow-2);
 }
-.dlgtitle { font-size: 13.5px; font-weight: 650; }
+.dlghead { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.dlgtitle { font-size: 15px; font-weight: 650; }
+.dlgclose {
+  width: 26px; height: 26px; flex: 0 0 26px; border: none; border-radius: 7px;
+  background: transparent; color: hsl(var(--muted-foreground)); font: inherit; font-size: 16px; line-height: 1;
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+}
+.dlgclose:hover { background: var(--surface-3); color: hsl(var(--foreground)); }
 .dlgtext { font-size: 12.5px; line-height: 1.6; color: hsl(var(--muted-foreground)); white-space: pre-wrap; }
 .dlginput { height: 32px; font-size: 12.5px; }
 .dlgacts { gap: 8px; }
@@ -4702,9 +4738,12 @@ input.num.ag-token-input,
   background: hsl(var(--foreground) / .02);
 }
 .provadvanced > summary, .provadvanced .adv > summary {
-  display: flex; align-items: center; gap: 8px;
-  cursor: pointer; color: hsl(var(--foreground)); font-size: 12px; font-weight: 600;
+  display: flex; align-items: center; gap: 6px; list-style: none;
+  cursor: pointer; color: hsl(var(--foreground)); font-size: 12px; font-weight: 600; user-select: none;
 }
+.provadvanced > summary::-webkit-details-marker { display: none; }
+.provadvanced > summary::before { content: "▸"; color: hsl(var(--muted-foreground)); font-size: 11px; }
+.provadvanced[open] > summary::before { content: "▾"; }
 .provadvanced[open] > summary { margin-bottom: 9px; }
 .provsummary { color: hsl(var(--muted-foreground)); font-size: 10.5px; font-weight: 450; }
 
@@ -4881,6 +4920,10 @@ input.num.ag-token-input,
   width: 22px; height: 22px; padding: 0; border: none; border-radius: 6px;
   background: transparent; color: hsl(var(--muted-foreground)); cursor: pointer; font-size: 12px;
   display: inline-flex; align-items: center; justify-content: center;
+}
+.qsico {
+  width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.85;
+  stroke-linecap: round; stroke-linejoin: round; pointer-events: none;
 }
 .qsic:hover { background: var(--surface-3); color: hsl(var(--foreground)); }
 .qsic.del:hover { color: hsl(var(--destructive)); }
@@ -5240,7 +5283,7 @@ input.calcout {
 .tb-menu-group { break-inside: avoid; }
 @container app (max-width: 560px) { .tb-menu-more .tb-menu-pop { columns: 1; } }
 /* 参数区折叠（标题栏那个按钮切 html.noparam）：列数要跟着从 5 条变 3 条，否则空轨道还在占宽度 */
-html.noparam .split { grid-template-columns: var(--nav-w, 152px) 5px minmax(0, 1fr); }
+html.noparam .split { grid-template-columns: var(--nav-w, 176px) 5px minmax(0, 1fr); }
 html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; }
 #tb-params.on { color: hsl(var(--primary)); border-color: hsl(var(--primary) / 0.5); background: hsl(var(--primary) / 0.12); }
 
@@ -5579,7 +5622,7 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
 
 /* 右栏专门给设备管理器：默认更宽，但保留用户拖动；只设最小宽度，不设最大宽度 */
 html[data-tab="usb"] .split {
-  grid-template-columns: var(--nav-w, 152px) 5px minmax(0, 1fr) 5px max(var(--param-w, 420px), 380px);
+  grid-template-columns: var(--nav-w, 176px) 5px minmax(0, 1fr) 5px max(var(--param-w, 420px), 380px);
 }
 html[data-tab="usb"] .params {
   display: flex; flex-direction: column; overflow: hidden;
@@ -5631,7 +5674,7 @@ html[data-tab="usb"] .params {
 
 @container app (max-width: 1180px) and (min-width: 981px) {
   html[data-tab="usb"] .split {
-    grid-template-columns: min(var(--nav-w, 152px), 15rem) 5px minmax(0, 1fr) 5px max(var(--param-w, 420px), 360px);
+    grid-template-columns: min(var(--nav-w, 176px), 15rem) 5px minmax(0, 1fr) 5px max(var(--param-w, 420px), 360px);
   }
 }
 @container app (max-width: 980px) {
@@ -6032,7 +6075,14 @@ html[data-tab="usb"] .params {
   color: hsl(var(--muted-foreground) / .72); font-size: 17px; line-height: 1;
 }
 #settings-modal .modaltab.active .modaltab-arrow,
-#settings-modal .modaltab.active .modaltab-copy small { color: hsl(var(--primary) / .82); }
+#settings-modal .modaltab.active .modaltab-copy small { color: hsl(var(--primary) / .88); }
+[data-theme="light"] #settings-modal .modaltab.active .modaltab-copy small,
+[data-theme="light"] .helppagebtn.active .helppagebtn-copy small { color: hsl(var(--primary)); }
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"] #settings-modal .modaltab.active .modaltab-copy small,
+  :root[data-theme="auto"] .helppagebtn.active .helppagebtn-copy small { color: hsl(var(--primary)); }
+}
+#set-datadir { white-space: pre-line; }
 
 #settings-modal .modalcontent {
   min-width: 0; min-height: 0; padding: 0;

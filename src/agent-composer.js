@@ -91,8 +91,6 @@ export function bindAgentComposer(deps) {
       row.dataset.value = option.value;
       row.dataset.level = level(option.value);
       row.setAttribute("role", "option");
-      const mark = document.createElement("span");
-      mark.className = "agselect-mark";
       const copy = document.createElement("span");
       copy.className = "agselect-copy";
       const title = document.createElement("b");
@@ -103,7 +101,7 @@ export function bindAgentComposer(deps) {
       const check = document.createElement("span");
       check.className = "agselect-check";
       check.textContent = "✓";
-      row.append(mark, copy, check);
+      row.append(copy, check);
       row.onclick = () => {
         select.value = option.value;
         setCustomSelectValue(select, option.value);
@@ -223,12 +221,14 @@ export function bindAgentComposer(deps) {
     const input = el("ag-input");
     const host = input && input.closest('.workpane[data-work="agent"]');
     if (!pop || !input || !host || pop.hidden) return;
+    const anchor = input.closest(".inpane") || input;
     const hr = host.getBoundingClientRect();
     const ir = input.getBoundingClientRect();
+    const ar = anchor.getBoundingClientRect();
     const scale = uiScale();
     pop.style.left = `${(ir.left - hr.left) / scale}px`;
     pop.style.width = `${ir.width / scale}px`;
-    pop.style.bottom = `${(hr.bottom - ir.top) / scale + 6}px`;
+    pop.style.bottom = `${(hr.bottom - ar.top) / scale + 6}px`;
   };
 
   let slashLoadedAt = 0;

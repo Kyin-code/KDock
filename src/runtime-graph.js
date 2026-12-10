@@ -210,6 +210,14 @@ async function rtPickFile() {
     await rtAnalyze();
   } catch (e) { rtLog(rtZh("选择固件失败：", "Failed to select firmware: ") + String(e), "err"); }
 }
+function rtSyncButtons() {
+  if ($("rt-run")) $("rt-run").disabled = rtRunning || !rtFile;
+  const hasGraph = !!(rtData && rtNodes.length);
+  for (const id of ["rt-tidy", "rt-fit", "rt-expand", "rt-collapse"]) {
+    if ($(id)) $(id).disabled = !hasGraph;
+  }
+}
+
 function rtSetFileName() {
   const base = rtFile ? rtFile.replace(/^.*[\\/]/, "") : "";
   if ($("rt-file-name")) $("rt-file-name").textContent = base || rtZh("还没有选择固件", "No firmware selected");
@@ -220,6 +228,7 @@ function rtSetFileName() {
   );
   const isBin = /\.bin$/i.test(base);
   if ($("rt-bin-box")) $("rt-bin-box").open = isBin;
+  rtSyncButtons();
 }
 
 function rtStatsText(visible, total, totalCalls) {
@@ -365,7 +374,7 @@ async function rtAnalyze() {
     toast(rtZh("运行结构分析失败：", "Runtime graph analysis failed: ") + String(e));
   } finally {
     rtRunning = false;
-    if ($("rt-run")) $("rt-run").disabled = false;
+    rtSyncButtons();
   }
 }
 
@@ -1313,6 +1322,7 @@ function rtRender() {
   rtComputeFocusSets();
   rtApplyNodeFocusClasses();
   rtRenderEdges();
+  rtSyncButtons();
   rtApplyView();
   const count = rtNodes.filter((n) => !n.group).length, edges = rtEdges.length;
   if ($("rt-stat")) {

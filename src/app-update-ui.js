@@ -390,6 +390,8 @@ export function createAppUpdateUi({
     const box = document.getElementById("app-update-dlg");
     const text = document.getElementById("app-update-text");
     if (!box || !text) return;
+    document.querySelectorAll(".tb-menu-pop").forEach((p) => p.remove());
+    document.querySelectorAll(".tb-menu-btn.active").forEach((b) => b.classList.remove("active"));
     if (appUpdateBusy) {
       if (!pendingAppUpdate) return;
       appUpdateSuppressed = false;
@@ -497,6 +499,7 @@ export function createAppUpdateUi({
       }
       progress(p.phase, p.pct, p.received, p.total, p.downloadId);
     });
+    on("app-update-close", () => hide());
     on("app-update-skip", () => {
       if (appUpdateBusy) return;
       if (pendingAppUpdate) skipUpdate(pendingAppUpdate);

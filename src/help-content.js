@@ -66,7 +66,7 @@ export const HELP_GROUPS = [
       {
         id: "help-flow-browser-mcp",
         title: "浏览器、MCP 与 Agent 协作",
-        zh: "### 浏览器\n- 「浏览器」页和 Agent 右栏共用同一个 WebView2 页面、登录态和标签。\n- 先手动打开目标页面并确认能登录，再让 Agent 读取页面、点击、填写、等待或断言。\n### MCP\n1. 在「设置 → MCP」新增远程 HTTP 或本地 stdio 服务。\n2. 先点「测一测」完成握手并列出工具，再保存并启用。\n3. 工具以 `mcp__<id>__<tool>` 暴露；新会话会冻结当时的工具清单。\n### 失败排查\n- MCP 启动失败先看命令、参数、环境变量和 stderr。\n- 远程服务要核对 URL、鉴权头和网络权限。\n- 中途新增 MCP 后，需要新会话或手动刷新工具 schema 才能稳定使用。",
+        zh: "### 浏览器\n- 「浏览器」页和 Agent 右栏共用同一个 WebView2 页面、登录态和标签。\n- 先手动打开目标页面并确认能登录，再让 Agent 读取页面、点击、填写、等待或断言。\n### MCP\n1. 在「设置 → MCP」新增远程 HTTP 或本地 stdio 服务。\n2. 先点「测试」完成握手并列出工具，再保存并启用。\n3. 工具以 `mcp__<id>__<tool>` 暴露；新会话会冻结当时的工具清单。\n### 失败排查\n- MCP 启动失败先看命令、参数、环境变量和 stderr。\n- 远程服务要核对 URL、鉴权头和网络权限。\n- 中途新增 MCP 后，需要新会话或手动刷新工具 schema 才能稳定使用。",
         en: "### Browser\n- Browser and the Agent side panel share the same WebView2 page, login state and tabs.\n- Open and sign in to the target page manually first; then let the Agent read, click, fill, wait or assert.\n### MCP\n1. Add a remote HTTP or local stdio server in Settings → MCP.\n2. Run Test first to complete the handshake and list tools; then save and enable it.\n3. Tools appear as `mcp__<id>__<tool>`; a new session freezes the tool list at session start.\n### Troubleshooting\n- If an MCP server fails to start, inspect command, arguments, environment variables and stderr.\n- For remote servers, verify URL, authorization headers and network permission.\n- After adding MCP mid-session, start a new session or refresh the tool schema for stable use."
       },
     ],
@@ -754,7 +754,7 @@ export const HELP_GROUPS = [
       {
         id: "help-settings-model",
         title: "模型与供应商",
-        zh: "### 添加与管理\n- 支持 16 套常见供应商预设（含 DeepSeek、OpenAI、Anthropic、OpenRouter、Ollama、LM Studio 等）与「从模型目录选择」（基于 `models.dev` 自动填充上下文/输出预算与价格）。\n- API Key 使用 Windows DPAPI 按当前用户加密保存；支持导入/导出配置（不含密钥）及「拉模型列表」「测一测」「全部测一测」。\n- 高级设置支持峰谷计费、思考强度档位、支持工具/流式开关。\n### 思考强度测试\n「测试真实思考强度」会对每个勾选档位发一次小请求，记录接口可见的 reasoning、首字延迟、出字耗时和 token。隐藏 CoT 的接口显示 0 字只表示未暴露，不代表没有思考。",
+        zh: "### 添加与管理\n- 支持 16 套常见供应商预设（含 DeepSeek、OpenAI、Anthropic、OpenRouter、Ollama、LM Studio 等）与「从模型目录选择」（基于 `models.dev` 自动填充上下文/输出预算与价格）。\n- API Key 使用 Windows DPAPI 按当前用户加密保存；支持导入/导出配置（不含密钥）及「拉模型列表」「测试」「全部测试」。\n- 高级设置支持峰谷计费、思考强度档位、支持工具/流式开关。\n### 思考强度测试\n「测试真实思考强度」会对每个勾选档位发一次小请求，记录接口可见的 reasoning、首字延迟、出字耗时和 token。隐藏 CoT 的接口显示 0 字只表示未暴露，不代表没有思考。",
         en: "### Setup & management\n- Includes 16 provider presets (DeepSeek, OpenAI, Anthropic, OpenRouter, Ollama, LM Studio, etc.) plus Browse model catalog (`models.dev` auto-fill for context/output budgets and pricing).\n- API keys are encrypted per Windows user via DPAPI. Supports profile import/export (without keys), Fetch models, Test, and Test all.\n- Advanced settings cover peak/off-peak pricing, available reasoning efforts, and tool/streaming switches.\n### Reasoning test\nTest real reasoning efforts sends one small request per selected effort and records visible reasoning, first-token latency, generation time and tokens."
       },
       {

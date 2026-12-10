@@ -149,7 +149,7 @@ export function createAgentUx(deps) {
     welcome.className = "agwelcome";
     const title = document.createElement("div");
     title.className = "agwelcome-title";
-    title.textContent = "Work with KDock";
+    title.textContent = en("和 KDock 一起工作");
     const sub = document.createElement("div");
     sub.className = "agwelcome-sub";
     sub.textContent = en("把目标说出来，KDock 会和你一起推进。");

@@ -163,6 +163,9 @@
         <path d="m4 16-1 5 5-1L19 9l-4-4L4 16Z"/>
         <path d="m13 7 4 4"/>
       </symbol>
+      <symbol id="ni-x" viewBox="0 0 24 24">
+        <path d="M6 6l12 12M18 6 6 18"/>
+      </symbol>
     </svg>
     <div id="ui-root">
     <header class="titlebar" id="titlebar">
@@ -205,7 +208,10 @@
     <!-- Agent 通用弹窗：确认 / 输入（WebView2 的 confirm/prompt 是空实现，必须自己做） -->
     <div id="ag-dlg" class="modal" hidden>
       <div class="dlgbox">
-        <div class="dlgtitle" id="ag-dlg-title">确认</div>
+        <div class="dlghead">
+          <div class="dlgtitle" id="ag-dlg-title">确认</div>
+          <button type="button" id="ag-dlg-close" class="dlgclose" title="关闭" aria-label="关闭">×</button>
+        </div>
         <div class="dlgtext" id="ag-dlg-text"></div>
         <input id="ag-dlg-input" class="dlginput" hidden />
         <div class="trow dlgacts">
@@ -218,7 +224,10 @@
 
     <div id="app-update-dlg" class="modal" hidden>
       <div class="dlgbox">
-        <div class="dlgtitle" data-en="New version available">发现新版本</div>
+        <div class="dlghead">
+          <div class="dlgtitle" data-en="New version available">发现新版本</div>
+          <button type="button" id="app-update-close" class="dlgclose" title="关闭" aria-label="关闭">×</button>
+        </div>
         <div class="dlgtext" id="app-update-text"></div>
         <div id="app-update-progress" class="updprogress" hidden><div id="app-update-progress-bar"></div></div>
         <div id="app-update-status" class="updstatus" hidden></div>
@@ -295,7 +304,7 @@
               </button>
               <button class="modaltab" data-set="netip" data-desc="公网归属探测、请求预算与网络重试">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-network"></use></svg>
-                <span class="modaltab-copy"><b>网络与代理</b><small>归属、配额与重试</small></span>
+                <span class="modaltab-copy"><b>网络与归属地</b><small>归属、配额与重试</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="cache" data-desc="查看和清理应用持久化数据">
@@ -352,7 +361,7 @@
                 <div class="seg" id="theme-seg">
                   <label><input type="radio" name="theme" value="dark" /> 暗色</label>
                   <label><input type="radio" name="theme" value="light" /> 亮色</label>
-                  <label><input type="radio" name="theme" value="auto" /> 跟随</label>
+                  <label><input type="radio" name="theme" value="auto" /> 跟随系统</label>
                 </div>
               </div>
               <div class="cardtitle">配色</div>
@@ -423,9 +432,9 @@
                 <div class="prov-footer">
                   <button id="ag-prov-import" class="btn small">导入…</button>
                   <button id="ag-prov-export" class="btn small">导出…</button>
-                  <button id="ag-prov-testall" class="btn small">全部测一测</button>
+                  <button id="ag-prov-testall" class="btn small">全部测试</button>
                 </div>
-                <p class="hint">导入 / 导出的是 profile（**不含密钥**：密钥用 Windows DPAPI 按当前用户加密，
+                <p class="hint">导入 / 导出的是 profile（<b>不含密钥</b>：密钥用 Windows DPAPI 按当前用户加密，
                   换机器本来就带不走，导过去重新粘一次）。</p>
               </div>
 
@@ -558,7 +567,7 @@
                   </details>
                   <div class="trow">
                     <button id="ag-p-models" class="btn small">拉模型列表</button>
-                    <button id="ag-p-ping" class="btn small">测一测</button>
+                    <button id="ag-p-ping" class="btn small">测试</button>
                     <span class="hint">直接使用当前填写的参数测试，不需要先保存</span>
                   </div>
                   <p class="hint" id="ag-key-hint"></p>
@@ -679,16 +688,13 @@
               <p class="hint">KDock 以 <b>Apache-2.0</b> 开源，欢迎 issue / PR。第三方组件与借鉴声明见仓库里的
                 <code>NOTICE</code>。</p>
 
-              <div class="cardtitle">版本管理</div>
+              <div class="cardtitle">版本信息</div>
               <div id="set-versioning" class="aginfo"></div>
               <p class="hint">
                 <b>应用版本</b>遵循<a href="https://semver.org/lang/zh-CN/" target="_blank" rel="noreferrer">语义化版本</a>
-                <code>MAJOR.MINOR.PATCH</code>：不兼容改动升 MAJOR，加功能升 MINOR，修 bug 升 PATCH。
-                版本号在 <code>src-tauri/tauri.conf.json</code>、<code>src-tauri/Cargo.toml</code>、
-                <code>package.json</code> 三处保持一致，每次发版写进 <code>CHANGELOG.md</code>，
-                并打一个 <code>vX.Y.Z</code> 的 git tag。<br />
+                <code>MAJOR.MINOR.PATCH</code>，可在上方检查并获取官方更新。<br />
                 <b>固件包版本</b>是另一套：<code>.fw</code> 包头里的三段式版本号（PD_HW.PD_SW.PD_FIX），
-                由设备端规则决定是否允许升级/降级，和上面的应用版本无关。
+                由设备端规则决定是否允许升级或降级，与应用版本无关。
               </p>
 
               <div class="cardtitle">数据目录</div>
@@ -701,20 +707,18 @@
 
             <!-- 技能：本机技能的全部管理（Agent 信息页只放开关） -->
             <div class="setpane" data-setpane="skills" hidden>
-              <p class="hint">两层分工（照 Codex 的规矩）：<b>技能</b>是按需读的流程 —— 上下文里只有一行
-                「名字 — 什么时候用」，正文要模型自己读；<b>指导文件 AGENTS.md</b>是一直在场的东西
-                （人格 / 口吻 / 通用规矩 / 项目规矩）。程序自带的行为规则不在这里，也不对外开放。</p>
+              <p class="hint">两层分工：<b>技能</b>是按需读取的流程 —— 上下文里只放一行
+                「名字 — 什么时候用」，正文由模型按需读取；<b>指导文件 AGENTS.md</b>会在每轮对话生效
+                （风格、口吻、通用规范或项目规范）。</p>
 
               <div class="setcard">
                 <div class="cardtitle">全局指导（每轮都在场）<span class="grow"></span>
                   <span id="set-guidance-path" class="lb"></span></div>
                 <textarea id="set-guidance" rows="6" class="agskill"
-                  placeholder="人格 / 口吻 / 通用规矩写这儿（等价于 Codex 的全局 AGENTS.md）。&#10;例：&#10;# 身份&#10;- 说话简短，先给结论。&#10;- 做事前先看现状，改设备状态前先说明。"></textarea>
+                  placeholder="在这里写通用的回复风格与工作规范。&#10;例：&#10;# 身份&#10;- 说话简短，先给结论。&#10;- 做事前先看现状，改设备状态前先说明。"></textarea>
                 <div class="trow">
                   <button id="set-guidance-save" class="btn small primary">保存指导</button>
                   <button id="set-guidance-open" class="btn small">打开所在目录</button>
-                  <span class="grow"></span>
-                  <span class="lb">以前的「常驻技能」已迁到这里</span>
                 </div>
               </div>
 
@@ -727,6 +731,7 @@
                   <button id="set-skill-open" class="btn small">打开技能目录</button>
                   <button id="set-skill-new" class="btn small">新建</button>
                   <span class="grow"></span>
+                  <label class="lb" for="set-skill-convert-ws">目标工作区</label>
                   <select id="set-skill-convert-ws" class="tight" title="转到哪个工作区"></select>
                   <button id="set-skill-convert" class="btn small" title="把列表里选中的技能复制到该工作区，再从全局移除（自动在 skill-archive 留一份备份）">转为工作区专属</button>
                 </div>
@@ -790,20 +795,26 @@
               <div class="cardtitle">MCP 服务</div>
               <div id="set-mcp-list" class="agentlist"></div>
               <div class="field"><label for="set-mcp-id">ID</label><input id="set-mcp-id" placeholder="exa" /></div>
-              <div class="field"><label for="set-mcp-url" data-en="Remote URL">远程 URL</label><input id="set-mcp-url" placeholder="https://mcp.exa.ai/mcp?exaApiKey=..." /></div>
-              <div class="field"><label for="set-mcp-cmd" data-en="Local command">本地命令</label><input id="set-mcp-cmd" placeholder="npx / node / 你的 mcp server.exe（远程模式留空）" data-en-ph="npx / node / your mcp server.exe (leave blank for remote mode)" /></div>
-              <div class="field"><label for="set-mcp-args">参数</label><input id="set-mcp-args" placeholder="-y @modelcontextprotocol/server-filesystem C:\\data" /></div>
+              <div class="field"><label for="set-mcp-mode">方式</label>
+                <select id="set-mcp-mode">
+                  <option value="remote">远程 HTTP (URL)</option>
+                  <option value="local">本地命令 (stdio)</option>
+                </select>
+              </div>
+              <div class="field" id="set-mcp-url-row"><label for="set-mcp-url" data-en="Remote URL">远程 URL</label><input id="set-mcp-url" placeholder="https://mcp.exa.ai/mcp?exaApiKey=..." /></div>
+              <div class="field" id="set-mcp-cmd-row" hidden><label for="set-mcp-cmd" data-en="Local command">本地命令</label><input id="set-mcp-cmd" placeholder="npx / node / 你的 mcp server.exe" data-en-ph="npx / node / your mcp server.exe" /></div>
+              <div class="field" id="set-mcp-args-row" hidden><label for="set-mcp-args">参数</label><input id="set-mcp-args" placeholder="-y @modelcontextprotocol/server-filesystem C:\\data" /></div>
               <div class="field"><label for="set-mcp-env" data-en="Environment / headers">环境 / 请求头</label><input id="set-mcp-env" placeholder="EXA_API_KEY=... 或 Authorization=Bearer ...（每行一个）" data-en-ph="EXA_API_KEY=... or Authorization=Bearer ... (one per line)" /></div>
               <div class="trow">
                 <button id="set-mcp-save" class="btn small primary">保存</button>
-                <button id="set-mcp-test" class="btn small">测一测</button>
-                <button id="set-mcp-del" class="btn small danger">删除</button>
+                <button id="set-mcp-test" class="btn small" disabled>测试</button>
+                <button id="set-mcp-del" class="btn small danger" disabled>删除</button>
                 <span class="grow"></span>
                 <button id="set-mcp-open" class="btn small">打开配置目录</button>
               </div>
-              <p class="hint"><span data-en="Remote Streamable HTTP (URL) and local stdio (command) are supported. Test performs a real handshake and lists tools. Enabled servers expose tools to the agent as mcp__<id>__<tool>. Remote headers and local environment variables share the field above. Config file:">支持远程 Streamable HTTP（填 URL）和本地 stdio（填命令）。「测一测」会真的握手并列出工具；
-                启用中的服务，工具会以 <code>mcp__&lt;id&gt;__&lt;tool&gt;</code> 挂给 agent。
-                远程请求头用于 Authorization 等，本地命令的环境变量也走同一栏。配置文件：</span><code id="set-mcp-path"></code></p>
+              <p class="hint"><span data-en="Remote Streamable HTTP (URL) and local stdio (command) are supported. Test performs a real handshake and lists tools. Enabled servers expose tools to the agent as mcp__<id>__<tool>. Remote headers and local environment variables share the field above. Config file:">支持远程 Streamable HTTP（填 URL）和本地 stdio（填命令）。「测试」会实际握手并列出工具；
+                启用中的服务，工具会以 <code>mcp__&lt;id&gt;__&lt;tool&gt;</code> 提供给 Agent。
+                远程请求头用于 Authorization 等，本地命令的环境变量也填在同一栏。配置文件：</span><code id="set-mcp-path"></code></p>
             </div>
 
             <!-- 共享内部浏览器：浏览器页与 Agent 浏览器共用同一个当前页面 -->
@@ -1149,7 +1160,7 @@
         <!-- Agent：对话 + 工具调用 -->
         <div class="workpane" data-work="agent" hidden>
           <div class="trow">
-            <span id="ag-title" class="agtitle">Work with KDock</span>
+            <span id="ag-title" class="agtitle">和 KDock 一起工作</span>
             <span id="ag-turns" class="agturn"></span>
             <span id="ag-state" class="agst" title="空闲"><span class="led"></span><span class="spin"></span></span>
             <span class="grow"></span>
@@ -1159,11 +1170,11 @@
               <button id="ag-more" class="btn small" title="更多">⋮</button>
               <div id="ag-more-pop" class="agpop agmorepop" hidden>
                 <div class="agentlist">
-                  <div class="row" id="ag-m-ws"><span class="nm">工作区：<b id="ag-m-wsname"></b></span></div>
+                  <div class="row info" id="ag-m-ws"><span class="nm">工作区：<b id="ag-m-wsname"></b></span></div>
                   <div class="row" id="ag-m-goal"><span class="nm">设定长期目标</span></div>
                   <div class="row" id="ag-m-compact"><span class="nm">压缩上下文</span></div>
                   <div class="row" id="ag-m-rename"><span class="nm">重命名对话</span></div>
-                  <div class="row" id="ag-m-del"><span class="nm">删除这个对话</span></div>
+                  <div class="row danger" id="ag-m-del"><span class="nm">删除这个对话</span></div>
                 </div>
               </div>
             </div>
@@ -1171,7 +1182,7 @@
           <div class="framebox grow agentbox" id="ag-box">
             <div id="ag-chat" class="agentchat">
               <div class="agwelcome">
-                <div class="agwelcome-title">Work with KDock</div>
+                <div class="agwelcome-title">和 KDock 一起工作</div>
                 <div class="agwelcome-sub">把目标说出来，KDock 会和你一起推进。</div>
               </div>
             </div>
@@ -1234,7 +1245,7 @@
           <div class="trow"><span class="lb">设备文件</span><span class="grow"></span>
             <label class="chk" title="列表左边显示行号（跟传输页的「序号」是同一个开关）"><input type="checkbox" id="fl-no" /> 序号</label>
             <span id="fl-state" class="dot"></span></div>
-          <select id="fl-items" size="18" class="list biglist"></select>
+          <select id="fl-items" size="18" class="list biglist"><option value="">未连接</option></select>
         </div>
 
         <!-- 图表 -->
@@ -1946,7 +1957,7 @@
             <span class="grow"></span>
             <label class="chk" id="cap-ctl-wrap" hidden><input type="checkbox" id="cap-ctl" checked /> 允许控制键鼠</label>
             <button id="cap-fs" class="btn small" title="全屏（F11）；退出按 Esc 或再按一次">⛶ 全屏</button>
-            <button id="cap-shot" class="btn small" title="把当前这一帧存成 PNG">保存画面…</button>
+            <button id="cap-shot" class="btn small" title="把当前这一帧存成 PNG" disabled>保存画面…</button>
           </div>
           <div id="cap-view" class="capview" tabindex="0"></div>
           <div id="cap-fs-hint" class="fshint" hidden>全屏中 · 按 F11 或 Esc 退出</div>
@@ -2283,7 +2294,7 @@
               <button id="ag-tx-clear" class="btn small danger">清空</button>
             </div>
             <div class="field"><label for="ag-tx-name">标题</label><input id="ag-tx-name" placeholder="（来自文件名 / agent）" /></div>
-            <textarea id="ag-tx-body" class="agtext" spellcheck="false" placeholder="这里可以看文本：打开文件、或者让 agent 用 ui_show_text 推过来。"></textarea>
+            <textarea id="ag-tx-body" class="agtext" spellcheck="false" placeholder="这里可以查看或编辑文本：打开本地文件，或接收 Agent 推送的文本内容。"></textarea>
             <p class="hint" id="ag-tx-hint">只读展示 + 编辑；「存到工作区」会写进当前会话的工作区。</p>
           </div>
         </div>
@@ -2326,7 +2337,7 @@
             </div>
             <div class="btnrow">
               <button id="dbg-finish" class="btn small">跳出函数</button>
-              <button id="dbg-reset" class="btn small danger" title="monitor reset halt（openocd 语法；J-Link 用 monitor reset）">复位</button>
+              <button id="dbg-reset" class="btn small" title="monitor reset halt（openocd 语法；J-Link 用 monitor reset）">复位</button>
             </div>
           </div>
 
@@ -2855,11 +2866,11 @@
           <div class="field"><label>数据源</label><span id="ch-src" class="lb">等待数据…</span></div>
           <div class="field">
             <label for="ch-sample">采样</label>
-            <input id="ch-sample" type="number" min="1" max="200" value="4" class="num" /> ms
+            <div class="inline"><input id="ch-sample" type="number" min="1" max="200" value="4" class="num" /><span class="lb">ms</span></div>
           </div>
           <div class="field">
             <label for="ch-keep">保留</label>
-            <input id="ch-keep" type="number" min="100" max="20000" step="100" value="2000" class="num" /> 点
+            <div class="inline"><input id="ch-keep" type="number" min="100" max="20000" step="100" value="2000" class="num" /><span class="lb">点</span></div>
           </div>
           <div class="btnrow"><button id="ch-clear" class="btn">清空</button></div>
           <div class="cardtitle">通道</div>
@@ -3122,7 +3133,7 @@
           <p class="hint" id="fl-fw-hint"><code>.hex</code> / <code>.elf</code> 自带地址；<code>.bin</code> 需填写起始地址。<code>.fw</code> 请在「固件升级」页或选择「网络设备 · SVC1 / .fw」使用。</p>
           <div class="field" id="fl-file-addr-row"><label for="fl-addr" id="fl-addr-label">地址</label><input id="fl-addr" value="0x08000000" /></div>
           <div class="btnrow">
-            <button id="fl-erase" class="btn">擦除</button>
+            <button id="fl-erase" class="btn danger">擦除</button>
             <button id="fl-do" class="btn primary">烧录</button>
           </div>
           <div class="btnrow">
@@ -3251,13 +3262,13 @@
 
           <div class="btnrow">
             <button id="cap-start" class="btn primary">开始</button>
-            <button id="cap-stop" class="btn">停止</button>
+            <button id="cap-stop" class="btn" disabled>停止</button>
           </div>
           <div class="state"><span class="dot" id="cap-state">未开始</span></div>
 
           <details class="adv">
             <summary>画面参数</summary>
-            <div class="field"><label for="cap-fps">帧率</label><input id="cap-fps" type="number" min="1" max="60" value="8" class="num" /> fps</div>
+            <div class="field"><label for="cap-fps">帧率</label><div class="inline"><input id="cap-fps" type="number" min="1" max="60" value="8" class="num" /><span class="lb">fps</span></div></div>
             <div class="field"><label for="cap-q">画质</label><input id="cap-q" type="number" min="20" max="95" value="70" class="num" /></div>
             <div class="field">
               <label for="cap-scale">缩放</label>
@@ -3315,14 +3326,7 @@
             </button>
           </div>
 
-          <div class="cardtitle">页面</div>
-          <div class="adbpages">
-            <button class="adbentry" data-adb-open="connect"><b>连接</b><small>USB 与无线调试</small></button>
-            <button class="adbentry" data-adb-open="mirror"><b>投屏</b><small>画面、按键与文字</small></button>
-            <button class="adbentry" data-adb-open="tools"><b>详细功能</b><small>文件、APK、常用命令</small></button>
-            <button class="adbentry" data-adb-open="logs"><b>日志</b><small>Shell 与输出记录</small></button>
-          </div>
-          <p class="hint" id="adb-hint">参数在各子页面内调整，右栏只保留高频入口。</p>
+          <p class="hint" id="adb-hint">参数在各子页面内调整，右栏保留状态与常用预设。</p>
         </div>
 
         <!-- 逻辑分析仪参数 -->

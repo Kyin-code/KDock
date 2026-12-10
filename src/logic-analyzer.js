@@ -50,6 +50,16 @@ const LA = {
 };
 const COLORS = ["#4ea1ff", "#ffd166", "#7ee787", "#ff8fa3", "#c792ea", "#7fd1e0", "#f5a97f", "#c9d1d9",
   "#9ad6ff", "#e5c07b", "#98c379", "#e06c75", "#c678dd", "#56b6c2", "#d19a66", "#abb2bf"];
+const COLORS_LIGHT = ["#1d6ce0", "#c27803", "#1e8e3e", "#d6336c", "#7c3aed", "#0284c7", "#c2410c", "#475569",
+  "#2563eb", "#b45309", "#15803d", "#be123c", "#6d28d9", "#0e7490", "#9a3412", "#334155"];
+const laIsLight = () =>
+  document.documentElement.dataset.theme === "light" ||
+  (document.documentElement.dataset.theme === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
+const chanColor = (ch, idx) => {
+  if (!laIsLight()) return ch.color || COLORS[idx % COLORS.length];
+  const i = COLORS.indexOf(ch.color);
+  return COLORS_LIGHT[(i >= 0 ? i : idx) % COLORS_LIGHT.length];
+};
 const MARK_COLORS = ["#ff9f43", "#ff6b9d", "#5ad1ff", "#b18cff", "#ffd166", "#4fd1a1"];
 
 /* ============================ 数据 ============================ */
@@ -450,8 +460,8 @@ function renderWave() {
   const t2x = (t) => (t - LA.view.t0) / LA.view.span * W;
 
   const key = [
-    LA.dataVer, W.toFixed(3), H.toFixed(3), LA.view.t0, LA.view.span, LA.n, LA.rate, LA.rowScale,
-    LA.chans.map((ch) => `${ch.name}:${ch.color}:${ch.on ? 1 : 0}`).join("|"),
+    LA.dataVer, W.toFixed(3), H.toFixed(3), LA.view.t0, LA.view.span, LA.n, LA.rate, LA.rowScale, laIsLight() ? "L" : "D",
+    LA.chans.map((ch, idx) => `${ch.name}:${chanColor(ch, idx)}:${ch.on ? 1 : 0}`).join("|"),
     JSON.stringify(LA.dec),
   ].join("~");
   if (LA.renderKey !== key) {
@@ -499,8 +509,9 @@ function renderWave() {
           prevY = null;
         }
       }
-      if (ds) out.push(`<path d="${ds}" fill="none" stroke="${ch.color}" stroke-width="1.15" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
-      if (db) out.push(`<path d="${db}" fill="none" stroke="${ch.color}" stroke-opacity="0.30" stroke-width="1" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
+      const col = chanColor(ch, r);
+      if (ds) out.push(`<path d="${ds}" fill="none" stroke="${col}" stroke-width="1.25" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
+      if (db) out.push(`<path d="${db}" fill="none" stroke="${col}" stroke-opacity="0.30" stroke-width="1" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
     });
 
     // 解码器行
@@ -549,8 +560,8 @@ function renderOverlay(svg, W, H, AXIS, rowH, t2x, fg, muted) {
     out.push(`<line x1="${x}" y1="${AXIS - 4}" x2="${x}" y2="${H}" stroke="${color}" stroke-opacity="${alpha == null ? 1 : alpha}" stroke-width="1.2" ${dash ? 'stroke-dasharray="5 4"' : ""} shape-rendering="crispEdges"/>`);
     if (name) out.push(`<text x="${Math.max(2, Math.min(W - 24, x + 4))}" y="9" fill="${color}" font-size="10.5" font-weight="600" dominant-baseline="middle">${svgEsc(name)}</text>`);
   };
-  drawCur(LA.cur.a, "#ffd166", false, "A", 1);
-  drawCur(LA.cur.b, "#7ee787", true, "B", 1);
+  drawCur(LA.cur.a, laIsLight() ? "#c27803" : "#ffd166", false, "A", 1);
+  drawCur(LA.cur.b, laIsLight() ? "#1e8e3e" : "#7ee787", true, "B", 1);
   LA.marks.forEach((m, i) => drawCur(m.t, m.color, false, String(i + 1), 1));
   if (LA.hover != null) drawCur(LA.hover, muted, true, "", 0.55);
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
@@ -576,7 +587,7 @@ function renderLabels() {
     eye.title = T("显示 / 隐藏这一路");
     eye.onclick = (e) => { e.stopPropagation(); ch.on = !ch.on; renderAll(); };
     const dot = el("span", "ladot");
-    dot.style.background = ch.color;
+    dot.style.background = chanColor(ch, i);
     const val = LA.hover != null ? String(at(ch, t2i(LA.hover))) : "";
     r.append(eye, dot, el("span", "laname", ch.name), el("span", "laval", val));
     r.onclick = () => { LA.sel = i; renderAll(); };
@@ -631,12 +642,20 @@ function renderDecList() {
   LA.dec.forEach((d, i) => {
     const spec = DECODERS[d.kind];
     const row = el("div", "ladecrow");
-    row.appendChild(el("span", "laname", spec ? T(spec.name) : String(d.kind)));
-    if (spec) {
+    const head = el("div", "ladechead");
+    head.appendChild(el("span", "laname", spec ? T(spec.name) : String(d.kind)));
+    const del = el("button", "btn tiny", "✕");
+    del.title = T("删掉这个解码器");
+    del.onclick = () => { LA.dec.splice(i, 1); renderAll(); };
+    head.appendChild(del);
+    row.appendChild(head);
+    if (spec && spec.params.length) {
+      const params = el("div", "ladecparams");
       for (const p of spec.params) {
-        row.appendChild(el("span", "lb", T(p.l)));
+        const pair = el("span", "ladecparam");
+        pair.appendChild(el("span", "lb", T(p.l)));
         if (p.t === "ch" || p.t === "ch0") {
-          row.appendChild(chSel(d[p.k], p.t === "ch0", (v) => { d[p.k] = v; }));
+          pair.appendChild(chSel(d[p.k], p.t === "ch0", (v) => { d[p.k] = v; }));
         } else if (p.t === "num") {
           const inp = document.createElement("input");
           inp.type = "number"; inp.className = "num"; inp.value = String(d[p.k]);
@@ -649,7 +668,7 @@ function renderDecList() {
             d[p.k] = v;
             renderAll();
           };
-          row.appendChild(inp);
+          pair.appendChild(inp);
         } else if (p.t === "enum") {
           const sel = document.createElement("select");
           sel.className = "tight";
@@ -665,15 +684,12 @@ function renderDecList() {
             d[p.k] = want != null ? want : raw;
             renderAll();
           };
-          row.appendChild(sel);
+          pair.appendChild(sel);
         }
+        params.appendChild(pair);
       }
+      row.appendChild(params);
     }
-    row.appendChild(el("span", "grow"));
-    const del = el("button", "btn tiny", "✕");
-    del.title = T("删掉这个解码器");
-    del.onclick = () => { LA.dec.splice(i, 1); renderAll(); };
-    row.appendChild(del);
     box.appendChild(row);
   });
   renderDecResults();
@@ -1283,5 +1299,7 @@ export function initLogic() {
   bindInteract();
   loadScenario(scn ? scn.value : undefined);   // 进页面先给一段示例，省得对着空屏
   if (window.kdockOnLang) window.kdockOnLang(() => { renderAll(); });
+  new MutationObserver(() => { if (!$id("la-canvas").closest("[hidden]")) renderAll(); })
+    .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
   requestAnimationFrame(() => renderAll());
 }

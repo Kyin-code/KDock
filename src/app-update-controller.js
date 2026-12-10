@@ -20,8 +20,10 @@ export function createAppUpdateController({
     el.style.color = error ? "hsl(var(--destructive))" : "";
   }
 
+  const cleanError = (error) => String(error || "").replace(/^(?:Error:\s*)+/i, "").trim() || String(error || "");
+
   function paintSaved() {
-    const lastError = storage.getItem("kdock_update_last_error") || "";
+    const lastError = cleanError(storage.getItem("kdock_update_last_error") || "");
     const lastCheck = Number(storage.getItem("kdock_update_last_check") || 0);
     if (lastError) setStatus(`${translate("更新检查失败：")}${lastError}`, true);
     else if (lastCheck > 0) setStatus(`${translate("上次检查：")}${new Date(lastCheck).toLocaleString()}`);
@@ -84,7 +86,7 @@ export function createAppUpdateController({
       }
       return true;
     } catch (error) {
-      const message = String(error);
+      const message = cleanError(error);
       storage.setItem("kdock_update_last_check", String(Date.now()));
       storage.setItem("kdock_update_last_error", message);
       setStatus(`${translate("更新检查失败：")}${message}`, true);

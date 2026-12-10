@@ -1198,6 +1198,7 @@ async function refreshStats() {
       if ($("fl-open")) $("fl-open").disabled = !!flNetOpening;
       if ($("fl-close")) $("fl-close").disabled = !flNetId || !!flNetOpening;
     }
+    flSyncButtons(busy);
   } catch (_) {
     /* 还没连接时拿不到，忽略 */
   }
@@ -1673,6 +1674,20 @@ function joinPath(dir, name) {
   return `${d === "" ? "" : d}/${name}`;
 }
 
+let flLastMainConnected = false;
+function flSyncButtons(mainConnected) {
+  if (typeof mainConnected === "boolean") flLastMainConnected = mainConnected;
+  const isNet = !!($("fl-mode") && flIsNet());
+  const netOn = isNet && !!flNetId;
+  const connected = isNet ? netOn : flLastMainConnected;
+  const sel = $("fl-items");
+  if (sel && !connected && !flEntries.length && (!sel.options.length || (sel.options.length === 1 && !sel.options[0].value))) {
+    sel.innerHTML = '<option value="">' + en("未连接") + '</option>';
+  }
+  if ($("fl-mkdir")) $("fl-mkdir").disabled = !netOn;
+  if ($("fl-del")) $("fl-del").disabled = !netOn || !(sel && sel.value);
+}
+
 async function flList() {
   const dir = $("fl-dir").value.trim() || "/";
   const my = ++flSeq;
@@ -1696,6 +1711,7 @@ async function flList() {
     }
     if (!items.length) sel.innerHTML = '<option value="">' + en("（空目录）") + '</option>';
     else sel.selectedIndex = 0;      // 动态塞进去的 option 不会自动选中第一项
+    flSyncButtons();
     flState(`${items.length} ${en("项")}`);
     pushSys(`[文件] ${dir} 共 ${items.length} 项`);
     for (const it of items) {
@@ -1705,6 +1721,7 @@ async function flList() {
     if (my !== flSeq) return;
     flEntries = [];
     $("fl-items").innerHTML = '<option value="">' + en("（读不到）") + '</option>';
+    flSyncButtons();
     flState("失败: " + e, "err");
     pushSys(`[文件] 列目录失败: ${e}`);
   }
@@ -1843,6 +1860,8 @@ async function flCloseNet(silent) {
     if (!silent) pushSys(`[文件] 已断开 ${flNetProto().toUpperCase()}（#${oldId}）`);
   }
   flState(en("未连接"));
+  flEntries = [];
+  flSyncButtons();
   if (!silent) void refreshStats();
 }
 
@@ -1911,8 +1930,10 @@ $("fl-mode").onchange = () => {
     if ($("fl-items")) $("fl-items").innerHTML = "";
   }
   switchPaneMode("fl", next);
+  flSyncButtons();
   void refreshStats();
 };
+if ($("fl-items")) $("fl-items").onchange = () => flSyncButtons();
 $("fl-open").onclick = flConnect;
 $("fl-close").onclick = async () => {
   if (flIsNet()) await flCloseNet();
@@ -1937,6 +1958,8 @@ if ($("fl-del")) $("fl-del").onclick = async () => {
   const r = await agDialog({
     title: en("删除"),
     text: `确定删掉 ${path}${it && it.is_dir ? en("（目录）") : ""}？删了回不来。`,
+    danger: true,
+    okText: en("删除"),
   });
   if (!r.ok) return;
   try {
@@ -2139,6 +2162,7 @@ function syncBrowserParamsAuto(tab) {
 }
 
 function closeTransientPopovers() {
+  tbCloseMenus();
   document.querySelectorAll("details[data-popover][open]").forEach((d) => { d.open = false; });
   document.querySelectorAll(".agselect-menu").forEach((el) => { el.hidden = true; });
   document.querySelectorAll(".agselect-trigger[aria-expanded='true']").forEach((el) => el.setAttribute("aria-expanded", "false"));
@@ -3089,7 +3113,6 @@ async function flDetectTools(clearFirst) {
     }
     flCfgSave();
     $("fl-tool-state").textContent = seg.join("  ·  ");
-    pushSys("[烧录] 工具: " + seg.join(" | "));
   } catch (e) {
     $("fl-tool-state").textContent = en("检测失败: ") + e;
   }
@@ -3414,7 +3437,10 @@ function bindFlash() {
     } catch (e) { toast("选文件失败: " + e); }
   };
   $("fl-do").onclick = () => flashAction("flash");
-  $("fl-erase").onclick = () => flashAction("erase");
+  $("fl-erase").onclick = async () => {
+    if (!(await agConfirm(en("确定擦除芯片闪存？此操作不可撤销。"), en("擦除芯片"), true, en("擦除")))) return;
+    flashAction("erase");
+  };
   $("fl-verify").onclick = () => flashAction("verify");
   $("fl-reset").onclick = () => flashAction("reset");
   $("fl-path").oninput = () => {
@@ -4260,9 +4286,15 @@ function capSendPointer(ev, mask) {
   invoke("rs_pointer", { id: capSession, x: p.x, y: p.y, mask: mask == null ? capBtnMask : mask }).catch(() => {});
 }
 
+function capSyncButtons() {
+  if ($("cap-shot")) $("cap-shot").disabled = !capRunning;
+  if ($("cap-stop")) $("cap-stop").disabled = !capRunning;
+}
+
 async function capStopShared(quiet) {
   capRunning = false;
   capWanted = false;
+  capSyncButtons();
   const sid = capSession;
   capSession = 0;
   if (capBackend === "desktop") await invoke("capture_stop").catch(() => {});
@@ -4299,6 +4331,7 @@ async function bindCapture() {
       view.appendChild(capImg);
       capRunning = true;
       capWanted = true;                           // 后端线程一启动就会推事件，先"开门收着"
+      capSyncButtons();
       capFrames = 0; capFpsT0 = Date.now();
       // 会话号：后端每开一路捕获就给一个，帧/出错/停止事件都带着它。
       // 上一路线程退出时也会发 stopped，必须按会话过滤 —— 否则"先开 1 号屏、再开 2 号屏"
@@ -4321,6 +4354,7 @@ async function bindCapture() {
     } catch (e) {
       capRunning = false;
       capWanted = false;
+      capSyncButtons();
       capState(en("启动失败: ") + e, "err");
       toast(String(e));
     }
@@ -4332,6 +4366,7 @@ async function bindCapture() {
   $("cap-ctl").onchange = () => { if (!capCtlOn()) capSetFullscreen(capFs); };
   $("cap-fs").onclick = () => capSetFullscreen(!capFs);
   $("cap-shot").onclick = capSaveShot;
+  capSyncButtons();
   $("cap-h264-pick").onclick = async () => {
     const p = await dlgOpen({ title: en("选一个 H.264 / 视频文件"), multiple: false, directory: false,
       filters: [{ name: "视频 / 裸流", extensions: ["h264", "264", "hevc", "mp4", "ts", "mkv", "flv", "avi"] }, { name: "全部", extensions: ["*"] }] });
@@ -4493,7 +4528,7 @@ function renderAdbWireless(services) {
   if (!rows.length) {
     const d = document.createElement("div");
     d.className = "adbfound-empty";
-    d.textContent = T("还没发现无线调试设备。手机打开「无线调试」后点上面的「找设备」。");
+    d.textContent = T("还没发现无线调试设备。手机打开「无线调试」后点上面的「扫描设备」。");
     box.appendChild(d);
     return;
   }
@@ -6369,7 +6404,7 @@ function cmdOpenEditor() {
   };
   addCmd.onclick = async () => { if (await cmdEditCommand()) redraw(); };
   reset.onclick = async () => {
-    if (!(await agConfirm(en("恢复成内置的标准 Linux 指令集？你自己加的组和指令会丢掉。"), en("恢复默认指令表"), true))) return;
+    if (!(await agConfirm(en("恢复成内置的标准 Linux 指令集？你自己加的组和指令会丢掉。"), en("恢复默认指令表"), true, en("恢复")))) return;
     CMD_TABLE = await cmdDefaults();
     await cmdTableSave(); buildCmdTable(); redraw();
     toast(en("已恢复默认指令表"));
@@ -6456,10 +6491,14 @@ function qsCell(cls, text, tip) {
   if (tip) e.title = tip;
   return e;
 }
+const QS_ICONS = { play: "ni-play", edit: "ni-edit", del: "ni-x" };
 function qsActBtn(icon, tip, fn, cls) {
   const b = document.createElement("button");
+  b.type = "button";
   b.className = "qsic" + (cls ? " " + cls : "");
-  b.textContent = icon;
+  const sym = QS_ICONS[icon];
+  if (sym) b.innerHTML = `<svg class="qsico" aria-hidden="true"><use href="#${sym}"></use></svg>`;
+  else b.textContent = icon;
   b.title = en(tip);
   b.onclick = (ev) => { ev.stopPropagation(); fn(); };
   return b;
@@ -6473,7 +6512,7 @@ async function qsEditEntry(i) {
     okText: en(cur ? "保存" : "添加"),
     fields: [
       { id: "label", label: en("名称"), value: cur ? cur.label || "" : "", ph: en("列表里显示的名字（留空就用内容前几个字）") },
-      { id: "payload", label: en("内容"), value: cur ? cur.payload || "" : "", ph: en("文本直接写；HEX 形如 41 54 0D 0A") },
+      { id: "payload", label: en("内容"), value: cur ? cur.payload || "" : "", ph: en("文本直接写；HEX 形如 41 54 0D 0A"), mono: true },
       { id: "hex", label: en("HEX"), type: "checkbox", value: !!(cur && cur.hex) },
     ],
   });
@@ -6490,15 +6529,24 @@ async function qsEditEntry(i) {
 
 /** 「✎ 编辑」打开的弹窗：整张表都能在这儿增删改（样式借指令表编辑器那套） */
 function qsOpenEditor() {
+  closeTransientPopovers();
   const mask = document.createElement("div");
   mask.className = "kdmodal";
   const box = document.createElement("div");
   box.className = "kdbox cmdedit";
   box.style.width = "min(620px, 94vw)";
   box.style.maxWidth = "min(620px, 94vw)";
+  const head = document.createElement("div");
+  head.className = "dlghead";
   const t = document.createElement("div");
   t.className = "kdttl";
   t.textContent = en("快捷发送编辑器");
+  const xbtn = document.createElement("button");
+  xbtn.type = "button";
+  xbtn.className = "dlgclose";
+  xbtn.textContent = "×";
+  xbtn.title = en("关闭");
+  head.append(t, xbtn);
   const hint = document.createElement("p");
   hint.className = "hint";
   hint.textContent = en("主页面点一行就直接发出去；加 / 改 / 删都在这里做，改完立刻存到本地。");
@@ -6531,9 +6579,11 @@ function qsOpenEditor() {
       const acts = document.createElement("span");
       acts.className = "acts";
       acts.append(
-        qsActBtn("▶", "直接发送", () => sendPayload(it.payload, it.hex)),
-        qsActBtn("✎", "改这一条", async () => { if (await qsEditEntry(i)) redraw(); }),
-        qsActBtn("✕", "删除这一条", () => { qsItems.splice(i, 1); qsSave(); qsRender(); redraw(); }, "del"),
+        qsActBtn("play", "直接发送", () => sendPayload(it.payload, it.hex)),
+        qsActBtn("edit", "改这一条", async () => { if (await qsEditEntry(i)) redraw(); }),
+        qsActBtn("del", "删除这一条", async () => {
+          if (await qsDelItem(i)) redraw();
+        }, "del"),
       );
       row.appendChild(acts);
       list.appendChild(row);
@@ -6550,8 +6600,9 @@ function qsOpenEditor() {
   document.addEventListener("keydown", onKey);
   add.onclick = async () => { if (await qsEditEntry(-1)) redraw(); };
   close.onclick = closeMask;
+  xbtn.onclick = closeMask;
   mask.onclick = (e) => { if (e.target === mask) closeMask(); };
-  box.append(t, hint, bar, list);
+  box.append(head, hint, bar, list);
   mask.appendChild(box);
   document.body.appendChild(mask);
   if (LANG === "en") langWalk();
@@ -6579,9 +6630,9 @@ function qsRender() {
     const acts = document.createElement("span");
     acts.className = "acts";
     acts.append(
-      qsActBtn("▶", "直接发送", () => sendPayload(it.payload, it.hex)),
-      qsActBtn("✎", "改这一条", () => qsEditEntry(i)),
-      qsActBtn("✕", "删除这一条", () => qsDelItem(i), "del"),
+      qsActBtn("play", "直接发送", () => sendPayload(it.payload, it.hex)),
+      qsActBtn("edit", "改这一条", () => qsEditEntry(i)),
+      qsActBtn("del", "删除这一条", () => { void qsDelItem(i); }, "del"),
     );
     row.appendChild(acts);
     row.onclick = () => sendPayload(it.payload, it.hex);
@@ -6592,10 +6643,15 @@ function qsRender() {
   }
   if (LANG === "en") langWalk();       // 行是现拼的，英文界面下补翻一次
 }
-function qsDelItem(i) {
+async function qsDelItem(i) {
+  const it = qsItems[i];
+  if (!it) return false;
+  const label = it.label || it.payload || "";
+  if (!(await agConfirm(`${en("确定删除快捷发送")}「${label}」？`, en("删除快捷发送"), true, en("删除")))) return false;
   qsItems.splice(i, 1);
   qsSave();
   qsRender();
+  return true;
 }
 
 function bindQuickSend() {
@@ -7544,7 +7600,7 @@ async function envFirstRunCheck() {
         const it = (d.items || []).find((x) => x.id === k);
         return en(it ? it.name : k);
       }).join("、");
-      const msg = en("环境检查：有必需驱动没装") + "\n" + names + (LANG === "en" ? ".\n" : "。\n") +
+      const msg = en("环境检查：缺少必需组件：") + names + (LANG === "en" ? ".\n" : "。\n") +
         en("现在去「环境配置」一键安装？（需要提权的会弹一次 UAC）");
       agDialog({ title: en("环境配置"), text: msg, okText: en("去看看") }).then((r) => {
         if (r.ok) showPane("env");
@@ -7639,13 +7695,22 @@ function bindEnv() {
 }
 
 // ---------------- 全局错误兜底：出错别白屏、也别悄悄不干活 ----------------
+let errbarTimer = null;
 function bindErrorBanner() {
+  const el = $("errbar");
+  const hide = () => {
+    if (errbarTimer) { clearTimeout(errbarTimer); errbarTimer = null; }
+    if (el) { el.hidden = true; el.textContent = ""; }
+  };
+  if (el) el.onclick = hide;
   const show = (msg) => {
-    const el = $("errbar");
-    el.textContent = "出错了：" + msg;
+    const clean = String(msg || "").replace(/^(?:Error:\s*)+/i, "").trim() || String(msg || "");
+    if (!el) return;
+    el.textContent = en("出错了：") + clean;
     el.hidden = false;
-    el.title = msg;
-    pushSys("内部错误: " + msg);
+    el.title = clean;
+    if (errbarTimer) clearTimeout(errbarTimer);
+    errbarTimer = setTimeout(hide, 9000);
   };
   window.addEventListener("error", (e) => show(e.message || String(e.error || e)));
   window.addEventListener("unhandledrejection", (e) => show(String((e.reason && e.reason.message) || e.reason)));
@@ -7761,13 +7826,13 @@ async function bindToolOptions() {
 // 配色方案为 KDock 自有主题，只覆写主色/焦点色/点缀色/背景光斑，
 // 其余令牌继承主题，所以暗色和亮色都能用同一套配色。
 const SCHEMES = [
-  { id: "slate", name: "石墨", h: 220, sd: 26, sl: 20 },
-  { id: "ocean", name: "海洋蓝", h: 205, sd: 72, sl: 48 },
-  { id: "mint", name: "薄荷青", h: 167, sd: 58, sl: 44 },
-  { id: "forest", name: "森林绿", h: 128, sd: 46, sl: 34 },
-  { id: "twilight", name: "暮光紫", h: 255, sd: 62, sl: 42 },
-  { id: "amber", name: "琥珀橙", h: 35, sd: 88, sl: 78 },
-  { id: "sakura", name: "樱花粉", h: 338, sd: 60, sl: 46 },
+  { id: "slate", name: "石墨", h: 220, sd: 26, sl: 28, ll: 38 },
+  { id: "ocean", name: "海洋蓝", h: 205, sd: 72, sl: 74, ll: 40 },
+  { id: "mint", name: "薄荷青", h: 167, sd: 58, sl: 66, ll: 33 },
+  { id: "forest", name: "森林绿", h: 128, sd: 46, sl: 52, ll: 33 },
+  { id: "twilight", name: "暮光紫", h: 255, sd: 62, sl: 62, ll: 46 },
+  { id: "amber", name: "琥珀橙", h: 32, sd: 88, sl: 84, ll: 37 },
+  { id: "sakura", name: "樱花粉", h: 338, sd: 60, sl: 68, ll: 44 },
 ];
 const themeIsLight = () =>
   document.documentElement.dataset.theme === "light" ||
@@ -7775,24 +7840,14 @@ const themeIsLight = () =>
 
 function applyScheme(id) {
   const s = SCHEMES.find((x) => x.id === id) || SCHEMES[1];
-  const light = themeIsLight();
-  const primary = light ? `${s.h} ${s.sl}% 46%` : `${s.h} ${s.sd}% 72%`;
   const r = document.documentElement.style;
-  r.setProperty("--primary", primary);
-  r.setProperty("--ring", primary);
-  r.setProperty("--accent", light ? `${s.h} 60% 92%` : `${s.h} 20% 20%`);
+  r.setProperty("--scheme-h", String(s.h));
+  r.setProperty("--scheme-sd", `${s.sd}%`);
+  r.setProperty("--scheme-sl", `${s.sl}%`);
+  r.setProperty("--scheme-ll", `${s.ll}%`);
   r.setProperty("--tint-h", String(s.h));   // 面层阶梯跟着配色走
   r.setProperty("--bg-spot-1", `hsl(${s.h} 70% 60% / 0.18)`);
   r.setProperty("--bg-spot-2", `hsl(${(s.h + 60) % 360} 62% 55% / 0.13)`);
-  // 深色底也跟着配色走：原来是写死的 224（蓝黑），配琥珀/樱花这种就成了"蓝底配橙字"。
-  // 亮度/饱和度压得比主色低很多，只是"稍微混一点"，不是把背景染成彩色。
-  if (light) {
-    r.setProperty("--background", "220 43% 97%");
-    r.setProperty("--card", "0 0% 100%");
-  } else {
-    r.setProperty("--background", `${s.h} 24% 10%`);
-    r.setProperty("--card", `${s.h} 22% 13.5%`);
-  }
   localStorage.setItem("kdock_scheme", s.id);
   uiPrefsSave();
   document.querySelectorAll("#scheme-row .sw").forEach((b) => b.classList.toggle("active", b.dataset.id === s.id));
@@ -8143,11 +8198,16 @@ function bindDebug() {
    ["dbg-server-args", "server-args"], ["dbg-elf", "elf"]].forEach(([id, k]) => wire(id, k));
   const send = (line) => invoke("debug_gdb_cmd", { line }).catch((e) => dbgPrint(`\n[kdock] ${e}\n`));
   const args = (v) => (v || "").match(/"[^"]*"|\S+/g)?.map((x) => x.replace(/^"|"$/g, "")) || [];
+  let dbgStarted = false;
+  const DBG_CTRL_IDS = ["dbg-cont", "dbg-halt", "dbg-step", "dbg-next", "dbg-finish", "dbg-reset",
+    "dbg-load", "dbg-refresh", "dbg-send", "dbg-bkpt-add", "dbg-gdb-stop"];
   const paintState = (running) => {
     const el = $("dbg-state");
-    if (!el) return;
-    el.textContent = running ? en("运行中…") : en("已停下");
-    el.className = "dot" + (running ? " ok" : "");
+    if (el) {
+      el.textContent = !dbgStarted ? en("未启动") : (running ? en("运行中…") : en("已停下"));
+      el.className = "dot" + (dbgStarted && running ? " ok" : "");
+    }
+    for (const id of DBG_CTRL_IDS) if ($(id)) $(id).disabled = !dbgStarted;
   };
   const refreshAll = () => {
     if (!dbgRegNames.length) send("-data-list-register-names");
@@ -8157,13 +8217,15 @@ function bindDebug() {
   const onGdb = (raw) => {
     const m = /^([~@&])"(.*)"$/.exec(raw);
     if (m) { dbgPrint(m[2].replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\"/g, '"').replace(/\\\\/g, "\\")); return; }
-    if (raw.startsWith("*running")) { paintState(true); return; }
+    if (raw.startsWith("*running")) { dbgStarted = true; paintState(true); return; }
     if (raw.startsWith("*stopped")) {
+      dbgStarted = true;
       paintState(false);
       if ($("dbg-auto") && $("dbg-auto").checked) setTimeout(refreshAll, 120);
       return;
     }
     if (raw.startsWith("^done")) {
+      if (!dbgStarted) { dbgStarted = true; paintState(false); }
       if (raw.includes("stack=[")) {
         const rows = miPairs(raw, "frame");
         dbgRows("dbg-stack", rows, (r) => `<span class="k">#${escapeHtml(r.level || "?")}</span><span class="v">${escapeHtml(r.func || "?")} ${escapeHtml(r.addr || "")} ${r.file ? escapeHtml(r.file + ":" + (r.line || "")) : ""}</span>`);
@@ -8195,10 +8257,17 @@ function bindDebug() {
   paintState(false);
 
   if ($("dbg-gdb-start")) $("dbg-gdb-start").onclick = async () => {
-    try { await invoke("debug_gdb_start", { path: $("dbg-gdb-path").value.trim(), args: args($("dbg-gdb-args").value), cwd: "" }); }
-    catch (e) { dbgPrint(`\n[kdock] ${e}\n`); }
+    try {
+      await invoke("debug_gdb_start", { path: $("dbg-gdb-path").value.trim(), args: args($("dbg-gdb-args").value), cwd: "" });
+      dbgStarted = true;
+      paintState(false);
+    } catch (e) { dbgPrint(`\n[kdock] ${e}\n`); }
   };
-  if ($("dbg-gdb-stop")) $("dbg-gdb-stop").onclick = () => invoke("debug_gdb_stop").catch(() => {});
+  if ($("dbg-gdb-stop")) $("dbg-gdb-stop").onclick = async () => {
+    await invoke("debug_gdb_stop").catch(() => {});
+    dbgStarted = false;
+    paintState(false);
+  };
   if ($("dbg-server-start")) $("dbg-server-start").onclick = async () => {
     try { await invoke("debug_server_start", { program: $("dbg-server-prog").value.trim(), args: args($("dbg-server-args").value), cwd: "" }); }
     catch (e) { dbgPrint(`\n[kdock] ${e}\n`); }
@@ -9161,6 +9230,7 @@ function bindSettings() {
   const enb = document.getElementById("set-lang-en");
   if (zh) zh.onclick = () => { applyLang("zh"); toast("语言：中文"); };
   if (enb) enb.onclick = () => { applyLang("en"); toast("Language: English"); };
+  syncLangButtons();
   invoke("agent_config_get").then((c) => {
     const el = document.getElementById("set-datadir");
     if (el) {
@@ -9320,12 +9390,14 @@ function agDialog(opts) {
     prev({ ok: false, value: "" });
   }
   return new Promise((resolve) => {
+    closeTransientPopovers();
     const box = agEl("ag-dlg");
     const title = agEl("ag-dlg-title");
     const text = agEl("ag-dlg-text");
     const input = agEl("ag-dlg-input");
     const ok = agEl("ag-dlg-ok");
     const cancel = agEl("ag-dlg-cancel");
+    const xbtn = agEl("ag-dlg-close");
     if (!box) { resolve({ ok: false, value: "" }); return; }
     title.textContent = opts.title || en("确认");
     text.textContent = opts.text || "";
@@ -9345,6 +9417,7 @@ function agDialog(opts) {
       kbSyncSoon();
       document.removeEventListener("keydown", onKey, true);
       ok.onclick = null; cancel.onclick = null; box.onclick = null;
+      if (xbtn) xbtn.onclick = null;
       resolve(v);
     };
     agDialogCleanup = finish;
@@ -9356,12 +9429,13 @@ function agDialog(opts) {
     document.addEventListener("keydown", onKey, true);
     ok.onclick = () => finish({ ok: true, value: wantInput ? input.value : "" });
     cancel.onclick = () => finish({ ok: false, value: "" });
+    if (xbtn) xbtn.onclick = () => finish({ ok: false, value: "" });
     box.onclick = (e) => { if (e.target === box) finish({ ok: false, value: "" }); };
     if (wantInput) setTimeout(() => { input.focus(); input.select(); }, 30);
   });
 }
-const agConfirm = (text, title, danger) =>
-  agDialog({ text, title, danger }).then((r) => r.ok);
+const agConfirm = (text, title, danger, okText) =>
+  agDialog({ text, title, danger, okText: okText || (danger ? en("删除") : undefined) }).then((r) => r.ok);
 const agAsk = (text, def, title) =>
   agDialog({ text, title, input: true, def }).then((r) => (r.ok ? r.value : null));
 
@@ -9609,16 +9683,20 @@ function agDecorateAssistant(root) {
     .catch(() => {});
 }
 
+const agHasProvider = () => !!(agCfg && Array.isArray(agCfg.providers) && agCfg.providers.length > 0);
 /** 运行中**不再禁用**输入：这时候发出去 = "补充"，后端排队、在这一轮的下一个步骤并入（和 codex 一样）。
  *  函数名保留（调用点多）。 */
 function agSetSendDisabled(on) {
   const b = agEl("ag-send");
   if (!b) return;
   const stopping = !!(agMeta && agStoppingSessions.has(agMeta.id));
-  b.disabled = stopping;
+  const rawInput = (agEl("ag-input")?.value || "").trim();
+  const noModel = !agHasProvider() && !rawInput.startsWith("/");
+  b.disabled = stopping || noModel;
   b.textContent = en(stopping ? "正在停止…" : on ? "补充" : "发送");
-  b.title = stopping ? en("正在停止…") :
-    on ? "agent 正在跑：发出去不会打断输出，会在这一轮的下一个步骤并入" : "";
+  b.title = stopping ? en("正在停止…")
+    : noModel ? en("先在设置里添加一个模型")
+      : on ? en("agent 正在跑：发出去不会打断输出，会在这一轮的下一个步骤并入") : "";
   const t = agEl("ag-input");
   if (t) t.disabled = stopping;
 }
@@ -10291,7 +10369,7 @@ function agWelcomeNode() {
   welcome.className = "agwelcome";
   const title = document.createElement("div");
   title.className = "agwelcome-title";
-  title.textContent = "Work with KDock";
+  title.textContent = en("和 KDock 一起工作");
   const sub = document.createElement("div");
   sub.className = "agwelcome-sub";
   sub.textContent = en("把目标说出来，KDock 会和你一起推进。");
@@ -10548,8 +10626,10 @@ let agSessShown = {};       // 每个工作区先渲染多少个会话（会话�
 let agSessQuery = "";       // 侧边栏会话搜索关键词
 
 async function agLoadTree() {
-  agWorkspaces = await invoke("agent_workspaces").catch(() => []);
-  agSessions = await invoke("agent_sessions").catch(() => []);
+  const ws = await invoke("agent_workspaces").catch(() => []);
+  const ss = await invoke("agent_sessions").catch(() => []);
+  agWorkspaces = Array.isArray(ws) ? ws : [];
+  agSessions = Array.isArray(ss) ? ss : [];
   if (!agWorkspaces.length) agWorkspaces = [{ id: "default", name: "默认工作区", path: "" }];
   if (!Object.keys(agOpenWs).length) agOpenWs[agWorkspaces[0].id] = true;
   agRenderTree();
@@ -10701,7 +10781,7 @@ function agRenderTree() {
       const e0 = document.createElement("div");
       e0.className = "sess";
       const tt = document.createElement("span");
-      tt.className = "t"; tt.textContent = en("（还没对话，点 ＋）");
+      tt.className = "t"; tt.textContent = en("点 ＋ 新建对话");
       e0.appendChild(tt);
       box.appendChild(e0);
     }
@@ -10819,7 +10899,7 @@ async function agNewWorkspace() {
 /** 对话头：名字 + 本会话完成了多少轮正常对话 */
 function agUpdateHeader() {
   const t = agEl("ag-title");
-  if (t) t.textContent = agMeta ? en(agMeta.title || "（无标题）") : "Work with KDock";
+  if (t) t.textContent = agMeta ? en(agMeta.title || "（无标题）") : en("和 KDock 一起工作");
   const composerTitle = document.querySelector('[data-work="agent"] .agcomposer-title');
   if (composerTitle) {
     const agentName = agentDisplayName(agMeta);
@@ -11604,6 +11684,11 @@ async function agSend(forcedText = null) {
     await agSlash(text);
     return;
   }
+  if (!agHasProvider()) {
+    toast(en("先在设置里添加一个模型"));
+    agSetSendDisabled(agRunning);
+    return;
+  }
   const runningNow = agRunSessions.has(sid);
   if (fromInput) {
     box.value = "";
@@ -11890,7 +11975,7 @@ async function bindAgent() {
       agLoadTree();
     };
   }
-  agEl("ag-input").addEventListener("input", agSyncWelcome);
+  agEl("ag-input").addEventListener("input", () => { agSyncWelcome(); agSetSendDisabled(agRunning); });
   agEl("ag-input").addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (agComposerApi?.handleKey(e)) return;
@@ -12058,6 +12143,7 @@ async function agLoadConfig() {
     agFillProvider(agCfg.activeId || (sel && sel.value) || agCfg.providers[0].id);
   }
   if (agMeta) agRenderInfo();
+  agSetSendDisabled(agRunning);
   // 首次配完模型后立即刷新欢迎页，收起「先在设置里选择一个模型」横幅
   if (!agEvents.length) agRender();
 }
@@ -12656,7 +12742,7 @@ function agProvRow(p, secrets) {
   };
   const actions = document.createElement("div");
   actions.className = "provrow-actions";
-  actions.appendChild(mk("⚡", en("测一测"), async () => {
+  actions.appendChild(mk("⚡", en("测试"), async () => {
     try {
       const res = await invoke("agent_ping_provider", { id: p.id });
       agProvTest[p.id] = { ok: true, text: String(res || "OK").slice(0, 60) };
@@ -13087,13 +13173,27 @@ async function renderToolsPage() {
   }
 }
 
+function mcpSyncMode() {
+  const mode = agEl("set-mcp-mode")?.value || "remote";
+  const isLocal = mode === "local";
+  if (agEl("set-mcp-url-row")) agEl("set-mcp-url-row").hidden = isLocal;
+  if (agEl("set-mcp-cmd-row")) agEl("set-mcp-cmd-row").hidden = !isLocal;
+  if (agEl("set-mcp-args-row")) agEl("set-mcp-args-row").hidden = !isLocal;
+}
+function mcpSyncButtons() {
+  const id = (agEl("set-mcp-id")?.value || "").trim();
+  const exists = !!(id && (agMcps || []).some((m) => m.id === id));
+  if (agEl("set-mcp-test")) agEl("set-mcp-test").disabled = !exists;
+  if (agEl("set-mcp-del")) agEl("set-mcp-del").disabled = !exists;
+}
+
 /* ── 设置 → MCP：全部管理（列表 / 新增 / 编辑 / 测试 / 删除 / 打开配置目录）── */
 function renderMcpPage() {
   const box = agEl("set-mcp-list");
   if (!box) return;
   box.innerHTML = "";
   if (!agMcps.length) {
-    box.innerHTML = '<div class="empty">' + en("（还没有 MCP 服务：填下面的 ID / 命令 / 参数，点保存）") + '</div>';
+    box.innerHTML = '<div class="empty">' + en("（还没有 MCP 服务：填下面的 ID 与地址/命令后点保存）") + '</div>';
   }
   for (const m of agMcps) {
     const row = document.createElement("div");
@@ -13108,13 +13208,18 @@ function renderMcpPage() {
     row.appendChild(nm); row.appendChild(tag);
     row.onclick = () => {
       agEl("set-mcp-id").value = m.id;
+      if (agEl("set-mcp-mode")) agEl("set-mcp-mode").value = (m.command && !m.url) ? "local" : "remote";
       agEl("set-mcp-url").value = m.url || "";
       agEl("set-mcp-cmd").value = m.command || "";
       agEl("set-mcp-args").value = (m.args || []).join(" ");
       agEl("set-mcp-env").value = Object.entries(m.headers && Object.keys(m.headers).length ? m.headers : (m.env || {})).map(([k, v]) => `${k}=${v}`).join("\n");
+      mcpSyncMode();
+      mcpSyncButtons();
     };
     box.appendChild(row);
   }
+  mcpSyncMode();
+  mcpSyncButtons();
   invoke("mcp_path_hint").then((p) => {
     const el = agEl("set-mcp-path");
     if (el) el.textContent = p || "（未知）";
@@ -13233,12 +13338,17 @@ function bindSkillsPage() {
 
 function bindMcpPage() {
   if (!agEl("set-mcp-save")) return;
+  if (agEl("set-mcp-mode")) agEl("set-mcp-mode").onchange = mcpSyncMode;
+  if (agEl("set-mcp-id")) agEl("set-mcp-id").oninput = mcpSyncButtons;
+  mcpSyncMode();
+  mcpSyncButtons();
   agEl("set-mcp-save").onclick = async () => {
     const id = agEl("set-mcp-id").value.trim();
-    if (!id) return toast("MCP 的 ID 不能空");
-    const url = agEl("set-mcp-url").value.trim();
-    const command = agEl("set-mcp-cmd").value.trim();
-    if (!url && !command) return toast("远程模式填 URL，本地模式填命令");
+    if (!id) return toast(en("MCP 的 ID 不能空"));
+    const isLocal = (agEl("set-mcp-mode")?.value || "remote") === "local";
+    const url = isLocal ? "" : agEl("set-mcp-url").value.trim();
+    const command = isLocal ? agEl("set-mcp-cmd").value.trim() : "";
+    if (!url && !command) return toast(en("远程模式填 URL，本地模式填命令"));
     const old = (agMcps || []).find((m) => m.id === id);
     const pairs = agEl("set-mcp-env").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
     const extra = {};
@@ -13484,9 +13594,7 @@ function agRenderAbout() {
   if (ver) {
     ver.textContent = "";
     aboutRow(ver, en("当前版本"), "v" + appVersion, "ok");
-    aboutRow(ver, en("版本号来源"), en("Semifold 自动递增；npm / Cargo / Tauri 清单同步"));
-    aboutRow(ver, en("变更记录"), en("CHANGELOG.md（每次发版追加一段）"));
-    aboutRow(ver, en("发版约定"), en("打包时自动执行 smif version，CI 成功后提交版本变更"));
+    aboutRow(ver, en("更新方式"), en("启动自动检查更新，或点击上方「检查更新」获取安装包"));
     aboutRow(ver, en("固件包版本"), en("三段式 PD_HW.PD_SW.PD_FIX（写在 .fw 包头里，与应用版本无关）"));
   }
 }
@@ -13500,13 +13608,19 @@ async function agLoadVersion() {
  * 返回 { id: value } 或 null（取消）。样式复用 .kdmodal。 */
 function kdForm({ title, fields, okText }) {
   return new Promise((resolve) => {
+    closeTransientPopovers();
     const mask = document.createElement("div");
     mask.className = "kdmodal";
     const box = document.createElement("div");
     box.className = "kdbox";
+    const head = document.createElement("div");
+    head.className = "dlghead";
     const t = document.createElement("div");
     t.className = "kdttl"; t.textContent = title || "";
-    box.appendChild(t);
+    const xbtn = document.createElement("button");
+    xbtn.type = "button"; xbtn.className = "dlgclose"; xbtn.textContent = "×"; xbtn.title = en("关闭");
+    head.append(t, xbtn);
+    box.appendChild(head);
     const inputs = {};
     for (const f of fields) {
       const row = document.createElement("div");
@@ -13520,6 +13634,7 @@ function kdForm({ title, fields, okText }) {
       } else {
         inp.value = f.value == null ? "" : String(f.value);
         if (f.ph) inp.placeholder = f.ph;
+        if (f.mono) inp.classList.add("mono");
       }
       inputs[f.id] = inp;
       row.append(lb, inp);
@@ -13550,6 +13665,7 @@ function kdForm({ title, fields, okText }) {
     };
     document.addEventListener("keydown", onKey, true);
     cancel.onclick = () => close(null);
+    xbtn.onclick = () => close(null);
     ok.onclick = () => close(collect());
     mask.onclick = (e) => { if (e.target === mask) close(null); };
     (Object.values(inputs)[0] || ok).focus();
@@ -14663,8 +14779,11 @@ async function bindAgentEvents() {
 // ---------------- 中英文切换 ----------------
 // 说明：按"元素文本(中文) -> 英文"的字典做替换（叶子元素/placeholder/title），
 // 覆盖导航、标题栏、菜单、各页卡片标题与常用按钮/字段；字典里没有的保持中文（可随时补）。
-// 没配置过就默认英文（用户要的是"如无配置默认英语"）
-let LANG = localStorage.getItem("kdock_lang") === "zh" ? "zh" : "en";
+// 没保存过语言时按系统语言判断
+const savedLang = localStorage.getItem("kdock_lang");
+let LANG = savedLang === "zh" || savedLang === "en"
+  ? savedLang
+  : ((navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en");
 // English copy lives in a separate chunk so app logic and translations can be
 // cached and reviewed independently.
 const appI18n = createI18n(EN, LANG);
@@ -14690,12 +14809,19 @@ window.kdockTranslateText = (text) => {
     (m) => en(m),
   );
 };
+function syncLangButtons() {
+  const zh = document.getElementById("set-lang-zh");
+  const enb = document.getElementById("set-lang-en");
+  if (zh) zh.classList.toggle("primary", LANG === "zh");
+  if (enb) enb.classList.toggle("primary", LANG === "en");
+}
 function applyLang(lang) {
   LANG = lang === "en" ? "en" : "zh";
   changeLanguage(appI18n, LANG);
   localStorage.setItem("kdock_lang", LANG);
   uiPrefsSave();
   document.documentElement.dataset.lang = LANG;
+  syncLangButtons();
   langWalk();
   syncDataLang();
   // 菜单栏那 5 个按钮的文字（它们是 bind 时写进去的，切语言要跟着刷）
@@ -14742,13 +14868,12 @@ function applyLang(lang) {
 }
 
 // ---------------- 自绘标题栏：菜单栏 + 窗口按钮 ----------------
-const TB_PAGES = [["link", "传输"], ["cmds", "命令表"], ["upgrade", "固件升级"], ["flash", "烧录"],
-  ["runtime", "运行结构"],
-  ["agent", "Agent"],
-  ["files", "文件管理"], ["adb", "安卓 ADB"], ["chart", "实时图表"], ["seq", "中控编排"], ["scope", "示波器"],
-  ["capture", "屏幕共享"], ["logic", "逻辑分析仪"],
-  ["batch", "批量文本"], ["calc", "计算器"], ["datacalc", "数据计算"], ["env", "环境配置"], ["usb", "USB 诊断"],
-  ["kb", "浏览器"], ["debug", "调试"]];
+const TB_CORE_PAGES = [["link", "传输"], ["usb", "监听"], ["agent", "Agent"],
+  ["upgrade", "固件升级"], ["flash", "烧录"], ["files", "文件管理"], ["runtime", "运行结构"], ["env", "环境配置"]];
+const TB_ADV_PAGES = [["cmds", "命令表"], ["kb", "浏览器"], ["adb", "安卓 ADB"], ["debug", "调试"],
+  ["scope", "示波器"], ["logic", "逻辑分析仪"], ["capture", "屏幕共享"],
+  ["chart", "实时图表"], ["seq", "中控编排"], ["batch", "批量文本"], ["calc", "计算器"], ["datacalc", "数据计算"]];
+const TB_PAGES = [...TB_CORE_PAGES, ...TB_ADV_PAGES];
 const TB_THEME_NAME = { dark: "暗色", light: "亮色", auto: "跟随系统" };
 function tbCmd(action) { return invoke("win_ctl", { action }).catch((e) => toast("窗口操作失败: " + e)); }
 async function tbRequestClose() {
@@ -14811,16 +14936,17 @@ function tbMenuDefs() {
       { t: "暂停接收", chk: () => $("pause") && $("pause").checked, run: () => tbToggle("pause") },
       { t: "自动滚动", chk: () => $("autoscroll") && $("autoscroll").checked, run: () => tbToggle("autoscroll") },
       { t: "ASCII 交互", chk: () => $("ascii-mode") && $("ascii-mode").checked, run: () => tbToggle("ascii-mode") },
-      { sep: 1 },
-      // 这几个开关在窄窗口下跟着"显示那一行"一起收起来了（见 styles.css 里 .workpane.shell 那几条），
-      // 所以菜单里必须留一份，不然小窗口里就没法切了
-      { t: "时间戳", chk: () => $("show-ts") && $("show-ts").checked, run: () => tbToggle("show-ts") },
-      { t: "行号（序号）", chk: () => $("show-no") && $("show-no").checked, run: () => tbToggle("show-no") },
-      { t: "方向标记", chk: () => $("show-dir") && $("show-dir").checked, run: () => tbToggle("show-dir") },
-      { t: "显示 / 发送用 HEX", chk: () => rxMode === "hex", run: () => tbSetRadio("rx-mode", rxMode === "hex" ? "text" : "hex") },
     ]},
     { label: "视图", items: [
-      ...TB_PAGES.map((p) => ({ t: p[1], run: () => tbShow(p[0]) })),
+      ...TB_CORE_PAGES.map((p) => ({ t: p[1], run: () => tbShow(p[0]) })),
+      { sep: 1 },
+      ...TB_ADV_PAGES.map((p) => ({ t: p[1], run: () => tbShow(p[0]) })),
+      { sep: 1 },
+      // 窄窗口下显示工具条收起，视图菜单保留开关入口
+      { t: "时间戳", chk: () => $("show-ts") && $("show-ts").checked, run: () => tbToggle("show-ts") },
+      { t: "序号", chk: () => $("show-no") && $("show-no").checked, run: () => tbToggle("show-no") },
+      { t: "方向标记", chk: () => $("show-dir") && $("show-dir").checked, run: () => tbToggle("show-dir") },
+      { t: "显示 / 发送用 HEX", chk: () => rxMode === "hex", run: () => tbSetRadio("rx-mode", rxMode === "hex" ? "text" : "hex") },
       { sep: 1 },
       { t: "暗色主题", chk: () => (document.documentElement.dataset.theme || "dark") === "dark", run: () => tbSetTheme("dark") },
       { t: "亮色主题", chk: () => document.documentElement.dataset.theme === "light", run: () => tbSetTheme("light") },
@@ -14898,7 +15024,7 @@ function bindTitleBar() {
   $("win-max").onclick = () => tbCmd("toggle_max");
   $("win-close").onclick = tbRequestClose;
   if ($("nav-settings")) $("nav-settings").addEventListener("click", (e) => { e.stopPropagation(); openSettings("general"); });
-  if ($("tb-settings")) $("tb-settings").onclick = () => openSettings("theme");
+  if ($("tb-settings")) $("tb-settings").onclick = () => openSettings("general");
   // 主题 / 翻译 / 帮助改由设置页和 F1 提供，右上角留给连接状态和 IP 归属地。
   tbSyncTheme();
   // 菜单栏
@@ -14907,12 +15033,22 @@ function bindTitleBar() {
   const menu = tbMenuDefs();
   /** 把一批菜单项填进弹层（单个菜单和窄窗那个「☰」合集都用它） */
   const fillItems = (pop, items) => {
+    const hasChk = items.some((x) => x.chk);
     for (const it of items) {
       if (it.sep) { const sp = document.createElement("div"); sp.className = "tb-menu-sep"; pop.appendChild(sp); continue; }
       const b = document.createElement("button");
       b.className = "tb-menu-item";
       const left = document.createElement("span");
-      left.textContent = (it.chk && it.chk() ? "✓ " : "") + en(it.t);
+      left.className = "tb-lbl-wrap";
+      if (hasChk) {
+        const ck = document.createElement("span");
+        ck.className = "tb-chk";
+        ck.textContent = it.chk && it.chk() ? "✓" : "";
+        left.appendChild(ck);
+      }
+      const tx = document.createElement("span");
+      tx.textContent = en(it.t);
+      left.appendChild(tx);
       b.appendChild(left);
       if (it.k) { const k = document.createElement("span"); k.className = "kbd"; k.textContent = it.k; b.appendChild(k); }
       b.onclick = (ev) => { ev.stopPropagation(); tbCloseMenus(); openIdx = -1; try { it.run(); } catch (e) { toast(String(e)); } };
@@ -14925,6 +15061,7 @@ function bindTitleBar() {
       openIdx = -1;
     }
   });
+  const modalOpen = () => !!document.querySelector(".modal:not([hidden]), .kdmodal");
   menu.forEach((sec, idx) => {
     const root = document.createElement("div");
     root.className = "tb-menu-root";
@@ -14932,6 +15069,7 @@ function bindTitleBar() {
     btn.className = "tb-menu-btn";
     btn.textContent = en(sec.label);
     const open = () => {
+      if (modalOpen()) return;
       tbCloseMenus();
       btn.classList.add("active");
       const pop = document.createElement("div");
@@ -14941,8 +15079,8 @@ function bindTitleBar() {
       if (kbWasCreated) void kbSync(false);
       openIdx = idx;
     };
-    btn.onclick = (e) => { e.stopPropagation(); if (btn.classList.contains("active")) { tbCloseMenus(); openIdx = -1; } else open(); };
-    btn.onmouseenter = () => { if (openIdx >= 0 && openIdx !== idx) open(); };
+    btn.onclick = (e) => { e.stopPropagation(); if (modalOpen()) return; if (btn.classList.contains("active")) { tbCloseMenus(); openIdx = -1; } else open(); };
+    btn.onmouseenter = () => { if (!modalOpen() && openIdx >= 0 && openIdx !== idx) open(); };
     root.appendChild(btn);
     wrap.appendChild(root);
   });
@@ -14955,6 +15093,7 @@ function bindTitleBar() {
     btn.textContent = "☰";
     btn.title = en("应用菜单");
     const open = () => {
+      if (modalOpen()) return;
       tbCloseMenus();
       btn.classList.add("active");
       const pop = document.createElement("div");
@@ -14973,7 +15112,7 @@ function bindTitleBar() {
       if (kbWasCreated) void kbSync(false);
       openIdx = menu.length;
     };
-    btn.onclick = (e) => { e.stopPropagation(); if (btn.classList.contains("active")) { tbCloseMenus(); openIdx = -1; } else open(); };
+    btn.onclick = (e) => { e.stopPropagation(); if (modalOpen()) return; if (btn.classList.contains("active")) { tbCloseMenus(); openIdx = -1; } else open(); };
     root.appendChild(btn);
     wrap.appendChild(root);
   }
@@ -15041,6 +15180,7 @@ async function main() {
   bindDevHistory();             // 设备 IP / 端口历史（datalist 提示）
   bindFlash();
   flRestorePrefs();             // 文件页：上次用的方式 / FTP 服务器 / 内置 TFTP 服务端参数
+  flSyncButtons(false);
   bindCapture();
   bindAdb();                    // 安卓 ADB：设备 / shell / 推拉 / APK / 投屏
   bindSettings();
@@ -15216,6 +15356,7 @@ async function main() {
     const p = ev.payload || {};
     if (!capEventMine(p)) return;                 // 旧会话的错误，忽略
     capRunning = false;
+    capSyncButtons();
     capState("出错: " + (p.msg != null ? p.msg : p), "err");
     pushSys(`[捕获] ${p.msg != null ? p.msg : p}`);
   });
@@ -15223,6 +15364,7 @@ async function main() {
     const p = ev.payload || {};
     if (!capEventMine(p)) return;                 // 旧会话线程退出的收尾事件，别动新会话的状态
     capRunning = false;
+    capSyncButtons();
     capState("已停止");
   });
   // 远端画面（VNC / RTSP / RTMP / H.264）：帧和错误走自己的事件，形状和 capture 一样
@@ -15247,6 +15389,7 @@ async function main() {
     if (!capEventMine(p)) return;
     capRunning = false;
     capWanted = false;
+    capSyncButtons();
     capState("出错: " + (p.msg != null ? p.msg : p), "err");
     pushSys(`[屏幕共享] ${p.msg != null ? p.msg : p}`);
   });
@@ -15255,6 +15398,7 @@ async function main() {
     if (!capEventMine(p)) return;
     capRunning = false;
     capWanted = false;
+    capSyncButtons();
     capState("已停止");
   });
   // 安卓投屏

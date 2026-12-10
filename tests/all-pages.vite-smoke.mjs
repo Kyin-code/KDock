@@ -346,7 +346,7 @@ try {
   });
   if (adbUi.tabCount !== 4 || adbUi.activeTab !== "connect" || adbUi.page !== "connect"
       || adbUi.seen.some((item) => item.page !== item.name || item.active !== item.name)
-      || adbUi.sidePageLinks !== 4 || adbUi.sidePresets !== 4
+      || adbUi.sidePageLinks !== 0 || adbUi.sidePresets !== 4
       || !adbUi.controlsMoved || adbUi.connectInputHeight < 30) {
     throw new Error(`ADB page split/preset regression: ${JSON.stringify(adbUi)}`);
   }

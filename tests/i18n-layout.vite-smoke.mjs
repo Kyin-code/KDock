@@ -8,7 +8,7 @@ import { EN } from "../src/locales/en.js";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const dictionary = EN;
-const versionLabels = ["当前版本", "版本号来源", "变更记录", "发版约定", "固件包版本"]
+const versionLabels = ["当前版本", "更新方式", "固件包版本"]
   .map((label) => dictionary[label] || label);
 
 const server = await createServer({
@@ -364,9 +364,7 @@ try {
       box.innerHTML = "";
       const values = [
         "v0.3.31",
-        "Semifold automatic bump; npm / Cargo / Tauri manifests kept in sync",
-        "CHANGELOG.md (one entry per release)",
-        "Packaging runs smif version automatically; CI commits version changes after success",
+        "Checks on startup, or click Check for updates above",
         "Three-part PD_HW.PD_SW.PD_FIX (stored in the .fw header; independent of the app version)",
       ];
       labels.forEach((label, index) => {
