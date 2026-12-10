@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.59 -->
+## v0.3.59
+
+### 修复
+
+- style(ui): polish toggle switches with tactile depth, spring motion, and theme-aware lighting
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.58 -->
 ## v0.3.58
 
