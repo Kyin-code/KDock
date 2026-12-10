@@ -1,5 +1,15 @@
 # Changelog
 
+<!-- semifold:release version=0.3.61 -->
+## v0.3.61
+
+### 修复
+
+- fix(seq): stabilize run status pill and anchor run/stop buttons (Closes #8)
+<!-- semifold:release:end -->
+
+
+
 <!-- semifold:release version=0.3.60 -->
 ## v0.3.60
 
