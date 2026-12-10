@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.63 -->
+## v0.3.63
+
+### 修复
+
+- fix(ci): stream portable zip via .NET ZipFile and package before version commit
+
+### Dependencies
+
+- Update kdock-core to 0.3.63.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.62 -->
 ## v0.3.62
 
