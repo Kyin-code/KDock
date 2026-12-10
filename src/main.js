@@ -1143,9 +1143,13 @@ async function refreshStats() {
           if (t) t.stats = item;
         }
       }
+      xferTabs.syncAliasesFromStats();
       xferTabs.ui.render();
       xferTabs.refreshPreview();
     }
+    const curTab = xferTabs?.manager.getLinkTab(sid);
+    const hasAlias = !!curTab?.alias;
+    const namedDisplay = hasAlias ? xferTabs.formatSlotDisplay(sid) : "";
     const reconnectLabel = LANG === "en"
       ? `Reconnecting ${s.reconnect_attempt || 0}/20`
       : `重连中 ${s.reconnect_attempt || 0}/20`;
@@ -1154,24 +1158,27 @@ async function refreshStats() {
       : s.reconnecting ? reconnectLabel
         : s.listening ? en("监听中") : en("未连接");
     const multiPrefix = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `#${sid} · ` : "";
-    const chip = multiPrefix + (s.connected ? (s.label || en("已连接")) : state);
+    const chip = hasAlias
+      ? (s.connected ? namedDisplay : `${namedDisplay} · ${state}`)
+      : (multiPrefix + (s.connected ? (s.label || en("已连接")) : state));
     chipSet(chip, s.connected);
-    $("status").textContent = multiPrefix + (s.connected ? `${state} · ${s.label || ""}` : state);
+    $("status").textContent = hasAlias
+      ? (s.connected ? `${namedDisplay} · ${state} · ${s.label || ""}` : `${namedDisplay} · ${state}`)
+      : (multiPrefix + (s.connected ? `${state} · ${s.label || ""}` : state));
     /* 只看收/发字符数(和字节数)，不要时长/速率 */
     $("stats").textContent =
       `${en("接收")} ${s.rx_chars ?? 0} ${en("字符")} / ${s.rx_bytes} B\n` +
       `${en("发送")} ${s.tx_chars ?? 0} ${en("字符")} / ${s.tx_bytes} B\n` +
       `${en("日志")} ${s.log_lines}${en(" 行")}`;
     // 升级页也看一眼"升级会挂在哪条连接上"
-    $("upg-link").textContent = s.connected
-      ? `${s.label || ""}`
-      : s.reconnecting ? reconnectLabel
-        : s.listening ? en("监听中（等对端接入）") : en("未连接");
+    const linkDesc = s.connected
+      ? (hasAlias ? `${namedDisplay} · ${s.label || ""}` : `${s.label || ""}`)
+      : s.reconnecting ? (hasAlias ? `${namedDisplay} · ${reconnectLabel}` : reconnectLabel)
+        : s.listening ? (hasAlias ? `${namedDisplay} · ${en("监听中（等对端接入）")}` : en("监听中（等对端接入）"))
+          : (hasAlias ? `${namedDisplay} · ${en("未连接")}` : en("未连接"));
+    $("upg-link").textContent = linkDesc;
     $("upg-link").className = "dot" + (s.connected ? " ok" : s.reconnecting ? " warn" : "");
-    $("fl-link").textContent = s.connected
-      ? `${s.label || ""}`
-      : s.reconnecting ? reconnectLabel
-        : s.listening ? en("监听中（等对端接入）") : en("未连接");
+    $("fl-link").textContent = linkDesc;
     $("fl-link").className = "dot" + (s.connected ? " ok" : s.reconnecting ? " warn" : "");
     // 「连接」按钮跟着**真实状态**走：连上（不管谁连的：用户点的还是 agent 的 port_open）就变成
     // 「已连接」并点不动，断开之后才回到「连接」。
@@ -5485,10 +5492,10 @@ function sqConnLabel(id) {
   if (!s || s === "main") return en("⚠ 旧版未编号（需指定）");
   const m = /^main#(\d+)$/.exec(s);
   if (m) {
-    const t = xferTabs?.manager.getLinkTab(Number(m[1]));
-    if (!t && xferTabs) return `${en("主连接")}#${m[1]} (${en("已关闭")})`;
-    const lbl = t?.stats?.label || t?.prefs?.port || t?.prefs?.sshHost || t?.prefs?.tcpClientHost || "";
-    return lbl ? `${en("主连接")}#${m[1]} ${lbl}` : `${en("主连接")}#${m[1]}`;
+    const sid = Number(m[1]);
+    const t = xferTabs?.manager.getLinkTab(sid);
+    if (!t && xferTabs) return `${en("主连接")}#${sid} (${en("已关闭")})`;
+    return xferTabs ? xferTabs.formatSlotDisplay(sid) : `${en("主连接")}#${sid}`;
   }
   const c = sqConns.find((x) => String(x.id) === s);
   return c ? ("#" + c.id + " " + c.label) : ("#" + s);
@@ -5691,7 +5698,7 @@ function sqRenderCfgInner() {
       add("main", en("⚠ 旧版「主连接」（未编号，请改选）"));
     }
     for (const s of mainSlots) {
-      add(s.conn, s.label ? `${en("主连接")}#${s.id} · ${s.label}` : `${en("主连接")}#${s.id}`);
+      add(s.conn, s.displayName || (s.label ? `${s.label}#${s.id}` : `${en("主连接")}#${s.id}`));
     }
     if (/^main#\d+$/.test(curConn) && !mainSlots.some((s) => s.conn === curConn)) {
       add(curConn, `${sqConnLabel(curConn)}`);
@@ -8308,6 +8315,7 @@ async function initTransferTabs() {
     },
     onSyncFraming: (save) => { void rxFramingSync(save); },
     onUiPrefsSave: uiPrefsSave,
+    onNamesChanged: () => { sqRender(); void refreshStats(); },
   });
   prefsMod.bindTransferPrefListeners(saveTransferPrefs, document);
   window.__xferTabs = xferTabs;
@@ -15401,7 +15409,8 @@ async function main() {
     if (xferTabs) xferTabs.syncAgentOpened(slotId, p.endpoint, applyEndpointToUi);
     else if (slotId === activeMainSlotId()) applyEndpointToUi(p.endpoint);
     const desc = p.endpoint.port ? `${p.endpoint.mode} ${p.endpoint.port}` : (p.endpoint.mode || "");
-    const msg = `${en("主连接")}#${slotId} · ${desc}`;
+    const slotDisp = xferTabs ? xferTabs.formatSlotDisplay(slotId) : `${en("主连接")}#${slotId}`;
+    const msg = `${slotDisp} · ${desc}`;
     toast(en("agent 连上了主连接：") + (p.endpoint.mode || ""), false);
     void notify({ level: "info", title: "Agent", message: msg, duration: 3200, dedupeKey: `main-link-agent-${slotId}` });
     refreshStats();
@@ -15429,10 +15438,16 @@ async function main() {
     }
     setRxTail(chunk);
   });
+  const mainSlotTag = (slotId) => {
+    if (!xferTabs) return "";
+    const t = xferTabs.manager.getLinkTab(slotId);
+    if (t?.alias || xferTabs.manager.linkTabs().length > 1) return `[${xferTabs.formatSlotDisplay(slotId)}] `;
+    return "";
+  };
   await listen("link://reconnecting", (ev) => {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
     const attempt = (raw && typeof raw === "object") ? raw.attempt : raw;
-    const tag = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `[${en("主连接")}#${slotId}] ` : "";
+    const tag = mainSlotTag(slotId);
     const msg = LANG === "en" ? `${tag}Reconnecting (${attempt}/20)...` : `${tag}连接中断，1.5s 后重连（第 ${attempt}/20 次）…`;
     if (slotId === activeMainSlotId()) {
       chipSet(LANG === "en" ? `Reconnecting ${attempt}/20` : `重连中 ${attempt}/20`, false);
@@ -15444,7 +15459,7 @@ async function main() {
   await listen("link://reconnected", (ev) => {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
     const attempt = (raw && typeof raw === "object") ? raw.attempt : raw;
-    const tag = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `[${en("主连接")}#${slotId}] ` : "";
+    const tag = mainSlotTag(slotId);
     const msg = LANG === "en" ? `${tag}Reconnected automatically (attempt ${attempt})` : `${tag}断线后自动重连成功（第 ${attempt} 次）`;
     toast(msg, false);
     void notify({ level: "success", title: en("已重连"), message: msg, duration: 3200, dedupeKey: `main-link-reconn-${slotId}` });
@@ -15454,7 +15469,7 @@ async function main() {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
     const msg = (raw && typeof raw === "object" && "message" in raw) ? String(raw.message) : String(raw);
     const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
-    const tag = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `[${en("主连接")}#${slotId}] ` : "";
+    const tag = mainSlotTag(slotId);
     toast(tag + shown, true, true);
     void notify({ level: "error", title: en("连接异常"), message: tag + shown, dedupeKey: `main-link-err-${slotId}` });
     if (slotId === activeMainSlotId()) stopLoop();
@@ -15464,7 +15479,7 @@ async function main() {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
     const s = (raw && typeof raw === "object" && "state" in raw) ? String(raw.state) : String(raw);
     const isActive = slotId === activeMainSlotId();
-    const tag = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `[${en("主连接")}#${slotId}] ` : "";
+    const tag = mainSlotTag(slotId);
     if (s === "connected") {
       void notify({ level: "success", title: en("客户端已接入"), message: tag + en("TCP 客户端已接入"), duration: 3200, dedupeKey: `main-link-state-${slotId}` });
     } else if (s === "closed") {

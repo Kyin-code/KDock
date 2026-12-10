@@ -2953,4 +2953,11 @@ export const EN = {
   "已关闭": "closed",
   "旧版无标号「主连接」在多开模式下已禁用，请改选具体编号或显式广播。": "Legacy unnumbered \"Main\" is blocked with multiple tabs open. Pick a numbered tab or explicit broadcast.",
   "显式广播：执行时向全部已连接的传输页发送，并在日志记录实际投递节点与数量。": "Explicit broadcast: sends to every connected transfer tab and logs exact target count and tabs.",
+  "重命名连接…": "Rename link…",
+  "重命名连接": "Rename link",
+  "自定义名称": "Custom name",
+  "如：烧录器 / 被测板（留空恢复默认）": "e.g. Programmer / DUT (leave blank for default)",
+  "显示效果": "Display preview",
+  "清除命名": "Clear name",
+  "双击可重命名，右键可对比或管理标签": "Double-click to rename; right-click to compare or manage tab",
 };

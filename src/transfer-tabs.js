@@ -16,6 +16,104 @@ import { formatHexDump, splitTransferLines } from "./transfer-log.js";
 export const TRANSFER_TABS_KEY = "kdock_transfer_tabs";
 export const SESSION_ROOT_FOLDER = "KDock-Sessions";
 export const DEFAULT_PATH_TEMPLATE = "{root}/KDock-Sessions/{target}";
+export const CONNECTION_NAMES_FILE = "connection-names.json";
+export const CONNECTION_NAMES_KEY = "kdock_connection_names";
+export const MAX_CONNECTION_ALIAS_LEN = 32;
+
+/**
+ * 规范化用户自定义连接名称：
+ * - 禁止换行与制表符（替换为空格并折叠多余空白）；
+ * - 上限 32 个 Unicode 字符（避免撑破标签页与下拉框）；
+ * - 空串或纯空白返回 ""（视为清除自定义命名）。
+ */
+export function sanitizeConnectionAlias(raw) {
+  const cleaned = String(raw ?? "")
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  return Array.from(cleaned).slice(0, MAX_CONNECTION_ALIAS_LEN).join("").trim();
+}
+
+export function sanitizeConnectionNamesStore(raw) {
+  const byKey = {};
+  const bySlot = {};
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const srcKey = raw.byKey && typeof raw.byKey === "object" && !Array.isArray(raw.byKey) ? raw.byKey : null;
+    const srcSlot = raw.bySlot && typeof raw.bySlot === "object" && !Array.isArray(raw.bySlot) ? raw.bySlot : null;
+    if (srcKey) {
+      for (const [k, v] of Object.entries(srcKey)) {
+        const ck = String(k || "").trim().slice(0, 96);
+        const cv = sanitizeConnectionAlias(v);
+        if (ck && cv) byKey[ck] = cv;
+      }
+    }
+    if (srcSlot) {
+      for (const [k, v] of Object.entries(srcSlot)) {
+        const sid = String(Math.trunc(Number(k)));
+        const cv = sanitizeConnectionAlias(v);
+        if (/^\d+$/.test(sid) && Number(sid) > 0 && cv) bySlot[sid] = cv;
+      }
+    }
+    // 兼容用户手写扁平映射（如 { "COM7#1": "烧录器" }）
+    if (!srcKey && !srcSlot) {
+      for (const [k, v] of Object.entries(raw)) {
+        if (k === "version") continue;
+        const ck = String(k || "").trim().slice(0, 96);
+        const cv = sanitizeConnectionAlias(v);
+        if (ck && cv) byKey[ck] = cv;
+      }
+    }
+  }
+  return { version: 1, byKey, bySlot };
+}
+
+export function buildConnectionNameKey(tab, availablePorts = null) {
+  if (!tab) return "";
+  const id = Math.max(1, Math.trunc(Number(tab.id) || 1));
+  const sub = formatTabSubLabel(tab, availablePorts);
+  const ep = String(sub.text || "").trim();
+  if (!ep) return "";
+  const mode = String(tab.prefs?.mode || "serial").toLowerCase();
+  const normalizedEp = mode === "serial" && /^com\d+$/i.test(ep) ? ep.toUpperCase() : ep;
+  return `${normalizedEp}#${id}`;
+}
+
+/**
+ * 统一格式化连接显示名（确保序号后缀 #N 永不丢弃）：
+ * - 已命名 + 有端口：full = "烧录器 (COM7#1)"，标签栏 label = "烧录器" / sub = "COM7#1"
+ * - 已命名 + 无端口：full = "烧录器#1"，标签栏 label = "烧录器#1" / sub = ""
+ * - 未命名 + 有端口：full = "COM7#1"，标签栏保持原样 label = "主连接#1" / sub = "COM7"
+ * - 未命名 + 无端口：full = "主连接#1"，标签栏 label = "主连接#1" / sub = ""
+ */
+export function formatTransferDisplayName(tab, { en = (s) => s, availablePorts = null } = {}) {
+  const id = Math.max(1, Math.trunc(Number(tab?.id) || 1));
+  const alias = sanitizeConnectionAlias(tab?.alias);
+  const sub = formatTabSubLabel(tab || {}, availablePorts);
+  const endpoint = String(sub.text || "").trim();
+  const indexedEp = endpoint ? `${endpoint}#${id}` : "";
+  if (alias) {
+    return {
+      alias,
+      endpoint,
+      missing: !!sub.missing,
+      full: indexedEp ? `${alias} (${indexedEp})` : `${alias}#${id}`,
+      tabLabel: endpoint ? alias : `${alias}#${id}`,
+      tabSub: indexedEp,
+      endpointFull: sub.full || endpoint,
+    };
+  }
+  const base = `${en("主连接")}#${id}`;
+  return {
+    alias: "",
+    endpoint,
+    missing: !!sub.missing,
+    full: indexedEp || base,
+    tabLabel: base,
+    tabSub: endpoint,
+    endpointFull: sub.full || endpoint,
+  };
+}
 
 export function sanitizePathSegment(raw, fallback = "default") {
   const cleaned = String(raw ?? "")
@@ -297,7 +395,7 @@ export function sanitizeTabsState(raw, fallbackPrefs = null) {
     if (!Number.isFinite(id) || id < 1 || seen.has(id)) continue;
     seen.add(id);
     if (id > maxId) maxId = id;
-    const alias = typeof item.alias === "string" ? item.alias.trim().slice(0, 40) : "";
+    const alias = sanitizeConnectionAlias(item.alias);
     const prefs = sanitizeTransferPrefs(item.prefs) || {};
     tabs.push({ id, alias, prefs });
     if (tabs.length >= 24) break;
@@ -577,6 +675,7 @@ export function mountTransferTabsUi({
   onSelect,
   onAdd,
   onClone,
+  onRename,
   onClose,
   onCompare,
 }) {
@@ -660,10 +759,15 @@ export function mountTransferTabsUi({
         onClick: () => onClose?.(tab.key),
       });
     } else {
+      const disp = formatTransferDisplayName(tab, { en, availablePorts });
       const head = doc.createElement("div");
       head.className = "xfer-ctxmenu-head";
-      head.textContent = tab.alias || `${en("主连接")}#${tab.id}`;
+      head.textContent = disp.full;
       menu.appendChild(head);
+
+      if (onRename) {
+        addItem(en("重命名连接…"), { onClick: () => onRename(tab) });
+      }
 
       const others = manager.linkTabs().filter((t) => t.id !== tab.id);
       if (onCompare) {
@@ -674,10 +778,9 @@ export function mountTransferTabsUi({
         menu.appendChild(cmpHead);
         if (others.length) {
           for (const other of others) {
-            const sub = formatTabSubLabel(other, availablePorts);
-            const otherTitle = other.alias || `${en("主连接")}#${other.id}`;
-            addItem(`${en("对比")} ${otherTitle}`, {
-              hint: sub.text,
+            const otherDisp = formatTransferDisplayName(other, { en, availablePorts });
+            addItem(`${en("对比")} ${otherDisp.full}`, {
+              hint: otherDisp.alias ? "" : otherDisp.endpoint,
               onClick: () => onCompare(tab, other),
             });
           }
@@ -746,6 +849,13 @@ export function mountTransferTabsUi({
       dismissMenu();
       return onSelect?.(tab.key);
     };
+    btn.ondblclick = (e) => {
+      if (e.target === close) return;
+      e.stopPropagation();
+      dismissMenu();
+      const latest = manager.getTabByKey(tab.key);
+      if (latest && latest.kind === "link") onRename?.(latest);
+    };
     btn.oncontextmenu = (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -792,27 +902,30 @@ export function mountTransferTabsUi({
       let nextTip = "";
       if (tab.kind === "compare") {
         if (dot.className !== "xfer-tab-dot ok") dot.className = "xfer-tab-dot ok";
+        const lt = manager.getLinkTab(tab.leftId);
+        const rt = manager.getLinkTab(tab.rightId);
+        const leftFull = lt ? formatTransferDisplayName(lt, { en, availablePorts }).full : `${en("主连接")}#${tab.leftId}`;
+        const rightFull = rt ? formatTransferDisplayName(rt, { en, availablePorts }).full : `${en("主连接")}#${tab.rightId}`;
         const lbText = `${en("对比")}: #${tab.leftId} ↔ #${tab.rightId}`;
         if (label.textContent !== lbText) label.textContent = lbText;
         if (!sub.hidden) sub.hidden = true;
         if (!badge.hidden) badge.hidden = true;
         if (close.hidden) close.hidden = false;
-        nextTip = `${en("只读对比")}: ${en("主连接")}#${tab.leftId} ↔ ${en("主连接")}#${tab.rightId}`;
+        nextTip = `${en("只读对比")}: ${leftFull} ↔ ${rightFull}`;
       } else {
-        const subInfo = formatTabSubLabel(tab, availablePorts);
+        const disp = formatTransferDisplayName(tab, { en, availablePorts });
         const st = tab.stats;
         const dotCls = "xfer-tab-dot"
           + (st?.connected ? " ok"
             : (st?.reconnecting || st?.listening) ? " warn"
-              : subInfo.missing ? " miss" : "");
+              : disp.missing ? " miss" : "");
         if (dot.className !== dotCls) dot.className = dotCls;
 
-        const lbText = tab.alias || `${en("主连接")}#${tab.id}`;
-        if (label.textContent !== lbText) label.textContent = lbText;
+        if (label.textContent !== disp.tabLabel) label.textContent = disp.tabLabel;
 
-        if (subInfo.text) {
-          const subCls = "xfer-tab-sub" + (subInfo.missing ? " miss" : "");
-          const subText = subInfo.missing ? `${subInfo.text} (${en("未接入")})` : subInfo.text;
+        if (disp.tabSub) {
+          const subCls = "xfer-tab-sub" + (disp.missing ? " miss" : "");
+          const subText = disp.missing ? `${disp.tabSub} (${en("未接入")})` : disp.tabSub;
           if (sub.className !== subCls) sub.className = subCls;
           if (sub.textContent !== subText) sub.textContent = subText;
           if (sub.hidden) sub.hidden = false;
@@ -835,9 +948,11 @@ export function mountTransferTabsUi({
         const statusDesc = st?.connected ? en("已连接")
           : st?.reconnecting ? en("重连中")
             : st?.listening ? en("监听中")
-              : subInfo.missing ? `${subInfo.text} ${en("未接入")}` : en("未连接");
-        const tipDetail = subInfo.full || subInfo.text;
-        nextTip = `${lbText}${tipDetail ? " · " + tipDetail : ""}（${statusDesc}）· ${en("右键可对比或管理标签")}`;
+              : disp.missing ? `${disp.endpoint} ${en("未接入")}` : en("未连接");
+        const tipHead = disp.alias
+          ? disp.full
+          : `${disp.tabLabel}${disp.endpointFull ? " · " + disp.endpointFull : ""}`;
+        nextTip = `${tipHead}（${statusDesc}）· ${en("双击可重命名，右键可对比或管理标签")}`;
       }
 
       if (node.lastTip !== nextTip) {
@@ -997,6 +1112,7 @@ export async function createTransferTabsBridge(ctx) {
     getGlobalAsciiDefault,
     onSyncFraming,
     onUiPrefsSave,
+    onNamesChanged,
     onCompare,
   } = ctx;
 
@@ -1030,10 +1146,10 @@ export async function createTransferTabsBridge(ctx) {
         getTabMeta: (id) => {
           const t = manager.getLinkTab(id);
           if (!t) return { title: `${en("主连接")}#${id}`, sub: "", alive: false };
-          const sub = formatTabSubLabel(t, lastPorts);
+          const disp = formatTransferDisplayName(t, { en, availablePorts: lastPorts });
           return {
-            title: t.alias || `${en("主连接")}#${t.id}`,
-            sub: sub.text || "",
+            title: disp.full,
+            sub: "",
             alive: true,
           };
         },
@@ -1055,12 +1171,225 @@ export async function createTransferTabsBridge(ctx) {
     },
   });
 
+  let namesStore = sanitizeConnectionNamesStore(null);
+  try {
+    const rawLocal = JSON.parse(storage.getItem(CONNECTION_NAMES_KEY) || "null");
+    namesStore = sanitizeConnectionNamesStore(rawLocal);
+  } catch (_) {}
+
+  function resolveNamesDir() {
+    const root = $("sess-dir")?.value.trim()
+      || storage.getItem("kdock_sess_dir")?.trim()
+      || $("fl-save-dir")?.value.trim()
+      || storage.getItem("kdock_output_dir")?.trim()
+      || "";
+    if (!root) return "";
+    return resolveStoragePath({ root }).sessionsRoot || "";
+  }
+
+  async function persistNamesStore() {
+    namesStore = sanitizeConnectionNamesStore(namesStore);
+    try { storage.setItem(CONNECTION_NAMES_KEY, JSON.stringify(namesStore)); } catch (_) {}
+    const dir = resolveNamesDir();
+    if (dir) {
+      await invoke("write_connection_names", { dir, data: namesStore }).catch(() => {});
+    }
+    return namesStore;
+  }
+
+  async function loadNamesStoreFromDisk() {
+    const dir = resolveNamesDir();
+    if (!dir) return;
+    const diskRaw = await invoke("read_connection_names", { dir }).catch(() => null);
+    if (!diskRaw || typeof diskRaw !== "object") return;
+    const disk = sanitizeConnectionNamesStore(diskRaw);
+    namesStore = sanitizeConnectionNamesStore({
+      version: 1,
+      byKey: { ...namesStore.byKey, ...disk.byKey },
+      bySlot: { ...namesStore.bySlot, ...disk.bySlot },
+    });
+    try { storage.setItem(CONNECTION_NAMES_KEY, JSON.stringify(namesStore)); } catch (_) {}
+  }
+
+  function syncTabAliasWithNames(tab, { persistFile = false } = {}) {
+    if (!tab) return false;
+    const key = buildConnectionNameKey(tab, lastPorts);
+    const prevKey = tab._lastNameKey || "";
+    tab._lastNameKey = key;
+    let changed = false;
+    let storeDirty = false;
+    if (key && namesStore.byKey[key]) {
+      const mapped = namesStore.byKey[key];
+      if (tab.alias !== mapped) {
+        tab.alias = mapped;
+        changed = true;
+      }
+    } else if (!tab.alias && !prevKey && namesStore.bySlot[String(tab.id)]) {
+      tab.alias = namesStore.bySlot[String(tab.id)];
+      changed = true;
+      if (key && !namesStore.byKey[key]) {
+        namesStore.byKey[key] = tab.alias;
+        storeDirty = true;
+      }
+    } else if (tab.alias && key && !namesStore.byKey[key]) {
+      // 用户在选定/连上端口前就已给该标签命名：绑定到「端口#序号」键，断开重连自动恢复
+      namesStore.byKey[key] = tab.alias;
+      storeDirty = true;
+    }
+    if (storeDirty && persistFile) void persistNamesStore();
+    return changed;
+  }
+
+  async function renameTab(slotId, rawAlias) {
+    const tab = manager.getLinkTab(slotId);
+    if (!tab) return "";
+    const prevAlias = sanitizeConnectionAlias(tab.alias);
+    const nextAlias = sanitizeConnectionAlias(rawAlias);
+    const key = buildConnectionNameKey(tab, lastPorts);
+    tab.alias = nextAlias;
+    tab._lastNameKey = key;
+    const slotKey = String(tab.id);
+    if (nextAlias) {
+      namesStore.bySlot[slotKey] = nextAlias;
+      if (key) namesStore.byKey[key] = nextAlias;
+    } else {
+      delete namesStore.bySlot[slotKey];
+      if (key) delete namesStore.byKey[key];
+      // 清除同一槽位此前以旧端口键关联的同名记录，避免断开/切换端口时误回弹
+      const suffix = `#${tab.id}`;
+      for (const [k, v] of Object.entries(namesStore.byKey)) {
+        if (k.endsWith(suffix) && (k === key || (prevAlias && v === prevAlias))) {
+          delete namesStore.byKey[k];
+        }
+      }
+    }
+    manager.persist();
+    await persistNamesStore();
+    ui.render();
+    if (compareCtrlPromise && manager.activeTab()?.kind === "compare") {
+      void compareCtrlPromise.then((ctrl) => ctrl?.renderTab(manager.activeTab(), { refreshSnapshot: false })).catch(() => {});
+    }
+    onNamesChanged?.(tab);
+    return nextAlias;
+  }
+
+  function openRenameModal(tab) {
+    if (!tab || tab.kind !== "link") return;
+    const existing = doc.getElementById("xfer-rename-modal");
+    if (existing) existing.remove();
+
+    const mask = doc.createElement("div");
+    mask.id = "xfer-rename-modal";
+    mask.className = "kdmodal";
+
+    const box = doc.createElement("div");
+    box.className = "kdbox";
+
+    const ttl = doc.createElement("div");
+    ttl.className = "kdttl";
+    ttl.textContent = `${en("重命名连接")} · ${en("主连接")}#${tab.id}`;
+    box.appendChild(ttl);
+
+    const field = doc.createElement("div");
+    field.className = "kdfield";
+    const lbl = doc.createElement("label");
+    lbl.textContent = en("自定义名称");
+    lbl.setAttribute("for", "xfer-rename-input");
+    const input = doc.createElement("input");
+    input.id = "xfer-rename-input";
+    input.type = "text";
+    input.maxLength = MAX_CONNECTION_ALIAS_LEN;
+    input.value = tab.alias || "";
+    input.placeholder = en("如：烧录器 / 被测板（留空恢复默认）");
+    field.appendChild(lbl);
+    field.appendChild(input);
+    box.appendChild(field);
+
+    const preview = doc.createElement("div");
+    preview.className = "hint";
+    preview.id = "xfer-rename-preview";
+    box.appendChild(preview);
+
+    const acts = doc.createElement("div");
+    acts.className = "kdacts";
+    const clearBtn = doc.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "btn small";
+    clearBtn.textContent = en("清除命名");
+    const cancelBtn = doc.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn small";
+    cancelBtn.textContent = en("取消");
+    const okBtn = doc.createElement("button");
+    okBtn.type = "button";
+    okBtn.className = "btn small primary";
+    okBtn.textContent = en("保存");
+    acts.appendChild(clearBtn);
+    acts.appendChild(cancelBtn);
+    acts.appendChild(okBtn);
+    box.appendChild(acts);
+    mask.appendChild(box);
+
+    const updatePreview = () => {
+      const noNewline = String(input.value || "").replace(/[\r\n\t]+/g, " ");
+      if (noNewline !== input.value) input.value = noNewline;
+      const clean = sanitizeConnectionAlias(input.value);
+      const disp = formatTransferDisplayName({ ...tab, alias: clean }, { en, availablePorts: lastPorts });
+      const count = Array.from(clean).length;
+      preview.textContent = `${en("显示效果")}：${disp.full}  (${count}/${MAX_CONNECTION_ALIAS_LEN})`;
+      clearBtn.disabled = !clean && !tab.alias;
+    };
+
+    const close = () => {
+      doc.removeEventListener("keydown", onKey);
+      mask.remove();
+    };
+    const commit = async (val) => {
+      close();
+      await renameTab(tab.id, val);
+    };
+    const onKey = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+    };
+
+    input.addEventListener("input", updatePreview);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); void commit(input.value); }
+    });
+    clearBtn.onclick = () => { void commit(""); };
+    cancelBtn.onclick = close;
+    okBtn.onclick = () => { void commit(input.value); };
+    mask.onclick = (e) => { if (e.target === mask) close(); };
+    doc.addEventListener("keydown", onKey);
+    doc.body.appendChild(mask);
+    updatePreview();
+    if (typeof input.focus === "function") input.focus();
+    if (typeof input.select === "function") input.select();
+  }
+
+  await loadNamesStoreFromDisk();
+  let anyHydrated = false;
+  let needDiskSync = false;
   for (const t of manager.linkTabs()) {
+    const key = buildConnectionNameKey(t, lastPorts);
+    t._lastNameKey = key;
+    if (key && namesStore.byKey[key]) {
+      if (t.alias !== namesStore.byKey[key]) { t.alias = namesStore.byKey[key]; anyHydrated = true; }
+    } else if (!t.alias && namesStore.bySlot[String(t.id)]) {
+      t.alias = namesStore.bySlot[String(t.id)];
+      anyHydrated = true;
+    } else if (t.alias) {
+      namesStore.bySlot[String(t.id)] = t.alias;
+      if (key) namesStore.byKey[key] = t.alias;
+      needDiskSync = true;
+    }
     await invoke("main_slot_ensure", { slotId: t.id }).catch(() => {});
     if (t.id !== manager.activeLinkId) {
       onSyncAscii?.(t.asciiMode, t.id);
     }
   }
+  if (anyHydrated) manager.persist();
+  if (needDiskSync) void persistNamesStore();
   await invoke("main_slot_activate", { slotId: manager.activeLinkId }).catch(() => {});
 
   function resolvePathForTab(tab, fileName = "") {
@@ -1460,16 +1789,19 @@ export async function createTransferTabsBridge(ctx) {
 
   function saveCurrentPrefs() {
     const cur = mountedLinkId !== null ? manager.getLinkTab(mountedLinkId) : manager.activeLinkTab();
+    let aliasChanged = false;
     if (cur) {
       const cap = prefsMod.captureTransferPrefsFromDom(doc, getBaud());
       if (cap) {
         cur.prefs = cap;
         cur.asciiMode = resolveEffectiveAsciiMode(cap, resolveGlobalAscii());
       }
+      aliasChanged = syncTabAliasWithNames(cur, { persistFile: true });
       manager.persist();
     }
     ui.render();
     refreshPreview();
+    if (aliasChanged) onNamesChanged?.(cur);
   }
 
   async function getLogText(slotId) {
@@ -1496,14 +1828,21 @@ export async function createTransferTabsBridge(ctx) {
     onSelect: (key) => { void switchTo(key); },
     onAdd: async () => {
       const tab = manager.addLinkTab({ activate: false });
+      syncTabAliasWithNames(tab, { persistFile: false });
       await invoke("main_slot_ensure", { slotId: tab.id }).catch(() => {});
       await switchTo(tab.key);
+      onNamesChanged?.(tab);
     },
     onClone: async (src) => {
       captureActive();
       const tab = manager.addLinkTab({ cloneFrom: src, activate: false });
+      syncTabAliasWithNames(tab, { persistFile: false });
       await invoke("main_slot_ensure", { slotId: tab.id }).catch(() => {});
       await switchTo(tab.key);
+      onNamesChanged?.(tab);
+    },
+    onRename: (tab) => {
+      openRenameModal(tab);
     },
     onClose: async (key) => {
       const target = manager.getTabByKey(key);
@@ -1521,6 +1860,7 @@ export async function createTransferTabsBridge(ctx) {
       const { nextActive } = manager.closeTab(key);
       if (nextActive) await switchTo(nextActive.key, { capturePrev: !closingMounted });
       else ui.render();
+      onNamesChanged?.(null);
     },
     onCompare: (leftTab, rightTab) => {
       if (onCompare) onCompare(leftTab, rightTab);
@@ -1566,14 +1906,38 @@ export async function createTransferTabsBridge(ctx) {
     });
   }
 
+  function formatSlotDisplay(slotId) {
+    const tab = manager.getLinkTab(slotId);
+    if (!tab) return `${en("主连接")}#${slotId}`;
+    return formatTransferDisplayName(tab, { en, availablePorts: lastPorts }).full;
+  }
+
+  function syncAliasesFromStats() {
+    let changed = false;
+    for (const tab of manager.linkTabs()) {
+      if (syncTabAliasWithNames(tab, { persistFile: true })) changed = true;
+    }
+    if (changed) {
+      manager.persist();
+      ui.render();
+      onNamesChanged?.(null);
+    }
+    return changed;
+  }
+
   function listWorkflowSlots() {
-    return manager.linkTabs().map((t) => ({
-      conn: `main#${t.id}`,
-      id: t.id,
-      active: t.id === manager.activeLinkId,
-      connected: !!t.stats?.connected,
-      label: t.stats?.label || t.prefs?.port || t.prefs?.sshHost || t.prefs?.tcpClientHost || "",
-    }));
+    return manager.linkTabs().map((t) => {
+      const disp = formatTransferDisplayName(t, { en, availablePorts: lastPorts });
+      return {
+        conn: `main#${t.id}`,
+        id: t.id,
+        active: t.id === manager.activeLinkId,
+        connected: !!t.stats?.connected,
+        alias: t.alias || "",
+        label: t.stats?.label || t.prefs?.port || t.prefs?.sshHost || t.prefs?.tcpClientHost || "",
+        displayName: disp.full,
+      };
+    });
   }
 
   return {
@@ -1581,6 +1945,10 @@ export async function createTransferTabsBridge(ctx) {
     ui,
     switchTo,
     openCompare,
+    renameTab,
+    openRenameModal,
+    formatSlotDisplay,
+    syncAliasesFromStats,
     saveCurrentPrefs,
     syncGlobalAsciiDefault,
     resolvePath,

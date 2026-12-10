@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  buildConnectionNameKey,
   buildSessionFileName,
   createTransferTabsBridge,
   createTransferTabsManager,
@@ -7,8 +8,12 @@ import {
   extractSshHostname,
   formatTabSubLabel,
   formatTabVisibleText,
+  formatTransferDisplayName,
+  MAX_CONNECTION_ALIAS_LEN,
   resolveSessionTarget,
   resolveStoragePath,
+  sanitizeConnectionAlias,
+  sanitizeConnectionNamesStore,
   sanitizePathSegment,
   sanitizeTabsState,
   SESSION_ROOT_FOLDER,
@@ -708,4 +713,147 @@ import {
   assert.equal(run2.els.get("ascii-mode").checked, true);
 }
 
-console.log(JSON.stringify({ ok: true, tests: 9 }));
+// 10) Issue #11: custom connection naming, standalone connection-names.json persistence,
+//     #N suffix preservation across tabs/workflow/status, clearing, and reconnect/restart recovery.
+{
+  // Alias sanitization: strip newlines/tabs, max 32 chars, blank clears
+  assert.equal(sanitizeConnectionAlias("  烧录器\r\n一号\t "), "烧录器 一号");
+  assert.equal(sanitizeConnectionAlias("   \n\t "), "");
+  assert.equal(Array.from(sanitizeConnectionAlias("测".repeat(45))).length, MAX_CONNECTION_ALIAS_LEN);
+
+  // Display formatting: two COM7 connections with custom names MUST keep #1 / #2
+  const d1 = formatTransferDisplayName({ id: 1, alias: "烧录器", prefs: { mode: "serial", port: "COM7" } });
+  const d2 = formatTransferDisplayName({ id: 2, alias: "被测板", prefs: { mode: "serial", port: "COM7" } });
+  assert.equal(d1.full, "烧录器 (COM7#1)");
+  assert.equal(d1.tabLabel, "烧录器");
+  assert.equal(d1.tabSub, "COM7#1");
+  assert.equal(d2.full, "被测板 (COM7#2)");
+  assert.equal(d2.tabSub, "COM7#2");
+
+  // Named without endpoint still retains #N
+  const dNoEp = formatTransferDisplayName({ id: 3, alias: "烧录器", prefs: { mode: "serial" } });
+  assert.equal(dNoEp.full, "烧录器#3");
+  assert.equal(dNoEp.tabLabel, "烧录器#3");
+  assert.equal(dNoEp.tabSub, "");
+
+  // Unnamed stays clean without extra parentheses or placeholders
+  const dUnnamed = formatTransferDisplayName({ id: 1, alias: "", prefs: { mode: "serial", port: "COM7" } });
+  assert.equal(dUnnamed.full, "COM7#1");
+  assert.equal(dUnnamed.tabLabel, "主连接#1");
+  assert.equal(dUnnamed.tabSub, "COM7");
+  assert.equal(buildConnectionNameKey({ id: 1, prefs: { mode: "serial", port: "com7" } }), "COM7#1");
+
+  // Flat JSON compatibility for hand-edited connection-names.json
+  const flatStore = sanitizeConnectionNamesStore({ "COM7#1": "烧录器\n", "COM7#2": "   " });
+  assert.deepEqual(flatStore.byKey, { "COM7#1": "烧录器" });
+
+  // End-to-end bridge test: standalone naming file in KDock-Sessions, workflow slots, clear, and restart recovery
+  const mk = (id, value = "") => ({
+    id, value, textContent: "", innerHTML: "", hidden: false, disabled: false, checked: false,
+    dataset: {}, style: {}, options: [], children: [], className: "", attrs: {},
+    classList: { toggle() {}, add() {}, remove() {} },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    removeAttribute(k) { delete this.attrs[k]; },
+    contains: () => false,
+    appendChild(c) { this.children.push(c); return c; },
+    insertBefore(c) { this.children.push(c); return c; },
+    remove() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
+    addEventListener() {}, removeEventListener() {},
+  });
+  let diskNames = {};
+  let lastWrittenDir = "";
+  const store = new Map([["kdock_sess_dir", "D:\\Downloads"]]);
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  const buildBridge = async (portVal = "COM7") => {
+    const els = new Map([
+      ["xfer-tabbar", mk("xfer-tabbar")],
+      ["xfer-tabs", mk("xfer-tabs")],
+      ["xfer-tab-add", mk("xfer-tab-add")],
+      ["xfer-terminal-host", mk("xfer-terminal-host")],
+      ["xfer-compare-host", mk("xfer-compare-host")],
+      ["sess-dir", mk("sess-dir", "D:\\Downloads")],
+      ["ports", mk("ports", portVal)],
+    ]);
+    const doc = {
+      documentElement: { clientWidth: 1200, clientHeight: 800 },
+      body: mk("body"),
+      getElementById: (id) => els.get(id) || null,
+      querySelector: () => null,
+      createElement: (tag) => mk(tag),
+      addEventListener() {}, removeEventListener() {},
+    };
+    const bridge = await createTransferTabsBridge({
+      invoke: async (cmd, args) => {
+        if (cmd === "read_connection_names") return structuredClone(diskNames);
+        if (cmd === "write_connection_names") {
+          lastWrittenDir = args.dir;
+          diskNames = structuredClone(args.data);
+          return `${args.dir}\\connection-names.json`;
+        }
+        return null;
+      },
+      prefsMod: {
+        readStoredTransferPrefs: () => ({ mode: "serial", port: portVal }),
+        captureTransferPrefsFromDom: () => ({ mode: "serial", port: els.get("ports").value }),
+        applyTransferPrefsToDom: () => {},
+      },
+      doc,
+      storage,
+      en: (s) => s,
+      getBaud: () => 115200,
+      getMode: () => "serial",
+      getRxMode: () => "text",
+      fmtTs: () => "00:00:00.000",
+      applyHooks: () => ({ switchMode() {}, setBaud() {}, setRxMode() {}, setShowNo() {}, setEncoding() {}, setRxOnly() {}, redrawRx() {} }),
+      captureRuntime: () => ({ rxBuffer: [], rxPending: [], tailEntry: null, rxEntryNo: 0, clearFenceMs: 0, history: [], txDraft: "", sshPassDraft: "", rxPaused: false, asciiMode: false }),
+      restoreRuntime: () => {},
+      ensureMissingPort: () => {},
+      onRefreshStats: async () => {},
+    });
+    return { bridge, els, doc };
+  };
+
+  const b1 = await buildBridge("COM7");
+  // Add Tab #2 also targeting COM7
+  await b1.els.get("xfer-tab-add").onclick();
+  b1.bridge.manager.getLinkTab(2).prefs = { mode: "serial", port: "COM7" };
+  b1.bridge.manager.persist();
+
+  await b1.bridge.renameTab(1, "烧录器");
+  await b1.bridge.renameTab(2, "被测板");
+
+  assert.equal(lastWrittenDir, "D:\\Downloads\\KDock-Sessions", "connection-names.json must live in sessions root dir");
+  assert.equal(diskNames.byKey["COM7#1"], "烧录器");
+  assert.equal(diskNames.byKey["COM7#2"], "被测板");
+
+  const wfSlots = b1.bridge.listWorkflowSlots();
+  assert.equal(wfSlots[0].conn, "main#1", "Renaming must never change internal slotId / conn addressing");
+  assert.equal(wfSlots[0].displayName, "烧录器 (COM7#1)");
+  assert.equal(wfSlots[1].conn, "main#2");
+  assert.equal(wfSlots[1].displayName, "被测板 (COM7#2)");
+
+  // Simulate full restart with wiped localStorage connection_names + blank tab aliases: disk connection-names.json restores both!
+  store.delete("kdock_connection_names");
+  const savedTabs = JSON.parse(store.get("kdock_transfer_tabs"));
+  for (const t of savedTabs.tabs) t.alias = "";
+  store.set("kdock_transfer_tabs", JSON.stringify(savedTabs));
+
+  const b2 = await buildBridge("COM7");
+  assert.equal(b2.bridge.formatSlotDisplay(1), "烧录器 (COM7#1)", "Disk connection-names.json must restore Tab #1 alias");
+  assert.equal(b2.bridge.formatSlotDisplay(2), "被测板 (COM7#2)", "Disk connection-names.json must restore Tab #2 alias");
+
+  // Empty string clears custom name and removes mapping from connection-names.json
+  await b2.bridge.renameTab(1, "   ");
+  assert.equal(b2.bridge.formatSlotDisplay(1), "COM7#1");
+  assert.equal("COM7#1" in diskNames.byKey, false);
+  assert.equal(diskNames.byKey["COM7#2"], "被测板");
+}
+
+console.log(JSON.stringify({ ok: true, tests: 10 }));

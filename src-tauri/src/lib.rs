@@ -4395,6 +4395,40 @@ fn ensure_dir(path: String) -> Result<String, String> {
     Ok(p.to_string_lossy().to_string())
 }
 
+const CONNECTION_NAMES_FILENAME: &str = "connection-names.json";
+
+/// 读取消息保存目录中的独立连接命名文件（与会话日志分开存放，避免清理/覆盖日志时丢失命名）。
+#[tauri::command]
+fn read_connection_names(dir: String) -> serde_json::Value {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return serde_json::json!({});
+    }
+    let path = std::path::PathBuf::from(trimmed).join(CONNECTION_NAMES_FILENAME);
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+/// 原子写入消息保存目录中的独立连接命名文件。
+#[tauri::command]
+fn write_connection_names(dir: String, data: serde_json::Value) -> Result<String, String> {
+    let trimmed = dir.trim();
+    if trimmed.is_empty() {
+        return Err("目录路径不能为空".into());
+    }
+    let root = std::path::PathBuf::from(trimmed);
+    std::fs::create_dir_all(&root).map_err(|e| format!("创建目录失败 {trimmed}: {e}"))?;
+    let path = root.join(CONNECTION_NAMES_FILENAME);
+    let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("改名到 {} 失败: {e}", path.display()))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
 fn resolve_existing_folder(path: &std::path::Path) -> Option<std::path::PathBuf> {
     if path.is_dir() {
         return Some(path.to_path_buf());
@@ -5773,6 +5807,8 @@ pub fn run() {
             server_fw_list,
             default_save_dir,
             ensure_dir,
+            read_connection_names,
+            write_connection_names,
             resolve_existing_dir,
             open_folder,
             file_digest,
