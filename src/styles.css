@@ -614,7 +614,7 @@ html[data-fs="1"] .capbar { display: none; }
 .field > label { color: hsl(var(--muted-foreground)); font-size: 12.5px; }
 .inline { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .inline > select, .inline > input:not([type="checkbox"]):not([type="radio"]) { flex: 1; min-width: 0; }
-.inline > input[type="checkbox"], .inline > input[type="radio"] { flex: 0 0 auto; width: auto; }
+.inline > input[type="checkbox"], .inline > input[type="radio"] { flex: 0 0 auto; }
 .btnrow { display: flex; gap: 8px; margin: 10px 0 4px; }
 .btnrow > .btn { flex: 1; }
 
@@ -7941,19 +7941,19 @@ html[data-tab="usb"] .params {
 
 /* ── Unified Tactile Toggle Switch Tokens (Dark & Light) ── */
 :root {
-  --sw-track-off: color-mix(in srgb, var(--surface-3) 76%, #000);
-  --sw-track-off-hover: color-mix(in srgb, var(--surface-3) 94%, #fff);
-  --sw-track-border: color-mix(in srgb, var(--surface-line) 125%, transparent);
-  --sw-track-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.36);
+  --sw-track-off: color-mix(in srgb, var(--surface-3) 92%, #fff 8%);
+  --sw-track-off-hover: color-mix(in srgb, var(--surface-3) 84%, #fff 16%);
+  --sw-track-border: hsl(var(--foreground) / 0.24);
+  --sw-track-shadow: inset 0 1.5px 3px rgba(0, 0, 0, 0.42);
   --sw-thumb-off: linear-gradient(180deg, #f8fafc 0%, #dbe2ee 100%);
   --sw-thumb-on: linear-gradient(180deg, #ffffff 0%, #f1f5f9 100%);
   --sw-thumb-shadow: 0 1.5px 3.5px rgba(0, 0, 0, 0.45), 0 0.5px 1px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.85);
 }
 :root[data-resolved-theme="light"],
 :root[data-theme="light"] {
-  --sw-track-off: color-mix(in srgb, hsl(var(--foreground)) 17%, var(--surface-2));
-  --sw-track-off-hover: color-mix(in srgb, hsl(var(--foreground)) 24%, var(--surface-2));
-  --sw-track-border: color-mix(in srgb, hsl(var(--foreground)) 16%, transparent);
+  --sw-track-off: color-mix(in srgb, hsl(var(--foreground)) 18%, var(--surface-2));
+  --sw-track-off-hover: color-mix(in srgb, hsl(var(--foreground)) 26%, var(--surface-2));
+  --sw-track-border: hsl(var(--foreground) / 0.24);
   --sw-track-shadow: inset 0 1.5px 2.5px rgba(15, 23, 42, 0.14);
   --sw-thumb-off: linear-gradient(180deg, #ffffff 0%, #f7f9fc 100%);
   --sw-thumb-on: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
@@ -8606,6 +8606,368 @@ html[data-tab="usb"] .params {
   color: hsl(var(--foreground));
   font-family: var(--font-mono);
   font-size: 11px;
+}
+
+/* ==========================================================================
+   Unified Tactile Control System (Checkboxes, Radios, Sliders, Buttons, Inputs, Segments)
+   ========================================================================== */
+:root {
+  --ctl-inp-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
+  --ctl-btn-bg: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 96%, #fff 4%) 0%, var(--surface-2) 100%);
+  --ctl-btn-hover: linear-gradient(180deg, color-mix(in srgb, var(--surface-3) 96%, #fff 4%) 0%, var(--surface-3) 100%);
+  --ctl-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 2px rgba(0, 0, 0, 0.22);
+  --ctl-chk-bg: color-mix(in srgb, var(--surface-2) 86%, var(--surface-3));
+  --ctl-chk-border: hsl(var(--foreground) / 0.28);
+  --ctl-chk-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.34);
+  --ctl-pri-bg: linear-gradient(180deg, color-mix(in srgb, hsl(var(--primary)) 92%, #fff 8%) 0%, hsl(var(--primary)) 52%, color-mix(in srgb, hsl(var(--primary)) 82%, #000) 100%);
+}
+:root[data-resolved-theme="light"],
+:root[data-theme="light"] {
+  --ctl-inp-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+  --ctl-btn-bg: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 92%, #fff 8%) 0%, color-mix(in srgb, var(--surface-2) 94%, var(--surface-3)) 100%);
+  --ctl-btn-hover: linear-gradient(180deg, var(--surface-2) 0%, var(--surface-3) 100%);
+  --ctl-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 1px 2px rgba(15, 23, 42, 0.07);
+  --ctl-chk-bg: var(--surface-2);
+  --ctl-chk-border: hsl(var(--foreground) / 0.28);
+  --ctl-chk-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.10);
+}
+
+/* ── Text / Number / Search / Password Inputs, Selects & Textareas ── */
+input[type="text"],
+input[type="search"],
+input[type="number"],
+input[type="password"],
+input:not([type]),
+select,
+textarea {
+  box-shadow: var(--ctl-inp-shadow);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+input[type="text"]:hover:not(:disabled):not(:focus),
+input[type="search"]:hover:not(:disabled):not(:focus),
+input[type="number"]:hover:not(:disabled):not(:focus),
+input[type="password"]:hover:not(:disabled):not(:focus),
+input:not([type]):hover:not(:disabled):not(:focus),
+select:hover:not(:disabled):not(:focus),
+textarea:hover:not(:disabled):not(:focus) {
+  border-color: hsl(var(--primary) / 0.44);
+}
+input[type="text"]:focus,
+input[type="search"]:focus,
+input[type="number"]:focus,
+input[type="password"]:focus,
+input:not([type]):focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: hsl(var(--primary));
+  box-shadow: var(--ctl-inp-shadow), 0 0 0 3px hsl(var(--primary) / 0.18);
+}
+
+/* ── Custom Tactile Checkboxes (All pages: Transfer, Monitor, Files, Batch, Runtime, Scope, ADB, Model...) ── */
+input[type="checkbox"]:not(.sw) {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border-radius: 5px;
+  border: 1.25px solid var(--ctl-chk-border);
+  background: var(--ctl-chk-bg);
+  box-shadow: var(--ctl-chk-shadow);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease;
+}
+input[type="checkbox"]:not(.sw)::after {
+  content: "";
+  width: 4.5px;
+  height: 8.5px;
+  margin-top: -1.5px;
+  border-right: 2px solid hsl(var(--primary-foreground));
+  border-bottom: 2px solid hsl(var(--primary-foreground));
+  transform: rotate(42deg) scale(0.35);
+  opacity: 0;
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.14s ease;
+}
+input[type="checkbox"]:not(.sw):hover:not(:disabled),
+.chk:hover input[type="checkbox"]:not(.sw):not(:disabled) {
+  border-color: hsl(var(--primary) / 0.68);
+  background: color-mix(in srgb, hsl(var(--primary)) 8%, var(--ctl-chk-bg));
+}
+input[type="checkbox"]:not(.sw):active:not(:disabled),
+.chk:active input[type="checkbox"]:not(.sw):not(:disabled) {
+  transform: scale(0.88);
+}
+input[type="checkbox"]:not(.sw):checked {
+  background: var(--ctl-pri-bg);
+  border-color: hsl(var(--primary));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 1.5px 6px hsl(var(--primary) / 0.34);
+}
+input[type="checkbox"]:not(.sw):checked::after {
+  transform: rotate(42deg) scale(1);
+  opacity: 1;
+}
+input[type="checkbox"]:not(.sw):checked:hover:not(:disabled),
+.chk:hover input[type="checkbox"]:not(.sw):checked:not(:disabled) {
+  filter: brightness(1.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 2px 9px hsl(var(--primary) / 0.44);
+}
+input[type="checkbox"]:not(.sw):focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 4px hsl(var(--primary) / 0.65);
+}
+input[type="checkbox"]:not(.sw):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: saturate(0.4);
+}
+/* Keep hidden input inside .ts-switch invisible and 1x1 */
+.ts-switch > input[type="checkbox"] {
+  position: absolute;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  border: 0 !important;
+  pointer-events: none;
+}
+.chk {
+  transition: color 0.14s ease;
+}
+.chk:hover {
+  color: hsl(var(--foreground));
+}
+.chk:has(input:checked) {
+  color: hsl(var(--foreground));
+}
+
+/* ── Custom Tactile Radio Buttons (outside .seg) ── */
+input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  margin: 0;
+  border-radius: 50%;
+  border: 1.25px solid var(--ctl-chk-border);
+  background: var(--ctl-chk-bg);
+  box-shadow: var(--ctl-chk-shadow);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease, transform 0.12s ease;
+}
+input[type="radio"]::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: hsl(var(--primary-foreground));
+  transform: scale(0);
+  opacity: 0;
+  transition: transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.14s ease;
+}
+input[type="radio"]:hover:not(:disabled) {
+  border-color: hsl(var(--primary) / 0.68);
+}
+input[type="radio"]:active:not(:disabled) {
+  transform: scale(0.88);
+}
+input[type="radio"]:checked {
+  background: var(--ctl-pri-bg);
+  border-color: hsl(var(--primary));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 1.5px 6px hsl(var(--primary) / 0.34);
+}
+input[type="radio"]:checked::after {
+  transform: scale(1);
+  opacity: 1;
+}
+input[type="radio"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 4px hsl(var(--primary) / 0.65);
+}
+.seg > label input[type="radio"] {
+  display: none;
+}
+
+/* ── Custom Tactile Range Sliders ── */
+input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  border: 1px solid var(--sw-track-border);
+  background:
+    linear-gradient(90deg, hsl(var(--primary)) 0%, hsl(var(--primary)) var(--range-pct, 0%), transparent var(--range-pct, 0%)),
+    var(--sw-track-off);
+  box-shadow: var(--sw-track-shadow);
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+input[type="range"]:hover:not(:disabled) {
+  border-color: hsl(var(--primary) / 0.55);
+}
+input[type="range"]:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--surface-2), 0 0 0 4px hsl(var(--primary) / 0.55);
+}
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  border: 2px solid hsl(var(--primary));
+  background: #ffffff;
+  box-shadow: 0 1.5px 4px rgba(0, 0, 0, 0.28), 0 0 0 0 hsl(var(--primary) / 0);
+  cursor: grab;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.18s ease, border-color 0.16s ease;
+}
+input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30), 0 0 0 4px hsl(var(--primary) / 0.18);
+}
+input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
+  cursor: grabbing;
+  transform: scale(1.18);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.34), 0 0 0 6px hsl(var(--primary) / 0.25);
+}
+
+/* ── Tactile Buttons (.btn / .cmp-btn / .cmp-pill / .sms-filter) ── */
+.btn {
+  background: var(--ctl-btn-bg);
+  box-shadow: var(--ctl-btn-shadow);
+  transition: background 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, transform 0.1s ease, filter 0.16s ease, color 0.16s ease;
+}
+.btn:hover:not(:disabled) {
+  background: var(--ctl-btn-hover);
+  border-color: hsl(var(--primary) / 0.42);
+}
+.btn:active:not(:disabled),
+.cmp-btn:active:not(:disabled),
+.cmp-pill:active:not(:disabled),
+.sms-filter:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.975);
+}
+.btn:focus-visible,
+.cmp-btn:focus-visible,
+.cmp-pill:focus-visible,
+.sms-tab:focus-visible,
+.sms-filter:focus-visible,
+.ts-card:focus-visible,
+.ts-atm-card:focus-visible,
+.ts-anchor-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--surface-2), 0 0 0 4px hsl(var(--primary) / 0.62);
+}
+.btn.primary {
+  background: var(--ctl-pri-bg);
+  border-color: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 2px 10px hsl(var(--primary) / 0.30);
+}
+.btn.primary:hover:not(:disabled) {
+  background: var(--ctl-pri-bg);
+  border-color: hsl(var(--primary));
+  filter: brightness(1.07);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 4px 14px hsl(var(--primary) / 0.42);
+}
+#settings-modal .modalcontent .btn.primary {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 2px 8px hsl(var(--primary) / 0.28);
+}
+#settings-modal .modalcontent .btn.primary:hover:not(:disabled) {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.30), 0 4px 12px hsl(var(--primary) / 0.40);
+}
+.btn.danger {
+  background: hsl(var(--destructive) / 0.08);
+  border-color: hsl(var(--destructive) / 0.36);
+  box-shadow: none;
+}
+.btn.danger:hover:not(:disabled) {
+  background: hsl(var(--destructive) / 0.16);
+  border-color: hsl(var(--destructive) / 0.72);
+  box-shadow: 0 2px 8px hsl(var(--destructive) / 0.18);
+}
+.btn.connected {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 0 1px hsl(var(--success) / 0.22);
+}
+
+/* ── Recessed Segmented Controls (.seg) ── */
+.seg {
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+  border: 1px solid var(--sw-track-border);
+  background: var(--sw-track-off);
+  box-shadow: var(--sw-track-shadow);
+}
+.seg > label {
+  padding: 3px 10px;
+  border-radius: 7px;
+  font-weight: 500;
+  transition: background 0.18s ease, color 0.18s ease, box-shadow 0.18s ease, transform 0.1s ease;
+}
+.seg > label:hover:not(:has(input:checked)) {
+  color: hsl(var(--foreground));
+  background: hsl(var(--foreground) / 0.06);
+}
+.seg > label:active {
+  transform: scale(0.97);
+}
+.seg > label:has(input:checked) {
+  background: var(--ctl-pri-bg);
+  color: hsl(var(--primary-foreground));
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.26), 0 2px 8px hsl(var(--primary) / 0.32);
+}
+
+/* ── Collapsible Disclosures (<details>) ── */
+.adv > summary,
+.more > summary {
+  border-radius: 7px;
+  padding: 4px 6px;
+  margin-left: -6px;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.adv > summary:hover,
+.more > summary:hover {
+  color: hsl(var(--foreground));
+  background: hsl(var(--foreground) / 0.05);
+}
+
+/* ── Refined Scrollbars & Surface Edge Polish ── */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background: hsl(var(--muted-foreground) / 0.30);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.50);
+  background-clip: content-box;
+}
+.modalbox,
+.dlgbox {
+  box-shadow: var(--shadow-2), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  input[type="checkbox"]:not(.sw),
+  input[type="checkbox"]:not(.sw)::after,
+  input[type="radio"],
+  input[type="radio"]::after,
+  input[type="range"]::-webkit-slider-thumb,
+  .btn, .seg > label {
+    transition: none !important;
+  }
 }
 
 @container app (max-width: 720px) {

@@ -941,6 +941,15 @@ export function createThemeStudio({
     refreshUi();
   }
 
+  function setRangeFill(el) {
+    if (!el) return;
+    const min = Number(el.min || 0);
+    const max = Number(el.max || 100);
+    const val = Number(el.value || 0);
+    const pct = max > min ? Math.max(0, Math.min(100, ((val - min) / (max - min)) * 100)) : 0;
+    el.style.setProperty("--range-pct", `${pct.toFixed(1)}%`);
+  }
+
   function fillOpts(sel, entries, selected) {
     if (!sel) return;
     sel.innerHTML = "";
@@ -1025,8 +1034,10 @@ export function createThemeStudio({
     if ($("ts-custom-acc-wrap")) $("ts-custom-acc-wrap").classList.toggle("active", st.accent === "custom");
 
     $("ts-atm-int").value = String(st.atmIntensity);
+    setRangeFill($("ts-atm-int"));
     $("ts-atm-int-val").textContent = `${st.atmIntensity}%`;
     $("ts-glass").value = String(st.glass);
+    setRangeFill($("ts-glass"));
     $("ts-glass-val").textContent = `${st.glass}%`;
 
     fillOpts($("ts-term-theme"), TERMINAL_THEMES.map((t) => [t.id, pick(t.name, t.enName)]), st.terminalTheme);
@@ -1066,10 +1077,13 @@ export function createThemeStudio({
     ], st.bg.fit);
 
     $("ts-bg-op").value = String(st.bg.opacity);
+    setRangeFill($("ts-bg-op"));
     $("ts-bg-op-val").textContent = `${st.bg.opacity}%`;
     $("ts-bg-blur").value = String(st.bg.blur);
+    setRangeFill($("ts-bg-blur"));
     $("ts-bg-blur-val").textContent = `${st.bg.blur}px`;
     $("ts-bg-dim").value = String(st.bg.dim);
+    setRangeFill($("ts-bg-dim"));
     $("ts-bg-dim-val").textContent = `${st.bg.dim}%`;
 
     document.querySelectorAll("#ts-anchor-grid .ts-anchor-btn").forEach((b) => {
