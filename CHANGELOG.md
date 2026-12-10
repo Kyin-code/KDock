@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.58 -->
+## v0.3.58
+
+### 新增
+
+- feat(settings): redesign Skills and MCP management UI
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.57 -->
 ## v0.3.57
 
