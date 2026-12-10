@@ -251,26 +251,6 @@ jobs:
           Copy-Item -LiteralPath $setup.FullName -Destination release -Force
           Get-ChildItem release -Recurse -File -Name
 
-      - name: Commit automatic Semifold version
-        id: version_commit
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: |
-          $ver = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md package.json package-lock.json Cargo.toml Cargo.lock `
-            crates/kdock-core/Cargo.toml crates/kdock-core/CHANGELOG.md `
-            src-tauri/Cargo.toml src-tauri/CHANGELOG.md src-tauri/tauri.conf.json .changes
-          if (git diff --cached --quiet) {
-            throw "Semifold did not produce a version change"
-          }
-          git commit -m "chore(release): v$ver [skip ci]"
-          git push origin HEAD:main
-          $sha = (git rev-parse HEAD).Trim()
-          "sha=$sha" >> $env:GITHUB_OUTPUT
-          "version=$ver" >> $env:GITHUB_OUTPUT
-          Write-Output "committed automatic version v$ver at $sha"
-
       - name: Package portable zip
         if: github.event_name != 'pull_request'
         id: pack
@@ -278,6 +258,9 @@ jobs:
           $ver = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $sha = "${{ github.sha }}".Substring(0, 7)
           $name = "KDock-$ver-test-$sha-win-x64"
+          if (Test-Path "pack") {
+            Remove-Item "pack" -Recurse -Force
+          }
           New-Item -ItemType Directory -Force "pack/$name" | Out-Null
           Copy-Item release/kdock.exe "pack/$name/KDock.exe" -Force
           # Keep the layout the app expects:
@@ -313,7 +296,25 @@ jobs:
             "4) 这是测试版，请别用在生产环境。"
           ) -join "`r`n"
           Set-Content -Path "pack/$name/README-first.txt" -Value $note -Encoding UTF8
-          Compress-Archive -Path "pack/$name/*" -DestinationPath "pack/$name.zip" -Force
+          # Use streaming .NET ZipFile instead of PowerShell Compress-Archive to avoid
+          # heavy memory/CPU spikes over thousands of analyzer runtime files that can
+          # starve self-hosted runner heartbeats.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $srcDir = (Resolve-Path "pack/$name").Path
+          $zipPath = Join-Path (Resolve-Path "pack").Path "$name.zip"
+          if (Test-Path -LiteralPath $zipPath) {
+            Remove-Item -LiteralPath $zipPath -Force
+          }
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            $srcDir,
+            $zipPath,
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $false
+          )
+          $zipInfo = Get-Item -LiteralPath $zipPath -ErrorAction Stop
+          if ($zipInfo.Length -le 0) {
+            throw "portable ZIP is empty: $zipPath"
+          }
           $ref = "${{ github.ref }}"
           $tag = if ($ref.StartsWith("refs/tags/v")) { "${{ github.ref_name }}" } else { "test-latest" }
           $repo = "${{ github.repository }}"
@@ -321,11 +322,7 @@ jobs:
           $setup = Get-Item -LiteralPath "release/$setupName" -ErrorAction SilentlyContinue
           if (-not $setup) { throw "installer is required for the update manifest" }
           $installerSha256 = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-          $notes = if ("${{ steps.version_commit.outputs.sha }}") {
-            (git log -2 --pretty=%s)[1]
-          } else {
-            (git log -1 --pretty=%s).Trim()
-          }
+          $notes = (git log -1 --pretty=%s).Trim()
           node scripts/release-manifest.mjs `
             --output release/kdock-update.json `
             --version $ver `
@@ -338,6 +335,26 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "update manifest generation failed" }
           "zip=pack/$name.zip" >> $env:GITHUB_OUTPUT
           Get-ChildItem pack -File -Name
+
+      - name: Commit automatic Semifold version
+        id: version_commit
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          $ver = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add CHANGELOG.md package.json package-lock.json Cargo.toml Cargo.lock `
+            crates/kdock-core/Cargo.toml crates/kdock-core/CHANGELOG.md `
+            src-tauri/Cargo.toml src-tauri/CHANGELOG.md src-tauri/tauri.conf.json .changes
+          if (git diff --cached --quiet) {
+            throw "Semifold did not produce a version change"
+          }
+          git commit -m "chore(release): v$ver [skip ci]"
+          git push origin HEAD:main
+          $sha = (git rev-parse HEAD).Trim()
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          "version=$ver" >> $env:GITHUB_OUTPUT
+          Write-Output "committed automatic version v$ver at $sha"
 
       - name: Publish release
         if: github.event_name != 'pull_request'
