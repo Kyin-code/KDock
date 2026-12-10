@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.62 -->
+## v0.3.62
+
+### 新增
+
+- feat(transfer): support custom connection names persisted separately with #N suffix preserved (Closes #11)
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.61 -->
 ## v0.3.61
 
