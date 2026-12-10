@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.57 -->
+## v0.3.57
+
+### 修复
+
+- fix(ui): resolve P0 and P1 UX, safety, modal, state, and contrast issues
+
+### Dependencies
+
+- Update kdock-core to 0.3.57.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.56 -->
 ## v0.3.56
 

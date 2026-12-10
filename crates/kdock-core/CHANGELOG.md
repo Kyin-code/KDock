@@ -1,5 +1,10 @@
 # Changelog
 
+<!-- semifold:release version=0.3.57 -->
+## v0.3.57
+
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.56 -->
 ## v0.3.56
 
