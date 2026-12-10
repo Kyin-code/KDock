@@ -4256,6 +4256,123 @@ pub(crate) fn base64_encode(data: &[u8]) -> String {
     out
 }
 
+/// 判断路径是否为支持的背景图片格式并返回对应 MIME。
+fn bg_image_mime(path: &std::path::Path) -> Option<&'static str> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        "avif" => Some("image/avif"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    }
+}
+
+/// 扫描用户选择的壁纸目录（含一层子目录，最多 500 张），供背景图轮播使用。
+#[tauri::command]
+fn bg_list_images(dir: String) -> Result<Vec<String>, String> {
+    let root = std::path::PathBuf::from(dir.trim());
+    if !root.is_dir() {
+        return Err("目录不存在或不是文件夹".into());
+    }
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    let collect = |folder: &std::path::Path, recurse: bool, acc: &mut Vec<std::path::PathBuf>| {
+        let Ok(rd) = std::fs::read_dir(folder) else { return };
+        let mut subdirs = Vec::new();
+        for entry in rd.flatten() {
+            if acc.len() >= 500 {
+                break;
+            }
+            let p = entry.path();
+            if p.is_file() && bg_image_mime(&p).is_some() {
+                acc.push(p);
+            } else if recurse && p.is_dir() {
+                subdirs.push(p);
+            }
+        }
+        if recurse {
+            for sub in subdirs {
+                if acc.len() >= 500 {
+                    break;
+                }
+                let Ok(rd2) = std::fs::read_dir(&sub) else { continue };
+                for entry in rd2.flatten() {
+                    if acc.len() >= 500 {
+                        break;
+                    }
+                    let p = entry.path();
+                    if p.is_file() && bg_image_mime(&p).is_some() {
+                        acc.push(p);
+                    }
+                }
+            }
+        }
+    };
+    collect(&root, true, &mut out);
+    out.sort_by(|a, b| a.to_string_lossy().to_lowercase().cmp(&b.to_string_lossy().to_lowercase()));
+    Ok(out.into_iter().map(|p| p.to_string_lossy().into_owned()).collect())
+}
+
+/// 安全读取单张本地背景图片（上限 25 MB），返回 base64 与 MIME，前端转为 ObjectURL 渲染。
+#[tauri::command]
+fn bg_load_image(path: String) -> Result<serde_json::Value, String> {
+    let p = std::path::PathBuf::from(path.trim());
+    let mime = bg_image_mime(&p).ok_or_else(|| "不支持的图片格式（支持 PNG/JPG/WebP/GIF/BMP/AVIF/SVG）".to_string())?;
+    let meta = std::fs::metadata(&p).map_err(|e| format!("读不到图片: {e}"))?;
+    if !meta.is_file() {
+        return Err("所选路径不是文件".into());
+    }
+    const MAX_BG_BYTES: u64 = 25 * 1024 * 1024;
+    if meta.len() > MAX_BG_BYTES {
+        return Err(format!("图片太大（{:.1} MB），请控制在 25 MB 以内", meta.len() as f64 / 1048576.0));
+    }
+    let bytes = std::fs::read(&p).map_err(|e| format!("读不到图片: {e}"))?;
+    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    Ok(serde_json::json!({
+        "b64": base64_encode(&bytes),
+        "mime": mime,
+        "name": name,
+        "path": p.to_string_lossy(),
+        "size": bytes.len(),
+    }))
+}
+
+#[cfg(test)]
+mod bg_image_tests {
+    use super::*;
+
+    #[test]
+    fn bg_list_and_load_filters_images_only() {
+        let dir = std::env::temp_dir().join(format!("kdock_bg_test_{}", std::process::id()));
+        let sub = dir.join("sub");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&sub).unwrap();
+        let p_png = dir.join("b.PNG");
+        let p_jpg = sub.join("a.jpg");
+        let p_txt = dir.join("notes.txt");
+        std::fs::write(&p_png, [0x89u8, b'P', b'N', b'G']).unwrap();
+        std::fs::write(&p_jpg, [0xFFu8, 0xD8, 0xFF]).unwrap();
+        std::fs::write(&p_txt, b"ignore me").unwrap();
+
+        let listed = bg_list_images(dir.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().any(|p| p.ends_with("b.PNG")));
+        assert!(listed.iter().any(|p| p.ends_with("a.jpg")));
+
+        let loaded = bg_load_image(p_png.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(loaded["mime"], "image/png");
+        assert_eq!(loaded["name"], "b.PNG");
+        assert_eq!(loaded["size"], 4);
+        assert!(!loaded["b64"].as_str().unwrap_or("").is_empty());
+        assert!(bg_load_image(p_txt.to_string_lossy().into_owned()).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// 按路径写文本文件（la_save 用：agent 没法走文件选择框）。上限 128MB。
 #[tauri::command]
 fn file_write_text(path: String, content: String) -> Result<serde_json::Value, String> {
@@ -5661,6 +5778,8 @@ pub fn run() {
             file_digest,
             file_read_text,
             file_read_bytes,
+            bg_list_images,
+            bg_load_image,
             file_write_text,
             env_setup::env_scan,
             logic::logic_devices,

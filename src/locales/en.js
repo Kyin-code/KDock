@@ -677,6 +677,7 @@ export const EN = {
   "字号 / 放大 / 字体": "Text size / zoom / font",
   "字号": "Text size",
   "放大": "Zoom",
+  "界面缩放": "UI scale",
   "字体": "Font",
   "自定义字体…": "Custom font…",
   "输入系统已安装的字体名，例如 MiSans / HarmonyOS Sans SC": "Enter an installed font name, e.g. MiSans / HarmonyOS Sans SC",

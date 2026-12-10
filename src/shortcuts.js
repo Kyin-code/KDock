@@ -120,6 +120,11 @@ export const SHORTCUT_DEFS = [
     titleZh: "浏览器：重新加载", titleEn: "Browser: reload",
     descZh: "仅在浏览器页生效；重新加载当前页面并保留其它标签。", descEn: "Only on Browser; reload the active page without replacing other tabs.",
   },
+  {
+    id: "theme.nextBg", group: "tools", defaultBinding: "Ctrl+Alt+B",
+    titleZh: "切换下一张背景图", titleEn: "Next background image",
+    descZh: "当背景图使用文件夹轮播时，立即切换到下一张壁纸。", descEn: "Advance to the next wallpaper when background folder slideshow is enabled.",
+  },
 ];
 
 const MODIFIERS = ["Ctrl", "Alt", "Shift"];

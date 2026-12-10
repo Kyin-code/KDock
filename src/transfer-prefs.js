@@ -366,6 +366,7 @@ export function createPrefsStore({
   sanitizeUiFontName,
   applyTheme,
   applyScheme,
+  applyThemeStudio,
   applyLang,
   applyUiScale,
   syncUiScaleControls,
@@ -376,7 +377,7 @@ export function createPrefsStore({
   let lastKey = "";
 
   function snapshot() {
-    let shortcuts = {}, transfer = null, transferTabs = null;
+    let shortcuts = {}, transfer = null, transferTabs = null, themeStudio = null;
     try {
       const parsed = JSON.parse(storage.getItem("kdock_shortcuts") || "{}");
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) shortcuts = parsed;
@@ -388,9 +389,16 @@ export function createPrefsStore({
         transferTabs = parsedTabs;
       }
     } catch (_) {}
+    try {
+      const parsedTs = JSON.parse(storage.getItem("kdock_theme_studio") || "null");
+      if (parsedTs && typeof parsedTs === "object" && !Array.isArray(parsedTs)) {
+        themeStudio = parsedTs;
+      }
+    } catch (_) {}
     return {
       theme: storage.getItem("kdock_theme") || "dark",
       scheme: storage.getItem("kdock_scheme") || "ocean",
+      themeStudio,
       lang: getLang(),
       fontScale: storage.getItem("kdock_font_scale") || "normal",
       zoom: storage.getItem("kdock_ui_zoom") || "1",
@@ -403,7 +411,7 @@ export function createPrefsStore({
   }
 
   function keyOf(p) {
-    return JSON.stringify([p.theme, p.scheme, p.lang, p.fontScale, p.zoom, p.font, p.outputDir, p.shortcuts, p.transfer, p.transferTabs]);
+    return JSON.stringify([p.theme, p.scheme, p.themeStudio, p.lang, p.fontScale, p.zoom, p.font, p.outputDir, p.shortcuts, p.transfer, p.transferTabs]);
   }
 
   function save() {
@@ -424,13 +432,16 @@ export function createPrefsStore({
   async function load() {
     let p = null;
     try { p = await invoke("ui_prefs_get"); } catch (_) { ready = true; return; }
-    if (!p || typeof p !== "object" || (!p.theme && !p.scheme && !p.lang && !p.outputDir && !p.transfer && !p.transferTabs)) {
+    if (!p || typeof p !== "object" || (!p.theme && !p.scheme && !p.themeStudio && !p.lang && !p.outputDir && !p.transfer && !p.transferTabs)) {
       ready = true;
       save();
       return;
     }
     if (p.theme) storage.setItem("kdock_theme", p.theme);
     if (p.scheme) storage.setItem("kdock_scheme", p.scheme);
+    if (p.themeStudio && typeof p.themeStudio === "object" && !Array.isArray(p.themeStudio)) {
+      try { storage.setItem("kdock_theme_studio", JSON.stringify(p.themeStudio)); } catch (_) {}
+    }
     if (p.lang) storage.setItem("kdock_lang", p.lang);
     if (p.fontScale) storage.setItem("kdock_font_scale", p.fontScale);
     if (p.zoom) storage.setItem("kdock_ui_zoom", p.zoom);
@@ -451,8 +462,12 @@ export function createPrefsStore({
       try { storage.setItem("kdock_transfer_tabs", JSON.stringify(p.transferTabs)); } catch (_) {}
     }
     ready = true;
-    applyTheme(storage.getItem("kdock_theme") || "dark");
-    applyScheme(storage.getItem("kdock_scheme") || "ocean");
+    if (p.themeStudio && typeof applyThemeStudio === "function") {
+      applyThemeStudio(p.themeStudio);
+    } else {
+      applyTheme(storage.getItem("kdock_theme") || "dark");
+      applyScheme(storage.getItem("kdock_scheme") || "ocean");
+    }
     if (p.lang && p.lang !== getLang()) applyLang(p.lang);
     applyUiScale();
     syncUiScaleControls();

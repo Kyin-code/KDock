@@ -168,6 +168,19 @@
       </symbol>
     </svg>
     <div id="ui-root">
+    <div id="kd-dyn-layer" class="kd-dyn-layer" aria-hidden="true">
+      <span class="kd-dyn-orb o1"></span>
+      <span class="kd-dyn-orb o2"></span>
+      <span class="kd-dyn-orb o3"></span>
+      <span class="kd-dyn-grid"></span>
+      <span class="kd-dyn-sweep"></span>
+      <canvas id="kd-dyn-canvas" class="kd-dyn-canvas" hidden></canvas>
+    </div>
+    <div id="kd-bg-layer" class="kd-bg-layer" aria-hidden="true" hidden>
+      <div id="kd-bg-a" class="kd-bg-slot"></div>
+      <div id="kd-bg-b" class="kd-bg-slot"></div>
+      <div id="kd-bg-scrim" class="kd-bg-scrim"></div>
+    </div>
     <header class="titlebar" id="titlebar">
       <div class="tb-left">
         <span class="tb-brand"><span class="tb-logo">K</span><span class="tb-name">KDock</span></span>
@@ -356,16 +369,7 @@
               </div>
             </div>
             <div class="setpane" data-setpane="theme" hidden>
-              <div class="cardtitle">主题</div>
-              <div class="trow">
-                <div class="seg" id="theme-seg">
-                  <label><input type="radio" name="theme" value="dark" /> 暗色</label>
-                  <label><input type="radio" name="theme" value="light" /> 亮色</label>
-                  <label><input type="radio" name="theme" value="auto" /> 跟随系统</label>
-                </div>
-              </div>
-              <div class="cardtitle">配色</div>
-              <div id="scheme-row" class="swrow"></div>
+              <div id="theme-studio-root" class="ts-root"></div>
               <div class="cardtitle" data-en="Text size &amp; UI scale">字号与界面缩放</div>
               <div class="trow theme-scale-row">
                 <div class="theme-scale-item">
@@ -373,7 +377,7 @@
                   <select id="ui-font-scale" class="tight"></select>
                 </div>
                 <div class="theme-scale-item">
-                  <label class="lb" for="ui-zoom">放大</label>
+                  <label class="lb" for="ui-zoom" data-en="UI scale">界面缩放</label>
                   <select id="ui-zoom" class="tight"></select>
                 </div>
               </div>
@@ -962,6 +966,11 @@
 
       <!-- ===================== 中：操作区 ===================== -->
       <section class="work">
+        <div id="kd-work-bg-layer" class="kd-bg-layer work-scope" aria-hidden="true" hidden>
+          <div id="kd-wbg-a" class="kd-bg-slot"></div>
+          <div id="kd-wbg-b" class="kd-bg-slot"></div>
+          <div id="kd-wbg-scrim" class="kd-bg-scrim"></div>
+        </div>
         <!-- 传输：输出 + 输入（其它页也可以共用这块日志/输入） -->
         <div class="workpane shell" data-work="shell">
           <div class="shellcard">

@@ -126,7 +126,7 @@ try {
     }
   }
   await page.setViewportSize({ width: 1366, height: 768 });
-  const settingsPages = await page.evaluate(() => {
+  const settingsPages = await page.evaluate(async () => {
     const modal = document.getElementById("settings-modal");
     const show = (name) => {
       modal.hidden = false;
@@ -172,21 +172,32 @@ try {
       labelAbove: capacityLabel.getBoundingClientRect().bottom <= capacityInput.getBoundingClientRect().top,
     };
     show("theme");
-    const schemeRow = document.getElementById("scheme-row");
-    schemeRow.innerHTML = "";
-    for (const color of ["#64748b", "#3b82f6", "#2dd4bf", "#22c55e", "#8b5cf6", "#f59e0b", "#ec4899"]) {
-      const swatch = document.createElement("button");
-      swatch.className = "sw" + (color === "#3b82f6" ? " active" : "");
-      swatch.style.background = color;
-      schemeRow.appendChild(swatch);
-    }
-    const swatches = [...schemeRow.querySelectorAll(".sw")];
+    const themeRoot = document.getElementById("theme-studio-root");
+    const { createThemeStudio, sanitizeThemeStudio } = await import("/src/theme-studio.js");
+    let studioState = sanitizeThemeStudio(null);
+    const studio = createThemeStudio({
+      invoke: async () => [],
+      dlgOpen: async () => null,
+      toast: () => {},
+      en: (t) => t,
+      getLang: () => "zh",
+      onPersist: () => {},
+      applyCoreTheme: () => {},
+      getState: () => studioState,
+      setState: (s) => { studioState = s; },
+    });
+    studio.mountUi();
+    const cards = [...themeRoot.querySelectorAll(".ts-card")];
+    const atmCards = [...themeRoot.querySelectorAll(".ts-atm-card")];
+    const anchorBtns = [...themeRoot.querySelectorAll(".ts-anchor-btn")];
     const scheme = {
-      count: swatches.length,
-      width: swatches[0]?.getBoundingClientRect().width || 0,
-      height: swatches[0]?.getBoundingClientRect().height || 0,
-      gap: parseFloat(getComputedStyle(schemeRow).gap),
-      overflow: schemeRow.scrollWidth - schemeRow.clientWidth,
+      count: cards.length,
+      atmCount: atmCards.length,
+      anchorCount: anchorBtns.length,
+      width: cards[0]?.getBoundingClientRect().width || 0,
+      height: cards[0]?.getBoundingClientRect().height || 0,
+      gap: parseFloat(getComputedStyle(themeRoot.querySelector(".ts-grid")).gap),
+      overflow: themeRoot ? themeRoot.scrollWidth - themeRoot.clientWidth : 0,
     };
     const font = {
       studio: !!document.querySelector(".fontstudio"),
@@ -255,9 +266,11 @@ try {
       || settingsPages.capacity.inputHeight < 34
       || settingsPages.capacity.inputWidth / settingsPages.capacity.fieldWidth < 0.85
       || settingsPages.capacity.maxWidth !== "none"
-      || settingsPages.scheme.count !== 7
-      || settingsPages.scheme.width < 29 || settingsPages.scheme.height < 29
-      || settingsPages.scheme.gap < 9 || settingsPages.scheme.overflow > 0
+      || settingsPages.scheme.count !== 8
+      || settingsPages.scheme.atmCount !== 5
+      || settingsPages.scheme.anchorCount !== 9
+      || settingsPages.scheme.width < 120 || settingsPages.scheme.height < 64
+      || settingsPages.scheme.gap < 6 || settingsPages.scheme.overflow > 2
       || !settingsPages.font.studio
       || !settingsPages.font.select
       || !settingsPages.font.customHidden

@@ -7822,45 +7822,114 @@ async function bindToolOptions() {
   }
 }
 
-// ---------------- 外观：主题(暗/亮/跟随) + 配色 ----------------
-// 配色方案为 KDock 自有主题，只覆写主色/焦点色/点缀色/背景光斑，
-// 其余令牌继承主题，所以暗色和亮色都能用同一套配色。
-const SCHEMES = [
-  { id: "slate", name: "石墨", h: 220, sd: 26, sl: 28, ll: 38 },
-  { id: "ocean", name: "海洋蓝", h: 205, sd: 72, sl: 74, ll: 40 },
-  { id: "mint", name: "薄荷青", h: 167, sd: 58, sl: 66, ll: 33 },
-  { id: "forest", name: "森林绿", h: 128, sd: 46, sl: 52, ll: 33 },
-  { id: "twilight", name: "暮光紫", h: 255, sd: 62, sl: 62, ll: 46 },
-  { id: "amber", name: "琥珀橙", h: 32, sd: 88, sl: 84, ll: 37 },
-  { id: "sakura", name: "樱花粉", h: 338, sd: 60, sl: 68, ll: 44 },
-];
+// ---------------- 外观：Theme Studio（主题画廊 + 动态氛围 + 自定义背景图） ----------------
+const THEME_STUDIO_KEY = "kdock_theme_studio";
+const TS_ACCENT_HEX = { cyan: "#0ea5e9", indigo: "#6366f1", violet: "#a855f7", teal: "#14b8a6", rose: "#ec4899", amber: "#f59e0b" };
+const TS_LEGACY_DARK = { slate: "obsidian", ocean: "obsidian", mint: "nord", forest: "nord", twilight: "tokyo", amber: "oscillo", sakura: "mocha" };
+const TS_LEGACY_LIGHT = { slate: "porcelain", ocean: "porcelain", mint: "latte", forest: "latte", twilight: "latte", amber: "paper", sakura: "paper" };
+
+function hexToHslFast(hex) {
+  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ""));
+  if (!m) return null;
+  const r = parseInt(m[1], 16) / 255, g = parseInt(m[2], 16) / 255, b = parseInt(m[3], 16) / 255;
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
+  const s = d ? d / (l > 0.5 ? 2 - max - min : max + min) : 0;
+  const h = d ? (max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60 : 0;
+  return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
+}
+
+function normalizeThemeStudioFast(raw) {
+  const lt = localStorage.getItem("kdock_theme") || "dark", ls = localStorage.getItem("kdock_scheme") || "ocean";
+  const base = {
+    mode: lt === "light" || lt === "auto" ? lt : "dark",
+    darkPreset: TS_LEGACY_DARK[ls] || "obsidian", lightPreset: TS_LEGACY_LIGHT[ls] || "porcelain",
+    accent: "", accentHex: "#38bdf8", atmosphere: "aurora", atmIntensity: 55, glass: 24, terminalTheme: "follow",
+    bg: { enabled: false, source: "file", file: "", folder: "", order: "random", intervalMin: 0, scope: "window", opacity: 20, blur: 2, dim: 22, fit: "cover", anchor: "center", lastImage: "" },
+  };
+  return raw && typeof raw === "object"
+    ? { ...base, ...raw, bg: { ...base.bg, ...(raw.bg && typeof raw.bg === "object" ? raw.bg : {}) } }
+    : base;
+}
+
+let themeStudioState = normalizeThemeStudioFast(null);
+let themeStudioApi = null, themeStudioPromise = null, themeStudioStarted = false;
+
 const themeIsLight = () =>
+  document.documentElement.dataset.resolvedTheme === "light" ||
   document.documentElement.dataset.theme === "light" ||
   (document.documentElement.dataset.theme === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
 
-function applyScheme(id) {
-  const s = SCHEMES.find((x) => x.id === id) || SCHEMES[1];
-  const r = document.documentElement.style;
-  r.setProperty("--scheme-h", String(s.h));
-  r.setProperty("--scheme-sd", `${s.sd}%`);
-  r.setProperty("--scheme-sl", `${s.sl}%`);
-  r.setProperty("--scheme-ll", `${s.ll}%`);
-  r.setProperty("--tint-h", String(s.h));   // 面层阶梯跟着配色走
-  r.setProperty("--bg-spot-1", `hsl(${s.h} 70% 60% / 0.18)`);
-  r.setProperty("--bg-spot-2", `hsl(${(s.h + 60) % 360} 62% 55% / 0.13)`);
-  localStorage.setItem("kdock_scheme", s.id);
-  uiPrefsSave();
-  document.querySelectorAll("#scheme-row .sw").forEach((b) => b.classList.toggle("active", b.dataset.id === s.id));
+function applyThemeStudioFast(st, persistLocal = false) {
+  themeStudioState = normalizeThemeStudioFast(st);
+  const root = document.documentElement, r = root.style;
+  const resolvedLight = themeStudioState.mode === "light" ||
+    (themeStudioState.mode === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
+  root.dataset.theme = themeStudioState.mode;
+  root.dataset.resolvedTheme = resolvedLight ? "light" : "dark";
+  root.dataset.preset = resolvedLight ? themeStudioState.lightPreset : themeStudioState.darkPreset;
+  root.dataset.atm = themeStudioState.atmosphere;
+  root.dataset.termTheme = themeStudioState.terminalTheme;
+  root.dataset.bgScope = themeStudioState.bg.scope;
+  root.dataset.glass = (themeStudioState.glass > 0 && (themeStudioState.atmosphere !== "none" || themeStudioState.bg.enabled)) ? "1" : "0";
+  const g = (themeStudioState.glass || 0) / 100;
+  r.setProperty("--atm-intensity", String((themeStudioState.atmIntensity || 55) / 100));
+  r.setProperty("--glass-surf", `${Math.round(97 - g * 28)}%`);
+  r.setProperty("--glass-card", `${Math.round(98 - g * 24)}%`);
+  r.setProperty("--glass-content", `${Math.round(97 - g * 34)}%`);
+  r.setProperty("--glass-chrome", `${Math.round(92 - g * 28)}%`);
+  r.setProperty("--glass-blur", `${Math.round(g * 16)}px`);
+  const hex = themeStudioState.accent === "custom" ? themeStudioState.accentHex : (TS_ACCENT_HEX[themeStudioState.accent] || "");
+  const hsl = hex ? hexToHslFast(hex) : null;
+  if (hsl) {
+    const l = resolvedLight ? Math.min(46, Math.max(30, hsl.l)) : Math.max(62, Math.min(78, hsl.l));
+    const v = `${hsl.h} ${Math.max(48, hsl.s)}% ${l}%`;
+    r.setProperty("--primary", v); r.setProperty("--ring", v);
+    r.setProperty("--primary-foreground", resolvedLight ? "0 0% 100%" : "222 36% 10%");
+  } else {
+    r.removeProperty("--primary"); r.removeProperty("--ring"); r.removeProperty("--primary-foreground");
+  }
+  if (persistLocal) {
+    try { localStorage.setItem(THEME_STUDIO_KEY, JSON.stringify(themeStudioState)); localStorage.setItem("kdock_theme", themeStudioState.mode); } catch (_) {}
+  }
 }
 
-function applyTheme(mode) {
-  document.documentElement.dataset.theme = mode;
-  localStorage.setItem("kdock_theme", mode);
-  uiPrefsSave();
-  const seg = document.querySelector(`#theme-seg input[value="${mode}"]`);
-  if (seg) seg.checked = true;
-  applyScheme(localStorage.getItem("kdock_scheme") || "ocean");   // 亮/暗切换后主色要重算
+function ensureThemeStudio() {
+  if (themeStudioApi) return Promise.resolve(themeStudioApi);
+  if (!themeStudioPromise) {
+    themeStudioPromise = import("./theme-studio.js").then(({ createThemeStudio, sanitizeThemeStudio }) => {
+      themeStudioState = sanitizeThemeStudio(themeStudioState);
+      themeStudioApi = createThemeStudio({
+        invoke, dlgOpen, toast, en, getLang: () => LANG, onPersist: () => uiPrefsSave(),
+        applyCoreTheme: (next) => applyThemeStudioFast(next, true),
+        getState: () => themeStudioState,
+        setState: (next) => {
+          themeStudioState = sanitizeThemeStudio(next);
+          try { localStorage.setItem(THEME_STUDIO_KEY, JSON.stringify(themeStudioState)); localStorage.setItem("kdock_theme", themeStudioState.mode); } catch (_) {}
+        },
+      });
+      return themeStudioApi;
+    });
+  }
+  return themeStudioPromise;
 }
+
+function syncThemeStudioRuntimeIfNeeded(onStartup = false) {
+  if (!(themeStudioState.atmosphere === "nebula" || themeStudioState.atmosphere === "circadian" || themeStudioState.bg.enabled || themeStudioApi)) return;
+  const firstStart = onStartup && !themeStudioStarted;
+  if (onStartup) themeStudioStarted = true;
+  void ensureThemeStudio().then((api) => api.syncRuntime({ onStartup: firstStart }));
+}
+
+function applyScheme(id) {
+  localStorage.setItem("kdock_scheme", id);
+  applyThemeStudioFast({ ...themeStudioState, darkPreset: TS_LEGACY_DARK[id] || themeStudioState.darkPreset, lightPreset: TS_LEGACY_LIGHT[id] || themeStudioState.lightPreset }, true);
+  themeStudioApi?.refreshUi(); uiPrefsSave();
+}
+function applyTheme(mode) {
+  applyThemeStudioFast({ ...themeStudioState, mode: mode === "light" || mode === "auto" ? mode : "dark" }, true);
+  themeStudioApi?.syncRuntime({ skipBgReload: true }); uiPrefsSave();
+}
+function applyThemeStudioExternal(raw) { applyThemeStudioFast(raw, true); syncThemeStudioRuntimeIfNeeded(true); }
 
 // ── 字号 / 放大 / 字体 ─────────────────────────────────────────────
 // 字号是 UI 逻辑尺寸的一档，放大倍数是第二档；两者相乘后写到 #ui-root 的 zoom，
@@ -8026,25 +8095,15 @@ function bindUiScale() {
 }
 
 function bindTheme() {
-  const row = $("scheme-row");
-  for (const s of SCHEMES) {
-    const b = document.createElement("button");
-    b.className = "sw";
-    b.dataset.id = s.id;
-    b.title = s.name;
-    b.style.background = `hsl(${s.h} 62% 55%)`;
-    b.onclick = () => applyScheme(s.id);
-    row.appendChild(b);
-  }
-  document.querySelectorAll("#theme-seg input").forEach((el) => {
-    el.onchange = () => applyTheme(el.value);
-  });
-  applyTheme(localStorage.getItem("kdock_theme") || "dark");
-  // 标题栏那个「◐」要跟着"恢复出来的主题"走：bindTitleBar 可能先跑（那时还没有主题），
-  // 不补这一下的话，重启后按钮图标会和实际主题对不上，看着像"主题没保存"
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(THEME_STUDIO_KEY) || "null"); } catch (_) {}
+  applyThemeStudioFast(saved, false);
   tbSyncTheme();
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
-    if ((document.documentElement.dataset.theme || "dark") === "auto") applyScheme(localStorage.getItem("kdock_scheme") || "ocean");
+    if ((themeStudioState.mode || "dark") === "auto") {
+      applyThemeStudioFast(themeStudioState, false);
+      themeStudioApi?.syncRuntime({ skipBgReload: true });
+    }
   });
   bindUiScale();
 }
@@ -8067,11 +8126,13 @@ async function uiPrefsLoad() {
     sanitizeUiFontName,
     applyTheme,
     applyScheme,
+    applyThemeStudio: applyThemeStudioExternal,
     applyLang,
     applyUiScale,
     syncUiScaleControls,
   });
   await prefsStore.load();
+  syncThemeStudioRuntimeIfNeeded(true);
 }
 async function initTransferTabs() {
   const { createTransferTabsBridge } = await import("./transfer-tabs.js");
@@ -9065,6 +9126,7 @@ function bindShortcuts() {
       "batch.prevDiff": () => $("bt-diff-prev").click(),
       "capture.fullscreen": () => capSetFullscreen(!capFs),
       "browser.reload": () => globalThis.__kdockBrowserReload?.(),
+      "theme.nextBg": () => void ensureThemeStudio().then((api) => api.stepBg(1, true)),
     },
     canRun: (id) => {
       // 任何模态弹窗打开时禁止背后触发全局快捷键（避免在设置/退出确认下误清日志或切页）
@@ -9113,6 +9175,7 @@ function openSettings(section) {
   // 打开模型页先落在「已配置」列表；新增流程由“添加模型”单独进入。
   if (section === "model") agProvTab("use");
   if (section === "shortcuts") void ensureShortcutSettings().then((ui) => ui?.refresh());
+  if (section === "theme") void ensureThemeStudio().then((api) => api.mountUi());
   if (section === "about") agLoadTools();
   if (section === "help") void buildHelpIndex();
   if (section === "netip") { bindNetip(); netipLoad(); }
@@ -9149,7 +9212,7 @@ function bindSettings() {
       if (b.dataset.set === "tools") { agToolRows = []; renderToolsPage(); }
       if (b.dataset.set === "help") void buildHelpIndex();
       if (b.dataset.set === "netip") { bindNetip(); netipLoad(); }
-      if (b.dataset.set === "theme") tbSyncTheme();
+      if (b.dataset.set === "theme") { tbSyncTheme(); void ensureThemeStudio().then((api) => api.mountUi()); }
       if (b.dataset.set === "about" || b.dataset.set === "general") agRenderAbout();
       if (LANG === "en") setTimeout(() => langWalk(), 0);   // 这一页里运行时拼出来的文字
     };
@@ -14846,6 +14909,7 @@ function applyLang(lang) {
     safe(outClockTick, "outClockTick");
     safe(() => syncSettingsHeader(document.querySelector(".modaltab.active")?.dataset.set || "general"), "syncSettingsHeader");
     safe(refreshUiFontOptions, "refreshUiFontOptions");
+    safe(() => themeStudioApi?.refreshUi(), "themeStudio");
     safe(agRenderProviders, "agRenderProviders");
     safe(agRenderAbout, "agRenderAbout");
     safe(agUpdateAdvancedSummary, "agUpdateAdvancedSummary");
