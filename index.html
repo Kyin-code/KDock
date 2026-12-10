@@ -360,6 +360,8 @@
               <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-tray" /><span class="ts-switch-track"></span><span>关闭到托盘</span></label></div>
               <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-autostart" /><span class="ts-switch-track"></span><span>开机自启</span></label></div>
               <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-reconnect" checked /><span class="ts-switch-track"></span><span>断线自动重连</span></label></div>
+              <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-ascii-default" /><span class="ts-switch-track"></span><span data-en="Default to ASCII mode (global)">默认开启 ASCII 交互（全局）</span></label></div>
+              <p class="hint" data-en="Global default. Each transfer follows it unless overridden under Transfer → More → Interaction.">全局默认值。各传输连接默认「跟随全局」，也可在「传输 → 更多 → 交互」中按连接单独覆盖。</p>
               <div class="cardtitle">关于本软件</div>
               <div id="set-about-mini" class="aginfo"></div>
               <div class="trow">
@@ -969,9 +971,17 @@
                   <section class="msec">
                     <div class="msec-h">交互</div>
                     <div class="mline">
+                      <label class="lb" for="ascii-scope" data-en="Scope">生效范围</label>
+                      <select id="ascii-scope" class="tight" title="选择此连接跟随全局默认或独立设置">
+                        <option value="follow">跟随全局（关）</option>
+                        <option value="custom">自定义（此连接）</option>
+                      </select>
                       <label class="chk" title="在输出区直接输入"><input type="checkbox" id="ascii-mode" /> ASCII 交互</label>
+                    </div>
+                    <div class="mline">
                       <label class="chk" title="设备不回显时开启"><input type="checkbox" id="local-echo" /> 本地回显</label>
                       <button id="ascii-resend" class="btn small" disabled>重发上一条</button>
+                      <button id="ascii-set-global" class="btn small" title="把当前 ASCII 开关状态设为全局默认">设为全局默认</button>
                     </div>
                   </section>
                   <section class="msec">

@@ -15,7 +15,17 @@ import { EN } from "../src/locales/en.js";
 import { translateTransportText } from "../src/transport-i18n.js";
 import { createTermRenderer, termFeed, termHtml, termModes, termNew, termText } from "../src/terminal.js";
 import { classifyConnectionError } from "../src/notify.js";
-import { createPrefsStore, readStoredTransferPrefs, sanitizeTransferPrefs, writeStoredTransferPrefs } from "../src/transfer-prefs.js";
+import {
+  createPrefsStore,
+  migrateUiPrefs,
+  PREFS_SCHEMA_VERSION,
+  readGlobalAsciiDefault,
+  readStoredTransferPrefs,
+  resolveEffectiveAsciiMode,
+  sanitizeTransferPrefs,
+  writeGlobalAsciiDefault,
+  writeStoredTransferPrefs,
+} from "../src/transfer-prefs.js";
 import { terminalKeySequence, terminalPastePayload } from "../src/terminal-keys.js";
 
 const mainSource = await readFile(new URL("../src/main.js", import.meta.url), "utf8");
@@ -440,6 +450,96 @@ function feed(text) {
   writeStoredTransferPrefs({ ...restored, baud: 460800 }, fakeStorage);
   store.save();
   assert.equal(backendPrefs.transfer.baud, 460800, "saving prefs must persist transfer settings back to ui-prefs.json");
+}
+
+{
+  // Issue #9: ASCII mode scope sanitization, global/custom resolution, schema migration & unknown field preservation.
+  const followClean = sanitizeTransferPrefs({ mode: "serial", asciiScope: "follow", asciiMode: true });
+  assert.equal(followClean.asciiScope, "follow");
+  assert.equal("asciiMode" in followClean, false, "follow scope must not write a per-transfer asciiMode override");
+
+  const customClean = sanitizeTransferPrefs({ mode: "serial", asciiScope: "custom", asciiMode: true });
+  assert.equal(customClean.asciiScope, "custom");
+  assert.equal(customClean.asciiMode, true);
+
+  const legacyMigrated = sanitizeTransferPrefs({ mode: "serial", port: "COM7", asciiMode: true });
+  assert.equal(legacyMigrated.asciiScope, "custom", "legacy boolean asciiMode must migrate to custom scope");
+  assert.equal(legacyMigrated.asciiMode, true);
+
+  assert.equal(resolveEffectiveAsciiMode({ asciiScope: "follow" }, true), true);
+  assert.equal(resolveEffectiveAsciiMode({ asciiScope: "follow" }, false), false);
+  assert.equal(resolveEffectiveAsciiMode({ asciiScope: "custom", asciiMode: false }, true), false);
+  assert.equal(resolveEffectiveAsciiMode({ asciiScope: "custom", asciiMode: true }, false), true);
+  assert.equal(resolveEffectiveAsciiMode({}, true), true);
+
+  // Schema migration (v1 -> v2) + preservation of unknown/future fields across save.
+  const { prefs: migrated, extras, migrated: didMigrate } = migrateUiPrefs({
+    theme: "dark",
+    asciiMode: true,
+    futureExperiment: { enabled: true, level: 3 },
+    transfer: { mode: "serial", port: "COM7", asciiMode: false },
+    transferTabs: {
+      version: 1,
+      nextId: 3,
+      activeId: 1,
+      tabs: [
+        { id: 1, alias: "", prefs: { mode: "serial", port: "COM7", asciiMode: true } },
+        { id: 2, alias: "", prefs: { mode: "ssh", asciiScope: "follow", asciiMode: true } },
+      ],
+    },
+  });
+  assert.equal(didMigrate, true);
+  assert.equal(migrated.prefsVersion, PREFS_SCHEMA_VERSION);
+  assert.equal(migrated.asciiDefault, true, "legacy top-level asciiMode migrates to asciiDefault");
+  assert.equal("asciiMode" in migrated, false);
+  assert.deepEqual(extras, { futureExperiment: { enabled: true, level: 3 } });
+  assert.equal(migrated.transfer.asciiScope, "custom");
+  assert.equal(migrated.transfer.asciiMode, false);
+  assert.equal(migrated.transferTabs.tabs[0].prefs.asciiScope, "custom");
+  assert.equal(migrated.transferTabs.tabs[0].prefs.asciiMode, true);
+  assert.equal(migrated.transferTabs.tabs[1].prefs.asciiScope, "follow");
+  assert.equal("asciiMode" in migrated.transferTabs.tabs[1].prefs, false);
+
+  // Simulated app update: localStorage starts wiped, backend ui-prefs.json has v1 data + unknown field.
+  const mem = new Map();
+  const fakeStorage = {
+    getItem: (k) => mem.get(k) ?? null,
+    setItem: (k, v) => mem.set(k, String(v)),
+  };
+  let backendPrefs = {
+    asciiDefault: true,
+    futureFlag: "keep-me",
+    transfer: { mode: "serial", port: "COM5", asciiScope: "custom", asciiMode: false },
+  };
+  let appliedDefault = null;
+  const store = createPrefsStore({
+    invoke: async (cmd, args) => {
+      if (cmd === "ui_prefs_get") return backendPrefs;
+      if (cmd === "ui_prefs_set") { backendPrefs = args.prefs; return null; }
+      return null;
+    },
+    getLang: () => "zh",
+    getBaud: () => 115200,
+    uiFontCustomPrefix: "custom:",
+    sanitizeUiFontName: (x) => x,
+    applyTheme: () => {},
+    applyScheme: () => {},
+    applyLang: () => {},
+    applyUiScale: () => {},
+    syncUiScaleControls: () => {},
+    applyAsciiDefault: (on) => { appliedDefault = on; },
+    storage: fakeStorage,
+  });
+  await store.load();
+  assert.equal(appliedDefault, true, "global asciiDefault must hydrate on startup/update");
+  assert.equal(readGlobalAsciiDefault(fakeStorage), true);
+  assert.equal(backendPrefs.prefsVersion, PREFS_SCHEMA_VERSION);
+  assert.equal(backendPrefs.futureFlag, "keep-me", "unrecognized top-level keys must be preserved on save");
+
+  writeGlobalAsciiDefault(false, fakeStorage);
+  store.save();
+  assert.equal(backendPrefs.asciiDefault, false);
+  assert.equal(backendPrefs.futureFlag, "keep-me", "subsequent saves must still preserve unknown keys");
 }
 
 {

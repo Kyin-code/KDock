@@ -6,7 +6,11 @@
  * - 同标签栏原生支持只读「对比」标签页（CLion 风格右键与指定主连接对比）。
  */
 
-import { sanitizeTransferPrefs } from "./transfer-prefs.js";
+import {
+  readGlobalAsciiDefault,
+  resolveEffectiveAsciiMode,
+  sanitizeTransferPrefs,
+} from "./transfer-prefs.js";
 import { formatHexDump, splitTransferLines } from "./transfer-log.js";
 
 export const TRANSFER_TABS_KEY = "kdock_transfer_tabs";
@@ -398,7 +402,7 @@ function shortEndpointLabel(label) {
   return { text: s.length > 22 ? s.slice(0, 21) + "…" : s, full: s };
 }
 
-export function createLinkTabRuntime(saved) {
+export function createLinkTabRuntime(saved, globalAsciiDefault = false) {
   const prefs = sanitizeTransferPrefs(saved?.prefs) || {};
   return {
     kind: "link",
@@ -416,7 +420,7 @@ export function createLinkTabRuntime(saved) {
     txDraft: "",
     sshPassDraft: "",
     rxPaused: false,
-    asciiMode: false,
+    asciiMode: resolveEffectiveAsciiMode(prefs, globalAsciiDefault),
     stats: null,
     unread: 0,
   };
@@ -426,11 +430,12 @@ export function createTransferTabsManager({
   initialState,
   onPersist,
   maxRx = 5000,
+  getGlobalAsciiDefault = () => false,
 }) {
   const clean = sanitizeTabsState(initialState);
   let nextId = clean.nextId;
   let compareSeq = 1;
-  const tabs = clean.tabs.map((t) => createLinkTabRuntime(t));
+  const tabs = clean.tabs.map((t) => createLinkTabRuntime(t, Boolean(getGlobalAsciiDefault())));
   let activeKey = `link:${clean.activeId}`;
   let activeLinkId = clean.activeId;
 
@@ -466,7 +471,7 @@ export function createTransferTabsManager({
     if (cloneFrom && (basePrefs.mode || "serial") === "serial") {
       delete basePrefs.port;
     }
-    const tab = createLinkTabRuntime({ id, alias, prefs: basePrefs });
+    const tab = createLinkTabRuntime({ id, alias, prefs: basePrefs }, Boolean(getGlobalAsciiDefault()));
     tabs.push(tab);
     if (activate) {
       activeKey = tab.key;
@@ -988,12 +993,19 @@ export async function createTransferTabsBridge(ctx) {
     onPathChange,
     onRefreshStats,
     onSyncAscii,
+    onApplyMountedAscii,
+    getGlobalAsciiDefault,
     onSyncFraming,
     onUiPrefsSave,
     onCompare,
   } = ctx;
 
   const $ = (id) => doc.getElementById(id);
+  const resolveGlobalAscii = () => (
+    typeof getGlobalAsciiDefault === "function"
+      ? Boolean(getGlobalAsciiDefault())
+      : readGlobalAsciiDefault(storage)
+  );
   const fallback = prefsMod.readStoredTransferPrefs(storage);
   const initial = readStoredTabsState(storage, fallback);
   let lastPorts = [];
@@ -1036,6 +1048,7 @@ export async function createTransferTabsBridge(ctx) {
   const manager = createTransferTabsManager({
     initialState: initial,
     maxRx,
+    getGlobalAsciiDefault: resolveGlobalAscii,
     onPersist: (snap) => {
       writeStoredTabsState(snap, storage);
       onUiPrefsSave?.();
@@ -1044,6 +1057,9 @@ export async function createTransferTabsBridge(ctx) {
 
   for (const t of manager.linkTabs()) {
     await invoke("main_slot_ensure", { slotId: t.id }).catch(() => {});
+    if (t.id !== manager.activeLinkId) {
+      onSyncAscii?.(t.asciiMode, t.id);
+    }
   }
   await invoke("main_slot_activate", { slotId: manager.activeLinkId }).catch(() => {});
 
@@ -1344,18 +1360,23 @@ export async function createTransferTabsBridge(ctx) {
       Array.from(portSel.options).forEach((o) => { if (o.dataset.missing === "1") o.remove(); });
     }
     flushTabPending(tab);
+    const asciiScope = p.asciiScope === "custom" ? "custom" : "follow";
+    const effectiveAscii = resolveEffectiveAsciiMode(p, resolveGlobalAscii());
+    tab.asciiMode = effectiveAscii;
     mountedLinkId = tab.id;
     restoreRuntime(tab);
     if ($("tx")) $("tx").value = tab.txDraft || "";
     if ($("ssh-pass")) $("ssh-pass").value = tab.sshPassDraft || "";
     if ($("pause")) $("pause").checked = !!tab.rxPaused;
-    if ($("ascii-mode")) $("ascii-mode").checked = !!tab.asciiMode;
-    if ($("rx")) $("rx").classList.toggle("typing", !!tab.asciiMode);
-    if ($("rx-hint")) $("rx-hint").hidden = !tab.asciiMode;
+    if ($("ascii-scope")) $("ascii-scope").value = asciiScope;
+    if ($("ascii-mode")) $("ascii-mode").checked = effectiveAscii;
+    if ($("rx")) $("rx").classList.toggle("typing", effectiveAscii);
+    if ($("rx-hint")) $("rx-hint").hidden = !effectiveAscii;
     if (Object.keys(p).length) {
       const hooks = applyHooks();
       prefsMod.applyTransferPrefsToDom(p, {
         ...hooks,
+        globalAsciiDefault: resolveGlobalAscii(),
         setBaud: (v, isCustom) => {
           hooks.setBaud(v, isCustom);
           if (isCustom && $("baud-custom")) $("baud-custom").oninput?.();
@@ -1374,8 +1395,29 @@ export async function createTransferTabsBridge(ctx) {
       ensureMissingPort(portSel, p.port);
     }
     refreshPreview(true);
-    onSyncAscii?.(tab.asciiMode, tab.id);
+    onSyncAscii?.(effectiveAscii, tab.id);
     onSyncFraming?.(false);
+  }
+
+  function syncGlobalAsciiDefault(on) {
+    const next = Boolean(on);
+    for (const tab of manager.linkTabs()) {
+      if (tab.prefs?.asciiScope === "custom") continue;
+      tab.asciiMode = next;
+      if (tab.id === mountedLinkId) {
+        if ($("ascii-scope")) $("ascii-scope").value = "follow";
+        if ($("ascii-mode")) $("ascii-mode").checked = next;
+        if ($("rx")) $("rx").classList.toggle("typing", next);
+        if ($("rx-hint")) $("rx-hint").hidden = !next;
+        if (typeof onApplyMountedAscii === "function") {
+          onApplyMountedAscii(next, tab.id);
+        } else {
+          onSyncAscii?.(next, tab.id);
+        }
+      } else {
+        onSyncAscii?.(next, tab.id);
+      }
+    }
   }
 
   async function switchTo(key, { refreshCompare = true, capturePrev = true } = {}) {
@@ -1420,7 +1462,10 @@ export async function createTransferTabsBridge(ctx) {
     const cur = mountedLinkId !== null ? manager.getLinkTab(mountedLinkId) : manager.activeLinkTab();
     if (cur) {
       const cap = prefsMod.captureTransferPrefsFromDom(doc, getBaud());
-      if (cap) cur.prefs = cap;
+      if (cap) {
+        cur.prefs = cap;
+        cur.asciiMode = resolveEffectiveAsciiMode(cap, resolveGlobalAscii());
+      }
       manager.persist();
     }
     ui.render();
@@ -1537,6 +1582,7 @@ export async function createTransferTabsBridge(ctx) {
     switchTo,
     openCompare,
     saveCurrentPrefs,
+    syncGlobalAsciiDefault,
     resolvePath,
     resolvePathForTab,
     refreshPreview,

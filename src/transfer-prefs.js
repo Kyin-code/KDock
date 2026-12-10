@@ -7,6 +7,8 @@
  */
 
 export const TRANSFER_PREFS_KEY = "kdock_transfer_prefs";
+export const ASCII_DEFAULT_KEY = "kdock_ascii_default";
+export const PREFS_SCHEMA_VERSION = 2;
 
 const VALID_MODES = new Set(["serial", "tcp_client", "tcp_server", "udp", "ssh"]);
 const VALID_RX_MODES = new Set(["text", "hex"]);
@@ -14,6 +16,48 @@ const VALID_ENCODINGS = new Set(["utf-8", "gbk"]);
 const VALID_FRAMINGS = new Set(["auto", "line", "idle"]);
 const VALID_GAPS = new Set(["4", "20", "50"]);
 const VALID_LINE_ENDINGS = new Set(["none", "lf", "cr", "crlf"]);
+const VALID_ASCII_SCOPES = new Set(["follow", "custom"]);
+const KNOWN_UI_PREF_KEYS = new Set([
+  "prefsVersion",
+  "theme",
+  "scheme",
+  "themeStudio",
+  "lang",
+  "fontScale",
+  "zoom",
+  "font",
+  "outputDir",
+  "asciiDefault",
+  "shortcuts",
+  "transfer",
+  "transferTabs",
+]);
+
+export function readGlobalAsciiDefault(storage = localStorage) {
+  try {
+    return storage?.getItem(ASCII_DEFAULT_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+export function writeGlobalAsciiDefault(on, storage = localStorage) {
+  const next = Boolean(on);
+  try {
+    storage?.setItem(ASCII_DEFAULT_KEY, next ? "1" : "0");
+  } catch (_) {}
+  return next;
+}
+
+export function resolveEffectiveAsciiMode(prefs, globalDefault = false) {
+  if (prefs && typeof prefs === "object") {
+    if (prefs.asciiScope === "custom") return Boolean(prefs.asciiMode);
+    if (prefs.asciiScope === "follow") return Boolean(globalDefault);
+    // Schema migration fallback: legacy prefs with explicit boolean asciiMode but no asciiScope
+    if (typeof prefs.asciiMode === "boolean") return prefs.asciiMode;
+  }
+  return Boolean(globalDefault);
+}
 
 function str(v, max = 512) {
   return typeof v === "string" ? v.slice(0, max) : "";
@@ -64,8 +108,60 @@ export function sanitizeTransferPrefs(raw) {
   if (typeof raw.rxOnly === "boolean") out.rxOnly = raw.rxOnly;
   if (VALID_LINE_ENDINGS.has(raw.lineEnding)) out.lineEnding = raw.lineEnding;
   if (typeof raw.localEcho === "boolean") out.localEcho = raw.localEcho;
+  if (VALID_ASCII_SCOPES.has(raw.asciiScope)) {
+    out.asciiScope = raw.asciiScope;
+    // 只在用户选择「自定义」时才写入该传输独立的 asciiMode 值；「跟随全局」不落盘独立开关
+    if (raw.asciiScope === "custom") {
+      out.asciiMode = typeof raw.asciiMode === "boolean" ? raw.asciiMode : false;
+    }
+  } else if (typeof raw.asciiMode === "boolean") {
+    // 兼容旧版或迁移数据：仅保存了布尔 asciiMode 时保留为自定义，避免升级后配置丢失
+    out.asciiScope = "custom";
+    out.asciiMode = raw.asciiMode;
+  }
 
   return Object.keys(out).length ? out : null;
+}
+
+export function migrateUiPrefs(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { prefs: null, extras: {}, migrated: false };
+  }
+  const extras = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (!KNOWN_UI_PREF_KEYS.has(k) && k !== "asciiMode") {
+      extras[k] = v;
+    }
+  }
+  const fromVersion = Number(raw.prefsVersion) || 1;
+  const out = { ...raw };
+  let migrated = fromVersion < PREFS_SCHEMA_VERSION;
+
+  // 旧版若曾存在顶层 asciiMode，平滑迁移至全局默认 asciiDefault
+  if (typeof out.asciiDefault !== "boolean" && typeof raw.asciiMode === "boolean") {
+    out.asciiDefault = raw.asciiMode;
+    migrated = true;
+  }
+  if ("asciiMode" in out) {
+    delete out.asciiMode;
+    migrated = true;
+  }
+  if (out.transfer && typeof out.transfer === "object" && !Array.isArray(out.transfer)) {
+    const cleaned = sanitizeTransferPrefs(out.transfer);
+    if (cleaned) out.transfer = cleaned;
+  }
+  if (out.transferTabs && typeof out.transferTabs === "object" && Array.isArray(out.transferTabs.tabs)) {
+    out.transferTabs = {
+      ...out.transferTabs,
+      tabs: out.transferTabs.tabs.map((t) => {
+        if (!t || typeof t !== "object") return t;
+        const cleaned = sanitizeTransferPrefs(t.prefs);
+        return cleaned ? { ...t, prefs: cleaned } : t;
+      }),
+    };
+  }
+  out.prefsVersion = PREFS_SCHEMA_VERSION;
+  return { prefs: out, extras, migrated };
 }
 
 export function readStoredTransferPrefs(storage = localStorage) {
@@ -105,6 +201,14 @@ export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200
   const portEl = byId("ports");
   const port = (portEl?.value || portEl?.dataset?.savedPort || "").trim();
 
+  const asciiScopeEl = byId("ascii-scope");
+  const asciiScope = asciiScopeEl && VALID_ASCII_SCOPES.has(asciiScopeEl.value)
+    ? asciiScopeEl.value
+    : "follow";
+  const asciiPart = asciiScope === "custom"
+    ? { asciiScope: "custom", asciiMode: checked("ascii-mode", false) }
+    : { asciiScope: "follow" };
+
   return sanitizeTransferPrefs({
     mode: val("mode", "serial"),
     port,
@@ -142,6 +246,7 @@ export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200
     lineEnding: val("line-ending", "crlf"),
     loopMs: val("loop-ms", "1000"),
     localEcho: checked("local-echo", false),
+    ...asciiPart,
     sessDir: val("sess-dir"),
     pathTemplate: val("sess-path-tpl"),
   });
@@ -296,6 +401,14 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
   if (typeof p.localEcho === "boolean" && byId("local-echo")) {
     byId("local-echo").checked = p.localEcho;
   }
+  const globalAscii = typeof hooks.globalAsciiDefault === "boolean"
+    ? hooks.globalAsciiDefault
+    : readGlobalAsciiDefault(storage);
+  const asciiScope = p.asciiScope === "custom" ? "custom" : "follow";
+  const effectiveAscii = resolveEffectiveAsciiMode(p, globalAscii);
+  setSelect("ascii-scope", asciiScope);
+  if (byId("ascii-mode")) byId("ascii-mode").checked = effectiveAscii;
+  hooks.setAsciiMode?.(effectiveAscii, asciiScope);
   if (p.sessDir != null) setInput("sess-dir", p.sessDir);
   if (p.pathTemplate != null) setInput("sess-path-tpl", p.pathTemplate);
 
@@ -370,11 +483,13 @@ export function createPrefsStore({
   applyLang,
   applyUiScale,
   syncUiScaleControls,
+  applyAsciiDefault,
   storage = typeof localStorage !== "undefined" ? localStorage : null,
   doc = typeof document !== "undefined" ? document : null,
 }) {
   let ready = false;
   let lastKey = "";
+  let preservedExtras = {};
 
   function snapshot() {
     let shortcuts = {}, transfer = null, transferTabs = null, themeStudio = null;
@@ -396,6 +511,8 @@ export function createPrefsStore({
       }
     } catch (_) {}
     return {
+      ...preservedExtras,
+      prefsVersion: PREFS_SCHEMA_VERSION,
       theme: storage.getItem("kdock_theme") || "dark",
       scheme: storage.getItem("kdock_scheme") || "ocean",
       themeStudio,
@@ -404,6 +521,7 @@ export function createPrefsStore({
       zoom: storage.getItem("kdock_ui_zoom") || "1",
       font: storage.getItem("kdock_ui_font") || "system",
       outputDir: storage.getItem("kdock_output_dir") || "",
+      asciiDefault: readGlobalAsciiDefault(storage),
       shortcuts,
       transfer,
       transferTabs,
@@ -411,7 +529,22 @@ export function createPrefsStore({
   }
 
   function keyOf(p) {
-    return JSON.stringify([p.theme, p.scheme, p.themeStudio, p.lang, p.fontScale, p.zoom, p.font, p.outputDir, p.shortcuts, p.transfer, p.transferTabs]);
+    return JSON.stringify([
+      preservedExtras,
+      p.prefsVersion,
+      p.theme,
+      p.scheme,
+      p.themeStudio,
+      p.lang,
+      p.fontScale,
+      p.zoom,
+      p.font,
+      p.outputDir,
+      p.asciiDefault,
+      p.shortcuts,
+      p.transfer,
+      p.transferTabs,
+    ]);
   }
 
   function save() {
@@ -430,9 +563,19 @@ export function createPrefsStore({
   }
 
   async function load() {
-    let p = null;
-    try { p = await invoke("ui_prefs_get"); } catch (_) { ready = true; return; }
-    if (!p || typeof p !== "object" || (!p.theme && !p.scheme && !p.themeStudio && !p.lang && !p.outputDir && !p.transfer && !p.transferTabs)) {
+    let raw = null;
+    try { raw = await invoke("ui_prefs_get"); } catch (_) { ready = true; return; }
+    const { prefs: p, extras, migrated } = migrateUiPrefs(raw);
+    preservedExtras = extras || {};
+    const hasKnown = Boolean(
+      p && (
+        p.theme || p.scheme || p.themeStudio || p.lang || p.outputDir
+        || typeof p.asciiDefault === "boolean"
+        || p.transfer || p.transferTabs
+        || Object.keys(preservedExtras).length
+      ),
+    );
+    if (!hasKnown) {
       ready = true;
       save();
       return;
@@ -452,6 +595,9 @@ export function createPrefsStore({
       }
     }
     if (typeof p.outputDir === "string") storage.setItem("kdock_output_dir", p.outputDir);
+    if (typeof p.asciiDefault === "boolean") {
+      writeGlobalAsciiDefault(p.asciiDefault, storage);
+    }
     if (p.shortcuts && typeof p.shortcuts === "object" && !Array.isArray(p.shortcuts)) {
       storage.setItem("kdock_shortcuts", JSON.stringify(p.shortcuts));
     }
@@ -471,7 +617,12 @@ export function createPrefsStore({
     if (p.lang && p.lang !== getLang()) applyLang(p.lang);
     applyUiScale();
     syncUiScaleControls();
-    lastKey = keyOf(snapshot());
+    applyAsciiDefault?.(readGlobalAsciiDefault(storage));
+    if (migrated) {
+      save();
+    } else {
+      lastKey = keyOf(snapshot());
+    }
   }
 
   function restoreAndBindTransfer(hooks) {

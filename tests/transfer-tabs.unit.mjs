@@ -565,4 +565,147 @@ import {
   assert.equal(bridge.resolvePathForTab(t2).dir, "D:\\Downloads\\KDock-Sessions\\tcp_10.0.0.9");
 }
 
-console.log(JSON.stringify({ ok: true, tests: 8 }));
+// 9) Per-transfer ASCII mode scope (follow global vs custom per tab) + persistence across restarts (Issue #9)
+{
+  const mk = (id, value = "") => ({
+    id, value, textContent: "", innerHTML: "", hidden: false, disabled: false, checked: false,
+    dataset: {}, style: {}, options: [{ value: "follow" }, { value: "custom" }], children: [], className: "", attrs: {},
+    classList: {
+      set: new Set(),
+      toggle(cls, force) { if (force) this.set.add(cls); else this.set.delete(cls); },
+      add(cls) { this.set.add(cls); },
+      remove(cls) { this.set.delete(cls); },
+      contains(cls) { return this.set.has(cls); },
+    },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    contains: () => false,
+    appendChild(c) { this.children.push(c); return c; },
+    insertBefore(c) { this.children.push(c); return c; },
+    remove() {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 30 }),
+    addEventListener() {}, removeEventListener() {},
+  });
+
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  const makeBridge = async () => {
+    const els = new Map([
+      ["xfer-tabbar", mk("xfer-tabbar")],
+      ["xfer-tabs", mk("xfer-tabs")],
+      ["xfer-tab-add", mk("xfer-tab-add")],
+      ["xfer-terminal-host", mk("xfer-terminal-host")],
+      ["xfer-compare-host", mk("xfer-compare-host")],
+      ["ascii-scope", mk("ascii-scope", "follow")],
+      ["ascii-mode", mk("ascii-mode")],
+      ["rx", mk("rx")],
+      ["rx-hint", mk("rx-hint")],
+    ]);
+    const doc = {
+      documentElement: { clientWidth: 1200, clientHeight: 800 },
+      body: mk("body"),
+      getElementById: (id) => els.get(id) || null,
+      querySelector: () => null,
+      createElement: (tag) => mk(tag),
+      addEventListener() {}, removeEventListener() {},
+    };
+    const synced = [];
+    let curAscii = false;
+    const {
+      applyTransferPrefsToDom,
+      captureTransferPrefsFromDom,
+      readGlobalAsciiDefault,
+      readStoredTransferPrefs,
+      writeGlobalAsciiDefault,
+    } = await import("../src/transfer-prefs.js");
+
+    const bridge = await createTransferTabsBridge({
+      invoke: async () => null,
+      prefsMod: {
+        readStoredTransferPrefs,
+        captureTransferPrefsFromDom: (d, b) => captureTransferPrefsFromDom(d, b),
+        applyTransferPrefsToDom: (p, h) => applyTransferPrefsToDom(p, h),
+      },
+      doc,
+      storage,
+      en: (s) => s,
+      getBaud: () => 115200,
+      getMode: () => "serial",
+      getRxMode: () => "text",
+      fmtTs: () => "00:00:00.000",
+      applyHooks: () => ({ switchMode() {}, setBaud() {}, setRxMode() {}, setShowNo() {}, setEncoding() {}, setRxOnly() {}, redrawRx() {} }),
+      captureRuntime: () => ({ rxBuffer: [], rxPending: [], tailEntry: null, rxEntryNo: 0, clearFenceMs: 0, history: [], txDraft: "", sshPassDraft: "", rxPaused: false, asciiMode: curAscii }),
+      restoreRuntime: (tab) => { curAscii = !!tab.asciiMode; },
+      ensureMissingPort: () => {},
+      onRefreshStats: async () => {},
+      getGlobalAsciiDefault: () => readGlobalAsciiDefault(storage),
+      onApplyMountedAscii: (on, id) => { curAscii = !!on; synced.push({ id, on: !!on, mounted: true }); },
+      onSyncAscii: (on, id) => { synced.push({ id, on: !!on, mounted: false }); },
+    });
+    return { bridge, els, synced, getCurAscii: () => curAscii, setCurAscii: (v) => { curAscii = !!v; }, writeGlobalAsciiDefault };
+  };
+
+  // Initial state: global default OFF.
+  const run1 = await makeBridge();
+  assert.equal(run1.els.get("ascii-scope").value, "follow");
+  assert.equal(run1.els.get("ascii-mode").checked, false);
+
+  // Add Tab #2 and set it to custom ON; add Tab #3 and set it to custom OFF.
+  await run1.els.get("xfer-tab-add").onclick();
+  run1.els.get("ascii-scope").value = "custom";
+  run1.els.get("ascii-mode").checked = true;
+  run1.setCurAscii(true);
+  run1.bridge.saveCurrentPrefs();
+
+  await run1.els.get("xfer-tab-add").onclick();
+  run1.els.get("ascii-scope").value = "custom";
+  run1.els.get("ascii-mode").checked = false;
+  run1.setCurAscii(false);
+  run1.bridge.saveCurrentPrefs();
+
+  // Switch back to Tab #1 (still follow): must be OFF while Tab #2 stays custom ON.
+  await run1.bridge.switchTo("link:1");
+  assert.equal(run1.els.get("ascii-scope").value, "follow");
+  assert.equal(run1.els.get("ascii-mode").checked, false);
+  assert.equal(run1.bridge.manager.getLinkTab(2).asciiMode, true);
+  assert.equal(run1.bridge.manager.getLinkTab(3).asciiMode, false);
+
+  // Turn global default ON: Tab #1 (follow) turns ON; Tab #3 (custom OFF) MUST remain OFF!
+  run1.writeGlobalAsciiDefault(true, storage);
+  run1.bridge.syncGlobalAsciiDefault(true);
+  assert.equal(run1.els.get("ascii-mode").checked, true, "Tab #1 following global must enable immediately");
+  assert.equal(run1.bridge.manager.getLinkTab(1).asciiMode, true);
+  assert.equal(run1.bridge.manager.getLinkTab(2).asciiMode, true);
+  assert.equal(run1.bridge.manager.getLinkTab(3).asciiMode, false, "Tab #3 with custom OFF must ignore global toggle");
+
+  // New Tab #4 created while global default is ON inherits follow -> ON.
+  await run1.els.get("xfer-tab-add").onclick();
+  assert.equal(run1.els.get("ascii-scope").value, "follow");
+  assert.equal(run1.els.get("ascii-mode").checked, true, "New tab must inherit global default ON");
+
+  // Simulated restart / update: rebuild bridge purely from persisted storage!
+  const run2 = await makeBridge();
+  assert.equal(run2.bridge.manager.getLinkTab(1).asciiMode, true, "Tab #1 (follow) restores ON after restart");
+  assert.equal(run2.bridge.manager.getLinkTab(2).prefs.asciiScope, "custom");
+  assert.equal(run2.bridge.manager.getLinkTab(2).asciiMode, true, "Tab #2 (custom ON) restores ON after restart");
+  assert.equal(run2.bridge.manager.getLinkTab(3).prefs.asciiScope, "custom");
+  assert.equal(run2.bridge.manager.getLinkTab(3).asciiMode, false, "Tab #3 (custom OFF) restores OFF after restart");
+  assert.equal(run2.bridge.manager.getLinkTab(4).asciiMode, true, "Tab #4 (follow) restores ON after restart");
+  assert.equal(run2.els.get("ascii-mode").checked, true, "Active tab #4 UI must be checked after restart");
+  assert.equal(run2.els.get("rx-hint").hidden, false, "Active tab #4 ASCII pill must be visible after restart");
+
+  // Switching to Tab #3 after restart shows custom OFF, switching to Tab #2 shows custom ON.
+  await run2.bridge.switchTo("link:3");
+  assert.equal(run2.els.get("ascii-scope").value, "custom");
+  assert.equal(run2.els.get("ascii-mode").checked, false);
+  await run2.bridge.switchTo("link:2");
+  assert.equal(run2.els.get("ascii-scope").value, "custom");
+  assert.equal(run2.els.get("ascii-mode").checked, true);
+}
+
+console.log(JSON.stringify({ ok: true, tests: 9 }));

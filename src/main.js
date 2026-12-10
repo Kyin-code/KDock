@@ -7812,6 +7812,14 @@ async function bindToolOptions() {
     catch (e) { toast(String(e)); }
   };
 
+  if ($("opt-ascii-default")) {
+    $("opt-ascii-default").checked = getGlobalAsciiDefault();
+    syncAsciiScopeLabels();
+    $("opt-ascii-default").onchange = () => {
+      setGlobalAsciiDefault($("opt-ascii-default").checked);
+    };
+  }
+
   try {
     const { isEnabled, enable, disable } = await import("@tauri-apps/plugin-autostart");
     $("opt-autostart").checked = await isEnabled();
@@ -8120,6 +8128,50 @@ function bindTheme() {
 /* ── 界面偏好与传输页配置落盘（后端 app_data/ui-prefs.json + localStorage） ── */
 let prefsStore = null;
 let prefsMod = null;
+function getGlobalAsciiDefault() {
+  return localStorage.getItem("kdock_ascii_default") === "1";
+}
+function syncAsciiScopeLabels() {
+  const sel = $("ascii-scope");
+  if (!sel) return;
+  const gOn = getGlobalAsciiDefault();
+  const followOpt = sel.querySelector('option[value="follow"]');
+  if (followOpt) followOpt.textContent = en(gOn ? "跟随全局（开）" : "跟随全局（关）");
+  const customOpt = sel.querySelector('option[value="custom"]');
+  if (customOpt) customOpt.textContent = en("自定义（此连接）");
+}
+function applyMountedAsciiState(on, slotId = activeMainSlotId()) {
+  asciiMode = !!on;
+  if ($("ascii-mode")) $("ascii-mode").checked = asciiMode;
+  $("rx")?.classList.toggle("typing", asciiMode);
+  if ($("rx-hint")) $("rx-hint").hidden = !asciiMode;
+  void invoke("set_ascii_mode", { enabled: asciiMode, slotId }).catch(() => {});
+  if (asciiMode && !termRenderer) {
+    void ensureTerminalKeys().then(() => { if (asciiMode) redrawRx(true); });
+  }
+  redrawRx(true);
+}
+function setGlobalAsciiDefault(on, { followCurrentTab = false, silent = false } = {}) {
+  const next = !!on;
+  try { localStorage.setItem("kdock_ascii_default", next ? "1" : "0"); } catch (_) {}
+  if ($("opt-ascii-default")) $("opt-ascii-default").checked = next;
+  syncAsciiScopeLabels();
+  if (followCurrentTab && $("ascii-scope")) {
+    $("ascii-scope").value = "follow";
+    saveTransferPrefs();
+  }
+  xferTabs?.syncGlobalAsciiDefault(next);
+  uiPrefsSave();
+  if (!silent) {
+    void notify({
+      level: "info",
+      title: "ASCII",
+      message: en(next ? "全局默认 ASCII 交互已开启" : "全局默认 ASCII 交互已关闭"),
+      duration: 2400,
+      dedupeKey: "xfer-ascii-global",
+    });
+  }
+}
 function uiPrefsSave() { prefsStore?.save(); }
 function saveTransferPrefs() {
   xferTabs?.saveCurrentPrefs();
@@ -8139,6 +8191,10 @@ async function uiPrefsLoad() {
     applyLang,
     applyUiScale,
     syncUiScaleControls,
+    applyAsciiDefault: (on) => {
+      if ($("opt-ascii-default")) $("opt-ascii-default").checked = !!on;
+      syncAsciiScopeLabels();
+    },
   });
   await prefsStore.load();
   syncThemeStudioRuntimeIfNeeded(true);
@@ -8192,7 +8248,14 @@ async function initTransferTabs() {
     ensureMissingPort: ensureMissingPortOption,
     onPathChange: (_, ch) => { if (ch) outLogPath = ""; outHeadRefresh(); },
     onRefreshStats: refreshStats,
-    onSyncAscii: (on, id) => { void invoke("set_ascii_mode", { enabled: !!on, slotId: id }).catch(() => {}); },
+    getGlobalAsciiDefault,
+    onApplyMountedAscii: applyMountedAsciiState,
+    onSyncAscii: (on, id) => {
+      void invoke("set_ascii_mode", { enabled: !!on, slotId: id }).catch(() => {});
+      if (on && id === activeMainSlotId() && !termRenderer) {
+        void ensureTerminalKeys().then(() => { if (asciiMode) redrawRx(true); });
+      }
+    },
     onSyncFraming: (save) => { void rxFramingSync(save); },
     onUiPrefsSave: uiPrefsSave,
   });
@@ -8503,11 +8566,15 @@ function bindAsciiMode() {
   };
 
   paintResend();
+  syncAsciiScopeLabels();
   $("ascii-mode").onchange = async (e) => {
     asciiMode = e.target.checked;
+    // 在单个传输连接上直接切换开关时，自动切为「自定义（此连接）」，仅对该传输生效、不改动全局默认与其他标签
+    if ($("ascii-scope")) $("ascii-scope").value = "custom";
     $("rx").classList.toggle("typing", asciiMode);
     $("rx-hint").hidden = !asciiMode;         // 顶栏那个小标只在真开着的时候亮
     void invoke("set_ascii_mode", { enabled: asciiMode, slotId: activeMainSlotId() }).catch(() => {});
+    saveTransferPrefs();
     if (asciiMode) {
       try {
         await ensureTerminalKeys();
@@ -8517,6 +8584,7 @@ function bindAsciiMode() {
         void invoke("set_ascii_mode", { enabled: false, slotId: activeMainSlotId() }).catch(() => {});
         $("rx").classList.remove("typing");
         $("rx-hint").hidden = true;
+        saveTransferPrefs();
         toast(String(error));
         return;
       }
@@ -8528,6 +8596,34 @@ function bindAsciiMode() {
       resetAsciiLine();
     }
     redrawRx();
+  };
+  if ($("ascii-scope")) $("ascii-scope").onchange = async (e) => {
+    const scope = e.target.value === "custom" ? "custom" : "follow";
+    if (scope === "follow") {
+      const nextAscii = getGlobalAsciiDefault();
+      applyMountedAsciiState(nextAscii);
+      if (!nextAscii) resetAsciiLine();
+      saveTransferPrefs();
+      void notify({
+        level: "info",
+        title: "ASCII",
+        message: en(nextAscii ? "已切换为跟随全局（当前：开启）" : "已切换为跟随全局（当前：关闭）"),
+        duration: 2200,
+        dedupeKey: "xfer-ascii",
+      });
+    } else {
+      saveTransferPrefs();
+      void notify({
+        level: "info",
+        title: "ASCII",
+        message: en("已切换为当前连接独立设置"),
+        duration: 2200,
+        dedupeKey: "xfer-ascii",
+      });
+    }
+  };
+  if ($("ascii-set-global")) $("ascii-set-global").onclick = () => {
+    setGlobalAsciiDefault(!!$("ascii-mode")?.checked, { followCurrentTab: true });
   };
   if ($("local-echo")) $("local-echo").onchange = () => redrawRx();
   if ($("ascii-resend")) $("ascii-resend").onclick = async () => {
@@ -14587,7 +14683,7 @@ function applyLang(lang) {
     safe(agRenderAbout, "agRenderAbout");
     safe(agUpdateAdvancedSummary, "agUpdateAdvancedSummary");
     safe(refreshHistory, "refreshHistory");
-    safe(() => { xferTabs?.ui.render(); xferTabs?.refreshPreview(); }, "xferTabs");
+    safe(() => { xferTabs?.ui.render(); xferTabs?.refreshPreview(); syncAsciiScopeLabels(); }, "xferTabs");
     safe(() => redrawRx(true), "redrawRx");
     safe(sqRender, "sqRender");            // 画布节点正文 + 右侧配置面板，都是运行时拼的
     safe(netipPaint, "netipPaint"); // 顶栏归属地 / 设置摘要按当前语言重画
