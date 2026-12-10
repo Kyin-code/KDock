@@ -64,8 +64,7 @@ window.kdockUiScale = () => uiScaleValue();
 
 function lazyPageError(page, error) {
   const message = `${en("页面加载失败：")}${page}: ${error && error.message ? error.message : error}`;
-  toast(message);
-  pushSys(message);
+  toast(message, true);
 }
 
 /* ── 悬停提示：自绘气泡（接管原生 title）─────────────────────────────────────
@@ -206,9 +205,6 @@ const rxFramingReady = import("./rx-framing.js")
   .catch(() => {});
 let xferTabs = null;
 function activeMainSlotId() { return xferTabs ? xferTabs.manager.activeLinkId : 1; }
-function pushBgSys(slotId, text) {
-  xferTabs?.pushBgEntry(slotId, { dir: "SYS", ts_ms: Date.now(), text, hex: "", ascii: "" });
-}
 const rxFramingSync = (save = false) => rxFramingReady.then(() => rxFramingApply(mode, save, activeMainSlotId()));
 let tailEntry = null;      // "正在长的半行"（设备还没发换行），渲染在最后一行、就地更新
 let rxEntryNo = 0;
@@ -682,7 +678,9 @@ function bindEncoding() {
     localStorage.setItem("kdock_enc", encMode);
     gbkCache.clear();
     redrawRx();
-    pushSys(`显示编码已切到 ${encMode.toUpperCase()}`);
+    const msg = `${en("显示编码已切到 ")}${encMode.toUpperCase()}`;
+    toast(msg, false);
+    void notify({ level: "info", title: en("显示编码"), message: msg, duration: 2400, dedupeKey: "xfer-encoding" });
   };
 }
 
@@ -1216,12 +1214,7 @@ async function doOpen() {
     const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
     toast(shown, false);
     void notify({ level: "success", title: en("已连接"), message: shown, duration: 3200, dedupeKey: "main-link" });
-    if (sid === activeMainSlotId()) {
-      pushSys(msg);
-      saveTransferPrefs();
-    } else {
-      pushBgSys(sid, msg);
-    }
+    if (sid === activeMainSlotId()) saveTransferPrefs();
     if (endpoint.mode === "ssh") {
       try {
         await (await sshHistoryController()).record(endpoint);
@@ -1249,9 +1242,9 @@ async function doClose() {
   try {
     await xferTabs?.flushArchive(sid, true);
     const msg = await invoke("close_transport", { slotId: sid });
-    toast(window.kdockTranslateText ? window.kdockTranslateText(msg) : msg);
-    if (sid === activeMainSlotId()) pushSys(msg);
-    else pushBgSys(sid, msg);
+    const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
+    toast(shown, false);
+    void notify({ level: "info", title: en("已断开"), message: shown, duration: 2800, dedupeKey: "main-link" });
   } catch (e) {
     toast(String(e), true);
   } finally {
@@ -1713,17 +1706,13 @@ async function flList() {
     else sel.selectedIndex = 0;      // 动态塞进去的 option 不会自动选中第一项
     flSyncButtons();
     flState(`${items.length} ${en("项")}`);
-    pushSys(`[文件] ${dir} 共 ${items.length} 项`);
-    for (const it of items) {
-      pushSys(`[文件]   ${it.is_dir ? "D" : "F"} ${String(it.size).padStart(10)}  ${it.name}`);
-    }
   } catch (e) {
     if (my !== flSeq) return;
     flEntries = [];
     $("fl-items").innerHTML = '<option value="">' + en("（读不到）") + '</option>';
     flSyncButtons();
     flState("失败: " + e, "err");
-    pushSys(`[文件] 列目录失败: ${e}`);
+    toast(String(e), true);
   }
 }
 
@@ -1754,7 +1743,7 @@ async function flPull() {
     const d0 = picked.replace(/[\\/][^\\/]*$/, "");
     if (d0) $("fl-save-dir").value = d0;
   } catch (e) {
-    pushSys(`[文件] 没弹出保存对话框(${e})，按默认路径存`);
+    void notify({ level: "warn", title: en("文件管理"), message: String(e), duration: 4000, dedupeKey: "fl-save-dlg" });
   }
   localStorage.setItem("kdock_save_dir", $("fl-save-dir").value.trim());
   flState(`传输中 ... ${path}`);
@@ -1773,11 +1762,11 @@ async function flPull() {
       r = await invoke("device_pull", { path, saveTo: save });
     }
     flState(`已保存到 ${save}   ${r.bytes} B   crc32=${hex8(r.crc32)}`, "ok");
-    toast(`已保存到 ${save}（${r.bytes} B）`);
-    pushSys(`[文件] 已保存到 ${save}   ${r.bytes} B   crc32=${hex8(r.crc32)}`);
+    toast(`已保存到 ${save}（${r.bytes} B）`, false);
+    void notify({ level: "success", title: en("文件管理"), message: `${save} (${r.bytes} B · CRC32 ${hex8(r.crc32)})`, duration: 3600, dedupeKey: "fl-xfer" });
   } catch (e) {
     flState("失败: " + e, "err");
-    pushSys(`[文件] 取文件失败: ${e}`);
+    toast(String(e), true);
   }
 }
 
@@ -1829,7 +1818,7 @@ async function flOpenNet() {
     });
     flNetId = Number(r.id) || 0;
     flState(`${r.label}  ${r.note || ""}`, "ok");
-    pushSys(`[文件] 已连接 ${r.label}${r.note ? "（" + r.note + "）" : ""}`);
+    void notify({ level: "success", title: en("文件管理"), message: `${r.label}${r.note ? " (" + r.note + ")" : ""}`, duration: 3200, dedupeKey: "fl-net" });
     localStorage.setItem("kdock_fl_net", JSON.stringify({
       proto, host: $("fl-net-host").value.trim(), port: $("fl-net-port").value.trim(),
       user: $("fl-net-user").value.trim(),
@@ -1844,7 +1833,6 @@ async function flOpenNet() {
   } catch (e) {
     flNetId = 0;
     flState(en("失败: ") + e, "err");
-    pushSys(`[文件] ${proto.toUpperCase()} 连接失败: ${e}`);
     toast(String(e), true);
   } finally {
     flNetOpening = false;
@@ -1857,7 +1845,7 @@ async function flCloseNet(silent) {
     const oldId = flNetId;
     flNetId = 0;
     await invoke("netfs_close", { id: oldId }).catch(() => {});
-    if (!silent) pushSys(`[文件] 已断开 ${flNetProto().toUpperCase()}（#${oldId}）`);
+    if (!silent) void notify({ level: "info", title: en("文件管理"), message: `${flNetProto().toUpperCase()} #${oldId}`, duration: 2600, dedupeKey: "fl-net" });
   }
   flState(en("未连接"));
   flEntries = [];
@@ -1892,7 +1880,8 @@ async function tftpSrvStart() {
     tftpSrvOn = true;
     localStorage.setItem("kdock_tftp", JSON.stringify({ root, port: r.port, write: !!$("fl-tftp-write").checked }));
     tftpSrvState(`已启动 · UDP ${r.port} · ${r.root}`, "ok");
-    pushSys(`[TFTP] 服务端已启动：UDP ${r.port}，根目录 ${r.root}`);
+    tftpSrvLog(`UDP ${r.port} · ${r.root}`);
+    void notify({ level: "success", title: "TFTP", message: `UDP ${r.port} · ${r.root}`, duration: 3200, dedupeKey: "fl-tftp" });
   } catch (e) {
     tftpSrvOn = false;
     tftpSrvState(en("启动失败: ") + e, "err");
@@ -2039,11 +2028,11 @@ $("fl-send").onclick = async () => {
       crc = await invoke("device_upload", { path, data: flSendFile.bytes });
     }
     flState(`已发送 ${n} B  crc32=${hex8(crc)}`, "ok");
-    pushSys(`[文件] 已发送 ${path}   ${n} B   crc32=${hex8(crc)}`);
+    void notify({ level: "success", title: en("文件管理"), message: `${path} (${n} B · CRC32 ${hex8(crc)})`, duration: 3400, dedupeKey: "fl-xfer" });
     flList();                                  // 刷新列表，能马上看到
   } catch (e) {
     flState("失败: " + e, "err");
-    pushSys(`[文件] 发送失败: ${e}`);
+    toast(String(e), true);
   }
 };
 
@@ -3174,7 +3163,7 @@ async function flLoadDevs(quiet) {
     });
     if (Array.from(sel.options).some((o) => o.value === cur)) sel.value = cur;
   } catch (e) {
-    if (!quiet) pushSys(`[烧录] openocd 器件库读取失败: ${e}`);
+    if (!quiet) { flashLog(`[openocd] 器件库读取失败: ${e}\n`); toast(String(e), true); }
   }
   flBootSet(68, "枚举 J-Link / CMSIS-DAP…");
   // 2) J-Link 的 JLinkDevices.xml
@@ -3196,7 +3185,7 @@ async function flLoadDevs(quiet) {
   flBootSet(88, "整理器件列表…");
   $("fl-dev-src").textContent = FL_DEVS_SRC;
   $("fl-dev-src").title = FL_DEVS_SRC;        // 窄窗会截断成省略号，悬停能看全
-  if (!quiet) pushSys(`[烧录] ${FL_DEVS_SRC}`);
+  if (!quiet) flashLog(`${FL_DEVS_SRC}\n`);
   flRenderDevs();
 }
 
@@ -3238,13 +3227,11 @@ async function flPickDev(x) {
     $("fl-tool").value = "jlink";
     $("fl-target").value = x.name;
     flashSync();
-    pushSys(`[烧录] 选 J-Link 器件：${x.name}${x.core ? " (" + x.core + ")" : ""}`);
     return toast(`J-Link 器件 = ${x.name}`);
   }
   if (x.group === "target") {
     $("fl-target").value = x.name;
     flashSync();
-    pushSys(`[烧录] 选目标芯片：${x.name}`);
     return toast(`目标芯片 = ${x.name}`);
   }
   if (x.group === "interface") {
@@ -3260,7 +3247,6 @@ async function flPickDev(x) {
     if (t) { $("fl-target").value = t[1]; got.push(`芯片 ${t[1]}`); }
     if (i && Array.from($("fl-adapter").options).some((o) => o.value === i[1])) { $("fl-adapter").value = i[1]; got.push(`适配器 ${i[1]}`); }
     flashSync();
-    pushSys(`[烧录] 开发板 ${x.name}：${got.join(" / ") || "里面没写 target/interface"}`);
     toast(got.length ? `开发板 ${x.name}: 已选 ${got.join(" / ")}` : `开发板 ${x.name} 里没写 target/interface，芯片得手选`);
   } catch (e) { toast("读板级 cfg 失败: " + e); }
 }
@@ -3387,7 +3373,7 @@ async function flashAction(action) {
       : (FL_CFG.stm32cli || t.exe);
     if (o.tool === "openocd" && FL_CFG.openocd_scripts) args = ["-s", FL_CFG.openocd_scripts, ...args];
     if (o.extra) args = [...args, ...o.extra.split(/\s+/).filter(Boolean)];
-    pushSys(`[烧录] ${o.tool} = ${exe}`);
+    flashLog(`> ${exe} ${args.join(" ")}\n`);
     await invoke("flash_run", { exe, args });
   } catch (e) {
     flashLog(`启动失败: ${e}\n`);
@@ -3427,11 +3413,9 @@ function bindFlash() {
       invoke("file_size", { path: path0 }).then((n) => {
         const kb = (n / 1024).toFixed(1);
         const isBin = /\.bin$/i.test(path0);
-        toast(`已选 ${path0.replace(/^.*[\\/]/, "")}（${kb} KB）${isBin ? " · bin 需要地址 " + $("fl-addr").value : " · 自带地址"}`);
-        pushSys(`[烧录] 已选文件: ${path0} (${kb} KB)${isBin ? "，bin，起始地址 " + $("fl-addr").value : ""}`);
+        toast(`已选 ${path0.replace(/^.*[\\/]/, "")}（${kb} KB）${isBin ? " · bin 需要地址 " + $("fl-addr").value : " · 自带地址"}`, false);
       }).catch(() => {
-        toast("已选 " + path0);
-        pushSys(`[烧录] 已选文件: ${path0}`);
+        toast("已选 " + path0, false);
       });
       flashSync();
     } catch (e) { toast("选文件失败: " + e); }
@@ -3513,7 +3497,8 @@ function flashBootstrap() {
     flBootHide();
   })().catch((e) => {
     flBootSet(100, "加载失败: " + e);
-    pushSys("[烧录] 器件库加载失败: " + e);
+    flashLog(`器件库加载失败: ${e}\n`);
+    toast(String(e), true);
     setTimeout(flBootHide, 1200);
   });
 }
@@ -4008,7 +3993,7 @@ async function scShotSave() {
 
 async function scAsk(cmd) {
   const r = await invoke("scope_cmd", { cmd });
-  pushSys(`[示波器] ${cmd} -> ${r || "(无回复)"}`);
+  scLog(`${cmd} -> ${r || "(无回复)"}`);
   return r;
 }
 
@@ -4021,7 +4006,7 @@ function bindScope() {
       const idn = await invoke("scope_open", { host, port });
       scStatus(idn || en("已连接"), "ok");
       scLog(`已连接 ${host}:${port} → ${idn}`);
-      pushSys(`[示波器] 已连接: ${idn}`);
+      void notify({ level: "success", title: en("示波器"), message: idn || `${host}:${port}`, duration: 3200, dedupeKey: "scope-link" });
       devHistRemember("sc-host", host);
       devHistRemember("sc-port", String(port));
       await new Promise((r) => setTimeout(r, 150));   // 让示波器把命令队列消化一下
@@ -4031,9 +4016,8 @@ function bindScope() {
       await scMeasureNow();
     } catch (e) {
       scStatus(en("连接失败"), "err");
-      toast(String(e));
+      toast(String(e), true);
       scLog(String(e));
-      pushSys(`[示波器] ${e}`);
     }
   };
   $("sc-close").onclick = async () => {
@@ -4224,8 +4208,8 @@ async function capSaveShot() {
   cv.getContext("2d").drawImage(img, 0, 0);
   try {
     const path = await invoke("scope_save_png", { path: picked, dataUrl: cv.toDataURL("image/png") });
-    toast(en("已保存：") + path);
-    pushSys("[屏幕共享] 画面已保存：" + path);
+    toast(en("已保存：") + path, false);
+    void notify({ level: "success", title: en("屏幕共享"), message: path, duration: 3200, dedupeKey: "cap-save" });
   } catch (e) { toast(String(e)); }
 }
 
@@ -4299,7 +4283,10 @@ async function capStopShared(quiet) {
   capSession = 0;
   if (capBackend === "desktop") await invoke("capture_stop").catch(() => {});
   else if (sid) await invoke("rs_stop", { id: sid }).catch(() => {});
-  if (!quiet) { capState(en("已停止")); pushSys("[屏幕共享] 已停止"); }
+  if (!quiet) {
+    capState(en("已停止"));
+    void notify({ level: "info", title: en("屏幕共享"), message: en("已停止"), duration: 2400, dedupeKey: "cap-state" });
+  }
 }
 
 async function bindCapture() {
@@ -4348,9 +4335,15 @@ async function bindCapture() {
         : (await invoke("rs_open", capRsArgs())).id;
       capSession = Number(sid) || 0;
       capState(capBackend === "desktop" ? "采集中…" : "连接中…", "ok");
-      pushSys(capBackend === "desktop"
-        ? `[屏幕共享] 桌面开始（显示器 ${$("cap-mon").value}，${$("cap-fps").value}fps，画质 ${$("cap-q").value}）`
-        : `[屏幕共享] ${CAP_SRC_LABEL[capSrcName()]} 开始：${capRsArgs().url || $("cap-vnc-host").value}`);
+      void notify({
+        level: "success",
+        title: en("屏幕共享"),
+        message: capBackend === "desktop"
+          ? `${en("显示器 ")}${$("cap-mon").value} · ${$("cap-fps").value}fps`
+          : `${CAP_SRC_LABEL[capSrcName()]} · ${capRsArgs().url || $("cap-vnc-host").value}`,
+        duration: 2800,
+        dedupeKey: "cap-state",
+      });
     } catch (e) {
       capRunning = false;
       capWanted = false;
@@ -4555,7 +4548,7 @@ function renderAdbWireless(services) {
           await adbMdnsScan(true);
         } else {
           await adbConnectWireless(r);
-          pushSys("[ADB] " + T("已连接") + " " + r.host + ":" + r.port);
+          void notify({ level: "success", title: en("安卓 ADB"), message: `${T("已连接")} ${r.host}:${r.port}`, duration: 3000, dedupeKey: "adb-link" });
         }
       } catch (e) {
         const m = String(e);
@@ -4641,7 +4634,7 @@ async function adbRefreshDevices(silent) {
       adbState(`${list.length} 台（${ok} 台可用）`, ok ? "ok" : "err");
     }
     renderAdbWireless(adbMdnsLast);
-    if (!silent) pushSys(`[ADB] 设备 ${list.length} 台：${list.map((x) => x.serial + "(" + x.state + ")").join(", ") || "无"}`);
+    if (!silent) toast(`ADB: ${list.length}`, false);
   } catch (e) {
     adbDevs = [];
     $("adb-dev").innerHTML = '<option value="">' + en("（adb 不可用）") + '</option>';
@@ -4667,7 +4660,7 @@ async function adbMirrorStart() {
     });
     adbSession = Number(sid) || 0;
     adbState("投屏中（抓屏轮询）", "ok");
-    pushSys(`[ADB] 开始投屏 ${serial}`);
+    void notify({ level: "success", title: en("安卓 ADB"), message: serial, duration: 2600, dedupeKey: "adb-mirror" });
   } catch (e) {
     adbMirroring = false;
     adbState(en("投屏失败: ") + e, "err");
@@ -4679,7 +4672,10 @@ async function adbStopMirror(quiet) {
   adbMirroring = false;
   adbSession = 0;
   await invoke("adb_mirror_stop").catch(() => {});
-  if (had && !quiet) { adbState("投屏已停止"); pushSys("[ADB] 已停止投屏"); }
+  if (had && !quiet) {
+    adbState("投屏已停止");
+    void notify({ level: "info", title: en("安卓 ADB"), message: en("已停止"), duration: 2400, dedupeKey: "adb-mirror" });
+  }
 }
 function adbOnShow() {
   if (!adbReady) adbReady = adbInit();
@@ -4720,7 +4716,7 @@ async function adbAutoConnectAfterPair(guid, host, wlLog) {
   try {
     const result = await adbConnectWireless(service);
     wlLog(result.text || en("已连接"));
-    pushSys(`[ADB] 自动连接 ${service.host}:${service.port}`);
+    void notify({ level: "success", title: en("安卓 ADB"), message: `${service.host}:${service.port}`, duration: 3000, dedupeKey: "adb-link" });
     return true;
   } catch (error) {
     wlLog(en("自动连接失败：") + String(error));
@@ -4791,7 +4787,7 @@ function bindAdb() {
       const guid = pairGuidFromText(text);
       adbPairedRemember({ guid, host: a.host });
       wlLog(text || en("配对成功"));
-      pushSys("[ADB] " + en("配对成功，正在自动连接"));
+      void notify({ level: "success", title: en("安卓 ADB"), message: en("配对成功，正在自动连接"), duration: 3000, dedupeKey: "adb-link" });
       await adbAutoConnectAfterPair(guid, a.host, wlLog);
     } catch (e) {
       const m = String(e);
@@ -4833,7 +4829,7 @@ function bindAdb() {
     try {
       const r = await invoke("adb_scrcpy_run", { serial: adbSerial(), args: $("adb-scrcpy-args").value.trim() });
       adbLog(`scrcpy 已启动（pid ${r.pid}）：${r.exe}`);
-      pushSys(`[ADB] scrcpy 已启动（pid ${r.pid}）`);
+      void notify({ level: "success", title: en("安卓 ADB"), message: `scrcpy (pid ${r.pid})`, duration: 2800, dedupeKey: "adb-mirror" });
     } catch (e) { adbLog("scrcpy 启动失败：" + e); toast(String(e)); }
   };
   $("adb-scrcpy-stop").onclick = () => invoke("adb_scrcpy_stop").catch(() => {});
@@ -8513,9 +8509,9 @@ function bindAsciiMode() {
       }
       if (!asciiMode) return;
       $("rx").focus();
-      pushSys("ASCII 交互已开启");
+      void notify({ level: "info", title: "ASCII", message: en("ASCII 交互已开启"), duration: 2200, dedupeKey: "xfer-ascii" });
     } else {
-      pushSys("ASCII 交互已关闭");
+      void notify({ level: "info", title: "ASCII", message: en("ASCII 交互已关闭"), duration: 2200, dedupeKey: "xfer-ascii" });
       resetAsciiLine();
     }
     redrawRx();
@@ -14234,7 +14230,7 @@ function agOn(name, fn) {
       await fn(ev);
     } catch (e) {
       window.__agErr = (window.__agErr || []).concat([name + ": " + (e && e.message ? e.message : String(e))]);
-      pushSys(`[agent] 事件 ${name} 处理失败：${e}`);
+      void notify({ level: "error", title: "Agent", message: `${name}: ${e}`, dedupeKey: `ag-ev-${name}` });
     }
   });
 }
@@ -14384,7 +14380,7 @@ async function bindAgentEvents() {
   });
   await agOn("agent://log", (ev) => {
     const t = (ev.payload && ev.payload.text) || "";
-    if (t) pushSys(t.replace(/\n$/, ""));
+    if (t) toast(t.replace(/\n$/, ""), false);
   });
   await agOn("agent://approval", (ev) => {
     const p = ev.payload || {};
@@ -15086,7 +15082,7 @@ async function main() {
     capRunning = false;
     capSyncButtons();
     capState("出错: " + (p.msg != null ? p.msg : p), "err");
-    pushSys(`[捕获] ${p.msg != null ? p.msg : p}`);
+    void notify({ level: "error", title: en("屏幕共享"), message: String(p.msg != null ? p.msg : p), dedupeKey: "cap-err" });
   });
   await listen("capture://stopped", (ev) => {
     const p = ev.payload || {};
@@ -15105,12 +15101,12 @@ async function main() {
     const p = ev.payload || {};
     if (!capEventMine(p)) return;
     if (p.w) capWH = { w: Number(p.w) || 0, h: Number(p.h) || 0 };
-    if (p.name) pushSys(`[屏幕共享] ${p.name} · ${p.w}x${p.h}`);
+    if (p.name) capState(`${p.name} · ${p.w}x${p.h}`, "ok");
   });
   await listen("rs://clipboard", (ev) => {
     const p = ev.payload || {};
     if (!capEventMine(p) || !p.text) return;
-    pushSys("[VNC] 被控端剪贴板：" + String(p.text).slice(0, 200));
+    void notify({ level: "info", title: "VNC", message: String(p.text).slice(0, 160), duration: 3000, dedupeKey: "vnc-clip" });
   });
   await listen("rs://error", (ev) => {
     const p = ev.payload || {};
@@ -15119,7 +15115,7 @@ async function main() {
     capWanted = false;
     capSyncButtons();
     capState("出错: " + (p.msg != null ? p.msg : p), "err");
-    pushSys(`[屏幕共享] ${p.msg != null ? p.msg : p}`);
+    void notify({ level: "error", title: en("屏幕共享"), message: String(p.msg != null ? p.msg : p), dedupeKey: "cap-err" });
   });
   await listen("rs://stopped", (ev) => {
     const p = ev.payload || {};
@@ -15158,21 +15154,23 @@ async function main() {
   });
   await listen("flash://log", (ev) => {
     const s = String(ev.payload || "");
-    pushSys(s.replace(/[\r\n]+$/, ""));
     flashLog(s);
   });
   await listen("flash://done", (ev) => {
     // 常见坑：openocd(libusb 版) 认不到用 SEGGER 驱动的 J-Link —— 给一句可操作的提示
     const lw = logPlainText("fl-log");
     if (lw.includes("No J-Link device found") || lw.includes("LIBUSB_ERROR_NOT_SUPPORTED")) {
-      pushSys("[烧录] 提示：这个 openocd 是 libusb 版，认不到用 SEGGER 驱动的 J-Link；用 J-Link 探头时请把「工具」切成 J-Link Commander（openocd 适合 CMSIS-DAP / ST-Link 探头）");
+      const hint = "[烧录] 提示：这个 openocd 是 libusb 版，认不到用 SEGGER 驱动的 J-Link；用 J-Link 探头时请把「工具」切成 J-Link Commander（openocd 适合 CMSIS-DAP / ST-Link 探头）";
+      flashLog(`${hint}\n`);
+      void notify({ level: "warn", title: en("烧录"), message: hint, duration: 7000, dedupeKey: "flash-jlink-hint" });
     }
     const code = ev.payload;
     const okk = code === 0;
     flashLog(`\n===== 结束，退出码 ${code} =====\n`);
-    pushSys(`[烧录] 结束，退出码 ${code}${okk ? "（成功）" : "（失败）"}`);
     $("fl-log").classList.toggle("err", !okk);
-    toast(okk ? "烧录器正常结束" : `烧录器退出码 ${code}`);
+    const doneMsg = okk ? en("烧录器正常结束") : `${en("烧录")} · exit ${code}`;
+    toast(doneMsg, !okk, true);
+    void notify({ level: okk ? "success" : "error", title: en("烧录"), message: doneMsg, duration: okk ? 3200 : 6500, dedupeKey: "flash-done" });
   });
   await listen("seq://data", (ev) => {
     const p = ev.payload || {};
@@ -15180,7 +15178,9 @@ async function main() {
   });
   window.__sqRx = sqRx;      // 便于自测/排障看中控收包
   await listen("seq://closed", (ev) => {
-    pushSys(`[中控] 连接 #${ev.payload} 已断开`);
+    const msg = `#${ev.payload} ${en("已断开")}`;
+    sqLog(msg);
+    void notify({ level: "warn", title: en("中控编排"), message: msg, duration: 4000, dedupeKey: `seq-closed-${ev.payload}` });
   });
   await listen("ports-changed", (ev) => {
     const list = ev.payload || [];
@@ -15188,7 +15188,13 @@ async function main() {
   });
   await listen("ports-changed-note", (ev) => {
     const list = ev.payload || [];
-    pushSys(`串口列表变化: ${list.length ? list.join(", ") : "（无串口）"}`);
+    void notify({
+      level: "info",
+      title: en("串口变动"),
+      message: list.length ? list.join(", ") : en("（无串口）"),
+      duration: 3000,
+      dedupeKey: "ports-changed",
+    });
   });
   await listen("link://data", (ev) => {
     const p = ev.payload || {};
@@ -15228,10 +15234,9 @@ async function main() {
     if (xferTabs) xferTabs.syncAgentOpened(slotId, p.endpoint, applyEndpointToUi);
     else if (slotId === activeMainSlotId()) applyEndpointToUi(p.endpoint);
     const desc = p.endpoint.port ? `${p.endpoint.mode} ${p.endpoint.port}` : (p.endpoint.mode || "");
-    const line = `[Agent] 已打开主连接#${slotId}：${desc}`;
-    if (slotId === activeMainSlotId()) pushSys(line);
-    else pushBgSys(slotId, line);
-    toast(en("agent 连上了主连接：") + (p.endpoint.mode || ""));
+    const msg = `${en("主连接")}#${slotId} · ${desc}`;
+    toast(en("agent 连上了主连接：") + (p.endpoint.mode || ""), false);
+    void notify({ level: "info", title: "Agent", message: msg, duration: 3200, dedupeKey: `main-link-agent-${slotId}` });
     refreshStats();
   });
   await listen("log://tx", (ev) => {
@@ -15260,17 +15265,22 @@ async function main() {
   await listen("link://reconnecting", (ev) => {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
     const attempt = (raw && typeof raw === "object") ? raw.attempt : raw;
-    const line = `[链路] 连接断了，1.5s 后重连（第 ${attempt} 次）...`;
-    if (slotId !== activeMainSlotId()) { pushBgSys(slotId, line); refreshStats(); return; }
-    chipSet(LANG === "en" ? `Reconnecting ${attempt}/20` : `重连中 ${attempt}/20`, false);
-    pushSys(line);
+    const tag = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `[${en("主连接")}#${slotId}] ` : "";
+    const msg = LANG === "en" ? `${tag}Reconnecting (${attempt}/20)...` : `${tag}连接中断，1.5s 后重连（第 ${attempt}/20 次）…`;
+    if (slotId === activeMainSlotId()) {
+      chipSet(LANG === "en" ? `Reconnecting ${attempt}/20` : `重连中 ${attempt}/20`, false);
+    } else {
+      refreshStats();
+    }
+    void notify({ level: "warn", title: en("正在重连"), message: msg, duration: 4000, dedupeKey: `main-link-reconn-${slotId}` });
   });
   await listen("link://reconnected", (ev) => {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
     const attempt = (raw && typeof raw === "object") ? raw.attempt : raw;
-    toast(LANG === "en" ? `Reconnected automatically (attempt ${attempt})` : `断线后自动重连成功（第 ${attempt} 次）`);
-    const line = `[链路] 重连成功（第 ${attempt} 次）`;
-    if (slotId === activeMainSlotId()) pushSys(line); else pushBgSys(slotId, line);
+    const tag = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `[${en("主连接")}#${slotId}] ` : "";
+    const msg = LANG === "en" ? `${tag}Reconnected automatically (attempt ${attempt})` : `${tag}断线后自动重连成功（第 ${attempt} 次）`;
+    toast(msg, false);
+    void notify({ level: "success", title: en("已重连"), message: msg, duration: 3200, dedupeKey: `main-link-reconn-${slotId}` });
     refreshStats();
   });
   await listen("link://error", (ev) => {
@@ -15280,22 +15290,27 @@ async function main() {
     const tag = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `[${en("主连接")}#${slotId}] ` : "";
     toast(tag + shown, true, true);
     void notify({ level: "error", title: en("连接异常"), message: tag + shown, dedupeKey: `main-link-err-${slotId}` });
-    if (slotId === activeMainSlotId()) { stopLoop(); pushSys(msg); } else pushBgSys(slotId, msg);
+    if (slotId === activeMainSlotId()) stopLoop();
     refreshStats();
   });
   await listen("link://state", (ev) => {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
     const s = (raw && typeof raw === "object" && "state" in raw) ? String(raw.state) : String(raw);
     const isActive = slotId === activeMainSlotId();
-    const emitLine = (txt) => (isActive ? pushSys(txt) : pushBgSys(slotId, txt));
-    if (s === "connected") emitLine("TCP 客户端已接入");
-    else if (s === "closed") { if (isActive) stopLoop(); emitLine("对端已断开"); void xferTabs?.flushArchive(slotId, true); }
-    else if (s === "reconnect-failed") {
+    const tag = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `[${en("主连接")}#${slotId}] ` : "";
+    if (s === "connected") {
+      void notify({ level: "success", title: en("客户端已接入"), message: tag + en("TCP 客户端已接入"), duration: 3200, dedupeKey: `main-link-state-${slotId}` });
+    } else if (s === "closed") {
       if (isActive) stopLoop();
-      emitLine("[链路] 自动重连失败，请手动重连");
+      void xferTabs?.flushArchive(slotId, true);
+      void notify({ level: "warn", title: en("连接已断开"), message: tag + en("对端已断开"), duration: 4200, dedupeKey: `main-link-state-${slotId}` });
+    } else if (s === "reconnect-failed") {
+      if (isActive) stopLoop();
       toast(en("自动重连失败，请手动重连"), true, true);
-      void notify({ level: "error", title: en("自动重连失败"), message: en("自动重连失败，请手动重连"), dedupeKey: `main-link-err-${slotId}` });
-    } else emitLine(`[链路] ${s}`);
+      void notify({ level: "error", title: en("自动重连失败"), message: tag + en("自动重连失败，请手动重连"), dedupeKey: `main-link-err-${slotId}` });
+    } else {
+      void notify({ level: "info", title: en("连接状态"), message: tag + s, duration: 3200, dedupeKey: `main-link-state-${slotId}` });
+    }
     refreshStats();
   });
 

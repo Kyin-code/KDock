@@ -1277,9 +1277,9 @@ export async function createTransferTabsBridge(ctx) {
       rememberRootDir(p);
       const n = await invoke("save_session", { path: p, slotId: manager.activeLinkId });
       outPathSet(p);
-      toast(`已保存 ${n} 行到 ${p}`);
-      pushSys(`[会话] 已保存 ${n} 行到 ${p}`);
-    } catch (e) { toast(String(e)); }
+      toast(`已保存 ${n} 行到 ${p}`, false);
+      void window.kdockNotify?.show?.({ level: "success", title: en("保存会话"), message: `${n} · ${p}`, duration: 3200, dedupeKey: "xfer-session" });
+    } catch (e) { toast(String(e), true); }
   }
 
   async function loadSession({ dlgOpen, toast, pushSys, outPathSet, reloadFromBackend }) {
@@ -1297,10 +1297,10 @@ export async function createTransferTabsBridge(ctx) {
       rememberRootDir(path0);
       const n = await invoke("load_session", { path: path0, slotId: manager.activeLinkId });
       outPathSet(path0);
-      toast(`已从 ${path0} 加载 ${n} 行`);
-      pushSys(`[会话] 已从 ${path0} 加载 ${n} 行`);
+      toast(`已从 ${path0} 加载 ${n} 行`, false);
+      void window.kdockNotify?.show?.({ level: "info", title: en("加载会话"), message: `${n} · ${path0}`, duration: 3200, dedupeKey: "xfer-session" });
       await reloadFromBackend();
-    } catch (e) { toast(String(e)); }
+    } catch (e) { toast(String(e), true); }
   }
 
   async function exportCsv({ dlgSave, toast, pushSys, outPathSet }) {
@@ -1311,9 +1311,9 @@ export async function createTransferTabsBridge(ctx) {
       rememberRootDir(p);
       const n = await invoke("export_csv", { path: p, slotId: manager.activeLinkId });
       outPathSet(p);
-      toast(`已导出 ${n} 行到 ${p}`);
-      pushSys(`[会话] 已导出 ${n} 行到 ${p}`);
-    } catch (e) { toast(String(e)); }
+      toast(`已导出 ${n} 行到 ${p}`, false);
+      void window.kdockNotify?.show?.({ level: "success", title: en("导出 CSV"), message: `${n} · ${p}`, duration: 3200, dedupeKey: "xfer-session" });
+    } catch (e) { toast(String(e), true); }
   }
 
   function flushTabPending(tab) {
