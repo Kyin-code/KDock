@@ -5202,10 +5202,33 @@ function sqEnsureStart() {
     sqGraph.nodes.unshift({ id: sqNewId(), type: "start", x: 70, y: 40 });
   }
 }
+function sqDefaultMainConn() {
+  return `main#${activeMainSlotId()}`;
+}
+function sqMigrateLegacyConns() {
+  const slots = xferTabs ? xferTabs.listWorkflowSlots() : [];
+  let migrated = 0;
+  let needsAttention = 0;
+  for (const n of sqGraph.nodes || []) {
+    if (!n || n.type !== "step") continue;
+    const raw = n.conn == null ? "" : String(n.conn).trim();
+    if (!raw || raw === "main") {
+      if (slots.length === 1 && Number(slots[0]?.id) > 0) {
+        n.conn = `main#${slots[0].id}`;
+        migrated += 1;
+      } else {
+        n.conn = "main";
+        needsAttention += 1;
+      }
+    }
+  }
+  if (migrated > 0) sqSave();
+  return { migrated, needsAttention };
+}
 function sqNewNode(type) {
   const n = { id: sqNewId(), type, x: 0, y: 0 };
   if (type === "step") {
-    n.conn = "main"; n.payload = ""; n.hex = false;
+    n.conn = sqDefaultMainConn(); n.payload = ""; n.hex = false;
     n.wait = false; n.expect = ""; n.timeout = 5000; n.after = 0;
     n.waitMode = "contains"; n.expectIc = false; n.maskMask = "";
     n.host = "192.168.1.100"; n.port = 23; n.localPort = 0;
@@ -5457,13 +5480,15 @@ function sqCenterOn(id) {
   sqRedrawEdges();
 }
 function sqConnLabel(id) {
-  const s = String(id == null ? "main" : id);
-  if (s === "main") return "主连接";
+  const s = String(id == null ? "" : id).trim();
+  if (s === "main:all") return en("所有已连接传输页（广播）");
+  if (!s || s === "main") return en("⚠ 旧版未编号（需指定）");
   const m = /^main#(\d+)$/.exec(s);
   if (m) {
     const t = xferTabs?.manager.getLinkTab(Number(m[1]));
+    if (!t && xferTabs) return `${en("主连接")}#${m[1]} (${en("已关闭")})`;
     const lbl = t?.stats?.label || t?.prefs?.port || t?.prefs?.sshHost || t?.prefs?.tcpClientHost || "";
-    return lbl ? `主连接#${m[1]} ${lbl}` : `主连接#${m[1]}`;
+    return lbl ? `${en("主连接")}#${m[1]} ${lbl}` : `${en("主连接")}#${m[1]}`;
   }
   const c = sqConns.find((x) => String(x.id) === s);
   return c ? ("#" + c.id + " " + c.label) : ("#" + s);
@@ -5657,22 +5682,41 @@ function sqRenderCfgInner() {
     return c;
   };
   if (n.type === "step") {
-    // 1) 连接：每步都绑一个连接
+    // 1) 连接：每步都绑一个明确编号的传输页，或显式广播 / 中控 / 临时连接（移除无标号「主连接」）
     const sel = document.createElement("select");
     const add = (v, t2) => { const o = document.createElement("option"); o.value = v; o.textContent = t2; sel.appendChild(o); };
-    add("main", "主连接（传输页）");
-    for (const s of (xferTabs ? xferTabs.listWorkflowSlots() : [])) {
-      add(s.conn, s.label ? `主连接#${s.id} · ${s.label}` : `主连接#${s.id}`);
+    const curConn = String(n.conn || "").trim();
+    const mainSlots = xferTabs ? xferTabs.listWorkflowSlots() : [{ conn: "main#1", id: 1, label: "" }];
+    if (!curConn || curConn === "main") {
+      add("main", en("⚠ 旧版「主连接」（未编号，请改选）"));
     }
+    for (const s of mainSlots) {
+      add(s.conn, s.label ? `${en("主连接")}#${s.id} · ${s.label}` : `${en("主连接")}#${s.id}`);
+    }
+    if (/^main#\d+$/.test(curConn) && !mainSlots.some((s) => s.conn === curConn)) {
+      add(curConn, `${sqConnLabel(curConn)}`);
+    }
+    add("main:all", en("所有已连接传输页（广播）"));
     for (const c of sqConns) add(String(c.id), "#" + c.id + " " + c.label);
     add("tcp", "临时 TCP（本步指定 IP:端口）");
     add("udp", "临时 UDP（本步指定 IP:端口）");
     add("serial", "临时串口（本步指定 COM 口）");
     add("ssh", "临时 SSH（本步指定主机/账号）");
     add("local", "本机命令（ping 等）");
-    sel.value = n.conn || "main";
+    sel.value = curConn || "main";
     sel.onchange = () => { n.conn = sel.value; sqSave(); sqRenderCfg(); sqRefreshNode(n.id); };
     field("连接", sel);
+    if (!curConn || curConn === "main") {
+      const w = document.createElement("p");
+      w.className = "hint";
+      w.textContent = en("旧版无标号「主连接」在多开模式下已禁用，请改选具体编号或显式广播。");
+      box.appendChild(w);
+    } else if (curConn === "main:all") {
+      const w = document.createElement("p");
+      w.className = "hint";
+      w.textContent = en("显式广播：执行时向全部已连接的传输页发送，并在日志记录实际投递节点与数量。");
+      box.appendChild(w);
+    }
     if (n.conn === "serial") {
       const psel = document.createElement("select");
       const opts = Array.from($("ports").options).map((o) => [o.value, o.textContent]).filter((p2) => p2[0]);
@@ -5784,7 +5828,7 @@ function sqRenderCfgInner() {
 function sqRenderConns() {
   const box = $("sq-conns");
   box.innerHTML = "";
-  if (!sqConns.length) box.innerHTML = "<span class=\"lb\">（还没有中控连接；用「主连接」也可以）</span>";
+  if (!sqConns.length) box.innerHTML = "<span class=\"lb\">（还没有中控连接；用「主连接#N」也可以）</span>";
   sqConns.forEach((c) => {
     const row = document.createElement("div");
     row.className = "connrow";
@@ -5981,6 +6025,7 @@ async function sqRunGraph() {
       en,
       isStopped: () => sqStop,
       waiter: sqActiveWaiter,
+      getMainSlots: () => (xferTabs ? xferTabs.listWorkflowSlots() : []),
     });
     sqLastRunResult = out.result;
   } catch (err) {
@@ -6007,7 +6052,7 @@ function sqLoadExample() {
   const ping = mk("step", 70, 160, { conn: "local", cmd: "ping -n 1 -w 1000 192.168.1.100", cmdTimeout: 4000 });
   const d1 = mk("delay", 330, 250, { ms: 50 });
   const s23 = mk("step", 70, 300, { conn: "tcp", host: "192.168.1.100", port: 23, payload: "48 65 6C 6C 6F 0D 0A", hex: true, wait: true, expect: "", timeout: 3000, after: 200 });
-  const sCom = mk("step", 70, 450, { conn: "main", payload: "ls", wait: true, expect: "", timeout: 5000, after: 50 });
+  const sCom = mk("step", 70, 450, { conn: sqDefaultMainConn(), payload: "ls", wait: true, expect: "", timeout: 5000, after: 50 });
   // 服务端口那条路：发一帧自定义 HEX 协议，等设备回一帧
   const sSvc = mk("step", 620, 300, { conn: "tcp", host: "192.168.1.100", port: 6666,
     payload: "53 56 43 31 00 07 00 02 00 00 00 01 C3", hex: true,
@@ -6090,9 +6135,14 @@ function bindSeq() {
       if (!Array.isArray(v.nodes)) throw new Error("不是编排文件");
       sqGraph = { nodes: v.nodes, edges: v.edges || [] };
       sqSanitize();
+      const mig = sqMigrateLegacyConns();
       sqSel = null; sqSyncSeq();
       sqEnsureStart(); sqSave(); sqRender(); sqFit();
-      toast("已导入 " + sqGraph.nodes.length + " 节点 / " + sqGraph.edges.length + " 连线");
+      if (mig.needsAttention > 0) {
+        toast(`已导入，但有 ${mig.needsAttention} 个旧版未编号步骤需先指定主连接序号`, true, true);
+      } else {
+        toast("已导入 " + sqGraph.nodes.length + " 节点 / " + sqGraph.edges.length + " 连线");
+      }
     } catch (e) { toast(String(e)); }
   };
   sqBindCanvas();
@@ -14138,7 +14188,7 @@ const AG_HOST = {
       graph: sqGraph,
       mainSlots: xferTabs ? xferTabs.listWorkflowSlots() : [],
       kinds: agFlowKindsBrief(),
-      note: "edges 是 {from:'节点id',port:'输出端口名',to:'节点id'}；step.conn 可用 'main' 或 mainSlots 里的 'main#1'/'main#2'。",
+      note: "edges 是 {from:'节点id',port:'输出端口名',to:'节点id'}；step.conn 请使用 mainSlots 里的 'main#1'/'main#2'，如需显式广播给所有已连接传输页可用 'main:all'（不要使用无标号的 'main'）。",
     });
   },
   async flow_set(a) {
@@ -14148,10 +14198,13 @@ const AG_HOST = {
     sqGraph = { nodes: g.nodes, edges: Array.isArray(g.edges) ? g.edges : [] };
     sqSanitize();                                  // 已有体检：丢掉不认识的类型、重复 id、悬空连线
     if (!sqGraph.nodes.length) { sqGraph = before; return "导入失败：没有一个节点是认识的类型（可以先 flow_get 看 kinds）"; }
+    const mig = sqMigrateLegacyConns();
     sqSyncSeq();
     showPane("seq");
     sqSave(); sqRender(); sqFit();
-    return `已导入画布：${sqGraph.nodes.length} 个节点 / ${sqGraph.edges.length} 条连线（不认识的类型和悬空连线已丢掉），已经切到「中控编排」页，用户可以直接改或跑。`;
+    return `已导入画布：${sqGraph.nodes.length} 个节点 / ${sqGraph.edges.length} 条连线`
+      + (mig.needsAttention > 0 ? `（注意：${mig.needsAttention} 个步骤使用旧版无标号 'main'，多开时会被拦截，请改为 main#1 / main#2 或 main:all）` : "")
+      + "，已经切到「中控编排」页，用户可以直接改或跑。";
   },
   async flow_add_node(a) {
     let type = String((a && a.type) || "").trim();
@@ -14168,6 +14221,11 @@ const AG_HOST = {
         if (k === "id" || k === "type" || k === "__proto__" || k === "constructor" || k === "prototype") continue;
         n[k] = v;
       }
+    }
+    if (type === "step" && (!n.conn || n.conn === "main")) {
+      const slots = xferTabs ? xferTabs.listWorkflowSlots() : [];
+      if (slots.length === 1) n.conn = `main#${slots[0].id}`;
+      else if (slots.length > 1) return `当前已多开 ${slots.length} 个传输页，禁止使用无标号 conn='main'；请明确指定 mainSlots 中的 'main#1'/'main#2' 或显式广播 'main:all'`;
     }
     sqGraph.nodes.push(n);
     sqSel = { kind: "node", id: n.id };
@@ -15436,6 +15494,8 @@ async function main() {
   syncUpgCtl();
   switchUpgSource("local");
   await initTransferTabs();
+  sqMigrateLegacyConns();
+  sqRender();
   syncUpgCtl();
   await refreshPorts();
   await refreshNetIfaces();

@@ -5,6 +5,45 @@
  * - 每步记录毫秒级耗时与显式等待原因/状态，消除黑盒停顿。
  */
 
+export const MAIN_BROADCAST_CONN = "main:all";
+
+/**
+ * 规范化旧版无标号 `"main"` / 空连接：
+ * - 单标签时自动迁移为精确的 `main#<id>`，零感知兼容；
+ * - 多开时绝不静默猜测或广播，保留 `"main"` 以便界面明确提示并由执行引擎拦截。
+ */
+export function normalizeLegacyStepConn(conn, slots = []) {
+  const s = conn == null ? "" : String(conn).trim();
+  if (!s || s === "main") {
+    if (Array.isArray(slots) && slots.length === 1 && Number(slots[0]?.id) > 0) {
+      return `main#${Number(slots[0].id)}`;
+    }
+    return "main";
+  }
+  return s;
+}
+
+export function migrateSeqGraphConns(graph, slots = []) {
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  let migrated = 0;
+  let needsAttention = 0;
+  for (const n of nodes) {
+    if (!n || n.type !== "step") continue;
+    const raw = n.conn == null ? "" : String(n.conn).trim();
+    if (!raw || raw === "main") {
+      const next = normalizeLegacyStepConn(raw, slots);
+      if (next !== "main") {
+        n.conn = next;
+        migrated += 1;
+      } else {
+        n.conn = "main";
+        needsAttention += 1;
+      }
+    }
+  }
+  return { migrated, needsAttention };
+}
+
 export function formatSqTimestamp(date = new Date()) {
   const p2 = (n) => String(n).padStart(2, "0");
   return `[${p2(date.getHours())}:${p2(date.getMinutes())}:${p2(date.getSeconds())}.${String(date.getMilliseconds()).padStart(3, "0")}]`;
@@ -179,6 +218,7 @@ export async function runSeqGraph(ctx) {
     en = (s) => s,
     isStopped,
     waiter,
+    getMainSlots = null,
     now = () => (typeof performance !== "undefined" ? performance.now() : Date.now()),
   } = ctx;
 
@@ -186,6 +226,9 @@ export async function runSeqGraph(ctx) {
   const edgesFrom = (id, port) => graph.edges.filter((e) => e.from === id && e.port === port);
   const matchRxConn = (itemId, connId) => {
     if (connId == null || connId === "") return true;
+    if (Array.isArray(connId)) {
+      return connId.some((cid) => String(itemId) === String(cid));
+    }
     return String(itemId) === String(connId);
   };
   const rxSince = (baseSeq, connId = null) => {
@@ -294,14 +337,74 @@ export async function runSeqGraph(ctx) {
     return n.conn || "main";
   }
 
-  function sendBy(id, payload, mode) {
+  function formatSlotTag(slot) {
+    if (!slot) return "";
+    if (slot.displayName) return slot.displayName;
+    const base = `${en("主连接")}#${slot.id}`;
+    return slot.label ? `${base} (${slot.label})` : base;
+  }
+
+  async function sendBy(id, payload, mode) {
     const le = mode === "hex" ? "none" : lineEnding();
-    if (id === "main") return invoke("write_data", { payload, mode, lineEnding: le });
+    if (id === MAIN_BROADCAST_CONN) {
+      const slots = typeof getMainSlots === "function" ? (getMainSlots() || []) : [];
+      const targets = slots.filter((s) => s && s.connected);
+      if (!targets.length) {
+        throw new Error("当前没有已连接的传输页，无法执行广播发送");
+      }
+      const okTargets = [];
+      const errors = [];
+      for (const s of targets) {
+        try {
+          await invoke("write_data", { payload, mode, lineEnding: le, slotId: Number(s.id) });
+          okTargets.push(s);
+        } catch (err) {
+          errors.push(`${formatSlotTag(s)}: ${err}`);
+        }
+      }
+      if (okTargets.length) {
+        log(
+          `   广播投递 ${okTargets.length}/${targets.length} 个已连接传输页：${okTargets.map(formatSlotTag).join("、")}`,
+          errors.length ? "err" : "ok",
+        );
+      }
+      if (errors.length) {
+        throw new Error(`部分节点广播失败（${errors.length}/${targets.length}）：${errors.join("；")}`);
+      }
+      return { broadcastConns: okTargets.map((s) => `main#${s.id}`) };
+    }
+    if (id === "main") {
+      if (typeof getMainSlots === "function") {
+        const slots = getMainSlots() || [];
+        if (slots.length > 1) {
+          throw new Error(
+            `该步骤仍为旧版无标号「主连接」，当前已多开 ${slots.length} 个传输页，为防止误发已禁止自动投递；请改选具体编号（如 主连接#${slots[0].id}）或显式选择「所有已连接传输页（广播）」`,
+          );
+        }
+        if (slots.length === 1) {
+          const sid = Number(slots[0].id);
+          await invoke("write_data", { payload, mode, lineEnding: le, slotId: sid });
+          return { resolvedConn: `main#${sid}` };
+        }
+        throw new Error("当前没有可用的传输页连接");
+      }
+      await invoke("write_data", { payload, mode, lineEnding: le, slotId: 1 });
+      return { resolvedConn: "main" };
+    }
     const slotMatch = /^main#(\d+)$/.exec(String(id));
     if (slotMatch) {
-      return invoke("write_data", { payload, mode, lineEnding: le, slotId: Number(slotMatch[1]) });
+      const sid = Number(slotMatch[1]);
+      if (typeof getMainSlots === "function") {
+        const slots = getMainSlots() || [];
+        if (slots.length && !slots.some((s) => Number(s.id) === sid)) {
+          throw new Error(`目标传输页 主连接#${sid} 不存在或已关闭，已中止发送`);
+        }
+      }
+      await invoke("write_data", { payload, mode, lineEnding: le, slotId: sid });
+      return { resolvedConn: `main#${sid}` };
     }
-    return invoke("extra_write", { id: Number(id), payload, mode, lineEnding: le });
+    await invoke("extra_write", { id: Number(id), payload, mode, lineEnding: le });
+    return { resolvedConn: id };
   }
 
   async function runStep(n, idx) {
@@ -331,18 +434,21 @@ export async function runSeqGraph(ctx) {
       return "err";
     }
     if (isStopped()) return "stopped";
-    lastConnId = conn;
     const base = rxLatestSeq();
     const head = idx + ". 发送 → " + connText(n) + "：" + JSON.stringify(n.payload || "") + (n.hex ? " [HEX]" : "");
     setState(en("发送中…"));
     const tx0 = now();
+    let rxScope = conn;
     try {
-      await sendBy(conn, n.payload || "", n.hex ? "hex" : "text");
+      const sent = await sendBy(conn, n.payload || "", n.hex ? "hex" : "text");
+      if (sent?.broadcastConns) rxScope = sent.broadcastConns;
+      else if (sent?.resolvedConn) rxScope = sent.resolvedConn;
     } catch (e) {
       log(head);
-      log("   发送失败（耗时 " + formatSqMs(now() - tx0) + "）：" + e, "err");
+      log("   发送失败（耗时 " + formatSqMs(now() - tx0) + "）：" + (e?.message || e), "err");
       return "err";
     }
+    lastConnId = rxScope;
     const txMs = now() - tx0;
     log(head + "（发送耗时 " + formatSqMs(txMs) + "）");
 
@@ -353,7 +459,7 @@ export async function runSeqGraph(ctx) {
       log("   等待设备响应：" + expectLabel(n) + "（超时 " + timeoutMs + " ms）");
       const w0 = now();
       const r = await waiter.waitUntil(() => {
-        const snap = rxSince(base, conn);
+        const snap = rxSince(base, rxScope);
         return sqMatch(n, snap.text, snap.hex);
       }, timeoutMs);
       const wMs = now() - w0;

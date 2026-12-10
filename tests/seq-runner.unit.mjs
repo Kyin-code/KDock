@@ -4,6 +4,9 @@ import {
   createSeqWaiter,
   formatSqMs,
   formatSqTimestamp,
+  MAIN_BROADCAST_CONN,
+  migrateSeqGraphConns,
+  normalizeLegacyStepConn,
   runSeqGraph,
   sqMatch,
 } from "../src/seq-runner.js";
@@ -272,4 +275,160 @@ assert.equal(sqMatch({ waitMode: "mask", expect: "A0 01", maskMask: "FF 0F" }, "
   assert.deepEqual(painted, ["运行中", "发送后延时 140ms", "空闲"]);
 }
 
-console.log(JSON.stringify({ ok: true, tests: 6 }));
+// 7) Issue #10: legacy unnumbered "main" MUST be blocked when multiple tabs are open (zero silent broadcast),
+//    auto-migrated cleanly in single-tab mode, and explicit "main:all" broadcasts only to connected tabs with count logs.
+{
+  const singleSlots = [{ id: 1, conn: "main#1", active: true, connected: true, label: "COM7" }];
+  const multiSlots = [
+    { id: 1, conn: "main#1", active: true, connected: true, label: "COM7" },
+    { id: 2, conn: "main#2", active: false, connected: true, label: "COM5" },
+    { id: 3, conn: "main#3", active: false, connected: false, label: "COM9" },
+  ];
+
+  // Single-tab migration upgrades legacy "main" / "" -> "main#1"
+  assert.equal(normalizeLegacyStepConn("main", singleSlots), "main#1");
+  assert.equal(normalizeLegacyStepConn("", singleSlots), "main#1");
+  // Multi-tab migration refuses to guess
+  assert.equal(normalizeLegacyStepConn("main", multiSlots), "main");
+
+  const legacyGraph = {
+    nodes: [
+      { id: "n1", type: "start" },
+      { id: "n2", type: "step", conn: "main", payload: "ERASE_FLASH", wait: false, after: 0 },
+      { id: "n3", type: "end" },
+      { id: "n4", type: "fail" },
+    ],
+    edges: [
+      { from: "n1", port: "out", to: "n2" },
+      { from: "n2", port: "ok", to: "n3" },
+      { from: "n2", port: "err", to: "n4" },
+    ],
+  };
+  const migMulti = migrateSeqGraphConns(structuredClone(legacyGraph), multiSlots);
+  assert.equal(migMulti.migrated, 0);
+  assert.equal(migMulti.needsAttention, 1);
+
+  // Executing unmigrated "main" with multi-tab open MUST NOT call write_data and MUST route to err -> fail!
+  const blockedWrites = [];
+  const blockedLogs = [];
+  const blockedOut = await runSeqGraph({
+    graph: legacyGraph,
+    kinds: KINDS,
+    rx: [],
+    invoke: async (cmd, args) => { blockedWrites.push({ cmd, args }); return { bytes: 1 }; },
+    lineEnding: () => "crlf",
+    connText: () => "⚠ 旧版未编号（需指定）",
+    expectLabel: () => "",
+    mark: () => {},
+    log: (t, cls) => blockedLogs.push({ t, cls }),
+    setState: () => {},
+    isStopped: () => false,
+    waiter: createSeqWaiter({ isStopped: () => false }),
+    getMainSlots: () => multiSlots,
+  });
+  assert.equal(blockedWrites.length, 0, "Legacy unnumbered 'main' must NEVER write in multi-tab mode");
+  assert.equal(blockedOut.result, "失败结束");
+  assert.ok(blockedLogs.some((l) => l.t.includes("旧版无标号「主连接」") && l.t.includes("禁止自动投递")));
+
+  // Executing legacy "main" with ONLY 1 tab open routes explicitly to slotId=1
+  const singleWrites = [];
+  const singleOut = await runSeqGraph({
+    graph: legacyGraph,
+    kinds: KINDS,
+    rx: [],
+    invoke: async (cmd, args) => { singleWrites.push({ cmd, args }); return { bytes: 1 }; },
+    lineEnding: () => "crlf",
+    connText: () => "主连接#1",
+    expectLabel: () => "",
+    mark: () => {},
+    log: () => {},
+    setState: () => {},
+    isStopped: () => false,
+    waiter: createSeqWaiter({ isStopped: () => false }),
+    getMainSlots: () => singleSlots,
+  });
+  assert.equal(singleOut.result, "完成");
+  assert.equal(singleWrites.length, 1);
+  assert.equal(singleWrites[0].args.slotId, 1);
+
+  // Explicit broadcast "main:all" writes ONLY to connected tabs (#1 and #2, skipping disconnected #3) and logs exact count!
+  const bcastGraph = {
+    nodes: [
+      { id: "n1", type: "start" },
+      { id: "n2", type: "step", conn: MAIN_BROADCAST_CONN, payload: "SYNC_TIME", wait: true, waitMode: "contains", expect: "ACK", timeout: 400, after: 0 },
+      { id: "n3", type: "end" },
+    ],
+    edges: [
+      { from: "n1", port: "out", to: "n2" },
+      { from: "n2", port: "ok", to: "n3" },
+    ],
+  };
+  const bcastWrites = [];
+  const bcastLogs = [];
+  const bcastRx = [];
+  const bcastWaiter = createSeqWaiter({ isStopped: () => false });
+  const bcastOut = await runSeqGraph({
+    graph: bcastGraph,
+    kinds: KINDS,
+    rx: bcastRx,
+    invoke: async (cmd, args) => {
+      bcastWrites.push({ cmd, args });
+      if (args.slotId === 2) {
+        setTimeout(() => {
+          bcastRx.push({ id: "main#2", text: "ACK\r\n", hex: "", seq: 1 });
+          bcastWaiter.wakeRx();
+        }, 10);
+      }
+      return { bytes: args.payload.length };
+    },
+    lineEnding: () => "lf",
+    connText: () => "所有已连接传输页（广播）",
+    expectLabel: () => "“ACK”",
+    mark: () => {},
+    log: (t, cls) => bcastLogs.push({ t, cls }),
+    setState: () => {},
+    isStopped: () => false,
+    waiter: bcastWaiter,
+    getMainSlots: () => multiSlots,
+  });
+  assert.equal(bcastOut.result, "完成");
+  assert.deepEqual(bcastWrites.map((w) => w.args.slotId), [1, 2], "Explicit broadcast must deliver only to connected slots (#1, #2)");
+  assert.ok(bcastLogs.some((l) => l.t.includes("广播投递 2/2 个已连接传输页") && l.t.includes("主连接#1") && l.t.includes("主连接#2")));
+
+  // Targeting a closed slot (main#9) must fail clearly instead of silently sending to a phantom slot
+  const closedGraph = {
+    nodes: [
+      { id: "n1", type: "start" },
+      { id: "n2", type: "step", conn: "main#9", payload: "PING", wait: false, after: 0 },
+      { id: "n3", type: "end" },
+      { id: "n4", type: "fail" },
+    ],
+    edges: [
+      { from: "n1", port: "out", to: "n2" },
+      { from: "n2", port: "ok", to: "n3" },
+      { from: "n2", port: "err", to: "n4" },
+    ],
+  };
+  const closedWrites = [];
+  const closedLogs = [];
+  const closedOut = await runSeqGraph({
+    graph: closedGraph,
+    kinds: KINDS,
+    rx: [],
+    invoke: async (cmd, args) => { closedWrites.push({ cmd, args }); return { bytes: 4 }; },
+    lineEnding: () => "lf",
+    connText: () => "主连接#9",
+    expectLabel: () => "",
+    mark: () => {},
+    log: (t) => closedLogs.push(t),
+    setState: () => {},
+    isStopped: () => false,
+    waiter: createSeqWaiter({ isStopped: () => false }),
+    getMainSlots: () => multiSlots,
+  });
+  assert.equal(closedWrites.length, 0);
+  assert.equal(closedOut.result, "失败结束");
+  assert.ok(closedLogs.some((t) => t.includes("主连接#9 不存在或已关闭")));
+}
+
+console.log(JSON.stringify({ ok: true, tests: 7 }));
