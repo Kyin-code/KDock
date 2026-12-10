@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  createSeqStateStabilizer,
   createSeqWaiter,
   formatSqMs,
   formatSqTimestamp,
@@ -223,4 +224,52 @@ assert.equal(formatSqMs(0.44), "0.4 ms");
 assert.equal(formatSqMs(51.4), "51 ms");
 assert.equal(sqMatch({ waitMode: "mask", expect: "A0 01", maskMask: "FF 0F" }, "", "55 A0 F1 99"), "hit");
 
-console.log(JSON.stringify({ ok: true, tests: 5 }));
+// 6) Issue #8 regression: looping post-send delay must NOT flash state text back and forth
+{
+  const painted = [];
+  const stab = createSeqStateStabilizer({ delayMs: 80, apply: (s) => painted.push(s) });
+  let stopped = false;
+  const waiter = createSeqWaiter({ isStopped: () => stopped });
+  let sends = 0;
+  const graph = {
+    nodes: [
+      { id: "n1", type: "start" },
+      { id: "n2", type: "step", conn: "main", payload: "AT", wait: false, after: 140 },
+      { id: "n3", type: "end" },
+    ],
+    edges: [
+      { from: "n1", port: "out", to: "n2" },
+      { from: "n2", port: "ok", to: "n3" },
+      { from: "n3", port: "out", to: "n2" }, // loop back
+    ],
+  };
+  stab.set("运行中", true);
+  const out = await runSeqGraph({
+    graph,
+    kinds: KINDS,
+    rx: [],
+    invoke: async () => {
+      sends += 1;
+      if (sends >= 4) {
+        setTimeout(() => { stopped = true; waiter.abort(); }, 30);
+      }
+      return { bytes: 2 };
+    },
+    lineEnding: () => "crlf",
+    connText: () => "主连接",
+    expectLabel: () => "",
+    mark: () => {},
+    log: () => {},
+    setState: (s) => stab.set(s, false),
+    isStopped: () => stopped,
+    waiter,
+  });
+  stab.clear();
+  stab.set("空闲", true);
+  assert.equal(out.result, "已停止");
+  assert.ok(sends >= 4, `expected looping sends >= 4, got ${sends}`);
+  // Painted transitions must be calm: 运行中 -> 发送后延时 140ms (ONCE!) -> 空闲, NEVER strobing 发送中…!
+  assert.deepEqual(painted, ["运行中", "发送后延时 140ms", "空闲"]);
+}
+
+console.log(JSON.stringify({ ok: true, tests: 6 }));

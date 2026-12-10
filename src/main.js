@@ -5951,10 +5951,22 @@ async function sqRunGraph() {
   sqRunning = true; sqStop = false;
   sqLastRunResult = "完成";
   $("sq-run").disabled = true;
-  $("sq-state").textContent = en("运行中");
+  const stateEl = $("sq-state");
+  let stateCtrl = null;
+  const applySqState = (s, running = sqRunning) => {
+    if (!stateEl) return;
+    if (stateEl.textContent !== s) stateEl.textContent = s;
+    stateEl.classList.toggle("running", !!running);
+  };
+  applySqState(en("运行中"), true);
   try {
     if (!sqRunnerMod) sqRunnerMod = await import("./seq-runner.js");
     sqActiveWaiter = sqRunnerMod.createSeqWaiter({ isStopped: () => sqStop });
+    stateCtrl = sqRunnerMod.createSeqStateStabilizer({
+      delayMs: 120,
+      apply: (s) => applySqState(s, sqRunning),
+    });
+    stateCtrl.set(en("运行中"), true);
     const out = await sqRunnerMod.runSeqGraph({
       graph: sqGraph,
       kinds: SQ_KINDS,
@@ -5965,7 +5977,7 @@ async function sqRunGraph() {
       expectLabel: sqExpectLabel,
       mark: sqMark,
       log: sqLog,
-      setState: (s) => { $("sq-state").textContent = s; },
+      setState: (s) => stateCtrl.set(s, false),
       en,
       isStopped: () => sqStop,
       waiter: sqActiveWaiter,
@@ -5975,11 +5987,12 @@ async function sqRunGraph() {
     sqLastRunResult = "出错：" + err;
     sqLog("运行出错：" + err, "err");
   } finally {
+    stateCtrl?.clear();
     sqActiveWaiter?.abort();
     sqActiveWaiter = null;
     sqRunning = false; sqStop = false;
     $("sq-run").disabled = false;
-    $("sq-state").textContent = en("空闲");
+    applySqState(en("空闲"), false);
     sqMark(null);
   }
 }

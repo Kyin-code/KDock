@@ -15,6 +15,43 @@ export function formatSqMs(ms) {
   return v < 10 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`;
 }
 
+/**
+ * 稳定化顶栏运行状态文本：
+ * - 相同文案不重复写 DOM；
+ * - 瞬态阶段（如 1ms 发送后立即进入发送后延时）经 delayMs 防抖合并，避免循环步骤高频闪烁；
+ * - 启动/结束等明确边界通过 immediate=true 立即生效。
+ */
+export function createSeqStateStabilizer({ apply, delayMs = 120 } = {}) {
+  let displayed = "";
+  let timer = null;
+  function clear() {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+  function set(text, immediate = false) {
+    const next = String(text ?? "");
+    clear();
+    if (immediate) {
+      if (next !== displayed) {
+        displayed = next;
+        apply?.(next);
+      }
+      return;
+    }
+    if (next === displayed) return;
+    timer = setTimeout(() => {
+      timer = null;
+      if (next !== displayed) {
+        displayed = next;
+        apply?.(next);
+      }
+    }, Math.max(0, Number(delayMs) || 0));
+  }
+  return { set, clear, current: () => displayed };
+}
+
 /** "A0 00 28" / "a00028" / "0xA0,0x00" 都当十六进制串解；解不出或者奇数位返回 null */
 export function sqHexBytes(str) {
   const t = String(str == null ? "" : str).replace(/0[xX]/g, "").replace(/[^0-9a-fA-F]/g, "");
