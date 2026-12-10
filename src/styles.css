@@ -7986,3 +7986,496 @@ html[data-tab="usb"] .params {
   .ts-anchor-box { align-items: flex-start; }
 }
 
+/* ==========================================================================
+   KDock Skills & MCP Studio (.sms-* / .mcp-*)
+   ========================================================================== */
+.sms-root {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+.sms-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 11px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--surface-2);
+  align-self: flex-start;
+  flex-wrap: wrap;
+}
+.sms-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 550;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.sms-tab:hover {
+  color: hsl(var(--foreground));
+  background: hsl(var(--foreground) / 0.05);
+}
+.sms-tab.active {
+  background: var(--surface-1);
+  color: hsl(var(--foreground));
+  border-color: var(--surface-line);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+.sms-tab-cnt {
+  padding: 0 6px;
+  height: 17px;
+  border-radius: 999px;
+  background: hsl(var(--primary) / 0.15);
+  color: hsl(var(--primary));
+  font-size: 10.5px;
+  font-weight: 650;
+  display: inline-grid;
+  place-items: center;
+}
+.sms-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.sms-toolbar, .sms-subbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.sms-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sms-summary strong { font-size: 13.5px; font-weight: 650; }
+.sms-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.sms-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-1);
+  color: hsl(var(--muted-foreground));
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+.sms-filter span {
+  font-size: 10.5px;
+  opacity: 0.75;
+  font-variant-numeric: tabular-nums;
+}
+.sms-filter:hover { color: hsl(var(--foreground)); border-color: hsl(var(--primary) / 0.5); }
+.sms-filter.active {
+  background: hsl(var(--primary) / 0.15);
+  border-color: hsl(var(--primary) / 0.55);
+  color: hsl(var(--primary));
+  font-weight: 600;
+}
+.sms-search {
+  flex: 1 1 200px;
+  min-width: 140px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 9px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-1);
+  color: hsl(var(--foreground));
+  font: inherit;
+  font-size: 12.5px;
+}
+.sms-search:focus {
+  outline: none;
+  border-color: hsl(var(--primary));
+  box-shadow: 0 0 0 2px hsl(var(--primary) / 0.2);
+}
+.sms-ws-sel { max-width: 210px; }
+.sms-stat { white-space: nowrap; }
+
+.sms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.sms-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-2);
+  min-width: 0;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.sms-card:hover {
+  border-color: hsl(var(--primary) / 0.45);
+}
+.sms-card.off {
+  opacity: 0.68;
+}
+.sms-card.mcp-card {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.sms-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.sms-card-main {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.sms-card-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+.sms-card-name {
+  font-size: 13px;
+  font-weight: 650;
+  color: hsl(var(--foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sms-card-desc {
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sms-mono { font-family: var(--font-mono); font-size: 11.5px; }
+.sms-card-acts {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sms-sw { margin-right: 4px; }
+.sms-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid transparent;
+}
+.sms-pill.pri { background: hsl(var(--primary) / 0.14); color: hsl(var(--primary)); border-color: hsl(var(--primary) / 0.3); }
+.sms-pill.ok { background: hsl(var(--success) / 0.15); color: hsl(var(--success)); border-color: hsl(var(--success) / 0.32); }
+.sms-meta {
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  font-variant-numeric: tabular-nums;
+}
+.sms-meta.ok { color: hsl(var(--success)); font-weight: 600; }
+.sms-meta.err { color: hsl(var(--destructive)); font-weight: 600; }
+
+.sms-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  padding: 26px 18px;
+  border-radius: 12px;
+  border: 1px dashed var(--surface-line);
+  background: var(--surface-1);
+}
+.sms-empty strong { font-size: 13.5px; color: hsl(var(--foreground)); }
+.sms-empty p { font-size: 12px; color: hsl(var(--muted-foreground)); max-width: 460px; line-height: 1.55; }
+.sms-empty-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.sms-empty-mini { font-size: 12px; color: hsl(var(--muted-foreground)); padding: 8px 4px; }
+
+.sms-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid hsl(var(--primary) / 0.35);
+  background: var(--surface-1);
+}
+.sms-drawer-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sms-drawer-list { display: flex; flex-direction: column; gap: 6px; }
+.sms-mini-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--surface-2);
+}
+.sms-mini-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sms-mini-copy strong { font-size: 12.5px; }
+.sms-mini-copy span { font-size: 11px; color: hsl(var(--muted-foreground)); }
+.sms-mini-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+
+.sms-info-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: 11px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--surface-2);
+}
+.sms-info-banner strong { display: block; font-size: 13px; margin-bottom: 2px; }
+.sms-info-banner p { font-size: 12px; color: hsl(var(--muted-foreground)); line-height: 1.45; }
+
+.sms-ed-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.sms-ed-title { font-size: 13.5px; font-weight: 650; }
+.sms-ed-card {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 13px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-2);
+}
+.sms-ed-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+}
+.sms-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+.sms-field > span {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: hsl(var(--muted-foreground));
+}
+.sms-field input,
+.sms-field select {
+  width: 100%;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-1);
+  color: hsl(var(--foreground));
+  font: inherit;
+  font-size: 12.5px;
+}
+.sms-field input:focus,
+.sms-field select:focus,
+.sms-codearea:focus {
+  outline: none;
+  border-color: hsl(var(--primary));
+  box-shadow: 0 0 0 2px hsl(var(--primary) / 0.2);
+}
+.sms-field input[readonly] { opacity: 0.72; cursor: default; }
+.sms-readonly {
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--surface-1);
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sms-codearea {
+  width: 100%;
+  min-height: 86px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-0);
+  color: hsl(var(--foreground));
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.sms-ed-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+.sms-path-clip {
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.sms-foot-hint {
+  font-size: 11.5px;
+  color: hsl(var(--muted-foreground));
+  line-height: 1.5;
+  word-break: break-all;
+}
+.sms-foot-hint code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-2);
+}
+
+.sms-tpl-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--surface-line-soft);
+}
+.sms-trans-seg { align-self: flex-start; }
+.sms-json-hint {
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+  line-height: 1.5;
+}
+.sms-json-hint code {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-1);
+}
+.sms-json-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--surface-1);
+}
+.sms-json-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 12px;
+}
+.sms-json-item code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  word-break: break-all;
+}
+.sms-err-txt { color: hsl(var(--destructive)); font-size: 12px; }
+
+.mcp-dot {
+  width: 8px; height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: hsl(var(--muted-foreground) / 0.5);
+}
+.mcp-dot.ok { background: hsl(var(--success)); box-shadow: 0 0 0 3px hsl(var(--success) / 0.2); }
+.mcp-dot.err { background: hsl(var(--destructive)); box-shadow: 0 0 0 3px hsl(var(--destructive) / 0.2); }
+.mcp-dot.testing { background: hsl(var(--primary)); box-shadow: 0 0 0 3px hsl(var(--primary) / 0.24); }
+.mcp-probe {
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--surface-1);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  font-size: 12px;
+}
+.mcp-probe.ok { border-color: hsl(var(--success) / 0.35); }
+.mcp-probe.err { border-color: hsl(var(--destructive) / 0.4); color: hsl(var(--destructive)); }
+.mcp-probe-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mcp-probe-close {
+  border: none;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 5px;
+}
+.mcp-probe-close:hover { background: var(--surface-3); color: hsl(var(--foreground)); }
+.mcp-tools-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 120px;
+  overflow-y: auto;
+}
+.mcp-tool-chip {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-2);
+  color: hsl(var(--foreground));
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+@container app (max-width: 720px) {
+  .sms-ed-grid { grid-template-columns: minmax(0, 1fr); }
+  .sms-card, .sms-card-row { flex-direction: column; align-items: stretch; }
+  .sms-card-acts { justify-content: flex-end; }
+}
+

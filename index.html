@@ -709,80 +709,9 @@
               </details>
             </div>
 
-            <!-- 技能：本机技能的全部管理（Agent 信息页只放开关） -->
+            <!-- 技能：技能 / 全局指导 / 斜杠指令（按需懒加载 Skills Studio） -->
             <div class="setpane" data-setpane="skills" hidden>
-              <p class="hint">两层分工：<b>技能</b>是按需读取的流程 —— 上下文里只放一行
-                「名字 — 什么时候用」，正文由模型按需读取；<b>指导文件 AGENTS.md</b>会在每轮对话生效
-                （风格、口吻、通用规范或项目规范）。</p>
-
-              <div class="setcard">
-                <div class="cardtitle">全局指导（每轮都在场）<span class="grow"></span>
-                  <span id="set-guidance-path" class="lb"></span></div>
-                <textarea id="set-guidance" rows="6" class="agskill"
-                  placeholder="在这里写通用的回复风格与工作规范。&#10;例：&#10;# 身份&#10;- 说话简短，先给结论。&#10;- 做事前先看现状，改设备状态前先说明。"></textarea>
-                <div class="trow">
-                  <button id="set-guidance-save" class="btn small primary">保存指导</button>
-                  <button id="set-guidance-open" class="btn small">打开所在目录</button>
-                </div>
-              </div>
-
-              <div class="setcard">
-                <div class="cardtitle">全局技能（用户级：使用 / 不使用）<span class="grow"></span>
-                  <span id="set-skill-count" class="lb"></span></div>
-                <div id="set-skill-list" class="agentlist skilllist"></div>
-                <div class="trow">
-                  <button id="set-skill-import" class="btn small">导入…</button>
-                  <button id="set-skill-open" class="btn small">打开技能目录</button>
-                  <button id="set-skill-new" class="btn small">新建</button>
-                  <span class="grow"></span>
-                  <label class="lb" for="set-skill-convert-ws">目标工作区</label>
-                  <select id="set-skill-convert-ws" class="tight" title="转到哪个工作区"></select>
-                  <button id="set-skill-convert" class="btn small" title="把列表里选中的技能复制到该工作区，再从全局移除（自动在 skill-archive 留一份备份）">转为工作区专属</button>
-                </div>
-              </div>
-
-              <details class="adv">
-                <summary>工作区技能（项目级）</summary>
-                <div class="trow">
-                  <select id="set-wsskill-ws" class="tight" title="看哪个工作区的技能"></select>
-                  <span class="grow"></span>
-                  <button id="set-wsskill-open" class="btn small">打开 .kdock_skill 目录</button>
-                </div>
-                <div id="set-wsskill-list" class="agentlist skilllist"></div>
-                <p class="hint">放在 <code>&lt;工作区&gt;/.kdock_skill/&lt;名字&gt;/SKILL.md</code>，随项目走</p>
-              </details>
-
-              <details class="adv">
-                <summary>技能归档（备份）</summary>
-                <div class="trow"><span id="set-archive-count" class="lb"></span></div>
-                <div id="set-archive-list" class="agentlist"></div>
-              </details>
-
-              <details class="adv">
-                <summary>斜杠指令（/xxx）</summary>
-                <p class="hint">一条 .md 一条指令：frontmatter 里写 name / description，正文就是提示词模板（里面的 {{args}} 会换成命令后面跟的参数）。把文件丢进下面的目录就行 —— 技能作者也能随技能一起分发。</p>
-                <div class="trow">
-                  <span id="set-slash-dir" class="lb" title=""></span>
-                  <span class="grow"></span>
-                  <button id="set-slash-open" class="btn small">打开指令目录</button>
-                </div>
-              </details>
-              <div class="setcard">
-                <div class="cardtitle">编辑技能<span class="grow"></span>
-                  <span class="lb" id="set-skill-scope">点上面列表里的一项读进来</span></div>
-                <div class="field"><label for="set-skill-name">名字</label>
-                  <input id="set-skill-name" placeholder="技能名（会 slug 化；中文也能用）" /></div>
-                <textarea id="set-skill-body" rows="14" class="agskill"
-                  placeholder="---&#10;name: xxx&#10;description: 什么时候用它&#10;---&#10;&#10;正文"></textarea>
-                <div class="trow">
-                  <button id="set-skill-del" class="btn small danger">删除这个技能</button>
-                  <span class="grow"></span>
-                  <button id="set-skill-save" class="btn small primary">保存技能</button>
-                </div>
-              </div>
-              <p class="hint">技能 = 一份 <code>SKILL.md</code>（frontmatter 的 name/description 进系统提示，正文按需读）。
-                点列表里的一项可以读出来编辑；「导入」支持选一个 <code>SKILL.md</code> 或装着它的目录。
-                技能目录：<code id="set-skill-dir"></code></p>
+              <div id="skills-studio-root" class="sms-root"></div>
             </div>
 
             <!-- 工具：只读清单 + 开关（工具定义在请求最前面，是最大的那一块 token） -->
@@ -794,31 +723,9 @@
               <div id="set-tool-list" class="agentlist scrollable"></div>
             </div>
 
-            <!-- MCP：全部管理（Agent 信息页只放开关） -->
+            <!-- MCP：服务卡片列表 + 表单 / JSON 导入子视图（按需懒加载 MCP Studio） -->
             <div class="setpane" data-setpane="mcp" hidden>
-              <div class="cardtitle">MCP 服务</div>
-              <div id="set-mcp-list" class="agentlist"></div>
-              <div class="field"><label for="set-mcp-id">ID</label><input id="set-mcp-id" placeholder="exa" /></div>
-              <div class="field"><label for="set-mcp-mode">方式</label>
-                <select id="set-mcp-mode">
-                  <option value="remote">远程 HTTP (URL)</option>
-                  <option value="local">本地命令 (stdio)</option>
-                </select>
-              </div>
-              <div class="field" id="set-mcp-url-row"><label for="set-mcp-url" data-en="Remote URL">远程 URL</label><input id="set-mcp-url" placeholder="https://mcp.exa.ai/mcp?exaApiKey=..." /></div>
-              <div class="field" id="set-mcp-cmd-row" hidden><label for="set-mcp-cmd" data-en="Local command">本地命令</label><input id="set-mcp-cmd" placeholder="npx / node / 你的 mcp server.exe" data-en-ph="npx / node / your mcp server.exe" /></div>
-              <div class="field" id="set-mcp-args-row" hidden><label for="set-mcp-args">参数</label><input id="set-mcp-args" placeholder="-y @modelcontextprotocol/server-filesystem C:\\data" /></div>
-              <div class="field"><label for="set-mcp-env" data-en="Environment / headers">环境 / 请求头</label><input id="set-mcp-env" placeholder="EXA_API_KEY=... 或 Authorization=Bearer ...（每行一个）" data-en-ph="EXA_API_KEY=... or Authorization=Bearer ... (one per line)" /></div>
-              <div class="trow">
-                <button id="set-mcp-save" class="btn small primary">保存</button>
-                <button id="set-mcp-test" class="btn small" disabled>测试</button>
-                <button id="set-mcp-del" class="btn small danger" disabled>删除</button>
-                <span class="grow"></span>
-                <button id="set-mcp-open" class="btn small">打开配置目录</button>
-              </div>
-              <p class="hint"><span data-en="Remote Streamable HTTP (URL) and local stdio (command) are supported. Test performs a real handshake and lists tools. Enabled servers expose tools to the agent as mcp__<id>__<tool>. Remote headers and local environment variables share the field above. Config file:">支持远程 Streamable HTTP（填 URL）和本地 stdio（填命令）。「测试」会实际握手并列出工具；
-                启用中的服务，工具会以 <code>mcp__&lt;id&gt;__&lt;tool&gt;</code> 提供给 Agent。
-                远程请求头用于 Authorization 等，本地命令的环境变量也填在同一栏。配置文件：</span><code id="set-mcp-path"></code></p>
+              <div id="mcp-studio-root" class="sms-root"></div>
             </div>
 
             <!-- 共享内部浏览器：浏览器页与 Agent 浏览器共用同一个当前页面 -->

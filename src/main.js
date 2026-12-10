@@ -9176,6 +9176,8 @@ function openSettings(section) {
   if (section === "model") agProvTab("use");
   if (section === "shortcuts") void ensureShortcutSettings().then((ui) => ui?.refresh());
   if (section === "theme") void ensureThemeStudio().then((api) => api.mountUi());
+  if (section === "skills") { void agLoadSkills(); void ensureSkillsMcpStudio().then((api) => api.mountSkills()); }
+  if (section === "mcp") { void agLoadMcps(); void ensureSkillsMcpStudio().then((api) => api.mountMcp()); }
   if (section === "about") agLoadTools();
   if (section === "help") void buildHelpIndex();
   if (section === "netip") { bindNetip(); netipLoad(); }
@@ -9208,7 +9210,8 @@ function bindSettings() {
       if (b.dataset.set === "cache") { cacheRender(); bindCache(); }
       // 技能页：**重新扫一遍再画** —— 用户可能是"打开技能目录、往里丢了一个 SKILL.md"
       // 才切回来的，只重画旧快照就会看不见新技能（后端的目录指纹缓存很便宜）
-      if (b.dataset.set === "skills") { agLoadSkills(); }
+      if (b.dataset.set === "skills") { void agLoadSkills(); void ensureSkillsMcpStudio().then((api) => api.mountSkills()); }
+      if (b.dataset.set === "mcp") { void agLoadMcps(); void ensureSkillsMcpStudio().then((api) => api.mountMcp()); }
       if (b.dataset.set === "tools") { agToolRows = []; renderToolsPage(); }
       if (b.dataset.set === "help") void buildHelpIndex();
       if (b.dataset.set === "netip") { bindNetip(); netipLoad(); }
@@ -12167,9 +12170,8 @@ async function bindAgent() {
     catch (e) { toast(String(e)); }
   };
 
-  // 技能 / MCP 的"管理"都在「设置」里的两个页面（Agent 信息页只留开关）
-  bindSkillsPage();
-  bindMcpPage();
+  // 技能 / MCP 的"管理"按需懒加载自 skills-mcp-studio.js（Agent 信息页只留开关）
+  if (agEl("set-tool-filter")) agEl("set-tool-filter").oninput = () => renderToolsPage();
   if (agEl("ag-skill-refresh")) agEl("ag-skill-refresh").onclick = () => agLoadSkills();
   if (agEl("ag-mcp-refresh")) agEl("ag-mcp-refresh").onclick = () => agLoadMcps();
   // 「＋」：技能 / MCP 的导入与新增都在设置页，直接跳过去（这一页只管开关）
@@ -13007,160 +13009,36 @@ function agRenderMcpTable() {
   }
 }
 
-/* ── 设置 → 技能：本机技能的全部管理（列表 / 导入 / 新建 / 编辑 / 删除 / 打开目录）── */
+/* ── 设置 → 技能 / MCP（按需懒加载 skills-mcp-studio.js） ─────────── */
+let skillsMcpApi = null;
+let skillsMcpPromise = null;
+function ensureSkillsMcpStudio() {
+  if (skillsMcpApi) return Promise.resolve(skillsMcpApi);
+  if (!skillsMcpPromise) {
+    skillsMcpPromise = import("./skills-mcp-studio.js").then(({ createSkillsMcpStudio }) => {
+      skillsMcpApi = createSkillsMcpStudio({
+        invoke,
+        dlgOpen,
+        agConfirm,
+        toast,
+        getLang: () => LANG,
+        getGlobalSkills: () => agSkills || [],
+        getMcps: () => agMcps || [],
+        getCurrentWorkspace: () => (agMeta && agMeta.workspace) || "",
+        onSkillsReload: () => agLoadSkills(),
+        onMcpsReload: () => agLoadMcps(),
+      });
+      return skillsMcpApi;
+    });
+  }
+  return skillsMcpPromise;
+}
 function renderSkillsPage() {
-  const box = agEl("set-skill-list");
-  if (!box) return;
-  box.innerHTML = "";
-  if (!agSkills.length) {
-    box.innerHTML = '<div class="empty">' + en("（还没有技能：点「导入…」选一个 SKILL.md，或「新建」）") + '</div>';
-  }
-  for (const s of agSkills) {
-    const row = document.createElement("div");
-    row.className = "row" + (s.enabled ? "" : " off");
-    const nm = document.createElement("span");
-    nm.className = "nm"; nm.textContent = s.slug;
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    tag.textContent = (s.enabled ? en("使用中") : en("不使用")) + " · "
-      + (s.size + 0 === s.size ? (s.size / 1024).toFixed(1) + " KB" : "");
-    row.appendChild(nm); row.appendChild(tag);
-    row.title = (s.description || "") + "\n" + (s.path || "");
-    row.onclick = async () => {
-      agEl("set-skill-name").value = s.slug;
-      agEditSkill = { scope: "global", workspace: "" };
-      if (agEl("set-skill-scope")) agEl("set-skill-scope").textContent = en("正在编辑：全局技能");
-      try {
-        agEl("set-skill-body").value = await invoke("agent_skill_read", { name: s.slug });
-      } catch (e) { toast(String(e)); }
-    };
-    box.appendChild(row);
-  }
-  invoke("agent_skills_dir").then((p) => {
-    const el = agEl("set-skill-dir");
-    if (el) el.textContent = p || "（未知）";
-  }).catch(() => {});
-  renderWorkSkillsPage();
-  renderArchivePage();
+  skillsMcpApi?.onSkillsUpdated();
   renderToolsPage();
 }
-
-/* ── 工作区技能（项目级）＋ 归档 ─────────────────────────────────── */
-let agWsList = [];
-/// 编辑器现在在改哪一层（点全局技能行 = global；点项目技能行 = workspace + 那个工作区）
-let agEditSkill = { scope: "global", workspace: "" };
-async function renderWorkSkillsPage() {
-  const sel = agEl("set-wsskill-ws");
-  const box = agEl("set-wsskill-list");
-  if (!box) return;
-  // 工作区下拉：没建过就去问后端要一次
-  if (sel && !agWsList.length) {
-    agWsList = await invoke("agent_workspaces").catch(() => []);
-    sel.innerHTML = "";
-    for (const w of agWsList) {
-      const o = document.createElement("option");
-      o.value = w.path; o.textContent = w.name || w.path;
-      sel.appendChild(o);
-    }
-    // 默认看**当前会话所在的工作区**（列表第一项往往是"默认工作区"，看着像"没有技能"）
-    const cur = (agMeta && agMeta.workspace) || "";
-    if (cur && agWsList.some((w) => w.path === cur)) sel.value = cur;
-    const cv = agEl("set-skill-convert-ws");
-    if (cv) {
-      cv.innerHTML = "";
-      for (const w of agWsList) {
-        const o = document.createElement("option");
-        o.value = w.path; o.textContent = w.name || w.path;
-        cv.appendChild(o);
-      }
-      if (cur && agWsList.some((w) => w.path === cur)) cv.value = cur;
-    }
-  }
-  const ws = (sel && sel.value) || (agMeta && agMeta.workspace) || "";
-  box.innerHTML = '<div class="empty">' + en("读取中…") + '</div>';
-  const list = ws ? await invoke("agent_skills_workspace", { workspace: ws }).catch(() => []) : [];
-  box.innerHTML = "";
-  if (!list.length) {
-    box.innerHTML = '<div class="empty">' + en("这个工作区还没有专属技能（导入的技能默认落在全局，可用上面的「转为工作区专属」下放）") + '</div>';
-  }
-  for (const s of list) {
-    const row = document.createElement("div");
-    row.className = "row";
-    const nm = document.createElement("span");
-    nm.className = "nm"; nm.textContent = s.slug;
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    tag.textContent = ((s.size || 0) / 1024).toFixed(1) + " KB · " + en("存在即生效（每轮进索引）");
-    const del = document.createElement("button");
-    del.className = "btn small danger"; del.textContent = en("删除");
-    del.onclick = async (e) => {
-      e.stopPropagation();
-      const r = await agConfirm(`删掉工作区技能 ${s.slug}？（会先归档一份到 skill-archive）`, en("删除技能"), true);
-      if (!r) return;
-      try {
-        await invoke("agent_skill_delete", { name: s.slug, scope: "workspace", workspace: ws });
-        await renderWorkSkillsPage(); renderArchivePage();
-      } catch (err) { toast(String(err)); }
-    };
-    // 点行 = 读进下面的编辑器（编辑器要知道自己在改哪一层）
-    row.onclick = async () => {
-      agEl("set-skill-name").value = s.slug;
-      agEditSkill = { scope: "workspace", workspace: ws };
-      if (agEl("set-skill-scope")) agEl("set-skill-scope").textContent = en("正在编辑：本项目技能（") + ws + "）";
-      try {
-        agEl("set-skill-body").value = await invoke("agent_skill_read", { name: s.slug, scope: "workspace", workspace: ws });
-      } catch (e) { toast(String(e)); }
-    };
-    row.appendChild(nm); row.appendChild(tag); row.appendChild(del);
-    row.title = s.path || "";
-    box.appendChild(row);
-  }
-}
-
-async function renderArchivePage() {
-  const box = agEl("set-archive-list");
-  if (!box) return;
-  const list = await invoke("agent_skill_archive").catch(() => []);
-  const cnt = agEl("set-archive-count");
-  if (cnt) cnt.textContent = list.length ? `${list.length}` : "";
-  box.innerHTML = "";
-  if (!list.length) {
-    box.innerHTML = '<div class="empty">' + en("（没有归档：把全局技能转为工作区专属、或删掉工作区技能时，会自动在这儿留一份备份）") + '</div>';
-    return;
-  }
-  for (const a of list) {
-    const row = document.createElement("div");
-    row.className = "row";
-    const nm = document.createElement("span");
-    nm.className = "nm"; nm.textContent = a.slug;
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    tag.textContent = ((a.size || 0) / 1024).toFixed(1) + " KB · " + (a.from === "workspace" ? en("来自工作区") : en("来自全局"));
-    row.title = (a.workspace || "") + "\n" + (a.path || "");
-    const b1 = document.createElement("button");
-    b1.className = "btn small"; b1.textContent = en("还原到全局");
-    b1.onclick = async (e) => { e.stopPropagation();
-      try { await invoke("agent_skill_archive_restore", { name: a.slug, scope: "global" }); toast(en("已还原到全局技能")); await agLoadSkills(); }
-      catch (err) { toast(String(err)); } };
-    row.appendChild(nm); row.appendChild(tag); row.appendChild(b1);
-    if (a.workspace) {
-      const b2 = document.createElement("button");
-      b2.className = "btn small"; b2.textContent = en("还原到工作区");
-      b2.onclick = async (e) => { e.stopPropagation();
-        try { await invoke("agent_skill_archive_restore", { name: a.slug, scope: "workspace", workspace: a.workspace }); toast(en("已还原到工作区")); renderWorkSkillsPage(); }
-        catch (err) { toast(String(err)); } };
-      row.appendChild(b2);
-    }
-    const b3 = document.createElement("button");
-    b3.className = "btn small danger"; b3.textContent = en("删归档");
-    b3.onclick = async (e) => { e.stopPropagation();
-      const r = await agConfirm(`删掉归档 ${a.slug}？删了就真没备份了。`, en("删除归档"), true);
-      if (!r) return;
-      try { await invoke("agent_skill_archive_delete", { name: a.slug }); renderArchivePage(); }
-      catch (err) { toast(String(err)); } };
-    row.appendChild(b3);
-    box.appendChild(row);
-  }
+function renderMcpPage() {
+  skillsMcpApi?.onMcpsUpdated();
 }
 
 /* ── 设置 → 工具：只读清单 + 使用/不使用（对新会话生效）───────────── */
@@ -13236,222 +13114,7 @@ async function renderToolsPage() {
   }
 }
 
-function mcpSyncMode() {
-  const mode = agEl("set-mcp-mode")?.value || "remote";
-  const isLocal = mode === "local";
-  if (agEl("set-mcp-url-row")) agEl("set-mcp-url-row").hidden = isLocal;
-  if (agEl("set-mcp-cmd-row")) agEl("set-mcp-cmd-row").hidden = !isLocal;
-  if (agEl("set-mcp-args-row")) agEl("set-mcp-args-row").hidden = !isLocal;
-}
-function mcpSyncButtons() {
-  const id = (agEl("set-mcp-id")?.value || "").trim();
-  const exists = !!(id && (agMcps || []).some((m) => m.id === id));
-  if (agEl("set-mcp-test")) agEl("set-mcp-test").disabled = !exists;
-  if (agEl("set-mcp-del")) agEl("set-mcp-del").disabled = !exists;
-}
-
-/* ── 设置 → MCP：全部管理（列表 / 新增 / 编辑 / 测试 / 删除 / 打开配置目录）── */
-function renderMcpPage() {
-  const box = agEl("set-mcp-list");
-  if (!box) return;
-  box.innerHTML = "";
-  if (!agMcps.length) {
-    box.innerHTML = '<div class="empty">' + en("（还没有 MCP 服务：填下面的 ID 与地址/命令后点保存）") + '</div>';
-  }
-  for (const m of agMcps) {
-    const row = document.createElement("div");
-    row.className = "row" + (m.enabled ? "" : " off");
-    const nm = document.createElement("span");
-    nm.className = "nm"; nm.textContent = m.id;
-    const tag = document.createElement("span");
-    tag.className = "tag";
-    const endpoint = m.command ? [m.command, ...(m.args || [])].join(" ") : (m.url || "");
-    tag.textContent = en(m.enabled ? "已启用" : "已停用") + " · " + endpoint.slice(0, 48);
-    row.title = endpoint;
-    row.appendChild(nm); row.appendChild(tag);
-    row.onclick = () => {
-      agEl("set-mcp-id").value = m.id;
-      if (agEl("set-mcp-mode")) agEl("set-mcp-mode").value = (m.command && !m.url) ? "local" : "remote";
-      agEl("set-mcp-url").value = m.url || "";
-      agEl("set-mcp-cmd").value = m.command || "";
-      agEl("set-mcp-args").value = (m.args || []).join(" ");
-      agEl("set-mcp-env").value = Object.entries(m.headers && Object.keys(m.headers).length ? m.headers : (m.env || {})).map(([k, v]) => `${k}=${v}`).join("\n");
-      mcpSyncMode();
-      mcpSyncButtons();
-    };
-    box.appendChild(row);
-  }
-  mcpSyncMode();
-  mcpSyncButtons();
-  invoke("mcp_path_hint").then((p) => {
-    const el = agEl("set-mcp-path");
-    if (el) el.textContent = p || "（未知）";
-  }).catch(() => {});
-}
-
-function bindSkillsPage() {
-  if (!agEl("set-skill-save")) return;
-  // 全局指导（AGENTS.md）：人格/口吻/通用规矩写这儿 —— 每轮都在场，不再靠"常驻技能"
-  const loadGuidance = async () => {
-    try {
-      const g = await invoke("agent_guidance_get", { workspace: null });
-      if (agEl("set-guidance")) agEl("set-guidance").value = g.global || "";
-      if (agEl("set-guidance-path")) {
-        agEl("set-guidance-path").textContent = (g.globalPath || "").replace(/[\\/][^\\/]*$/, "");
-        agEl("set-guidance-path").title = g.globalPath || "";
-      }
-    } catch (_) {}
-  };
-  loadGuidance();
-  if (agEl("set-guidance-save")) agEl("set-guidance-save").onclick = async () => {
-    try {
-      const r = await invoke("agent_guidance_set", { text: agEl("set-guidance").value, workspace: false });
-      toast(en("已保存：") + r.path);
-    } catch (e) { toast(String(e)); }
-  };
-  if (agEl("set-guidance-open")) agEl("set-guidance-open").onclick = async () => {
-    try {
-      const g = await invoke("agent_guidance_get", { workspace: null });
-      await invoke("open_folder", { path: String(g.globalPath || "").replace(/[\\/][^\\/]*$/, "") });
-    } catch (e) { toast(String(e)); }
-  };
-  if (agEl("set-skill-convert")) agEl("set-skill-convert").onclick = async () => {
-    const name = (agEl("set-skill-name") || {}).value && agEl("set-skill-name").value.trim();
-    const ws = (agEl("set-skill-convert-ws") || {}).value;
-    if (!name) return toast(en("先在下面的「编辑技能」里点一个技能（或填名字），再转"));
-    if (!ws) return toast(en("没有可选的工作区（先在左边栏建一个）"));
-    const r = await agConfirm(`把 ${name} 转为 ${ws} 的工作区专属？\n（会先归档一份到 skill-archive，再从全局移除）`, en("转为工作区专属"), false);
-    if (!r) return;
-    try {
-      const out = await invoke("agent_skill_convert", { name, workspace: ws });
-      toast(en("已转换：") + (out.detail || ""));
-      agEl("set-skill-body").value = "";
-      agEl("set-skill-name").value = "";
-      agWsList = [];
-      await agLoadSkills();
-    } catch (e) { toast(String(e)); }
-  };
-  if (agEl("set-wsskill-ws")) agEl("set-wsskill-ws").onchange = () => renderWorkSkillsPage();
-  if (agEl("set-wsskill-open")) agEl("set-wsskill-open").onclick = async () => {
-    const ws = (agEl("set-wsskill-ws") || {}).value;
-    if (!ws) return;
-    try { await invoke("open_folder", { path: ws + "\\.kdock_skill" }); } catch (e) { toast(String(e)); }
-  };
-  if (agEl("set-tool-filter")) agEl("set-tool-filter").oninput = () => renderToolsPage();
-  agEl("set-skill-save").onclick = async () => {
-    const n = agEl("set-skill-name").value.trim();
-    if (!n) return toast("先填技能名");
-    try {
-      // 按编辑器当前所在的层保存（全局 / 本项目）
-      await invoke("agent_skill_save", {
-        name: n, content: agEl("set-skill-body").value,
-        scope: agEditSkill.scope, workspace: agEditSkill.workspace || null,
-      });
-      toast("技能已保存");
-      await agLoadSkills();
-    } catch (e) { toast(String(e)); }
-  };
-  agEl("set-skill-new").onclick = () => {
-    const n = agEl("set-skill-name").value.trim() || "new-skill";
-    agEl("set-skill-name").value = n;
-    agEl("set-skill-body").value =
-      `---\nname: ${n}\ndescription: 什么时候用这个技能\n---\n\n（在这里写步骤 / 命令 / 注意事项）\n`;
-  };
-  agEl("set-skill-del").onclick = async () => {
-    const n = agEl("set-skill-name").value.trim();
-    const where = agEditSkill.scope === "workspace" ? "本项目（删前会自动归档一份）" : "全局";
-    if (!n || !(await agConfirm(`删掉技能 ${n}？（${where}，目录会一起删）`, "删除技能", true))) return;
-    await invoke("agent_skill_delete", {
-      name: n, scope: agEditSkill.scope, workspace: agEditSkill.workspace || null,
-    }).catch((e) => toast(String(e)));
-    agEl("set-skill-body").value = "";
-    await agLoadSkills();
-  };
-  agEl("set-skill-import").onclick = async () => {
-    try {
-      const p = await dlgOpen({
-        title: "导入技能：选 SKILL.md（或技能目录里的那个文件）", multiple: false, directory: false,
-        filters: [{ name: "技能", extensions: ["md"] }, { name: "所有文件", extensions: ["*"] }],
-      });
-      if (!p) return;
-      const path0 = typeof p === "string" ? p : p.path;
-      const r = await invoke("agent_skill_import", { path: path0 });
-      toast("已导入 → " + r.path);
-      await agLoadSkills();
-    } catch (e) { toast(String(e)); }
-  };
-  agEl("set-skill-open").onclick = async () => {
-    try {
-      const p = await invoke("agent_skills_dir");
-      await invoke("open_folder", { path: p });
-    } catch (e) { toast(String(e)); }
-  };
-  // 斜杠指令目录（自定义指令放这儿）
-  invoke("agent_slash_dir").then((p) => {
-    const el = agEl("set-slash-dir");
-    if (el) { el.textContent = p || "（未知）"; el.title = p || ""; }
-  }).catch(() => {});
-  if (agEl("set-slash-open")) agEl("set-slash-open").onclick = async () => {
-    try {
-      const p = await invoke("agent_slash_dir");
-      await invoke("open_folder", { path: p });
-    } catch (e) { toast(String(e)); }
-  };
-}
-
-function bindMcpPage() {
-  if (!agEl("set-mcp-save")) return;
-  if (agEl("set-mcp-mode")) agEl("set-mcp-mode").onchange = mcpSyncMode;
-  if (agEl("set-mcp-id")) agEl("set-mcp-id").oninput = mcpSyncButtons;
-  mcpSyncMode();
-  mcpSyncButtons();
-  agEl("set-mcp-save").onclick = async () => {
-    const id = agEl("set-mcp-id").value.trim();
-    if (!id) return toast(en("MCP 的 ID 不能空"));
-    const isLocal = (agEl("set-mcp-mode")?.value || "remote") === "local";
-    const url = isLocal ? "" : agEl("set-mcp-url").value.trim();
-    const command = isLocal ? agEl("set-mcp-cmd").value.trim() : "";
-    if (!url && !command) return toast(en("远程模式填 URL，本地模式填命令"));
-    const old = (agMcps || []).find((m) => m.id === id);
-    const pairs = agEl("set-mcp-env").value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-    const extra = {};
-    for (const line of pairs) { const i = line.indexOf("="); if (i > 0) extra[line.slice(0, i).trim()] = line.slice(i + 1).trim(); }
-    const server = {
-      id,
-      name: old ? old.name : id,
-      command,
-      args: command ? agEl("set-mcp-args").value.split(/\s+/).filter(Boolean) : [],
-      env: command ? extra : ((old && old.env) || {}),
-      url: url || undefined,
-      headers: command ? ((old && old.headers) || {}) : extra,
-      enabled: old ? !!old.enabled : true,
-    };
-    try {
-      await invoke("mcp_save", { server });
-      toast("MCP 服务已保存");
-      await agLoadMcps();
-    } catch (e) { toast(String(e)); }
-  };
-  agEl("set-mcp-test").onclick = async () => {
-    const id = agEl("set-mcp-id").value.trim();
-    if (!id) return toast("先填 ID（或点列表里的一项）");
-    toast("正在起进程握手…");
-    try { toast(await invoke("mcp_test", { id })); } catch (e) { toast(String(e)); }
-  };
-  agEl("set-mcp-del").onclick = async () => {
-    const id = agEl("set-mcp-id").value.trim();
-    if (!id || !(await agConfirm(`删掉 MCP 服务 ${id}？`, "删除 MCP 服务", true))) return;
-    await invoke("mcp_delete", { id }).catch((e) => toast(String(e)));
-    await agLoadMcps();
-  };
-  agEl("set-mcp-open").onclick = async () => {
-    try {
-      const p = await invoke("mcp_path_hint");
-      const dir = String(p).replace(/[\\/][^\\/]*$/, "");
-      await invoke("open_folder", { path: dir });
-    } catch (e) { toast(String(e)); }
-  };
-}
+/* ── 旧版 MCP 表单与技能绑定已迁移至懒加载模块 skills-mcp-studio.js ── */
 
 /**
  * Agent 工具说明的英文对照。后端返回的是中文说明（那份同时给模型看），
@@ -14910,6 +14573,7 @@ function applyLang(lang) {
     safe(() => syncSettingsHeader(document.querySelector(".modaltab.active")?.dataset.set || "general"), "syncSettingsHeader");
     safe(refreshUiFontOptions, "refreshUiFontOptions");
     safe(() => themeStudioApi?.refreshUi(), "themeStudio");
+    safe(() => skillsMcpApi?.refreshAll(), "skillsMcpStudio");
     safe(agRenderProviders, "agRenderProviders");
     safe(agRenderAbout, "agRenderAbout");
     safe(agUpdateAdvancedSummary, "agUpdateAdvancedSummary");
