@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.60 -->
+## v0.3.60
+
+### 修复
+
+- style(ui): unify tactile checkboxes, radios, sliders, buttons, segments, and inputs across app
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.59 -->
 ## v0.3.59
 
