@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.65 -->
+## v0.3.65
+
+### 新增
+
+- feat(chart): refactor live telemetry chart with auto-parsing, multi-tab source, demo mode, and channel controls
+
+### Dependencies
+
+- Update kdock-core to 0.3.65.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.64 -->
 ## v0.3.64
 
