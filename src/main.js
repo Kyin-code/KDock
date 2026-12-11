@@ -7876,7 +7876,7 @@ async function bindToolOptions() {
 
 // ---------------- 外观：Theme Studio（主题画廊 + 动态氛围 + 自定义背景图） ----------------
 const THEME_STUDIO_KEY = "kdock_theme_studio";
-const TS_ACCENT_HEX = { cyan: "#0ea5e9", indigo: "#6366f1", violet: "#a855f7", teal: "#14b8a6", rose: "#ec4899", amber: "#f59e0b" };
+const TS_ACCENT_HEX = { cyan: "#0ea5e9", indigo: "#6366f1", violet: "#a855f7", teal: "#14b8a6", emerald: "#10b981", rose: "#ec4899", crimson: "#f43f5e", amber: "#f59e0b" };
 const TS_LEGACY_DARK = { slate: "obsidian", ocean: "obsidian", mint: "nord", forest: "nord", twilight: "tokyo", amber: "oscillo", sakura: "mocha" };
 const TS_LEGACY_LIGHT = { slate: "porcelain", ocean: "porcelain", mint: "latte", forest: "latte", twilight: "latte", amber: "paper", sakura: "paper" };
 
@@ -7895,8 +7895,8 @@ function normalizeThemeStudioFast(raw) {
   const base = {
     mode: lt === "light" || lt === "auto" ? lt : "dark",
     darkPreset: TS_LEGACY_DARK[ls] || "obsidian", lightPreset: TS_LEGACY_LIGHT[ls] || "porcelain",
-    accent: "", accentHex: "#38bdf8", atmosphere: "aurora", atmIntensity: 60, glass: 36, glassBlur: 10, terminalTheme: "follow",
-    bg: { enabled: false, source: "file", file: "", folder: "", order: "random", intervalMin: 0, scope: "window", opacity: 40, blur: 0, dim: 12, fit: "cover", anchor: "center", lastImage: "" },
+    accent: "", accentHex: "#38bdf8", atmosphere: "aurora", atmIntensity: 68, glass: 46, glassBlur: 12, terminalTheme: "follow",
+    bg: { enabled: false, source: "file", file: "", folder: "", order: "random", intervalMin: 0, scope: "window", opacity: 55, blur: 0, dim: 10, fit: "cover", anchor: "center", lastImage: "" },
   };
   if (!raw || typeof raw !== "object") return base;
   const merged = { ...base, ...raw, bg: { ...base.bg, ...(raw.bg && typeof raw.bg === "object" ? raw.bg : {}) } };
@@ -7930,15 +7930,17 @@ function applyThemeStudioFast(st, persistLocal = false) {
   const blurVal = Math.max(0, Math.min(24, Math.round(Number(themeStudioState.glassBlur ?? 10) || 0)));
   root.dataset.glass = (glassVal > 0 && hasBackdrop) ? "1" : "0";
   const g = glassVal / 100;
-  r.setProperty("--atm-intensity", String((themeStudioState.atmIntensity || 60) / 100));
-  // 面板通透度（0% 实心 → 100% 高通透玻璃）与磨砂模糊度（0px–24px）独立解耦控制
-  r.setProperty("--glass-chrome", `${Math.round(98 - g * 68)}%`);
-  r.setProperty("--glass-surf", `${Math.round(96 - g * 72)}%`);
-  r.setProperty("--glass-work", `${Math.round(96 - g * 78)}%`);
-  r.setProperty("--glass-card", `${Math.round(96 - g * 70)}%`);
-  r.setProperty("--glass-content", `${Math.round(96 - g * 82)}%`);
-  r.setProperty("--glass-modal", `${Math.round(97 - g * 24)}%`);
+  r.setProperty("--atm-intensity", String((themeStudioState.atmIntensity || 68) / 100));
+  // 面板通透度（0% 实心 → 100% 晶透玻璃）与磨砂模糊度（0px–24px）解耦控制，并联动饱和度增强玻璃质感
+  r.setProperty("--glass-chrome", `${Math.round(98 - g * 80)}%`);
+  r.setProperty("--glass-surf", `${Math.round(96 - g * 84)}%`);
+  r.setProperty("--glass-work", `${Math.round(96 - g * 88)}%`);
+  r.setProperty("--glass-card", `${Math.round(96 - g * 84)}%`);
+  r.setProperty("--glass-content", `${Math.round(96 - g * 90)}%`);
+  r.setProperty("--glass-modal", `${Math.round(96 - g * 44)}%`);
   r.setProperty("--glass-blur", `${glassVal > 0 ? blurVal : 0}px`);
+  r.setProperty("--glass-sat", (1 + g * 0.75).toFixed(2));
+  r.setProperty("--glass-edge-a", (0.06 + g * 0.16).toFixed(2));
   const hex = themeStudioState.accent === "custom" ? themeStudioState.accentHex : (TS_ACCENT_HEX[themeStudioState.accent] || "");
   const hsl = hex ? hexToHslFast(hex) : null;
   if (hsl) {
@@ -7975,7 +7977,8 @@ function ensureThemeStudio() {
 }
 
 function syncThemeStudioRuntimeIfNeeded(onStartup = false) {
-  if (!(themeStudioState.atmosphere === "nebula" || themeStudioState.atmosphere === "circadian" || themeStudioState.bg.enabled || themeStudioApi)) return;
+  const a = themeStudioState.atmosphere;
+  if (!(a === "nebula" || a === "matrix" || a === "circadian" || themeStudioState.bg.enabled || themeStudioApi)) return;
   const firstStart = onStartup && !themeStudioStarted;
   if (onStartup) themeStudioStarted = true;
   void ensureThemeStudio().then((api) => api.syncRuntime({ onStartup: firstStart }));

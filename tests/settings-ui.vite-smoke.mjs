@@ -266,8 +266,8 @@ try {
       || settingsPages.capacity.inputHeight < 34
       || settingsPages.capacity.inputWidth / settingsPages.capacity.fieldWidth < 0.85
       || settingsPages.capacity.maxWidth !== "none"
-      || settingsPages.scheme.count !== 8
-      || settingsPages.scheme.atmCount !== 5
+      || settingsPages.scheme.count !== 16
+      || settingsPages.scheme.atmCount !== 8
       || settingsPages.scheme.anchorCount !== 9
       || settingsPages.scheme.width < 120 || settingsPages.scheme.height < 64
       || settingsPages.scheme.gap < 6 || settingsPages.scheme.overflow > 2

@@ -46,6 +46,46 @@ export const DARK_PRESETS = [
     enTag: "Instrument black · amber glow",
     sw: ["#0d1014", "#141920", "#f59e0b", "#34d399"],
   },
+  {
+    id: "cyberpunk",
+    name: "赛博霓虹",
+    enName: "Cyberpunk",
+    tag: "深紫夜幕 · 品红电光青",
+    enTag: "Ultraviolet · neon magenta & cyan",
+    sw: ["#0c0816", "#160f29", "#ff2e97", "#00f0ff"],
+  },
+  {
+    id: "emerald",
+    name: "深林翡翠",
+    enName: "Emerald Matrix",
+    tag: "深墨松绿 · 翡翠荧光",
+    enTag: "Deep pine · luminous emerald",
+    sw: ["#07130f", "#0d201a", "#10b981", "#34d399"],
+  },
+  {
+    id: "crimson",
+    name: "熔岩赤霞",
+    enName: "Crimson Ember",
+    tag: "黑曜炭红 · 绯红余烬",
+    enTag: "Volcanic dark · ember rose",
+    sw: ["#150b0e", "#221116", "#f43f5e", "#fb923c"],
+  },
+  {
+    id: "dracula",
+    name: "德古拉紫",
+    enName: "Dracula",
+    tag: "经典暗紫 · 樱粉翠绿",
+    enTag: "Classic violet · pink & mint",
+    sw: ["#1e1f2c", "#282a36", "#bd93f9", "#50fa7b"],
+  },
+  {
+    id: "gruvbox",
+    name: "复古暖棕",
+    enName: "Gruvbox Warm",
+    tag: "咖啡暖炭 · 复古鎏金",
+    enTag: "Warm espresso · retro gold",
+    sw: ["#1d2021", "#282828", "#fabd2f", "#b8bb26"],
+  },
 ];
 
 export const LIGHT_PRESETS = [
@@ -73,6 +113,30 @@ export const LIGHT_PRESETS = [
     enTag: "Eye-care cream · terracotta",
     sw: ["#f7f3eb", "#efe9dc", "#c2591a", "#2f7d4a"],
   },
+  {
+    id: "sakura",
+    name: "晴空樱粉",
+    enName: "Sakura Breeze",
+    tag: "柔粉云白 · 绯樱丁香",
+    enTag: "Blossom white · sakura pink",
+    sw: ["#fdf4f8", "#fae8f0", "#db2777", "#16a34a"],
+  },
+  {
+    id: "mint",
+    name: "青瓷薄荷",
+    enName: "Mint Dew",
+    tag: "清透薄荷白 · 碧玉青翠",
+    enTag: "Celadon white · jade emerald",
+    sw: ["#effaf5", "#e2f5ec", "#059669", "#0284c7"],
+  },
+  {
+    id: "sunbeam",
+    name: "鎏金晨曦",
+    enName: "Sunbeam Gold",
+    tag: "暖阳象牙 · 琥珀流金",
+    enTag: "Sunlit ivory · warm amber",
+    sw: ["#fefaf0", "#f9f0dc", "#d97706", "#16a34a"],
+  },
 ];
 
 export const ACCENT_SWATCHES = [
@@ -81,16 +145,21 @@ export const ACCENT_SWATCHES = [
   { id: "indigo", name: "靛蓝", enName: "Indigo", hex: "#6366f1" },
   { id: "violet", name: "丁香紫", enName: "Violet", hex: "#a855f7" },
   { id: "teal", name: "松石青", enName: "Teal", hex: "#14b8a6" },
+  { id: "emerald", name: "翡翠绿", enName: "Emerald", hex: "#10b981" },
   { id: "rose", name: "绯樱", enName: "Rose", hex: "#ec4899" },
+  { id: "crimson", name: "赤焰红", enName: "Crimson", hex: "#f43f5e" },
   { id: "amber", name: "琥珀", enName: "Amber", hex: "#f59e0b" },
 ];
 
 export const ATMOSPHERE_MODES = [
   { id: "none", name: "静谧纯色", enName: "Static", desc: "关闭动态氛围", enDesc: "Zero animation" },
-  { id: "aurora", name: "极光流光", enName: "Aurora Mesh", desc: "柔和多色光韵慢漂", enDesc: "Soft drifting aurora" },
-  { id: "grid", name: "示波网格", enName: "Signal Grid", desc: "工程网格 + 扫描微光", enDesc: "Grid with subtle sweep" },
-  { id: "nebula", name: "星尘微光", enName: "Stardust", desc: "低帧率星尘轻漂", enDesc: "Lightweight bokeh particles" },
+  { id: "aurora", name: "极光流光", enName: "Aurora Mesh", desc: "绚丽多色极光慢漂", enDesc: "Vivid drifting aurora" },
+  { id: "grid", name: "示波网格", enName: "Signal Grid", desc: "高对比网格 + 激光扫描", enDesc: "Crisp grid & laser sweep" },
+  { id: "nebula", name: "星尘流萤", enName: "Stardust", desc: "星云光斑 + 浮游微光", enDesc: "Luminous bokeh & stars" },
   { id: "circadian", name: "昼夜光影", enName: "Circadian", desc: "随时间流转天光色温", enDesc: "Time-of-day sky glow" },
+  { id: "cyber", name: "赛博光幕", enName: "Cyber Horizon", desc: "地平线霓虹 + 交错光束", enDesc: "Synthwave horizon & beams" },
+  { id: "ripple", name: "脉冲波纹", enName: "Pulse Rings", desc: "同心雷达光环舒展", enDesc: "Expanding sonar wave rings" },
+  { id: "matrix", name: "矩阵代码雨", enName: "Matrix Rain", desc: "HEX / 二进制数据流雨", enDesc: "Hex & binary telemetry rain" },
 ];
 
 export const TERMINAL_THEMES = [
@@ -99,6 +168,8 @@ export const TERMINAL_THEMES = [
   { id: "mocha", name: "摩卡终端", enName: "Mocha Terminal" },
   { id: "tokyo", name: "东京夜终端", enName: "Tokyo Terminal" },
   { id: "phosphor", name: "复古磷绿", enName: "Retro Phosphor" },
+  { id: "cyber", name: "赛博霓虹终端", enName: "Cyberpunk Terminal" },
+  { id: "gruvbox", name: "复古暖棕终端", enName: "Gruvbox Terminal" },
 ];
 
 export const BG_ANCHORS = [
@@ -114,9 +185,9 @@ export const DEFAULT_THEME_STUDIO = {
   accent: "",
   accentHex: "#38bdf8",
   atmosphere: "aurora",
-  atmIntensity: 60,
-  glass: 36,
-  glassBlur: 10,
+  atmIntensity: 68,
+  glass: 46,
+  glassBlur: 12,
   terminalTheme: "follow",
   bg: {
     enabled: false,
@@ -126,9 +197,9 @@ export const DEFAULT_THEME_STUDIO = {
     order: "random",
     intervalMin: 0,
     scope: "window",
-    opacity: 40,
+    opacity: 55,
     blur: 0,
-    dim: 12,
+    dim: 10,
     fit: "cover",
     anchor: "center",
     lastImage: "",
@@ -172,7 +243,7 @@ export function sanitizeThemeStudio(raw) {
   const iv = Number(b.intervalMin);
   base.bg.intervalMin = [-1, 0, 5, 15, 30, 60].includes(iv) ? iv : 0;
   base.bg.scope = b.scope === "workspace" ? "workspace" : "window";
-  base.bg.opacity = clamp(b.opacity, 5, 95, base.bg.opacity);
+  base.bg.opacity = clamp(b.opacity, 5, 100, base.bg.opacity);
   base.bg.blur = clamp(b.blur, 0, 24, base.bg.blur);
   base.bg.dim = clamp(b.dim, 0, 75, base.bg.dim);
   base.bg.fit = VALID_FIT.has(b.fit) ? b.fit : "cover";
@@ -214,22 +285,22 @@ function circadianPalette(isLight) {
   const hr = new Date().getHours() + new Date().getMinutes() / 60;
   if (hr >= 5 && hr < 8.5) {
     return isLight
-      ? ["rgba(251, 146, 60, 0.24)", "rgba(244, 114, 182, 0.20)", "rgba(96, 165, 250, 0.16)"]
-      : ["rgba(251, 146, 60, 0.22)", "rgba(192, 132, 252, 0.20)", "rgba(56, 189, 248, 0.14)"];
+      ? ["rgba(251, 146, 60, 0.70)", "rgba(244, 114, 182, 0.64)", "rgba(56, 189, 248, 0.56)"]
+      : ["rgba(251, 146, 60, 0.84)", "rgba(236, 72, 153, 0.78)", "rgba(56, 189, 248, 0.68)"];
   }
   if (hr >= 8.5 && hr < 16.5) {
     return isLight
-      ? ["rgba(56, 189, 248, 0.20)", "rgba(99, 102, 241, 0.14)", "rgba(45, 212, 191, 0.16)"]
-      : ["rgba(56, 189, 248, 0.18)", "rgba(59, 130, 246, 0.16)", "rgba(20, 184, 166, 0.14)"];
+      ? ["rgba(14, 165, 233, 0.68)", "rgba(99, 102, 241, 0.56)", "rgba(20, 184, 166, 0.62)"]
+      : ["rgba(56, 189, 248, 0.86)", "rgba(99, 102, 241, 0.78)", "rgba(45, 212, 191, 0.74)"];
   }
   if (hr >= 16.5 && hr < 20.5) {
     return isLight
-      ? ["rgba(249, 115, 22, 0.24)", "rgba(236, 72, 153, 0.18)", "rgba(139, 92, 246, 0.16)"]
-      : ["rgba(249, 115, 22, 0.22)", "rgba(217, 70, 239, 0.18)", "rgba(99, 102, 241, 0.18)"];
+      ? ["rgba(249, 115, 22, 0.72)", "rgba(236, 72, 153, 0.66)", "rgba(139, 92, 246, 0.60)"]
+      : ["rgba(249, 115, 22, 0.88)", "rgba(217, 70, 239, 0.82)", "rgba(99, 102, 241, 0.78)"];
   }
   return isLight
-    ? ["rgba(99, 102, 241, 0.18)", "rgba(56, 189, 248, 0.15)", "rgba(168, 85, 247, 0.14)"]
-    : ["rgba(79, 70, 229, 0.22)", "rgba(56, 189, 248, 0.16)", "rgba(139, 92, 246, 0.18)"];
+    ? ["rgba(99, 102, 241, 0.64)", "rgba(56, 189, 248, 0.58)", "rgba(168, 85, 247, 0.56)"]
+    : ["rgba(99, 102, 241, 0.86)", "rgba(56, 189, 248, 0.76)", "rgba(192, 132, 252, 0.82)"];
 }
 
 export function createThemeStudio({
@@ -247,14 +318,15 @@ export function createThemeStudio({
   const pick = (zh, enText) => (isEn() ? enText : zh);
   const $ = (id) => document.getElementById(id);
 
-  // ── 1. Nebula Stardust Canvas (auto-pauses on blur/hidden/reduced-motion) ──
+  // ── 1. Dynamic Canvas Engine (Nebula Stardust Bokeh & Matrix Hex Rain) ──
   let canvasRaf = 0;
-  let canvasRunning = false;
+  let canvasMode = "";
   let particles = [];
+  let matrixDrops = [];
   let lastFrame = 0;
 
-  function stopNebula() {
-    canvasRunning = false;
+  function stopCanvasFx() {
+    canvasMode = "";
     if (canvasRaf) {
       cancelAnimationFrame(canvasRaf);
       canvasRaf = 0;
@@ -267,11 +339,10 @@ export function createThemeStudio({
     }
   }
 
-  function startNebula() {
-    const st = getState();
+  function startCanvasFx(targetMode) {
     const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (st.atmosphere !== "nebula" || reduced) {
-      stopNebula();
+    if ((targetMode !== "nebula" && targetMode !== "matrix") || reduced) {
+      stopCanvasFx();
       return;
     }
     const cv = $("kd-dyn-canvas");
@@ -279,55 +350,122 @@ export function createThemeStudio({
     cv.hidden = false;
     const resize = () => {
       const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      cv.width = Math.max(1, Math.floor(window.innerWidth * dpr));
-      cv.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+      const nw = Math.max(1, Math.floor(window.innerWidth * dpr));
+      const nh = Math.max(1, Math.floor(window.innerHeight * dpr));
+      if (cv.width !== nw || cv.height !== nh) {
+        cv.width = nw;
+        cv.height = nh;
+        matrixDrops = [];
+      }
     };
     resize();
-    if (!particles.length) {
-      particles = Array.from({ length: 34 }, (_, i) => ({
-        x: Math.random(),
-        y: Math.random(),
-        r: 1.4 + Math.random() * 3.2,
-        vx: (Math.random() - 0.5) * 0.00018,
-        vy: -0.00006 - Math.random() * 0.00016,
-        phase: Math.random() * Math.PI * 2,
-        hueSlot: i % 3,
-      }));
+    if (targetMode === "nebula" && !particles.length) {
+      // 混合大号柔和星云散景光球（穿透磨砂玻璃依然耀眼）+ 锐利星芒微尘
+      particles = Array.from({ length: 58 }, (_, i) => {
+        const bokeh = i < 18;
+        return {
+          bokeh,
+          x: Math.random(),
+          y: Math.random(),
+          r: bokeh ? (18 + Math.random() * 36) : (2.2 + Math.random() * 4.5),
+          vx: (Math.random() - 0.5) * (bokeh ? 0.00014 : 0.00024),
+          vy: bokeh ? (-0.00005 - Math.random() * 0.00012) : (-0.00012 - Math.random() * 0.00024),
+          phase: Math.random() * Math.PI * 2,
+          hueSlot: i % 3,
+        };
+      });
     }
-    if (canvasRunning) return;
-    canvasRunning = true;
+    if (canvasMode === targetMode && canvasRaf) return;
+    canvasMode = targetMode;
     lastFrame = 0;
+    const HEX_GLYPHS = ["0", "1", "A", "5", "F", "7", "E", "C", "9", "3", "B", "D", "8", "2", "4", "6"];
     const tick = (now) => {
-      if (!canvasRunning) return;
+      if (!canvasMode) return;
       canvasRaf = requestAnimationFrame(tick);
-      if (document.hidden || (now - lastFrame) < 34) return; // ~30 fps cap
+      if (document.hidden || (now - lastFrame) < 36) return;
       lastFrame = now;
+      resize();
       const ctx = cv.getContext("2d");
       if (!ctx) return;
       const W = cv.width;
       const H = cv.height;
-      ctx.clearRect(0, 0, W, H);
       const cur = getState();
-      const intensity = (cur.atmIntensity || 55) / 100;
+      const intensity = Math.max(0.15, (cur.atmIntensity || 68) / 100);
       const cs = getComputedStyle(document.documentElement);
-      const c1 = cs.getPropertyValue("--dyn-c1").trim() || "rgba(56,189,248,0.45)";
-      const c2 = cs.getPropertyValue("--dyn-c2").trim() || "rgba(168,85,247,0.38)";
-      const c3 = cs.getPropertyValue("--dyn-c3").trim() || "rgba(45,212,191,0.34)";
+      const c1 = cs.getPropertyValue("--dyn-c1").trim() || "rgba(56,189,248,0.85)";
+      const c2 = cs.getPropertyValue("--dyn-c2").trim() || "rgba(168,85,247,0.82)";
+      const c3 = cs.getPropertyValue("--dyn-c3").trim() || "rgba(45,212,191,0.78)";
       const cols = [c1, c2, c3];
-      for (const p of particles) {
-        p.x = (p.x + p.vx + 1) % 1;
-        p.y = (p.y + p.vy + 1) % 1;
-        const pulse = 0.55 + 0.45 * Math.sin(now * 0.0011 + p.phase);
-        const px = p.x * W;
-        const py = p.y * H;
-        const rad = p.r * (1.5 + pulse * 0.9);
-        ctx.save();
-        ctx.globalAlpha = Math.min(0.85, (0.28 + pulse * 0.42) * intensity);
-        ctx.fillStyle = cols[p.hueSlot];
-        ctx.beginPath();
-        ctx.arc(px, py, rad, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+
+      if (canvasMode === "nebula") {
+        ctx.clearRect(0, 0, W, H);
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        for (const p of particles) {
+          p.x = (p.x + p.vx + 1) % 1;
+          p.y = (p.y + p.vy + 1) % 1;
+          const pulse = 0.55 + 0.45 * Math.sin(now * (p.bokeh ? 0.0009 : 0.0022) + p.phase);
+          const px = p.x * W;
+          const py = p.y * H;
+          const rad = p.r * dpr * (p.bokeh ? (0.85 + pulse * 0.35) : (0.9 + pulse * 0.7));
+          ctx.save();
+          if (p.bokeh) {
+            const g = ctx.createRadialGradient(px, py, 0, px, py, rad);
+            g.addColorStop(0, cols[p.hueSlot]);
+            g.addColorStop(0.5, cols[p.hueSlot]);
+            g.addColorStop(1, "rgba(0,0,0,0)");
+            ctx.globalAlpha = Math.min(0.92, (0.34 + pulse * 0.42) * intensity);
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(px, py, rad, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            ctx.globalAlpha = Math.min(1, (0.48 + pulse * 0.52) * intensity);
+            ctx.fillStyle = cols[p.hueSlot];
+            ctx.shadowColor = cols[p.hueSlot];
+            ctx.shadowBlur = 10 * dpr;
+            ctx.beginPath();
+            ctx.arc(px, py, rad, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        }
+      } else if (canvasMode === "matrix") {
+        const isLight = document.documentElement.dataset.resolvedTheme === "light";
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        const fontSize = Math.round(16 * dpr);
+        const colStep = Math.round(24 * dpr);
+        const colCount = Math.max(8, Math.ceil(W / colStep));
+        if (matrixDrops.length !== colCount) {
+          matrixDrops = Array.from({ length: colCount }, (_, i) => ({
+            y: Math.random() * (H / fontSize),
+            speed: 0.28 + Math.random() * 0.52,
+            len: 7 + Math.floor(Math.random() * 12),
+            seed: i * 17,
+            hue: i % 3,
+          }));
+        }
+        ctx.clearRect(0, 0, W, H);
+        ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+        ctx.textAlign = "center";
+        for (let i = 0; i < colCount; i += 1) {
+          const d = matrixDrops[i];
+          d.y += d.speed;
+          if ((d.y - d.len) * fontSize > H) {
+            d.y = -Math.random() * 10;
+            d.speed = 0.28 + Math.random() * 0.52;
+          }
+          const x = i * colStep + colStep * 0.5;
+          for (let k = 0; k < d.len; k += 1) {
+            const row = Math.floor(d.y) - k;
+            const py = row * fontSize;
+            if (py < -fontSize || py > H + fontSize) continue;
+            const fade = Math.pow(1 - k / d.len, 1.4);
+            const ch = HEX_GLYPHS[(Math.abs(row * 7 + d.seed + Math.floor(now / 180))) % HEX_GLYPHS.length];
+            ctx.globalAlpha = Math.min(1, (k === 0 ? 0.96 : fade * 0.72) * intensity);
+            ctx.fillStyle = k === 0 ? (isLight ? "#0f172a" : "#ffffff") : cols[d.hue];
+            ctx.fillText(ch, x, py);
+          }
+        }
       }
     };
     canvasRaf = requestAnimationFrame(tick);
@@ -575,8 +713,8 @@ export function createThemeStudio({
   function syncRuntime(opts = {}) {
     syncCircadian();
     const st = getState();
-    if (st.atmosphere === "nebula") startNebula();
-    else stopNebula();
+    if (st.atmosphere === "nebula" || st.atmosphere === "matrix") startCanvasFx(st.atmosphere);
+    else stopCanvasFx();
     if (!opts.skipBgReload) void syncBackground(!!opts.onStartup);
     else applyBgVisualVars();
     if (studioMounted) refreshUi();
@@ -792,7 +930,7 @@ export function createThemeStudio({
             <div class="ts-bg-sliders">
               <label class="ts-slider">
                 <span id="ts-lbl-bg-op"></span>
-                <input id="ts-bg-op" type="range" min="5" max="95" step="1" />
+                <input id="ts-bg-op" type="range" min="5" max="100" step="1" />
                 <code id="ts-bg-op-val"></code>
               </label>
               <label class="ts-slider">
@@ -838,7 +976,7 @@ export function createThemeStudio({
       b.onclick = () => {
         const cur = getState();
         const patch = { atmosphere: m.id };
-        if (m.id !== "none" && cur.glass < 28) patch.glass = 40;
+        if (m.id !== "none" && cur.glass < 38) patch.glass = 52;
         updateStudio(patch, { skipBgReload: true });
       };
       atmGrid.appendChild(b);
@@ -883,7 +1021,7 @@ export function createThemeStudio({
       const on = e.target.checked;
       const cur = getState();
       const patch = { bg: { enabled: on } };
-      if (on && cur.glass < 45) patch.glass = 56;
+      if (on && cur.glass < 55) patch.glass = 66;
       updateStudio(patch, { skipBgReload: false });
     };
     host.querySelectorAll('input[name="ts-bg-src"]').forEach((r) => {
@@ -1119,12 +1257,14 @@ export function createThemeStudio({
   }
 
   window.addEventListener("resize", () => {
-    if (getState().atmosphere === "nebula") startNebula();
+    const a = getState().atmosphere;
+    if (a === "nebula" || a === "matrix") startCanvasFx(a);
   });
   document.addEventListener("visibilitychange", () => {
-    if (getState().atmosphere === "nebula") {
-      if (document.hidden) stopNebula();
-      else startNebula();
+    const a = getState().atmosphere;
+    if (a === "nebula" || a === "matrix") {
+      if (document.hidden) stopCanvasFx();
+      else startCanvasFx(a);
     }
   });
 
@@ -1134,7 +1274,7 @@ export function createThemeStudio({
     syncRuntime,
     stepBg,
     destroy() {
-      stopNebula();
+      stopCanvasFx();
       if (bgRotateTimer) clearInterval(bgRotateTimer);
       if (circadianTimer) clearInterval(circadianTimer);
       clearBgSlots();
