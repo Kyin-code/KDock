@@ -44,6 +44,7 @@ import { EN } from "./locales/en.js";
 import {
   loadHelpPage,
   loadHelpView,
+  loadLiveChartPage,
   loadLogicPage,
   loadRuntimePage,
   loadToolsPage,
@@ -2194,7 +2195,7 @@ function showPane(tab) {
   if (tab === "adb") adbOnShow();
   const pg = $("tb-page");
   if (pg) { const p = TB_PAGES.find((x) => x[0] === tab); pg.textContent = p ? en(p[1]) : tab; }
-  if (tab === "chart") { chDirty = true; chartResize(); }
+  if (tab === "chart") void ensureLiveChart().then((api) => api?.onShow());
   // 网卡可能在软件运行期间插拔（USB 网卡 / 切换 Wi-Fi），进这几个页面时顺手刷新一次
   if (["link", "flow", "upgrade", "flash", "files"].includes(tab)) refreshNetIfaces();
   if (tab === "flash") { flashSync(); flashBootstrap(); }
@@ -2789,141 +2790,82 @@ function bindTabs() {
   if (act) showPane(act.dataset.tab);
 }
 
-// ---------------- 实时图表（波形交互参考，用 uPlot 画） ----------------
-// 设备按 "1.23,4.56,7.89" 每行发一串数字（它就是这个数据格式），这里按行解析成多通道曲线。
-let chart = null;
-let chXs = [];
-let chYs = [];
-let chColors = [];
-let chHidden = new Set();
-let chDirty = false;
+// ---------------- 实时图表（懒加载模块 src/live-chart.js，基于 uPlot） ----------------
 let uPlotConstructor = null;
-let chartBuildPromise = null;
-const CH_PALETTE = ["#4f8cff", "#3ddc97", "#ffc857", "#ff6b6b", "#b388ff", "#4dd0e1", "#ff9f43", "#7ed957"];
+let liveChartApi = null;
+let liveChartPromise = null;
 
 async function ensureUPlot() {
   if (!uPlotConstructor) uPlotConstructor = await loadUPlot();
   return uPlotConstructor;
 }
 
-/** 从一段 RX 文本里挑出"纯数字行"喂给图表；非数字行忽略 */
-function chartFeed(text) {
-  const s = String(text);
-  for (const raw of s.split(/\r?\n/)) {
-    const t = raw.trim();
-    if (!t || t.length > 512) continue;
-    if (!/^[-+0-9.eE\s,;]+$/.test(t)) continue;
-    const nums = t.split(/[\s,;]+/).filter(Boolean).map(Number);
-    if (!nums.length || nums.some((n) => !Number.isFinite(n))) continue;
-    if (!chYs.length || nums.length > chYs.length) {
-      // 通道数变了（或第一次）：重建，新通道补齐历史长度避免数组错位
-      const n = nums.length;
-      const padLen = chXs.length;
-      chYs = Array.from({ length: n }, (_, i) => chYs[i] || Array(padLen).fill(null));
-      chColors = Array.from({ length: n }, (_, i) => CH_PALETTE[i % CH_PALETTE.length]);
-      chHidden = new Set();
-      void rebuildChart();
-      refreshChannelList();
+function getSlotRxLinesForChart(slotId) {
+  const sid = Number(slotId) || activeMainSlotId();
+  const isAct = sid === activeMainSlotId();
+  const tab = isAct ? null : xferTabs?.manager?.getLinkTab(sid);
+  const buf = isAct ? rxBuffer : (tab?.rxBuffer || []);
+  const pend = isAct ? rxPending : (tab?.rxPending || []);
+  const tail = isAct ? tailEntry : (tab?.tailEntry || null);
+  const out = [];
+  for (const list of [buf, pend]) {
+    if (!Array.isArray(list)) continue;
+    for (const e of list) {
+      if (e && e.dir === "RX" && e.text) out.push(e.text);
     }
-    chXs.push(chXs.length);
-    for (let i = 0; i < chYs.length; i++) {
-      chYs[i].push(i < nums.length ? nums[i] : null);
-    }
-    chDirty = true;
   }
-  const keep = Math.max(100, Number($("ch-keep").value) || 2000);
-  if (chXs.length > keep) {
-    const cut = chXs.length - keep;
-    chXs = chXs.slice(cut);
-    chYs = chYs.map((a) => a.slice(cut));
-    chXs = chXs.map((_, i) => i);          // x 轴用索引，省得越界
-  }
+  if (tail && tail.text) out.push(tail.text);
+  return out;
 }
 
-function chartOptions() {
-  const w = $("chart-box").clientWidth || 600;
-  const h = $("chart-box").clientHeight || 320;
-  return {
-    width: w,
-    height: h,
-    series: [
-      { label: "t" },
-      ...chYs.map((_, i) => ({
-        label: `CH${i + 1}`,
-        stroke: chColors[i] || CH_PALETTE[i % CH_PALETTE.length],
-        width: 1.6,
-        show: !chHidden.has(i),
-      })),
-    ],
-    axes: [
-      { stroke: "#8b98a8", grid: { stroke: "rgba(139,152,168,.15)" } },
-      { stroke: "#8b98a8", grid: { stroke: "rgba(139,152,168,.15)" } },
-    ],
-    legend: { show: true },
-    cursor: { drag: { x: true, y: false } },
-  };
+async function saveChartFile({ defaultPath, filters, content, binary }) {
+  const picked = await dlgSave({ defaultPath, filters });
+  if (!picked) return false;
+  if (binary) await writeFile(picked, content);
+  else await writeTextFile(picked, content);
+  return true;
 }
 
-async function rebuildChart() {
-  if (chartBuildPromise) return chartBuildPromise;
-  chartBuildPromise = (async () => {
-    const box = $("chart-box");
-    if (!box) return;
-    if (chart) { chart.destroy(); chart = null; }
-    if (!chYs.length || !box.clientWidth) return;
-    try {
-      const Plot = await ensureUPlot();
-      if (!chYs.length || !box.clientWidth) return;
-      chart = new Plot(chartOptions(), [chXs, ...chYs], box);
-    } catch (error) {
+async function ensureLiveChart() {
+  if (liveChartApi) return liveChartApi;
+  if (!liveChartPromise) {
+    liveChartPromise = loadLiveChartPage().then(({ createLiveChart }) => {
+      const workEl = document.querySelector('.workpane[data-work="chart"]');
+      const paramEl = document.querySelector('.parampane[data-param="chart"]');
+      if (!workEl || !paramEl) return null;
+      liveChartApi = createLiveChart({
+        workEl,
+        paramEl,
+        getLang: () => LANG,
+        ensureUPlot,
+        getActiveSlotId: activeMainSlotId,
+        listSlots: () => (xferTabs ? xferTabs.listWorkflowSlots() : [{ id: 1, conn: "main#1", active: true, connected: false, displayName: `${en("主连接")}#1` }]),
+        getSlotLogLines: getSlotRxLinesForChart,
+        toast,
+        saveFile: window.__TAURI_INTERNALS__ ? saveChartFile : null,
+        onError: (err) => lazyPageError("chart", err),
+      });
+      window.__liveChart = liveChartApi;
+      return liveChartApi;
+    }).catch((error) => {
+      liveChartPromise = null;
       lazyPageError("chart", error);
-    }
-  })().finally(() => { chartBuildPromise = null; });
-  return chartBuildPromise;
+      return null;
+    });
+  }
+  return liveChartPromise;
+}
+
+function chartFeed(slotId, text) {
+  liveChartApi?.feed(slotId, text);
 }
 
 function chartResize() {
-  if (!chart) { void rebuildChart(); return; }
-  const box = $("chart-box");
-  chart.setSize({ width: box.clientWidth || 600, height: box.clientHeight || 320 });
-}
-
-function refreshChannelList() {
-  const sel = $("ch-channels");
-  sel.innerHTML = "";
-  chYs.forEach((_, i) => {
-    const o = document.createElement("option");
-    o.value = String(i);
-    o.textContent = `CH${i + 1}`;
-    o.selected = !chHidden.has(i);
-    sel.appendChild(o);
-  });
+  liveChartApi?.resize();
 }
 
 function bindChart() {
-  $("ch-clear").onclick = () => {
-    chXs = []; chYs = []; chColors = []; chHidden = new Set();
-    if (chart) { chart.destroy(); chart = null; }
-    refreshChannelList();
-    toast("图表已清空");
-  };
-  $("ch-keep").onchange = () => { /* 下次 feed 生效 */ };
-  $("ch-channels").onchange = () => {
-    const on = new Set(Array.from($("ch-channels").selectedOptions).map((o) => Number(o.value)));
-    chHidden = new Set(chYs.map((_, i) => i).filter((i) => !on.has(i)));
-    if (chart) chYs.forEach((_, i) => chart.setSeries(i + 1, { show: !chHidden.has(i) }));
-  };
-  window.addEventListener("resize", () => { if (!$("chart-box").closest("[hidden]")) chartResize(); });
-  // 定期重绘（采样间隔可调），别每个数据点都重画
-  setInterval(() => {
-    if (!chDirty) return;
-    const box = $("chart-box");
-    if (box.closest("[hidden]")) return;      // 不在图表页就先不画（**别清 dirty**，切回来要补画）
-    chDirty = false;
-    $("ch-src").textContent = chYs.length + en(" 通道 / ") + chXs.length + en(" 点");
-    if (!chart || chart.series.length - 1 !== chYs.length) void rebuildChart();
-    else chart.setData([chXs, ...chYs]);
-  }, Math.max(30, Number($("ch-sample").value) || 4) * 5);
+  window.addEventListener("resize", () => { liveChartApi?.resize(); });
 }
 
 // ---------------- 烧录：拉外部烧录器（openocd / J-Link / STM32CubeProgrammer） ----------------
@@ -8310,6 +8252,7 @@ async function initTransferTabs() {
       termRenderer?.reset();
       refreshHistory();
       redrawRx(true);
+      liveChartApi?.refreshSources();
     },
     ensureMissingPort: ensureMissingPortOption,
     onPathChange: (_, ch) => { if (ch) outLogPath = ""; outHeadRefresh(); },
@@ -8324,7 +8267,7 @@ async function initTransferTabs() {
     },
     onSyncFraming: (save) => { void rxFramingSync(save); },
     onUiPrefsSave: uiPrefsSave,
-    onNamesChanged: () => { sqRender(); void refreshStats(); },
+    onNamesChanged: () => { sqRender(); liveChartApi?.refreshSources(); void refreshStats(); },
   });
   prefsMod.bindTransferPrefListeners(saveTransferPrefs, document);
   window.__xferTabs = xferTabs;
@@ -14754,6 +14697,7 @@ function applyLang(lang) {
     safe(refreshUiFontOptions, "refreshUiFontOptions");
     safe(() => themeStudioApi?.refreshUi(), "themeStudio");
     safe(() => skillsMcpApi?.refreshAll(), "skillsMcpStudio");
+    safe(() => liveChartApi?.applyLang(), "liveChart");
     safe(agRenderProviders, "agRenderProviders");
     safe(agRenderAbout, "agRenderAbout");
     safe(agUpdateAdvancedSummary, "agUpdateAdvancedSummary");
@@ -15390,9 +15334,9 @@ async function main() {
     const slotId = Number(p.slot_id) || activeMainSlotId();
     const isActive = slotId === activeMainSlotId();
     sqPushRx(`main#${slotId}`, p.text, p.hex);
+    chartFeed(slotId, p.text);
     if (isActive) {
       sqPushRx("main", p.text, p.hex);
-      chartFeed(p.text);
     }
     xferTabs?.noteTraffic(slotId);
     const entry = {

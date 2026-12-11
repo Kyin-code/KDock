@@ -47,6 +47,7 @@ const initialGzip = initialChunks.reduce((total, chunk) => total + chunk.gzip, 0
 const lazySources = [
   "src/help-content.js",
   "src/help-view.js",
+  "src/live-chart.js",
   "src/agent-visualize.js",
   "src/logic-analyzer.js",
   "src/runtime-graph.js",

@@ -469,20 +469,20 @@ export const HELP_GROUPS = [
       {
         id: "help-chart-main",
         title: "图表",
-        zh: "把收到的文本行解析成曲线。每行用逗号、空格或分号分隔数字；非数字行忽略。最多显示配置的通道数，适合观察传感器或 PID 数据。",
-        en: "Plots numeric lines received as text. Separate numbers with comma, space or semicolon; non-numeric lines are ignored. Useful for sensors and PID data."
+        zh: "把设备发来的文本行实时解析成多通道曲线，支持自动识别 CSV/空格、key=val / key:val（VOFA+ / Arduino 风格，自动去单位并提取通道名）、JSON 数值对象与自定义正则，内置半行缓冲防止串口拆包截断。支持拖选缩放、双击复位、内置演示波形、一键从日志导入以及导出 CSV/PNG。",
+        en: "Plots telemetry lines in real time with auto-detection for CSV/whitespace, key=val / key:val (VOFA+/Arduino style with automatic unit stripping and channel naming), JSON numeric objects, and custom regex, backed by line-fragment buffering. Supports drag-to-zoom, double-click reset, built-in demo waveform, one-click log import, and CSV/PNG export."
       },
       {
         id: "help-chart-channels",
         title: "通道与颜色",
-        zh: "选择要显示的列、通道名称、颜色和是否隐藏。通道索引按每行数字顺序从 1 开始；增删通道只影响显示，不改原始日志。",
-        en: "Choose columns, names, colors and visibility. Channel numbers follow the order of numbers in each line starting at 1; edits affect display only."
+        zh: "右侧通道列表会自动显示每个通道的实时值与最小/最大值，可直接勾选显隐、点击色块换色或内联重命名；所有编辑仅影响图表展示，不修改原始收发日志。",
+        en: "The channel list displays live values and min/max stats for each channel with single-click visibility toggles, color pickers, and inline renaming. All edits affect chart presentation only and never alter raw logs."
       },
       {
         id: "help-chart-link",
         title: "与传输/批量文本联动",
-        zh: "图表读取主连接收到的数据，不单独打开串口。批量文本和 Agent 发到主连接的数据也会进入图表解析；图表本身不保存历史，需要保留时用会话日志。",
-        en: "Charts consume data received on the main link and do not open their own serial port. Batch text and Agent writes to the main link also feed parsing; Charts do not persist history, so use session logs."
+        zh: "图表复用传输页的连接数据，不额外占用串口；可在右侧「数据源」选择跟随当前主连接或固定绑定到某一个传输标签页（切换标签不丢流）。首次打开时若当前日志已有数值行会自动回填，也可随时点「导入日志」重新解析。",
+        en: "Charts reuse Transfer tab streams without opening a second serial port. Choose Follow Active Tab or pin a specific transfer tab so switching tabs never drops telemetry. Existing numeric log lines are auto-backfilled on first open and can be re-imported anytime."
       },
     ],
   },

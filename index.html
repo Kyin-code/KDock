@@ -1174,8 +1174,8 @@
           <select id="fl-items" size="18" class="list biglist"><option value="">未连接</option></select>
         </div>
 
-        <!-- 图表 -->
-        <div class="workpane" data-work="chart" hidden>
+        <!-- 图表：由 src/live-chart.js 懒加载挂载 -->
+        <div class="workpane ch-workpane" data-work="chart" hidden>
           <div id="chart-box" class="chartbox"></div>
         </div>
 
@@ -2786,22 +2786,10 @@
           <button class="btn small" data-kb-focus-main>在中间打开</button>
         </div>
 
-        <!-- 图表参数 -->
-        <div class="parampane" data-param="chart" hidden>
+        <!-- 图表参数：由 src/live-chart.js 懒加载挂载 -->
+        <div class="parampane ch-parampane" data-param="chart" hidden>
           <div class="cardtitle">图表</div>
           <div class="field"><label>数据源</label><span id="ch-src" class="lb">等待数据…</span></div>
-          <div class="field">
-            <label for="ch-sample">采样</label>
-            <div class="inline"><input id="ch-sample" type="number" min="1" max="200" value="4" class="num" /><span class="lb">ms</span></div>
-          </div>
-          <div class="field">
-            <label for="ch-keep">保留</label>
-            <div class="inline"><input id="ch-keep" type="number" min="100" max="20000" step="100" value="2000" class="num" /><span class="lb">点</span></div>
-          </div>
-          <div class="btnrow"><button id="ch-clear" class="btn">清空</button></div>
-          <div class="cardtitle">通道</div>
-          <select id="ch-channels" size="8" multiple class="grow wide"></select>
-          <p class="hint">设备按 <code>1.23,4.56,7.89</code> 每行发一串数字即可。</p>
         </div>
 
         <!-- 中控参数 -->
