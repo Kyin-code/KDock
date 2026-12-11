@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.67 -->
+## v0.3.67
+
+### 新增
+
+- feat(theme): amplify glass/atmosphere vibrancy and expand studio gallery to 16 themes and 8 dynamic effects
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.66 -->
 ## v0.3.66
 
