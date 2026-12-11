@@ -7023,9 +7023,9 @@ html[data-tab="usb"] .params {
   --surface-overlay: #181d27;
   --toolbar-chip-bg: rgba(30, 38, 52, 0.88);
   --bg-scrim-color: #0b0e14;
-  --dyn-c1: rgba(56, 189, 248, 0.34);
-  --dyn-c2: rgba(99, 102, 241, 0.28);
-  --dyn-c3: rgba(45, 212, 191, 0.22);
+  --dyn-c1: rgba(56, 189, 248, 0.56);
+  --dyn-c2: rgba(99, 102, 241, 0.48);
+  --dyn-c3: rgba(45, 212, 191, 0.42);
 }
 
 :root[data-resolved-theme="dark"][data-preset="mocha"] {
@@ -7061,9 +7061,9 @@ html[data-tab="usb"] .params {
   --surface-overlay: #242437;
   --toolbar-chip-bg: rgba(49, 50, 68, 0.88);
   --bg-scrim-color: #11111b;
-  --dyn-c1: rgba(203, 166, 247, 0.32);
-  --dyn-c2: rgba(137, 180, 250, 0.28);
-  --dyn-c3: rgba(245, 194, 231, 0.22);
+  --dyn-c1: rgba(203, 166, 247, 0.54);
+  --dyn-c2: rgba(137, 180, 250, 0.48);
+  --dyn-c3: rgba(245, 194, 231, 0.40);
 }
 
 :root[data-resolved-theme="dark"][data-preset="tokyo"] {
@@ -7099,9 +7099,9 @@ html[data-tab="usb"] .params {
   --surface-overlay: #1f2335;
   --toolbar-chip-bg: rgba(41, 46, 66, 0.88);
   --bg-scrim-color: #12131c;
-  --dyn-c1: rgba(122, 162, 247, 0.34);
-  --dyn-c2: rgba(187, 154, 247, 0.28);
-  --dyn-c3: rgba(125, 207, 255, 0.24);
+  --dyn-c1: rgba(122, 162, 247, 0.56);
+  --dyn-c2: rgba(187, 154, 247, 0.48);
+  --dyn-c3: rgba(125, 207, 255, 0.42);
 }
 
 :root[data-resolved-theme="dark"][data-preset="nord"] {
@@ -7137,9 +7137,9 @@ html[data-tab="usb"] .params {
   --surface-overlay: #2e3440;
   --toolbar-chip-bg: rgba(59, 66, 82, 0.88);
   --bg-scrim-color: #1e222b;
-  --dyn-c1: rgba(136, 192, 208, 0.32);
-  --dyn-c2: rgba(129, 161, 193, 0.28);
-  --dyn-c3: rgba(163, 190, 140, 0.22);
+  --dyn-c1: rgba(136, 192, 208, 0.52);
+  --dyn-c2: rgba(129, 161, 193, 0.46);
+  --dyn-c3: rgba(163, 190, 140, 0.40);
 }
 
 :root[data-resolved-theme="dark"][data-preset="oscillo"] {
@@ -7175,9 +7175,9 @@ html[data-tab="usb"] .params {
   --surface-overlay: #141a22;
   --toolbar-chip-bg: rgba(28, 36, 46, 0.88);
   --bg-scrim-color: #080b0f;
-  --dyn-c1: rgba(245, 158, 11, 0.28);
-  --dyn-c2: rgba(52, 211, 153, 0.22);
-  --dyn-c3: rgba(56, 189, 248, 0.18);
+  --dyn-c1: rgba(245, 158, 11, 0.48);
+  --dyn-c2: rgba(52, 211, 153, 0.42);
+  --dyn-c3: rgba(56, 189, 248, 0.36);
 }
 
 /* ── 3 Light Studio Presets ── */
@@ -7216,9 +7216,9 @@ html[data-tab="usb"] .params {
   --shadow-2: 0 20px 48px rgba(30, 58, 108, 0.14);
   --toolbar-chip-bg: rgba(255, 255, 255, 0.88);
   --bg-scrim-color: #f8fafc;
-  --dyn-c1: rgba(59, 130, 246, 0.24);
-  --dyn-c2: rgba(14, 165, 233, 0.20);
-  --dyn-c3: rgba(99, 102, 241, 0.18);
+  --dyn-c1: rgba(59, 130, 246, 0.40);
+  --dyn-c2: rgba(14, 165, 233, 0.36);
+  --dyn-c3: rgba(99, 102, 241, 0.32);
 }
 
 :root[data-resolved-theme="light"][data-preset="latte"] {
@@ -7256,9 +7256,9 @@ html[data-tab="usb"] .params {
   --shadow-2: 0 20px 48px rgba(76, 79, 105, 0.15);
   --toolbar-chip-bg: rgba(248, 249, 252, 0.88);
   --bg-scrim-color: #eff1f5;
-  --dyn-c1: rgba(114, 135, 253, 0.24);
-  --dyn-c2: rgba(136, 57, 239, 0.18);
-  --dyn-c3: rgba(32, 159, 181, 0.20);
+  --dyn-c1: rgba(114, 135, 253, 0.42);
+  --dyn-c2: rgba(136, 57, 239, 0.34);
+  --dyn-c3: rgba(32, 159, 181, 0.34);
 }
 
 :root[data-resolved-theme="light"][data-preset="paper"] {
@@ -7296,9 +7296,9 @@ html[data-tab="usb"] .params {
   --shadow-2: 0 20px 48px rgba(82, 62, 40, 0.15);
   --toolbar-chip-bg: rgba(252, 250, 245, 0.88);
   --bg-scrim-color: #f7f3eb;
-  --dyn-c1: rgba(217, 119, 6, 0.22);
-  --dyn-c2: rgba(194, 89, 26, 0.18);
-  --dyn-c3: rgba(47, 125, 74, 0.18);
+  --dyn-c1: rgba(217, 119, 6, 0.38);
+  --dyn-c2: rgba(194, 89, 26, 0.32);
+  --dyn-c3: rgba(47, 125, 74, 0.32);
 }
 
 /* ── Independent Terminal Themes ── */
@@ -7409,16 +7409,16 @@ html[data-tab="usb"] .params {
 :root[data-atm="grid"] .kd-dyn-grid {
   display: block;
   background-image:
-    linear-gradient(to right, hsl(var(--primary) / 0.13) 1px, transparent 1px),
-    linear-gradient(to bottom, hsl(var(--primary) / 0.13) 1px, transparent 1px),
-    linear-gradient(to right, hsl(var(--primary) / 0.05) 1px, transparent 1px),
-    linear-gradient(to bottom, hsl(var(--primary) / 0.05) 1px, transparent 1px);
+    linear-gradient(to right, hsl(var(--primary) / 0.22) 1px, transparent 1px),
+    linear-gradient(to bottom, hsl(var(--primary) / 0.22) 1px, transparent 1px),
+    linear-gradient(to right, hsl(var(--primary) / 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, hsl(var(--primary) / 0.08) 1px, transparent 1px);
   background-size: 96px 96px, 96px 96px, 24px 24px, 24px 24px;
 }
 :root[data-atm="grid"] .kd-dyn-sweep {
   display: block;
   width: 34%;
-  background: linear-gradient(90deg, transparent, hsl(var(--primary) / 0.16), transparent);
+  background: linear-gradient(90deg, transparent, hsl(var(--primary) / 0.24), transparent);
   animation: kd-sweep 9.5s linear infinite;
 }
 @keyframes kd-sweep {
@@ -7445,6 +7445,9 @@ html[data-tab="usb"] .params {
   pointer-events: none;
   overflow: hidden;
 }
+.kd-bg-layer.work-scope {
+  border-radius: 14px;
+}
 .kd-bg-slot {
   position: absolute;
   inset: calc(-1.4 * var(--bg-img-blur, 0px));
@@ -7457,100 +7460,98 @@ html[data-tab="usb"] .params {
   will-change: opacity;
 }
 .kd-bg-slot.show {
-  opacity: var(--bg-img-opacity, 0.22);
+  opacity: var(--bg-img-opacity, 0.40);
 }
 .kd-bg-scrim {
   position: absolute;
   inset: 0;
   background: var(--bg-scrim-color, #0b0e14);
-  opacity: var(--bg-img-dim, 0.22);
+  opacity: var(--bg-img-dim, 0.12);
 }
 
-/* ── Frosted Glass Translucency (Active when atmosphere or BG image is on) ── */
+/* ── Frosted Glass Translucency (Plan A: unified in-window glass hierarchy) ──
+   面板通透度 (--glass-chrome/surf/work/card/content) 与磨砂模糊度 (--glass-blur)
+   统一作用于所有外框与内容面板，不再被 .workpane / .navsec / .panelbox 或背景图硬编码截断。 */
 :root[data-glass="1"] .split,
+:root[data-glass="1"] .work,
+:root[data-glass="1"] .shellcard,
 :root[data-glass="1"] .xfer-terminal-host,
 :root[data-glass="1"] .xfer-compare-host {
   background: transparent;
 }
 :root[data-glass="1"] .titlebar {
-  background: color-mix(in srgb, var(--bar-bg) var(--glass-chrome, 84%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 8px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 8px));
+  background: color-mix(in srgb, var(--bar-bg) var(--glass-chrome, 74%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 10px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 10px));
 }
 :root[data-glass="1"] .bottombar {
-  background: color-mix(in srgb, var(--bottombar-bg) var(--glass-chrome, 84%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 8px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 8px));
+  background: color-mix(in srgb, var(--bottombar-bg) var(--glass-chrome, 74%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 10px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 10px));
 }
 :root[data-glass="1"] .nav,
 :root[data-glass="1"] .params {
-  background: color-mix(in srgb, var(--surface-1) var(--glass-surf, 84%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 8px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 8px));
+  background: color-mix(in srgb, var(--surface-1) var(--glass-surf, 70%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 10px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 10px));
 }
-:root[data-glass="1"] .shellcard,
+:root[data-glass="1"] .workpane {
+  background: color-mix(in srgb, var(--surface-2) var(--glass-work, 68%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 10px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 10px));
+}
+/* 共享浏览器页嵌入原生子 WebView2，保持底面实心避免透叠异常 */
+:root[data-glass="1"] .workpane[data-work="kb"] {
+  background: var(--surface-2);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root[data-glass="1"] .navsec,
+:root[data-glass="1"] .panelbox,
+:root[data-glass="1"] .xfer-tabbar,
+:root[data-glass="1"] .outhead {
+  background: color-mix(in srgb, var(--surface-2) var(--glass-card, 72%), transparent);
+}
 :root[data-glass="1"] .shellcard .toolbar,
 :root[data-glass="1"] .shellcard .inpane,
 :root[data-glass="1"] .outfoot {
-  background: color-mix(in srgb, var(--surface-1) var(--glass-content, 78%), transparent);
-}
-:root[data-glass="1"] .xfer-tabbar,
-:root[data-glass="1"] .outhead {
-  background: color-mix(in srgb, var(--surface-2) var(--glass-card, 84%), transparent);
+  background: color-mix(in srgb, var(--surface-1) var(--glass-card, 70%), transparent);
 }
 :root[data-glass="1"] .rx,
 :root[data-glass="1"] .shellcard .outpane > .rx,
 :root[data-glass="1"] .agentbox,
 :root[data-glass="1"] .framebox {
-  background: color-mix(in srgb, var(--surface-0) var(--glass-content, 80%), transparent);
+  background: color-mix(in srgb, var(--surface-0) var(--glass-content, 66%), transparent);
 }
 :root[data-glass="1"][data-term-theme]:not([data-term-theme="follow"]) .rx,
 :root[data-glass="1"][data-term-theme]:not([data-term-theme="follow"]) .shellcard .outpane > .rx {
-  background: color-mix(in srgb, var(--term-bg) var(--glass-content, 84%), transparent);
+  background: color-mix(in srgb, var(--term-bg) var(--glass-content, 68%), transparent);
 }
-
-/* Ensure Background Image Plus stays clearly visible at user opacity */
-:root[data-bg-on="1"][data-bg-scope="window"] .split,
-:root[data-bg-on="1"] .xfer-terminal-host,
-:root[data-bg-on="1"] .xfer-compare-host {
-  background: transparent;
+:root[data-glass="1"] .modalbox {
+  background: color-mix(in srgb, var(--surface-1) var(--glass-modal, 88%), transparent);
+  backdrop-filter: blur(calc(var(--glass-blur, 10px) + 6px));
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur, 10px) + 6px));
 }
-:root[data-bg-on="1"][data-bg-scope="window"] .nav,
-:root[data-bg-on="1"][data-bg-scope="window"] .params {
-  background: color-mix(in srgb, var(--surface-1) 62%, transparent);
-  backdrop-filter: blur(var(--glass-blur, 10px));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 10px));
+/* 背景图作用域选「仅工作区」且关闭动态氛围时，仅工作区面板保持玻璃通透，外框/侧栏回归实心 */
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .titlebar {
+  background: var(--bar-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
-:root[data-bg-on="1"][data-bg-scope="window"] .titlebar {
-  background: color-mix(in srgb, var(--bar-bg) 70%, transparent);
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .bottombar {
+  background: var(--bottombar-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
-:root[data-bg-on="1"][data-bg-scope="window"] .bottombar {
-  background: color-mix(in srgb, var(--bottombar-bg) 70%, transparent);
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .nav,
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params {
+  background: var(--surface-1);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
-:root[data-bg-on="1"][data-bg-scope="workspace"] .work {
-  background: hsl(var(--background));
-}
-:root[data-bg-on="1"] .shellcard {
-  background: transparent;
-}
-:root[data-bg-on="1"] .shellcard .toolbar,
-:root[data-bg-on="1"] .shellcard .inpane,
-:root[data-bg-on="1"] .outfoot {
-  background: color-mix(in srgb, var(--surface-1) 54%, transparent);
-}
-:root[data-bg-on="1"] .xfer-tabbar,
-:root[data-bg-on="1"] .outhead {
-  background: color-mix(in srgb, var(--surface-2) 60%, transparent);
-}
-:root[data-bg-on="1"] .rx,
-:root[data-bg-on="1"] .shellcard .outpane > .rx,
-:root[data-bg-on="1"] .agentbox,
-:root[data-bg-on="1"] .framebox {
-  background: color-mix(in srgb, var(--surface-0) 24%, transparent);
-}
-:root[data-bg-on="1"][data-term-theme]:not([data-term-theme="follow"]) .rx,
-:root[data-bg-on="1"][data-term-theme]:not([data-term-theme="follow"]) .shellcard .outpane > .rx {
-  background: color-mix(in srgb, var(--term-bg) 56%, transparent);
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .navsec,
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .panelbox {
+  background: var(--surface-2);
 }
 
 /* ── Theme Studio Settings UI (.ts-*) ── */
@@ -7688,6 +7689,14 @@ html[data-tab="usb"] .params {
   color: hsl(var(--foreground));
   overflow: hidden;
   white-space: nowrap;
+}
+:root[data-glass="1"] .ts-prev-term {
+  background: color-mix(in srgb, var(--surface-0) var(--glass-content, 66%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 10px));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 10px));
+}
+:root[data-glass="1"][data-term-theme]:not([data-term-theme="follow"]) .ts-prev-term {
+  background: color-mix(in srgb, var(--term-bg) var(--glass-content, 68%), transparent);
 }
 .ts-prev-term > div { overflow: hidden; text-overflow: ellipsis; }
 .ts-prev-term .tm-dim { color: hsl(var(--muted-foreground)); }
@@ -7907,8 +7916,13 @@ html[data-tab="usb"] .params {
 
 .ts-sliders {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 10px 16px;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 10px 14px;
+}
+.ts-scope-note {
+  margin: -2px 0 0;
+  font-size: 11.5px;
+  line-height: 1.5;
 }
 .ts-slider {
   display: grid;

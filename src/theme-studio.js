@@ -114,8 +114,9 @@ export const DEFAULT_THEME_STUDIO = {
   accent: "",
   accentHex: "#38bdf8",
   atmosphere: "aurora",
-  atmIntensity: 55,
-  glass: 24,
+  atmIntensity: 60,
+  glass: 36,
+  glassBlur: 10,
   terminalTheme: "follow",
   bg: {
     enabled: false,
@@ -125,9 +126,9 @@ export const DEFAULT_THEME_STUDIO = {
     order: "random",
     intervalMin: 0,
     scope: "window",
-    opacity: 20,
-    blur: 2,
-    dim: 22,
+    opacity: 40,
+    blur: 0,
+    dim: 12,
     fit: "cover",
     anchor: "center",
     lastImage: "",
@@ -157,6 +158,10 @@ export function sanitizeThemeStudio(raw) {
   if (VALID_ATM.has(raw.atmosphere)) base.atmosphere = raw.atmosphere;
   base.atmIntensity = clamp(raw.atmIntensity, 15, 100, base.atmIntensity);
   base.glass = clamp(raw.glass, 0, 100, base.glass);
+  const blurFallback = typeof raw.glass === "number"
+    ? Math.round((base.glass / 100) * 16)
+    : base.glassBlur;
+  base.glassBlur = clamp(raw.glassBlur, 0, 24, blurFallback);
   if (VALID_TERM.has(raw.terminalTheme)) base.terminalTheme = raw.terminalTheme;
   const b = raw.bg && typeof raw.bg === "object" ? raw.bg : {};
   base.bg.enabled = !!b.enabled;
@@ -167,7 +172,7 @@ export function sanitizeThemeStudio(raw) {
   const iv = Number(b.intervalMin);
   base.bg.intervalMin = [-1, 0, 5, 15, 30, 60].includes(iv) ? iv : 0;
   base.bg.scope = b.scope === "workspace" ? "workspace" : "window";
-  base.bg.opacity = clamp(b.opacity, 5, 65, base.bg.opacity);
+  base.bg.opacity = clamp(b.opacity, 5, 95, base.bg.opacity);
   base.bg.blur = clamp(b.blur, 0, 24, base.bg.blur);
   base.bg.dim = clamp(b.dim, 0, 75, base.bg.dim);
   base.bg.fit = VALID_FIT.has(b.fit) ? b.fit : "cover";
@@ -381,9 +386,9 @@ export function createThemeStudio({
     const active = !!(bg.enabled && bgCurrentPath);
     document.documentElement.dataset.bgOn = active ? "1" : "0";
     document.documentElement.dataset.bgScope = bg.scope;
-    r.setProperty("--bg-img-opacity", String((bg.opacity || 20) / 100));
-    r.setProperty("--bg-img-blur", `${bg.blur || 0}px`);
-    r.setProperty("--bg-img-dim", String((bg.dim || 0) / 100));
+    r.setProperty("--bg-img-opacity", String((bg.opacity ?? 40) / 100));
+    r.setProperty("--bg-img-blur", `${bg.blur ?? 0}px`);
+    r.setProperty("--bg-img-dim", String((bg.dim ?? 0) / 100));
     const size = bg.fit === "tile" ? "auto" : bg.fit;
     const repeat = bg.fit === "tile" ? "repeat" : "no-repeat";
     r.setProperty("--bg-img-size", size);
@@ -723,7 +728,13 @@ export function createThemeStudio({
             <input id="ts-glass" type="range" min="0" max="100" step="2" />
             <code id="ts-glass-val"></code>
           </label>
+          <label class="ts-slider">
+            <span id="ts-lbl-glass-blur"></span>
+            <input id="ts-glass-blur" type="range" min="0" max="24" step="1" />
+            <code id="ts-glass-blur-val"></code>
+          </label>
         </div>
+        <p class="hint ts-scope-note" id="ts-lbl-glass-scope"></p>
         <div class="ts-subrow">
           <span class="lb" id="ts-lbl-accent"></span>
           <div class="ts-accents" id="ts-accents"></div>
@@ -781,7 +792,7 @@ export function createThemeStudio({
             <div class="ts-bg-sliders">
               <label class="ts-slider">
                 <span id="ts-lbl-bg-op"></span>
-                <input id="ts-bg-op" type="range" min="5" max="65" step="1" />
+                <input id="ts-bg-op" type="range" min="5" max="95" step="1" />
                 <code id="ts-bg-op-val"></code>
               </label>
               <label class="ts-slider">
@@ -827,7 +838,7 @@ export function createThemeStudio({
       b.onclick = () => {
         const cur = getState();
         const patch = { atmosphere: m.id };
-        if (m.id !== "none" && cur.glass < 18) patch.glass = 28;
+        if (m.id !== "none" && cur.glass < 28) patch.glass = 40;
         updateStudio(patch, { skipBgReload: true });
       };
       atmGrid.appendChild(b);
@@ -864,6 +875,7 @@ export function createThemeStudio({
     });
     $("ts-atm-int").oninput = (e) => updateStudio({ atmIntensity: Number(e.target.value) }, { skipBgReload: true });
     $("ts-glass").oninput = (e) => updateStudio({ glass: Number(e.target.value) }, { skipBgReload: true });
+    $("ts-glass-blur").oninput = (e) => updateStudio({ glassBlur: Number(e.target.value) }, { skipBgReload: true });
     $("ts-custom-acc").oninput = (e) => updateStudio({ accent: "custom", accentHex: e.target.value }, { skipBgReload: true });
     $("ts-term-theme").onchange = (e) => updateStudio({ terminalTheme: e.target.value }, { skipBgReload: true });
 
@@ -871,7 +883,7 @@ export function createThemeStudio({
       const on = e.target.checked;
       const cur = getState();
       const patch = { bg: { enabled: on } };
-      if (on && cur.glass < 22) patch.glass = 34;
+      if (on && cur.glass < 45) patch.glass = 56;
       updateStudio(patch, { skipBgReload: false });
     };
     host.querySelectorAll('input[name="ts-bg-src"]').forEach((r) => {
@@ -890,7 +902,7 @@ export function createThemeStudio({
         if (!path) return;
         const cur = getState();
         const patch = { bg: { enabled: true, source: "file", file: path } };
-        if (cur.glass < 22) patch.glass = 34;
+        if (cur.glass < 45) patch.glass = 56;
         updateStudio(patch, { skipBgReload: false });
       } catch (e) {
         toast(String(e), true);
@@ -909,7 +921,7 @@ export function createThemeStudio({
         if (!dir) return;
         const cur = getState();
         const patch = { bg: { enabled: true, source: "folder", folder: dir, lastImage: "" } };
-        if (cur.glass < 22) patch.glass = 34;
+        if (cur.glass < 45) patch.glass = 56;
         updateStudio(patch, { skipBgReload: false });
       } catch (e) {
         toast(String(e), true);
@@ -980,7 +992,13 @@ export function createThemeStudio({
     setTxt("ts-lbl-dyn", "动态主题与质感", "Dynamic atmosphere & surface");
     setTxt("ts-lbl-dyn-note", "后台自动暂停动画，保护续航", "Auto-pauses in background");
     setTxt("ts-lbl-atm-int", "氛围强度", "Atmosphere");
-    setTxt("ts-lbl-glass", "面板磨砂通透度", "Panel glass");
+    setTxt("ts-lbl-glass", "面板通透度", "Panel translucency");
+    setTxt("ts-lbl-glass-blur", "磨砂模糊度", "Frost blur");
+    setTxt(
+      "ts-lbl-glass-scope",
+      "面板级玻璃通透：控制窗口内动态氛围与自定义背景图的透出程度与磨砂强度（不穿透系统桌面）。",
+      "Panel-level glass: controls how much in-window dynamic atmosphere and custom wallpaper show through panels (window itself remains opaque to the OS desktop).",
+    );
     setTxt("ts-lbl-accent", "强调色微调", "Accent override");
     setTxt("ts-lbl-custom-acc", "自选色", "Custom");
     setTxt("ts-lbl-term", "终端独立配色", "Terminal theme");
@@ -1039,6 +1057,9 @@ export function createThemeStudio({
     $("ts-glass").value = String(st.glass);
     setRangeFill($("ts-glass"));
     $("ts-glass-val").textContent = `${st.glass}%`;
+    $("ts-glass-blur").value = String(st.glassBlur);
+    setRangeFill($("ts-glass-blur"));
+    $("ts-glass-blur-val").textContent = `${st.glassBlur}px`;
 
     fillOpts($("ts-term-theme"), TERMINAL_THEMES.map((t) => [t.id, pick(t.name, t.enName)]), st.terminalTheme);
 

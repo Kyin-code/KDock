@@ -7917,12 +7917,15 @@ function normalizeThemeStudioFast(raw) {
   const base = {
     mode: lt === "light" || lt === "auto" ? lt : "dark",
     darkPreset: TS_LEGACY_DARK[ls] || "obsidian", lightPreset: TS_LEGACY_LIGHT[ls] || "porcelain",
-    accent: "", accentHex: "#38bdf8", atmosphere: "aurora", atmIntensity: 55, glass: 24, terminalTheme: "follow",
-    bg: { enabled: false, source: "file", file: "", folder: "", order: "random", intervalMin: 0, scope: "window", opacity: 20, blur: 2, dim: 22, fit: "cover", anchor: "center", lastImage: "" },
+    accent: "", accentHex: "#38bdf8", atmosphere: "aurora", atmIntensity: 60, glass: 36, glassBlur: 10, terminalTheme: "follow",
+    bg: { enabled: false, source: "file", file: "", folder: "", order: "random", intervalMin: 0, scope: "window", opacity: 40, blur: 0, dim: 12, fit: "cover", anchor: "center", lastImage: "" },
   };
-  return raw && typeof raw === "object"
-    ? { ...base, ...raw, bg: { ...base.bg, ...(raw.bg && typeof raw.bg === "object" ? raw.bg : {}) } }
-    : base;
+  if (!raw || typeof raw !== "object") return base;
+  const merged = { ...base, ...raw, bg: { ...base.bg, ...(raw.bg && typeof raw.bg === "object" ? raw.bg : {}) } };
+  if (raw.glassBlur == null && typeof raw.glass === "number") {
+    merged.glassBlur = Math.round((Math.max(0, Math.min(100, raw.glass)) / 100) * 16);
+  }
+  return merged;
 }
 
 let themeStudioState = normalizeThemeStudioFast(null);
@@ -7944,14 +7947,20 @@ function applyThemeStudioFast(st, persistLocal = false) {
   root.dataset.atm = themeStudioState.atmosphere;
   root.dataset.termTheme = themeStudioState.terminalTheme;
   root.dataset.bgScope = themeStudioState.bg.scope;
-  root.dataset.glass = (themeStudioState.glass > 0 && (themeStudioState.atmosphere !== "none" || themeStudioState.bg.enabled)) ? "1" : "0";
-  const g = (themeStudioState.glass || 0) / 100;
-  r.setProperty("--atm-intensity", String((themeStudioState.atmIntensity || 55) / 100));
-  r.setProperty("--glass-surf", `${Math.round(97 - g * 28)}%`);
-  r.setProperty("--glass-card", `${Math.round(98 - g * 24)}%`);
-  r.setProperty("--glass-content", `${Math.round(97 - g * 34)}%`);
-  r.setProperty("--glass-chrome", `${Math.round(92 - g * 28)}%`);
-  r.setProperty("--glass-blur", `${Math.round(g * 16)}px`);
+  const hasBackdrop = themeStudioState.atmosphere !== "none" || themeStudioState.bg.enabled;
+  const glassVal = Math.max(0, Math.min(100, Number(themeStudioState.glass) || 0));
+  const blurVal = Math.max(0, Math.min(24, Math.round(Number(themeStudioState.glassBlur ?? 10) || 0)));
+  root.dataset.glass = (glassVal > 0 && hasBackdrop) ? "1" : "0";
+  const g = glassVal / 100;
+  r.setProperty("--atm-intensity", String((themeStudioState.atmIntensity || 60) / 100));
+  // 面板通透度（0% 实心 → 100% 高通透玻璃）与磨砂模糊度（0px–24px）独立解耦控制
+  r.setProperty("--glass-chrome", `${Math.round(98 - g * 68)}%`);
+  r.setProperty("--glass-surf", `${Math.round(96 - g * 72)}%`);
+  r.setProperty("--glass-work", `${Math.round(96 - g * 78)}%`);
+  r.setProperty("--glass-card", `${Math.round(96 - g * 70)}%`);
+  r.setProperty("--glass-content", `${Math.round(96 - g * 82)}%`);
+  r.setProperty("--glass-modal", `${Math.round(97 - g * 24)}%`);
+  r.setProperty("--glass-blur", `${glassVal > 0 ? blurVal : 0}px`);
   const hex = themeStudioState.accent === "custom" ? themeStudioState.accentHex : (TS_ACCENT_HEX[themeStudioState.accent] || "");
   const hsl = hex ? hexToHslFast(hex) : null;
   if (hsl) {
