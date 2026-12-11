@@ -53,7 +53,8 @@ assert.match(html, /data-adbp="tools"/);
 assert.match(html, /data-adbp="logs"/);
 assert.match(html, /id="adb-pair-addr"/);
 assert.match(html, /id="adb-connect-addr"/);
-assert.match(html, /data-adb-open="connect"/);
+assert.match(html, /data-adbpage="connect"/);
+assert.match(html, /data-adb-preset="usb"/);
 assert.match(html, /data-adb-preset="wireless"/);
 
 console.log(JSON.stringify({

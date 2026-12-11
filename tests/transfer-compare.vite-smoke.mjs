@@ -146,10 +146,10 @@ try {
     window.__cmpBridge = bridge;
   });
 
-  // 右键 主连接#1 -> 选择「与 主连接#2 对比」
+  // 右键 主连接#1 -> 选择「对比 COM7#2」（Issue #11 起按端口+#N 统一展示连接名）
   const tab1 = page.locator('.xfer-tab[data-tab-key="link:1"]');
   await tab1.click({ button: "right" });
-  const cmpMenuItem = page.locator(".xfer-ctxmenu button", { hasText: "主连接#2" });
+  const cmpMenuItem = page.locator(".xfer-ctxmenu button", { hasText: "COM7#2" });
   await cmpMenuItem.waitFor({ state: "visible" });
   await cmpMenuItem.click();
 
