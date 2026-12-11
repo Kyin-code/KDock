@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.64 -->
+## v0.3.64
+
+### 修复
+
+- fix(theme): unify translucent glass hierarchy and decouple panel opacity from blur (Closes #14)
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.63 -->
 ## v0.3.63
 
