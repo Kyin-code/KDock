@@ -718,8 +718,10 @@ function resolveCanvasColor(cssValue, fallback) {
 }
 
 /** 创建隔离的单数据源图表仓库（每个连接槽 / 历史快照 / 文件导入 / 演示各自独立） */
+let nextStoreId = 1;
 function createDatasetStore(kind = "live") {
   return {
+    id: nextStoreId++,
     kind, // "live" | "history" | "file" | "demo"
     locked: kind === "history" || kind === "file",
     label: "",
@@ -790,6 +792,7 @@ export function createLiveChart(ctx) {
 
   let chart = null;
   let buildPromise = null;
+  let rebuildQueued = false;
   let renderTimer = null;
   let demoTimer = null;
   let themeObserver = null;
@@ -1131,6 +1134,16 @@ export function createLiveChart(ctx) {
     const sel = q("ch-source");
     if (!sel) return;
     const slots = listSlots() || [];
+    // 清理已关闭传输标签页的孤儿仓库，避免长期开关标签累积内存
+    if (slots.length) {
+      const alive = new Set(slots.map((s) => Number(s.id)));
+      for (const sid of slotStores.keys()) {
+        if (!alive.has(sid)) {
+          slotStores.delete(sid);
+          lineBuf.clear(`main#${sid}`);
+        }
+      }
+    }
     const prev = sourceKey;
     sel.innerHTML = "";
 
@@ -1349,7 +1362,10 @@ export function createLiveChart(ctx) {
   }
 
   async function rebuildChart() {
-    if (buildPromise) return buildPromise;
+    if (buildPromise) {
+      rebuildQueued = true;
+      return buildPromise;
+    }
     buildPromise = (async () => {
       const box = q("chart-box");
       if (!box) return;
@@ -1373,6 +1389,10 @@ export function createLiveChart(ctx) {
       }
     })().finally(() => {
       buildPromise = null;
+      if (rebuildQueued) {
+        rebuildQueued = false;
+        void rebuildChart();
+      }
     });
     return buildPromise;
   }
@@ -1418,7 +1438,8 @@ export function createLiveChart(ctx) {
     }
 
     const existingRows = list.querySelectorAll(".ch-ch-row");
-    if (existingRows.length === store.channels.length && list.dataset.storeRef === String(store.kind + ":" + store.label)) {
+    // 用 store.id 区分不同槽位仓库，避免两个串口同名通道（如都含 temp/hum）切标签时复用旧闭包！
+    if (existingRows.length === store.channels.length && list.dataset.storeId === String(store.id)) {
       let matchAll = true;
       existingRows.forEach((row, i) => {
         if (row.dataset.key !== store.channels[i].key) matchAll = false;
@@ -1429,7 +1450,7 @@ export function createLiveChart(ctx) {
       }
     }
 
-    list.dataset.storeRef = String(store.kind + ":" + store.label);
+    list.dataset.storeId = String(store.id);
     list.innerHTML = "";
     store.channels.forEach((ch, idx) => {
       const stats = computeSeriesStats(ch.values);
@@ -1596,27 +1617,29 @@ export function createLiveChart(ctx) {
   function importDataText(text, filename = "import.csv") {
     if (demoTimer) stopDemo();
     const cleanName = basenameOf(filename) || "import.csv";
-    const parsed = parseImportDocument(text, { mode: prefs.mode, customRegex: prefs.customRegex });
+    const rawStr = String(text ?? "");
+    const parsed = parseImportDocument(rawStr, { mode: prefs.mode, customRegex: prefs.customRegex });
     if (parsed.error) {
       toast(`${pick("解析失败：", "Parse error: ")}${parsed.error}`, true);
       return { ok: false, error: parsed.error };
     }
-    if (!parsed.rows.length) {
-      toast(pick(`文件「${cleanName}」中未找到符合当前格式的数值数据`, `No numeric data found in "${cleanName}"`), true);
-      return { ok: false, points: 0, ignored: parsed.ignored };
+    if (!rawStr.trim()) {
+      toast(pick(`文件「${cleanName}」为空`, `File "${cleanName}" is empty`), true);
+      return { ok: false, points: 0, ignored: 0 };
     }
 
+    // 即使当前解析格式尚未命中数值，也保留文件快照与 rawReplay，方便用户切「自定义正则」原地重新解析无需重选文件
     if (sourceKey !== "file") prevLiveSourceKey = sourceKey;
     fileStore = createDatasetStore("file");
     fileStore.label = cleanName;
-    fileStore.rawReplay = { type: "file", text, filename: cleanName };
+    fileStore.rawReplay = { type: "file", text: rawStr, filename: cleanName };
     const count = applyParsedDocumentTo(fileStore, parsed);
 
-    // 若文件带有明确时间轴且用户当前仍为默认序号，自动切到对应轴展示更直观
-    if (parsed.xMode === "time" && prefs.xAxis !== "time") {
-      prefs.xAxis = "time";
+    const nextAxis = parsed.xMode === "time" ? "time" : "index";
+    if (count > 0 && prefs.xAxis !== nextAxis) {
+      prefs.xAxis = nextAxis;
       const xSel = q("ch-xaxis");
-      if (xSel) xSel.value = "time";
+      if (xSel) xSel.value = nextAxis;
     }
     sourceKey = "file";
     isZoomed = false;
@@ -1624,6 +1647,13 @@ export function createLiveChart(ctx) {
     dirty = true;
     applyTexts();
     flushFrame();
+    if (!count) {
+      toast(pick(
+        `已载入「${cleanName}」，当前格式未解析出数值，可切换「解析格式」或「自定义正则」原地重解析`,
+        `Loaded "${cleanName}", no values matched current format — switch Format or Custom Regex to re-parse in place`,
+      ), true);
+      return { ok: false, points: 0, ignored: parsed.ignored, label: cleanName };
+    }
     toast(pick(
       `已导入「${cleanName}」（${fileStore.channels.length} 通道 · ${count} 点）`,
       `Imported "${cleanName}" (${fileStore.channels.length} ch · ${count} pts)`,
@@ -1892,6 +1922,13 @@ export function createLiveChart(ctx) {
     if (saved) toast(pick("已导出 PNG", "PNG exported"));
   }
 
+  function maybeAutoBackfill(st) {
+    if (!demoTimer && st && st.kind === "live" && !st.xs.length && !st.clearedByUser && !st.autoImportedOnce) {
+      st.autoImportedOnce = true;
+      importFromLog({ silentEmpty: true });
+    }
+  }
+
   // ── 6. 绑定交互事件 ──────────────────────────────────────────────
   function bindEvents() {
     q("ch-pause").onclick = () => {
@@ -1919,6 +1956,7 @@ export function createLiveChart(ctx) {
       isZoomed = false;
       channelsDirty = true;
       dirty = true;
+      maybeAutoBackfill(activeStore());
       applyTexts();
       flushFrame();
     };
@@ -2028,11 +2066,7 @@ export function createLiveChart(ctx) {
 
   function onShow() {
     refreshSources();
-    const st = activeStore();
-    if (!demoTimer && st.kind === "live" && !st.xs.length && !st.clearedByUser && !st.autoImportedOnce) {
-      st.autoImportedOnce = true;
-      importFromLog({ silentEmpty: true });
-    }
+    maybeAutoBackfill(activeStore());
     dirty = true;
     flushFrame();
     requestAnimationFrame(() => resize());
