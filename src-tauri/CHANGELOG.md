@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.66 -->
+## v0.3.66
+
+### 新增
+
+- feat(chart): support file import, Transfer history auto-sync, and per-slot snapshot isolation
+
+### Dependencies
+
+- Update kdock-core to 0.3.66.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.65 -->
 ## v0.3.65
 
