@@ -2128,7 +2128,7 @@ function syncAgentParamsAuto(tab) {
   const root = document.documentElement;
   if (tab !== "agent" || !narrow) {
     if (agAutoParamsCollapsed) {
-      setNoParam(false, false);
+      if (localStorage.getItem("kdock_noparam") !== "1") setNoParam(false, false);
       agAutoParamsCollapsed = false;
     }
     agParamsManualOpen = false;
@@ -15033,9 +15033,14 @@ function bindTitleBar() {
     tbParams.onclick = () => {
       const opening = document.documentElement.classList.contains("noparam");
       setNoParam(!opening, true);
-      if (document.documentElement.dataset.tab === "agent") {
+      const curTab = document.documentElement.dataset.tab;
+      if (curTab === "agent") {
+        // 用户手动点击折叠/展开时，绝不能标记为「窄屏自动折叠」，
+        // 否则下一行 dispatchEvent("resize") 触发 syncAgentParamsAuto() 会在宽屏下立刻把侧栏弹回展开（#12）。
+        agAutoParamsCollapsed = false;
         agParamsManualOpen = opening;
-        agAutoParamsCollapsed = !opening;
+      } else if (curTab === "kb") {
+        kbAutoParamsCollapsed = false;
       }
       window.dispatchEvent(new Event("resize"));     // 中栏变宽了：让图表 / 画布跟着重排
     };
