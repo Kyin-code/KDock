@@ -154,7 +154,7 @@ try {
   assert.equal(clearedCheck.emptyHidden, false);
   assert.match(clearedCheck.srcText || "", /等待/);
 
-  // 4. 分片串口数据包（半行缓冲 + key=val 单位 + JSON + 启动噪声跳过提示）
+  // 4. 分片串口数据包（半行缓冲 + key=val 单位 + JSON + 启动噪声跳过提示 + 跨槽位隔离）
   await page.evaluate(() => {
     window.__liveChart.feed(1, "build=Dec  8 2026 17:35:46\r\n");
     window.__liveChart.feed(1, "[17:40:42.100] [I/adc] temp=24.");
@@ -162,6 +162,8 @@ try {
     window.__liveChart.feed(1, '{"temp": 25.8, "hum": 54.0}\r\n');
     window.__liveChart.feed(1, "temp=26.4C hum=53.1%\n");
     window.__liveChart.feed(1, "temp=27.0C hum=52.5%\n");
+    // 另一路串口（slot 2）同时有流量，绝不能串进 slot 1！
+    window.__liveChart.feed(2, "motor_rpm=3200, torque=1.8\r\n");
   });
   await page.waitForTimeout(240);
   const feedCheck = await page.evaluate(() => ({
@@ -171,10 +173,82 @@ try {
   }));
   assert.equal(feedCheck.state.points, 4, "should parse 4 valid telemetry lines across fragmented chunks");
   assert.equal(feedCheck.state.ignoredLines, 1, "should count 1 ignored boot log line");
-  assert.deepEqual(feedCheck.state.channels.map((c) => c.key), ["temp", "hum"]);
+  assert.deepEqual(feedCheck.state.channels.map((c) => c.key), ["temp", "hum"], "slot 2 data must never leak into slot 1");
   assert.equal(feedCheck.ignoredHidden, false, "should display ignored lines badge");
 
-  // 5. 浅色主题 + 英文模式校验（零中文残留 + 零溢出）
+  // 5. 直接导入本地 CSV 数据文件 -> 锁定文件边界（实时串口包不混入），点「返回实时流」恢复原 slot 1 数据
+  const fileCheck = await page.evaluate(() => {
+    const res = window.__liveChart.importDataText(
+      "time_s,vbus,ibus\r\n0.0,12.1,0.45\r\n0.5,12.0,0.52\r\n1.0,11.9,0.61\r\n",
+      "power_log.csv",
+    );
+    // 导入文件期间串口仍发包，不能混入文件图！
+    window.__liveChart.feed(1, "temp=99.9, hum=1.1\r\n");
+    const st = window.__liveChart.getState();
+    return {
+      res,
+      kind: st.datasetKind,
+      locked: st.datasetLocked,
+      label: st.datasetLabel,
+      points: st.points,
+      channels: st.channels.map((c) => c.key),
+      badgeVisible: !document.getElementById("ch-mode-badge")?.hidden,
+      backVisible: !document.getElementById("ch-back-live")?.hidden,
+    };
+  });
+  assert.equal(fileCheck.res.ok, true);
+  assert.equal(fileCheck.kind, "file");
+  assert.equal(fileCheck.locked, true);
+  assert.equal(fileCheck.label, "power_log.csv");
+  assert.equal(fileCheck.points, 3);
+  assert.deepEqual(fileCheck.channels, ["vbus", "ibus"]);
+  assert.equal(fileCheck.badgeVisible, true, "snapshot mode badge should be visible");
+  assert.equal(fileCheck.backVisible, true, "Back to Live button should be visible");
+
+  // 切回实时流：slot 1 独立仓库应仍在（且后台收到了刚才的 1 条 temp=99.9 -> 共 5 点）
+  await page.click("#ch-back-live");
+  await page.waitForTimeout(160);
+  const backLiveCheck = await page.evaluate(() => window.__liveChart.getState());
+  assert.equal(backLiveCheck.datasetKind, "live");
+  assert.equal(backLiveCheck.points, 5, "slot 1 live store should have stayed intact while viewing file");
+  assert.deepEqual(backLiveCheck.channels.map((c) => c.key), ["temp", "hum"]);
+
+  // 6. 传输页加载历史会话自动同步 -> 锁定历史边界，屏蔽实时串口与 TX 行
+  const histCheck = await page.evaluate(() => {
+    const syncRes = window.__liveChart.syncSessionHistory({
+      slotId: 1,
+      path: "D:\\logs\\motor_run_2026.jsonl",
+      entries: [
+        { ts_ms: 1000, dir: "TX", text: "rpm=99999\r\n" },
+        { ts_ms: 1100, dir: "RX", text: "rpm=1200, curr=0.82A\r\n" },
+        { ts_ms: 1350, dir: "RX", text: "rpm=1450, curr=0.95A\r\n" },
+        { ts_ms: 1600, dir: "RX", text: "rpm=1500, curr=0.91A\r\n" },
+      ],
+    });
+    // 历史回放边界锁定时，同槽实时串口包与其它槽串口包都必须被拦截！
+    window.__liveChart.feed(1, "temp=88.8, hum=22.2\r\n");
+    window.__liveChart.feed(2, "noise=777\r\n");
+    const st = window.__liveChart.getState();
+    return {
+      syncRes,
+      kind: st.datasetKind,
+      locked: st.datasetLocked,
+      label: st.datasetLabel,
+      points: st.points,
+      channels: st.channels.map((c) => c.key),
+      badgeText: document.getElementById("ch-mode-badge")?.textContent || "",
+    };
+  });
+  assert.equal(histCheck.syncRes.synced, true);
+  assert.equal(histCheck.kind, "history");
+  assert.equal(histCheck.locked, true);
+  assert.equal(histCheck.label, "motor_run_2026.jsonl");
+  assert.equal(histCheck.points, 3, "history snapshot must ignore TX and reject live packets");
+  assert.deepEqual(histCheck.channels, ["rpm", "curr"]);
+  assert.match(histCheck.badgeText, /motor_run_2026\.jsonl/);
+  if (shotDir) await page.screenshot({ path: resolve(shotDir, "chart-history-sync-dark.png") });
+
+  // 7. 浅色主题 + 英文模式校验（零中文残留 + 零溢出）
   await page.evaluate(() => {
     document.documentElement.removeAttribute("data-palette");
     document.documentElement.dataset.theme = "light";
@@ -194,7 +268,7 @@ try {
   if (shotDir) await page.screenshot({ path: resolve(shotDir, "chart-feed-light-en.png") });
 
   assert.deepEqual(errors, [], `page errors:\n${errors.join("\n")}`);
-  console.log(JSON.stringify({ ok: true, emptyCheck, demoCheck, feedCheck, enCheck }, null, 2));
+  console.log(JSON.stringify({ ok: true, emptyCheck, demoCheck, feedCheck, fileCheck, histCheck, enCheck }, null, 2));
 } finally {
   await browser?.close();
   await server.close();

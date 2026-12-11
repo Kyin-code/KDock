@@ -1222,6 +1222,7 @@ async function doOpen() {
     const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
     toast(shown, false);
     void notify({ level: "success", title: en("已连接"), message: shown, duration: 3200, dedupeKey: "main-link" });
+    chartOnSlotReconnected(sid);
     if (sid === activeMainSlotId()) saveTransferPrefs();
     if (endpoint.mode === "ssh") {
       try {
@@ -1365,20 +1366,21 @@ async function reloadFromBackend() {
   termRenderer?.reset();
   tailEntry = null;
   rxEntryNo = 0;
-  const slice = lines.length > MAX_RX ? lines.slice(-MAX_RX) : lines;
-  rxBuffer = slice.map((l) => {
+  const dec = new TextDecoder();
+  const decoded = lines.map((l) => {
     const bytes = (l.data.match(/[0-9A-Fa-f]{2}/g) || []).map((h) => parseInt(h, 16));
-    const e = {
+    return {
       dir: l.dir,
       ts_ms: l.ts_ms,
-      text: new TextDecoder().decode(new Uint8Array(bytes)),
+      text: dec.decode(new Uint8Array(bytes)),
       hex: bytes.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" "),
       ascii: bytes.map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".")).join(""),
     };
-    e.no = ++rxEntryNo;
-    return e;
   });
+  const slice = decoded.length > MAX_RX ? decoded.slice(-MAX_RX) : decoded;
+  rxBuffer = slice.map((e) => ({ ...e, no: ++rxEntryNo }));
   redrawRx();
+  return decoded;
 }
 
 let replayTimer = null, replayGen = 0;
@@ -2794,13 +2796,14 @@ function bindTabs() {
 let uPlotConstructor = null;
 let liveChartApi = null;
 let liveChartPromise = null;
+const pendingChartHistory = new Map();
 
 async function ensureUPlot() {
   if (!uPlotConstructor) uPlotConstructor = await loadUPlot();
   return uPlotConstructor;
 }
 
-function getSlotRxLinesForChart(slotId) {
+function getSlotRxEntriesForChart(slotId) {
   const sid = Number(slotId) || activeMainSlotId();
   const isAct = sid === activeMainSlotId();
   const tab = isAct ? null : xferTabs?.manager?.getLinkTab(sid);
@@ -2811,11 +2814,24 @@ function getSlotRxLinesForChart(slotId) {
   for (const list of [buf, pend]) {
     if (!Array.isArray(list)) continue;
     for (const e of list) {
-      if (e && e.dir === "RX" && e.text) out.push(e.text);
+      if (e && e.dir === "RX" && e.text) out.push(e);
     }
   }
-  if (tail && tail.text) out.push(tail.text);
+  if (tail && tail.text) out.push({ dir: "RX", ts_ms: tail.ts_ms || Date.now(), text: tail.text });
   return out;
+}
+
+async function openChartFile() {
+  const picked = await dlgOpen({
+    multiple: false,
+    directory: false,
+    filters: [{ name: "Data / Log", extensions: ["csv", "tsv", "jsonl", "json", "log", "txt"] }],
+  });
+  if (!picked) return null;
+  const path0 = typeof picked === "string" ? picked : picked.path;
+  if (!path0) return null;
+  const text = new TextDecoder().decode(await readFile(path0));
+  return { name: path0.replace(/^.*[\\/]/, "") || path0, path: path0, text };
 }
 
 async function saveChartFile({ defaultPath, filters, content, binary }) {
@@ -2840,11 +2856,18 @@ async function ensureLiveChart() {
         ensureUPlot,
         getActiveSlotId: activeMainSlotId,
         listSlots: () => (xferTabs ? xferTabs.listWorkflowSlots() : [{ id: 1, conn: "main#1", active: true, connected: false, displayName: `${en("主连接")}#1` }]),
-        getSlotLogLines: getSlotRxLinesForChart,
+        getSlotLogEntries: getSlotRxEntriesForChart,
+        openFile: window.__TAURI_INTERNALS__ ? openChartFile : null,
         toast,
         saveFile: window.__TAURI_INTERNALS__ ? saveChartFile : null,
         onError: (err) => lazyPageError("chart", err),
       });
+      if (pendingChartHistory.size) {
+        for (const payload of pendingChartHistory.values()) {
+          liveChartApi.syncSessionHistory({ ...payload, silentToast: true });
+        }
+        pendingChartHistory.clear();
+      }
       window.__liveChart = liveChartApi;
       return liveChartApi;
     }).catch((error) => {
@@ -2858,6 +2881,19 @@ async function ensureLiveChart() {
 
 function chartFeed(slotId, text) {
   liveChartApi?.feed(slotId, text);
+}
+
+function chartSyncSessionHistory(payload) {
+  if (!payload) return;
+  const sid = Number(payload.slotId) || activeMainSlotId();
+  if (liveChartApi) liveChartApi.syncSessionHistory(payload);
+  else pendingChartHistory.set(sid, payload);
+}
+
+function chartOnSlotReconnected(slotId) {
+  const sid = Number(slotId) || activeMainSlotId();
+  pendingChartHistory.delete(sid);
+  liveChartApi?.onSlotReconnected(sid);
 }
 
 function chartResize() {
@@ -15168,7 +15204,7 @@ async function main() {
     };
   }
   // 会话：保存/加载/导出 —— 默认按总文件夹 KDock-Sessions/<设备分类> 自动归类，并附带时间戳文件名便于追溯
-  const sessCtx = { dlgSave, dlgOpen, toast, pushSys, outPathSet, reloadFromBackend };
+  const sessCtx = { dlgSave, dlgOpen, toast, pushSys, outPathSet, reloadFromBackend, onSessionLoaded: chartSyncSessionHistory };
   $("save").onclick = () => xferTabs?.saveSession(sessCtx);
   $("load").onclick = () => xferTabs?.loadSession(sessCtx);
   $("export").onclick = () => xferTabs?.exportCsv(sessCtx);
@@ -15364,6 +15400,7 @@ async function main() {
     const p = ev.payload || {};
     if (p.by !== "agent" || !p.endpoint) return;
     const slotId = Number(p.slot_id) || activeMainSlotId();
+    chartOnSlotReconnected(slotId);
     if (xferTabs) xferTabs.syncAgentOpened(slotId, p.endpoint, applyEndpointToUi);
     else if (slotId === activeMainSlotId()) applyEndpointToUi(p.endpoint);
     const desc = p.endpoint.port ? `${p.endpoint.mode} ${p.endpoint.port}` : (p.endpoint.mode || "");

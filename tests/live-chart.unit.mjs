@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import {
   computeSeriesStats,
   createLineStreamBuffer,
+  decodeHexBytesToText,
   formatChartCsv,
+  parseCsvRow,
+  parseImportDocument,
+  parseSessionEntries,
   parseTelemetryLine,
   stripAnsiAndPrefix,
 } from "../src/live-chart.js";
@@ -154,4 +158,82 @@ for (const noisy of [
   assert.deepEqual(st, { latest: 42, min: -2.5, max: 42, count: 3 });
 }
 
-console.log(JSON.stringify({ ok: true, suites: 9 }));
+// 10. HEX 解码与 RFC-4180 CSV 行解析
+{
+  assert.equal(decodeHexBytesToText("74 65 6D 70 3D 32 35 2E 33"), "temp=25.3");
+  assert.deepEqual(parseCsvRow('1,"temp, C","a""b",3.30'), ["1", "temp, C", 'a"b', "3.30"]);
+}
+
+// 11. KDock 会话条目解析（只取 RX，跨分片拼行，保留历史 ts_ms）
+{
+  const toHex = (s) => Array.from(new TextEncoder().encode(s)).map((b) => b.toString(16).padStart(2, "0")).join(" ");
+  const res = parseSessionEntries([
+    { ts_ms: 1000, dir: "TX", data: toHex("temp=999\r\n") },
+    { ts_ms: 1010, dir: "SYS", text: "connected" },
+    { ts_ms: 1020, dir: "RX", data: toHex("temp=25.") },
+    { ts_ms: 1050, dir: "RX", data: toHex("3C, hum=60.1%\r\n") },
+    { ts_ms: 1550, dir: "RX", data: toHex("temp=26.0C, hum=59.0%\r\n") },
+  ]);
+  assert.equal(res.kind, "session");
+  assert.equal(res.xMode, "time");
+  assert.equal(res.rows.length, 2);
+  assert.equal(res.rows[0].tsMs, 1050);
+  assert.equal(res.rows[1].tsMs, 1550);
+  assert.deepEqual(res.rows[0].entries, [
+    { key: "temp", value: 25.3 },
+    { key: "hum", value: 60.1 },
+  ]);
+}
+
+// 12. 本地文件导入：带表头 CSV（含时间轴/空单元）、KDock 会话 JSONL/CSV、JSON 数组
+{
+  // a) 标准带表头 CSV（含 time_s 列与空单元）
+  const csvDoc = "\uFEFFtime_s,temp,hum\r\n0.0,25.0,60.0\r\n0.5,,59.5\r\n1.0,25.8,59.0\r\n";
+  const rCsv = parseImportDocument(csvDoc);
+  assert.equal(rCsv.kind, "table");
+  assert.equal(rCsv.xMode, "time");
+  assert.equal(rCsv.rows.length, 3);
+  assert.equal(rCsv.rows[0].tsMs, 0);
+  assert.equal(rCsv.rows[1].tsMs, 500);
+  assert.deepEqual(rCsv.rows[1].entries, [{ key: "hum", value: 59.5 }]);
+  assert.equal(rCsv.rows[2].tsMs, 1000);
+
+  // b) KDock 保存的 .jsonl 会话文件（只取 RX）
+  const toHex = (s) => Array.from(new TextEncoder().encode(s)).map((b) => b.toString(16).padStart(2, "0")).join(" ");
+  const jsonl = [
+    JSON.stringify({ ts_ms: 2000, dir: "TX", data: toHex("v=99\n") }),
+    JSON.stringify({ ts_ms: 2100, dir: "RX", data: toHex("v=3.30V i=120mA\n") }),
+    JSON.stringify({ ts_ms: 2200, dir: "RX", data: toHex("v=3.28V i=125mA\n") }),
+  ].join("\n");
+  const rJsonl = parseImportDocument(jsonl);
+  assert.equal(rJsonl.kind, "session");
+  assert.equal(rJsonl.rows.length, 2);
+  assert.deepEqual(rJsonl.rows[0].entries, [{ key: "v", value: 3.3 }, { key: "i", value: 120 }]);
+
+  // c) KDock 导出的会话 CSV：`ts_ms,dir,hex,ascii`
+  const kdockCsv = [
+    "ts_ms,dir,hex,ascii",
+    `3000,TX,${toHex("1,2\n")},"1,2."`,
+    `3100,RX,${toHex("10,20\n")},"10,20."`,
+    `3250,RX,${toHex("12,24\n")},"12,24."`,
+  ].join("\n");
+  const rKdockCsv = parseImportDocument(kdockCsv);
+  assert.equal(rKdockCsv.kind, "session");
+  assert.equal(rKdockCsv.rows.length, 2);
+  assert.equal(rKdockCsv.rows[0].tsMs, 3100);
+  assert.deepEqual(rKdockCsv.rows[1].entries, [{ key: "CH1", value: 12 }, { key: "CH2", value: 24 }]);
+
+  // d) JSON 对象数组
+  const jsonArr = JSON.stringify([
+    { t: 0, ax: 0.1, ay: -0.2 },
+    { t: 0.2, ax: 0.3, ay: -0.1 },
+  ]);
+  const rArr = parseImportDocument(jsonArr);
+  assert.equal(rArr.kind, "table");
+  assert.equal(rArr.xMode, "time");
+  assert.equal(rArr.rows.length, 2);
+  assert.equal(rArr.rows[1].tsMs, 200);
+  assert.deepEqual(rArr.rows[0].entries, [{ key: "ax", value: 0.1 }, { key: "ay", value: -0.2 }]);
+}
+
+console.log(JSON.stringify({ ok: true, suites: 12 }));

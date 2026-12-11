@@ -2,14 +2,17 @@
  * 实时图表（Live Telemetry Plotter）懒加载模块：
  * - 多格式自动解析：CSV/空格/分号、key=val / key:val（VOFA+ / Arduino 风格，自动去单位并提取通道名）、
  *   JSON 数值对象、带时间戳/日志头的混合输出、以及自定义正则；
- * - 按数据源分槽的半行流式缓冲（解决串口/TCP 拆包导致数字截断）；
- * - 支持绑定「跟随当前主连接」或固定某一传输标签页（切传输标签不丢流）；
- * - 支持内置演示波形、一键导入当前日志、暂停、缩放锁定 + 双击复位、通道颜色/重命名/统计、导出 CSV/PNG。
+ * - 支持直接导入本地数据文件（CSV/TSV 含表头、KDock 会话 JSONL/CSV、JSON 数组、纯文本日志）；
+ * - 支持与传输页「加载会话」联动同步生成历史波形，同时按连接槽 + 快照边界严格隔离：
+ *   · 每个传输标签页（main#1 / main#2 ...）各自拥有独立的数据仓库，切标签绝不串台混流；
+ *   · 历史会话 / 文件导入进入锁定快照边界，免疫所有串口/TCP/SSH 实时包干扰，可一键「返回实时流」；
+ *   · 演示波形同样运行在独立仓库，停止演示后原有串口波形完好无损。
  */
 
 const PREFS_KEY = "kdock_live_chart_prefs";
 const MAX_CHANNELS = 32;
 const MAX_LINE_LEN = 2048;
+const MAX_IMPORT_POINTS = 50000;
 
 export const CHART_PALETTE = [
   "#4f8cff",
@@ -28,6 +31,9 @@ export const CHART_PALETTE = [
 
 // 允许紧跟数值后的常见工程单位（用于 key=val 模式自动剥离单位）
 const UNIT_RE = /^(?:°[CF]|[℃℉%]|(?:m|u|µ|n|p|k|M|G)?(?:Hz|V|A|W|Ω|Ohm|ohm|Pa|bar|mbar|s|ms|us|ns|m|mm|cm|km|g|mg|kg|N|Nm|deg|rad|rpm|RPM|dB|dBm|lux|ppm|ppb|K|C|F))(?=$|[\s,;)\]|/])/;
+const X_HEADER_RE = /^(?:#|idx|index|sample|samples|seq|step|n|x|t|time|time_s|time_sec|sec|secs|seconds|time_ms|ms|ts|ts_ms|timestamp|elapsed|elapsed_s|样本|序号|时间)$/i;
+const X_TIME_HEADER_RE = /^(?:t|time|time_s|time_sec|sec|secs|seconds|time_ms|ms|ts|ts_ms|timestamp|elapsed|elapsed_s|时间)$/i;
+const X_MS_HEADER_RE = /^(?:time_ms|ms|ts_ms|timestamp)$/i;
 
 /** 剥离 ANSI 控制序列、时间戳与常见 RTOS / 传输日志前缀，保留有效载荷 */
 export function stripAnsiAndPrefix(rawLine) {
@@ -40,15 +46,10 @@ export function stripAnsiAndPrefix(rawLine) {
 
   for (let i = 0; i < 6; i++) {
     const prev = s;
-    // [2026-12-12 17:40:42.280] / [17:40:42.280] / [12345]
     s = s.replace(/^\[\s*(?:\d{4}[-/]\d{2}[-/]\d{2}[\sT])?\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\s*\]\s*/, "");
-    // 裸时间戳 17:40:42.280 后面跟空格
     s = s.replace(/^(?:\d{4}[-/]\d{2}[-/]\d{2}[\sT])?\d{1,2}:\d{2}:\d{2}(?:\.\d+)?\s+/, "");
-    // 方向标记 [RX] [TX] <- -> RX: TX:
     s = s.replace(/^(?:\[\s*(?:RX|TX|IN|OUT|INFO|DEBUG|WARN|ERROR|LOG|DATA)\s*\]|(?:RX|TX)\s*:|<-|->)\s*/i, "");
-    // ESP-IDF: I (12345) sensor:
     s = s.replace(/^[IWEDV]\s*\(\d+\)\s*[A-Za-z0-9_.-]+:\s*/, "");
-    // RT-Thread / Zephyr: [I/sensor] / I/main main:
     s = s.replace(/^\[[IWEDV]\/[^\]]{1,32}\]\s*/, "");
     s = s.replace(/^[IWEDV]\/[A-Za-z0-9_.-]+\s+[A-Za-z0-9_.-]+:\s*/, "");
     if (s === prev) break;
@@ -58,7 +59,6 @@ export function stripAnsiAndPrefix(rawLine) {
 
 function isBadNumberFollow(rest) {
   if (!rest) return false;
-  // 排除 0x1A2B / 0b1010、版本号 1.2.3、时间 17:40、日期 2026-12-12
   if (/^[xXbB][0-9a-fA-F]/.test(rest)) return true;
   if (/^\.[0-9]/.test(rest)) return true;
   if (/^[:/-][0-9]/.test(rest)) return true;
@@ -127,7 +127,6 @@ function parseJsonLine(clean) {
 }
 
 function parseKvLine(clean) {
-  // 先判断 VOFA+ FireWater 单标签向量：`d: 1.23, 4.56, 7.89` 或 `adc:100,200,300`
   const fw = clean.match(/^([A-Za-z_\u4e00-\u9fa5][A-Za-z0-9_.\-\u4e00-\u9fa5]{0,23})\s*:\s*(.+)$/);
   if (fw && !/[=:]/.test(fw[2])) {
     const tokens = fw[2].split(/[\s,;]+/).filter(Boolean);
@@ -152,7 +151,6 @@ function parseKvLine(clean) {
     const afterIdx = m.index + m[0].length;
     const after = clean.slice(afterIdx);
     if (isBadNumberFollow(after)) continue;
-    // 允许紧跟分隔符、结束符或常见单位；拒绝像 `id=123abc` 这种混合串
     if (after && !/^[\s,;)\]|}]/.test(after) && !UNIT_RE.test(after)) continue;
     const value = Number(numStr);
     if (!Number.isFinite(value)) continue;
@@ -234,7 +232,6 @@ export function parseTelemetryLine(rawLine, { mode = "auto", customRegex = "" } 
   if (mode === "kv") return parseKvLine(clean);
   if (mode === "csv") return parseCsvLine(clean);
   if (mode === "regex") return parseRegexLine(clean, customRegex);
-  // auto: JSON -> KV -> CSV
   if (clean.includes("{") && clean.includes("}")) {
     const j = parseJsonLine(clean);
     if (j) return j;
@@ -294,6 +291,342 @@ export function createLineStreamBuffer(maxTail = MAX_LINE_LEN) {
   return { push, flush, clear };
 }
 
+/** 将 KDock 会话中的十六进制字节串（如 `"74 65 6D 70"`）解码为 UTF-8 文本 */
+export function decodeHexBytesToText(hexStr) {
+  const pairs = String(hexStr || "").match(/[0-9A-Fa-f]{2}/g);
+  if (!pairs || !pairs.length) return "";
+  const bytes = new Uint8Array(pairs.length);
+  for (let i = 0; i < pairs.length; i++) bytes[i] = parseInt(pairs[i], 16);
+  return new TextDecoder().decode(bytes);
+}
+
+/** 标准 RFC-4180 单行 CSV/TSV 解析（支持引号内逗号与双引号转义） */
+export function parseCsvRow(line, sep = ",") {
+  const cells = [];
+  let cur = "";
+  let inQuotes = false;
+  const s = String(line ?? "");
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (s[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cur += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === sep) {
+      cells.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+/**
+ * 解析一组 KDock 会话日志条目（`{ dir, ts_ms, text?, data?, hex? }`）：
+ * - 仅提取 `RX` 方向数据（绝不把 TX 指令或 SYS 提示误当遥测）；
+ * - 跨分片自动拼行并保留每条采样的真实历史毫秒时间戳 `ts_ms`。
+ */
+export function parseSessionEntries(entries, { mode = "auto", customRegex = "", maxPoints = MAX_IMPORT_POINTS } = {}) {
+  const buf = createLineStreamBuffer();
+  const rows = [];
+  let ignored = 0;
+  let lastIgnored = "";
+  let lastTsMs = 0;
+
+  const consumeLine = (line, tsMs) => {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) return null;
+    const res = parseTelemetryLine(trimmed, { mode, customRegex });
+    if (res && res.error) return res.error;
+    if (!res || !res.entries.length) {
+      ignored++;
+      lastIgnored = stripAnsiAndPrefix(trimmed) || trimmed;
+      return null;
+    }
+    rows.push({ tsMs, entries: res.entries });
+    return null;
+  };
+
+  for (const item of entries || []) {
+    if (!item || typeof item !== "object") continue;
+    const dir = String(item.dir ?? "RX").toUpperCase();
+    if (dir !== "RX") continue;
+    const tsMs = Number.isFinite(Number(item.ts_ms)) ? Number(item.ts_ms) : lastTsMs;
+    if (tsMs) lastTsMs = tsMs;
+    const text = typeof item.text === "string"
+      ? item.text
+      : decodeHexBytesToText(item.data ?? item.hex ?? "");
+    if (!text) continue;
+    const complete = buf.push("s", text);
+    for (const line of complete) {
+      const err = consumeLine(line, tsMs || Date.now());
+      if (err) return { kind: "session", xMode: "time", rows: [], ignored, lastIgnored, error: err };
+      if (rows.length >= maxPoints) break;
+    }
+    if (rows.length >= maxPoints) break;
+  }
+
+  if (rows.length < maxPoints) {
+    for (const tail of buf.flush("s")) {
+      const err = consumeLine(tail, lastTsMs || Date.now());
+      if (err) return { kind: "session", xMode: "time", rows: [], ignored, lastIgnored, error: err };
+      if (rows.length >= maxPoints) break;
+    }
+  }
+
+  return { kind: "session", xMode: "time", rows, ignored, lastIgnored };
+}
+
+function tryParseStructuredCsvTable(lines, maxPoints) {
+  if (lines.length < 2) return null;
+  const headLine = lines[0];
+  const sep = headLine.includes("\t") ? "\t" : headLine.includes(",") ? "," : headLine.includes(";") ? ";" : null;
+  if (!sep) return null;
+
+  const headerCells = parseCsvRow(headLine, sep);
+  if (headerCells.length < 2 || headerCells.length > MAX_CHANNELS + 1) return null;
+  // 表头中至少有 1 列不是纯数字（否则是无表头纯数字 CSV，走逐行解析）
+  const hasTextHeader = headerCells.some((c) => c && parseNumericToken(c) === null);
+  if (!hasTextHeader) return null;
+
+  // 1) 识别 KDock 导出的会话 CSV：`ts_ms,dir,hex,ascii`
+  const normHeads = headerCells.map((h) => h.toLowerCase());
+  if (normHeads[0] === "ts_ms" && normHeads[1] === "dir" && normHeads[2] === "hex") {
+    const entries = [];
+    for (let i = 1; i < lines.length; i++) {
+      const cols = parseCsvRow(lines[i], sep);
+      if (cols.length < 3) continue;
+      entries.push({
+        ts_ms: Number(cols[0]) || 0,
+        dir: cols[1] || "RX",
+        hex: cols[2] || "",
+      });
+    }
+    return { kdockSessionEntries: entries };
+  }
+
+  // 2) 标准数值表格 CSV/TSV（如 `sample,temp,hum` / `time_s,ch1,ch2` / `t_ms,v,i`）
+  const parsedRows = [];
+  let ignored = 0;
+  let lastIgnored = "";
+  for (let i = 1; i < lines.length && parsedRows.length < maxPoints; i++) {
+    const cols = parseCsvRow(lines[i], sep);
+    if (!cols.length || cols.every((c) => !c)) continue;
+    const vals = [];
+    let numericCount = 0;
+    let invalidNonEmpty = false;
+    for (let c = 0; c < headerCells.length; c++) {
+      const cell = cols[c] ?? "";
+      if (!cell) {
+        vals.push(null);
+      } else {
+        const n = parseNumericToken(cell);
+        if (n === null) {
+          invalidNonEmpty = true;
+          break;
+        }
+        vals.push(n);
+        numericCount++;
+      }
+    }
+    if (invalidNonEmpty || numericCount === 0) {
+      ignored++;
+      lastIgnored = lines[i];
+      continue;
+    }
+    parsedRows.push(vals);
+  }
+
+  if (!parsedRows.length) return null;
+
+  // 判断第 0 列是否为单调 X 轴列
+  const col0Name = headerCells[0] || "";
+  let useCol0AsX = false;
+  if (headerCells.length >= 2 && X_HEADER_RE.test(col0Name)) {
+    let mono = true;
+    let prev = -Infinity;
+    for (const r of parsedRows) {
+      if (r[0] === null || r[0] < prev) {
+        mono = false;
+        break;
+      }
+      prev = r[0];
+    }
+    useCol0AsX = mono;
+  }
+
+  const startCol = useCol0AsX ? 1 : 0;
+  const colNames = headerCells.slice(startCol).map((h, i) => (h || `CH${i + 1}`).trim());
+  const isTimeX = useCol0AsX && X_TIME_HEADER_RE.test(col0Name);
+  const isMsX = useCol0AsX && X_MS_HEADER_RE.test(col0Name);
+  const firstX = useCol0AsX ? parsedRows[0][0] : 0;
+
+  const rows = [];
+  for (const vals of parsedRows) {
+    const entries = [];
+    for (let j = 0; j < colNames.length; j++) {
+      const v = vals[startCol + j];
+      if (v !== null) entries.push({ key: colNames[j], value: v });
+    }
+    if (!entries.length) continue;
+    const row = { entries: dedupeEntries(entries) };
+    if (useCol0AsX) {
+      const rawX = vals[0];
+      if (isMsX) row.tsMs = rawX;
+      else if (isTimeX) row.tsMs = Math.round((rawX - firstX) * 1000);
+      else row.x = rawX;
+    }
+    rows.push(row);
+  }
+  if (!rows.length) return null;
+  return {
+    kind: "table",
+    xMode: isTimeX ? "time" : "index",
+    rows,
+    ignored,
+    lastIgnored,
+  };
+}
+
+/**
+ * 解析导入的完整数据文件内容：
+ * 自动识别 KDock 会话 JSONL、KDock 导出会话 CSV、带表头数值 CSV/TSV、JSON 数组与普通遥测日志。
+ */
+export function parseImportDocument(rawText, { mode = "auto", customRegex = "", maxPoints = MAX_IMPORT_POINTS } = {}) {
+  const text = String(rawText ?? "").replace(/^\uFEFF/, "");
+  const trimmed = text.trim();
+  if (!trimmed) return { kind: "lines", xMode: "index", rows: [], ignored: 0, lastIgnored: "" };
+
+  // 1) 完整 JSON 文档（数组或对象包裹）
+  if ((trimmed.startsWith("[") && trimmed.endsWith("]")) || (trimmed.startsWith("{") && trimmed.endsWith("}"))) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      const arr = Array.isArray(parsed)
+        ? parsed
+        : (Array.isArray(parsed?.entries) ? parsed.entries : Array.isArray(parsed?.lines) ? parsed.lines : null);
+      if (arr && arr.length && typeof arr[0] === "object" && arr[0] !== null) {
+        const looksLikeSession = arr.some(
+          (x) => x && typeof x === "object" && "dir" in x && ("data" in x || "text" in x || "hex" in x),
+        );
+        if (looksLikeSession) {
+          return parseSessionEntries(arr, { mode, customRegex, maxPoints });
+        }
+        // 普通对象数组：[{"t":0,"temp":25.1}, ...]
+        const rows = [];
+        let ignored = 0;
+        let xKey = null;
+        const firstKeys = Object.keys(arr[0]);
+        const candidateX = firstKeys.find((k) => X_HEADER_RE.test(k) && typeof arr[0][k] === "number");
+        if (candidateX && firstKeys.filter((k) => typeof arr[0][k] === "number").length >= 2) {
+          let mono = true;
+          let prev = -Infinity;
+          for (const obj of arr) {
+            const v = obj?.[candidateX];
+            if (typeof v !== "number" || !Number.isFinite(v) || v < prev) {
+              mono = false;
+              break;
+            }
+            prev = v;
+          }
+          if (mono) xKey = candidateX;
+        }
+        const isTimeX = Boolean(xKey && X_TIME_HEADER_RE.test(xKey));
+        const isMsX = Boolean(xKey && X_MS_HEADER_RE.test(xKey));
+        const firstX = xKey ? arr[0][xKey] : 0;
+        for (const obj of arr) {
+          if (rows.length >= maxPoints) break;
+          if (!obj || typeof obj !== "object") { ignored++; continue; }
+          const entries = [];
+          for (const [k, v] of Object.entries(obj)) {
+            if (k === xKey) continue;
+            if (typeof v === "number" && Number.isFinite(v)) entries.push({ key: k, value: v });
+          }
+          if (!entries.length) { ignored++; continue; }
+          const row = { entries: dedupeEntries(entries) };
+          if (xKey) {
+            const xv = obj[xKey];
+            if (isMsX) row.tsMs = xv;
+            else if (isTimeX) row.tsMs = Math.round((xv - firstX) * 1000);
+            else row.x = xv;
+          }
+          rows.push(row);
+        }
+        if (rows.length) {
+          return { kind: "table", xMode: isTimeX ? "time" : "index", rows, ignored, lastIgnored: "" };
+        }
+      }
+    } catch {
+      // 非单 JSON 文档（比如 JSONL 多行），继续走后续分支
+    }
+  }
+
+  const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (!lines.length) return { kind: "lines", xMode: "index", rows: [], ignored: 0, lastIgnored: "" };
+
+  // 2) KDock 会话 JSONL（每行 `{"ts_ms":...,"dir":"RX","data":"..."}`）
+  if (lines[0].trim().startsWith("{")) {
+    let kdockCount = 0;
+    const sessionEntries = [];
+    const probeMax = Math.min(lines.length, 5);
+    for (let i = 0; i < probeMax; i++) {
+      try {
+        const obj = JSON.parse(lines[i]);
+        if (obj && typeof obj === "object" && "dir" in obj && ("data" in obj || "text" in obj || "hex" in obj)) {
+          kdockCount++;
+        }
+      } catch { /* ignore */ }
+    }
+    if (kdockCount > 0) {
+      for (const l of lines) {
+        try {
+          const obj = JSON.parse(l);
+          if (obj && typeof obj === "object" && "dir" in obj) sessionEntries.push(obj);
+        } catch { /* ignore broken jsonl tail */ }
+      }
+      return parseSessionEntries(sessionEntries, { mode, customRegex, maxPoints });
+    }
+  }
+
+  // 3) 带表头 CSV / TSV（含 KDock 导出的 `ts_ms,dir,hex,ascii` 会话 CSV）
+  if (mode === "auto" || mode === "csv") {
+    const csvRes = tryParseStructuredCsvTable(lines, maxPoints);
+    if (csvRes?.kdockSessionEntries) {
+      return parseSessionEntries(csvRes.kdockSessionEntries, { mode, customRegex, maxPoints });
+    }
+    if (csvRes) return csvRes;
+  }
+
+  // 4) 普通逐行遥测文本（CSV / KV / JSON / 自定义正则）
+  const rows = [];
+  let ignored = 0;
+  let lastIgnored = "";
+  for (const line of lines) {
+    if (rows.length >= maxPoints) break;
+    const r = parseTelemetryLine(line, { mode, customRegex });
+    if (r && r.error) {
+      return { kind: "lines", xMode: "index", rows: [], ignored, lastIgnored, error: r.error };
+    }
+    if (!r || !r.entries.length) {
+      ignored++;
+      lastIgnored = stripAnsiAndPrefix(line) || line;
+      continue;
+    }
+    rows.push({ entries: r.entries });
+  }
+  return { kind: "lines", xMode: "index", rows, ignored, lastIgnored };
+}
+
 function csvEscape(cell) {
   const s = String(cell ?? "");
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -342,6 +675,12 @@ function formatNum(v) {
   return v.toFixed(3);
 }
 
+function basenameOf(pathStr) {
+  const s = String(pathStr || "").trim();
+  if (!s) return "";
+  return s.replace(/^.*[\\/]/, "") || s;
+}
+
 function loadPrefs() {
   try {
     const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
@@ -350,9 +689,10 @@ function loadPrefs() {
     const keep = Math.min(20000, Math.max(100, Number(raw.keep) || 2000));
     const xAxis = raw.xAxis === "time" ? "time" : "index";
     const customRegex = typeof raw.customRegex === "string" ? raw.customRegex.slice(0, 240) : "";
-    return { mode, sampleMs, keep, xAxis, customRegex };
+    const syncHistory = raw.syncHistory !== false;
+    return { mode, sampleMs, keep, xAxis, customRegex, syncHistory };
   } catch {
-    return { mode: "auto", sampleMs: 50, keep: 2000, xAxis: "index", customRegex: "" };
+    return { mode: "auto", sampleMs: 50, keep: 2000, xAxis: "index", customRegex: "", syncHistory: true };
   }
 }
 
@@ -377,6 +717,49 @@ function resolveCanvasColor(cssValue, fallback) {
   }
 }
 
+/** 创建隔离的单数据源图表仓库（每个连接槽 / 历史快照 / 文件导入 / 演示各自独立） */
+function createDatasetStore(kind = "live") {
+  return {
+    kind, // "live" | "history" | "file" | "demo"
+    locked: kind === "history" || kind === "file",
+    label: "",
+    sampleSeq: 0,
+    startTsMs: null,
+    xs: [],
+    relSec: [],
+    channels: [],
+    channelByKey: new Map(),
+    parsedLines: 0,
+    ignoredLines: 0,
+    lastIgnoredSample: "",
+    lastRegexError: "",
+    recentPointTimes: [],
+    clearedByUser: false,
+    autoImportedOnce: false,
+    rawReplay: null, // { type: "file", text, filename } | { type: "history", slotId, path, entries }
+  };
+}
+
+function resetStoreData(store, { keepKind = false } = {}) {
+  if (!keepKind) {
+    store.kind = "live";
+    store.locked = false;
+    store.label = "";
+    store.rawReplay = null;
+  }
+  store.sampleSeq = 0;
+  store.startTsMs = null;
+  store.xs = [];
+  store.relSec = [];
+  store.channels = [];
+  store.channelByKey = new Map();
+  store.parsedLines = 0;
+  store.ignoredLines = 0;
+  store.lastIgnoredSample = "";
+  store.lastRegexError = "";
+  store.recentPointTimes = [];
+}
+
 export function createLiveChart(ctx) {
   const {
     workEl,
@@ -385,7 +768,9 @@ export function createLiveChart(ctx) {
     ensureUPlot,
     getActiveSlotId,
     listSlots,
+    getSlotLogEntries,
     getSlotLogLines,
+    openFile,
     toast,
     saveFile,
     onError,
@@ -397,7 +782,12 @@ export function createLiveChart(ctx) {
   const prefs = loadPrefs();
   const lineBuf = createLineStreamBuffer();
 
-  // 核心绘图状态
+  // ── 严格隔离的数据仓库（按 slotId 分槽 + 独立文件仓库 + 独立演示仓库） ──
+  /** @type {Map<number, ReturnType<typeof createDatasetStore>>} */
+  const slotStores = new Map();
+  let fileStore = null;
+  let demoStore = null;
+
   let chart = null;
   let buildPromise = null;
   let renderTimer = null;
@@ -405,28 +795,138 @@ export function createLiveChart(ctx) {
   let themeObserver = null;
   let resizeObserver = null;
 
-  let sourceKey = "active"; // "active" | "main#<id>"
+  let sourceKey = "active"; // "active" | "main#<id>" | "file"
+  let prevLiveSourceKey = "active";
   let paused = false;
   let isZoomed = false;
   let dirty = false;
   let channelsDirty = false;
-  let clearedByUser = false;
-  let autoImportedOnce = false;
-
-  let sampleSeq = 0;
-  let startTsMs = 0;
-  let xs = [];
-  let relSec = [];
-  /** @type {Array<{ key: string, label: string, color: string, hidden: boolean, values: Array<number|null> }>} */
-  let channels = [];
-  let channelByKey = new Map();
-
-  let parsedLines = 0;
-  let ignoredLines = 0;
-  let lastIgnoredSample = "";
-  let lastRegexError = "";
-  let recentPointTimes = [];
+  let renderedStoreRef = null;
   let demoTick = 0;
+
+  function getSlotStore(slotId) {
+    const sid = Number(slotId) || 1;
+    let s = slotStores.get(sid);
+    if (!s) {
+      s = createDatasetStore("live");
+      slotStores.set(sid, s);
+    }
+    return s;
+  }
+
+  function resolveTargetSlotId() {
+    if (sourceKey === "active") return Number(getActiveSlotId()) || 1;
+    const m = sourceKey.match(/^main#(\d+)$/);
+    return m ? Number(m[1]) : Number(getActiveSlotId()) || 1;
+  }
+
+  function activeStore() {
+    if (demoTimer && demoStore) return demoStore;
+    if (sourceKey === "file" && fileStore) return fileStore;
+    return getSlotStore(resolveTargetSlotId());
+  }
+
+  function ensureChannelOn(store, key) {
+    let ch = store.channelByKey.get(key);
+    if (ch) return ch;
+    if (store.channels.length >= MAX_CHANNELS) return null;
+    const idx = store.channels.length;
+    ch = {
+      key,
+      label: key,
+      color: CHART_PALETTE[idx % CHART_PALETTE.length],
+      hidden: false,
+      values: new Array(store.xs.length).fill(null),
+    };
+    store.channels.push(ch);
+    store.channelByKey.set(key, ch);
+    if (store === activeStore()) channelsDirty = true;
+    return ch;
+  }
+
+  function trimStoreToKeep(store) {
+    // 历史快照 / 导入文件允许保留完整数据集（最多 50000 点），不受实时滚动窗口截断
+    const maxPts = store.locked
+      ? MAX_IMPORT_POINTS
+      : Math.max(100, Math.min(20000, Number(prefs.keep) || 2000));
+    if (store.xs.length > maxPts) {
+      const cut = store.xs.length - maxPts;
+      store.xs = store.xs.slice(cut);
+      store.relSec = store.relSec.slice(cut);
+      for (const ch of store.channels) ch.values = ch.values.slice(cut);
+    }
+  }
+
+  function appendEntriesTo(store, entries, { tsMs = Date.now(), xOverride = null, recordRate = true } = {}) {
+    if (!entries || !entries.length) return false;
+    if (store.startTsMs === null) store.startTsMs = tsMs;
+    const rowChannels = [];
+    for (const item of entries) {
+      const ch = ensureChannelOn(store, item.key);
+      if (ch) rowChannels.push([ch, item.value]);
+    }
+    if (!rowChannels.length) return false;
+
+    store.sampleSeq++;
+    store.xs.push(xOverride !== null && Number.isFinite(xOverride) ? xOverride : store.sampleSeq);
+    const rawSec = Number(((tsMs - store.startTsMs) / 1000).toFixed(3));
+    const prevSec = store.relSec.length ? store.relSec[store.relSec.length - 1] : -Infinity;
+    store.relSec.push(rawSec > prevSec ? rawSec : Number((prevSec + 0.001).toFixed(3)));
+    for (const ch of store.channels) ch.values.push(null);
+    const lastIdx = store.xs.length - 1;
+    for (const [ch, val] of rowChannels) ch.values[lastIdx] = val;
+
+    store.parsedLines++;
+    if (recordRate) store.recentPointTimes.push(tsMs);
+    trimStoreToKeep(store);
+    if (store === activeStore()) dirty = true;
+    return true;
+  }
+
+  function ingestLineInto(store, line, tsMs = Date.now()) {
+    const trimmed = String(line || "").trim();
+    if (!trimmed) return false;
+    const res = parseTelemetryLine(trimmed, { mode: prefs.mode, customRegex: prefs.customRegex });
+    if (res && res.error) {
+      store.lastRegexError = res.error;
+      if (store === activeStore()) dirty = true;
+      return false;
+    }
+    store.lastRegexError = "";
+    if (!res || !res.entries.length) {
+      store.ignoredLines++;
+      store.lastIgnoredSample = stripAnsiAndPrefix(trimmed) || trimmed;
+      if (store === activeStore()) dirty = true;
+      return false;
+    }
+    return appendEntriesTo(store, res.entries, { tsMs, recordRate: true });
+  }
+
+  function applyParsedDocumentTo(store, docResult) {
+    resetStoreData(store, { keepKind: true });
+    store.ignoredLines = docResult.ignored || 0;
+    store.lastIgnoredSample = docResult.lastIgnored || "";
+    store.lastRegexError = docResult.error || "";
+    if (docResult.error || !docResult.rows.length) {
+      if (store === activeStore()) {
+        channelsDirty = true;
+        dirty = true;
+      }
+      return 0;
+    }
+    const baseMs = Date.now() - docResult.rows.length * 20;
+    for (let i = 0; i < docResult.rows.length; i++) {
+      const row = docResult.rows[i];
+      const tsMs = typeof row.tsMs === "number" && Number.isFinite(row.tsMs) ? row.tsMs : baseMs + i * 20;
+      const xOverride = typeof row.x === "number" && Number.isFinite(row.x) ? row.x : null;
+      appendEntriesTo(store, row.entries, { tsMs, xOverride, recordRate: false });
+    }
+    if (store === activeStore()) {
+      channelsDirty = true;
+      dirty = true;
+    }
+    return store.xs.length;
+  }
 
   // ── 1. 构建工作区 DOM 与右侧参数面板 DOM ────────────────────────
   function mountDom() {
@@ -434,13 +934,16 @@ export function createLiveChart(ctx) {
       <div class="ch-toolbar">
         <div class="ch-stat-group">
           <span id="ch-live-dot" class="ch-live-dot" aria-hidden="true"></span>
+          <span id="ch-mode-badge" class="ch-mode-badge" hidden></span>
           <span id="ch-stat-pill" class="ch-stat-pill"></span>
           <span id="ch-ignored-badge" class="ch-ignored-badge" hidden></span>
+          <button id="ch-back-live" class="btn small primary" type="button" hidden></button>
         </div>
         <div class="ch-actions">
           <button id="ch-pause" class="btn small" type="button"></button>
           <button id="ch-reset-zoom" class="btn small" type="button"></button>
           <button id="ch-demo" class="btn small" type="button"></button>
+          <button id="ch-import-file" class="btn small" type="button"></button>
           <button id="ch-import-log" class="btn small" type="button"></button>
           <button id="ch-export-csv" class="btn small" type="button"></button>
           <button id="ch-export-png" class="btn small" type="button"></button>
@@ -473,6 +976,7 @@ export function createLiveChart(ctx) {
             <div id="ch-empty-diag" class="ch-empty-diag" hidden></div>
             <div class="ch-empty-acts">
               <button id="ch-empty-demo" class="btn primary" type="button"></button>
+              <button id="ch-empty-import-file" class="btn" type="button"></button>
               <button id="ch-empty-import" class="btn" type="button"></button>
             </div>
             <div id="ch-empty-tip" class="ch-empty-tip"></div>
@@ -487,6 +991,10 @@ export function createLiveChart(ctx) {
         <label for="ch-source" id="ch-l-source"></label>
         <select id="ch-source"></select>
       </div>
+      <label class="chk ch-sync-chk">
+        <input id="ch-sync-history" type="checkbox" />
+        <span id="ch-l-sync-history"></span>
+      </label>
       <div class="field">
         <label for="ch-mode" id="ch-l-mode"></label>
         <select id="ch-mode">
@@ -542,34 +1050,51 @@ export function createLiveChart(ctx) {
   }
 
   function applyTexts() {
+    const store = activeStore();
     q("ch-pause").textContent = paused ? pick("继续", "Resume") : pick("暂停", "Pause");
     q("ch-pause").classList.toggle("primary", paused);
     q("ch-reset-zoom").textContent = pick("复位缩放", "Reset Zoom");
     q("ch-reset-zoom").classList.toggle("primary", isZoomed);
     q("ch-demo").textContent = demoTimer ? pick("停止演示", "Stop Demo") : pick("演示波形", "Demo Wave");
     q("ch-demo").classList.toggle("primary", !!demoTimer);
+    q("ch-import-file").textContent = pick("导入文件", "Import File");
     q("ch-import-log").textContent = pick("导入日志", "Import Log");
     q("ch-export-csv").textContent = pick("导出 CSV", "CSV");
     q("ch-export-png").textContent = pick("导出 PNG", "PNG");
     q("ch-clear").textContent = pick("清空", "Clear");
+    q("ch-back-live").textContent = pick("返回实时流", "Back to Live");
 
     q("ch-empty-title").textContent = pick("等待数值遥测数据", "Waiting for Numeric Telemetry");
     q("ch-empty-sub").textContent = pick(
-      "连接串口 / TCP / SSH 后，设备每行发送数字即可自动绘图；也可直接启动内置演示波形体验。",
-      "Connect Serial / TCP / SSH and send numeric lines to plot automatically, or start the built-in demo waveform.",
+      "连接串口 / TCP / SSH 自动绘图，或直接导入本地 CSV / 会话日志，亦可在传输页打开历史会话自动同步生成。",
+      "Connect Serial / TCP / SSH to plot live, import a local CSV / session file, or load history in Transfer to sync automatically.",
     );
     q("ch-fmt-csv-tag").textContent = pick("CSV / 空格", "CSV / Space");
     q("ch-fmt-kv-tag").textContent = pick("键值 (自动命名)", "Key=Val (Auto-named)");
     q("ch-fmt-json-tag").textContent = "JSON";
     q("ch-empty-demo").textContent = pick("▶ 启动演示波形", "▶ Start Demo Wave");
+    q("ch-empty-import-file").textContent = pick("导入数据文件", "Import Data File");
     q("ch-empty-import").textContent = pick("从当前日志导入", "Import Current Log");
     q("ch-empty-tip").textContent = pick(
-      "提示：框选波形可放大局部，双击画布或点「复位缩放」恢复自动跟随。",
-      "Tip: Drag across the plot to zoom; double-click or press Reset Zoom to resume auto-follow.",
+      "提示：每个传输标签独立隔离不串台；导入文件与历史回放会自动锁定边界，避免实时串口混入。",
+      "Tip: Each transfer tab stays strictly isolated; imported files and history snapshots lock boundaries against live port traffic.",
     );
 
     q("ch-p-title-src").textContent = pick("数据源与解析", "Source & Parser");
     q("ch-l-source").textContent = pick("数据源", "Source");
+    q("ch-l-sync-history").textContent = pick("同步传输页历史会话", "Sync Transfer history loads");
+    const syncChk = q("ch-sync-history");
+    if (syncChk) {
+      syncChk.checked = prefs.syncHistory;
+      const syncLbl = syncChk.closest("label");
+      if (syncLbl) {
+        delete syncLbl.dataset.tip;
+        syncLbl.title = pick(
+          "在传输页点击「加载会话」时自动为对应标签生成隔离的历史波形（不会混入其他串口）",
+          "Automatically plots loaded Transfer session history in an isolated snapshot (never mixes other ports)",
+        );
+      }
+    }
     q("ch-l-mode").textContent = pick("解析格式", "Format");
     const modeSel = q("ch-mode");
     const modeLabels = [
@@ -593,9 +1118,9 @@ export function createLiveChart(ctx) {
     q("ch-l-pts").textContent = pick("点", "pts");
     q("ch-l-status").textContent = pick("统计", "Status");
     q("ch-p-title-ch").textContent = pick("通道", "Channels");
-    const anyHidden = channels.some((c) => c.hidden);
+    const anyHidden = store.channels.some((c) => c.hidden);
     q("ch-show-all").textContent = anyHidden ? pick("全部显示", "Show All") : pick("全部隐藏", "Hide All");
-    q("ch-show-all").disabled = channels.length === 0;
+    q("ch-show-all").disabled = store.channels.length === 0;
 
     refreshSources();
     updateStatusUi();
@@ -612,85 +1137,120 @@ export function createLiveChart(ctx) {
     const activeOpt = document.createElement("option");
     activeOpt.value = "active";
     const activeSlot = slots.find((s) => s.active);
+    const activeStoreRef = activeSlot ? slotStores.get(Number(activeSlot.id)) : null;
+    const activeHistTag = activeStoreRef?.kind === "history" ? ` [${pick("历史", "History")}]` : "";
     activeOpt.textContent = activeSlot
-      ? `${pick("跟随当前主连接", "Follow Active Tab")} (${activeSlot.displayName})`
+      ? `${pick("跟随当前主连接", "Follow Active Tab")} (${activeSlot.displayName}${activeHistTag})`
       : pick("跟随当前主连接", "Follow Active Tab");
     sel.appendChild(activeOpt);
 
     for (const s of slots) {
       const opt = document.createElement("option");
       opt.value = s.conn || `main#${s.id}`;
+      const st = slotStores.get(Number(s.id));
+      const histTag = st?.kind === "history" ? ` [${pick("历史", "History")}]` : "";
       const prefix = s.connected ? "● " : "";
-      opt.textContent = `${prefix}${s.displayName}`;
+      opt.textContent = `${prefix}${s.displayName}${histTag}`;
       sel.appendChild(opt);
+    }
+
+    if (fileStore) {
+      const fileOpt = document.createElement("option");
+      fileOpt.value = "file";
+      fileOpt.textContent = `${pick("文件", "File")}: ${fileStore.label || pick("已导入", "Imported")}`;
+      sel.appendChild(fileOpt);
     }
 
     const exists = Array.from(sel.options).some((o) => o.value === prev);
     sourceKey = exists ? prev : "active";
     sel.value = sourceKey;
-  }
 
-  function resolveTargetSlotId() {
-    if (sourceKey === "active") return Number(getActiveSlotId()) || 1;
-    const m = sourceKey.match(/^main#(\d+)$/);
-    return m ? Number(m[1]) : Number(getActiveSlotId()) || 1;
-  }
-
-  function matchesSlot(slotId) {
-    if (sourceKey === "active") return Number(slotId) === (Number(getActiveSlotId()) || 1);
-    return sourceKey === `main#${Number(slotId)}`;
-  }
-
-  function currentXData() {
-    return prefs.xAxis === "time" ? relSec : xs;
-  }
-
-  function computeRateHz() {
-    const now = Date.now();
-    while (recentPointTimes.length && now - recentPointTimes[0] > 2000) {
-      recentPointTimes.shift();
+    // 切传输标签时若处于「跟随当前主连接」，立即刷新画布到新槽位的独立数据仓库
+    if (sourceKey === "active" && activeStore() !== renderedStoreRef) {
+      channelsDirty = true;
+      dirty = true;
+      if (isVisible()) flushFrame();
     }
-    if (recentPointTimes.length < 2) return 0;
-    const span = (now - recentPointTimes[0]) / 1000;
+  }
+
+  function currentXData(store) {
+    return prefs.xAxis === "time" ? store.relSec : store.xs;
+  }
+
+  function computeRateHz(store) {
+    if (store.locked) return 0;
+    const now = Date.now();
+    while (store.recentPointTimes.length && now - store.recentPointTimes[0] > 2000) {
+      store.recentPointTimes.shift();
+    }
+    if (store.recentPointTimes.length < 2) return 0;
+    const span = (now - store.recentPointTimes[0]) / 1000;
     if (span <= 0.05) return 0;
-    return recentPointTimes.length / span;
+    return store.recentPointTimes.length / span;
   }
 
   function updateStatusUi() {
-    const hasData = xs.length > 0 && channels.length > 0;
+    const store = activeStore();
+    const hasData = store.xs.length > 0 && store.channels.length > 0;
+    const isSnap = store.kind === "history" || store.kind === "file";
     const emptyEl = q("ch-empty");
     if (emptyEl) emptyEl.hidden = hasData;
 
     const dot = q("ch-live-dot");
     if (dot) {
       dot.classList.toggle("demo", !!demoTimer && !paused);
-      dot.classList.toggle("live", !demoTimer && hasData && !paused && computeRateHz() > 0);
-      dot.classList.toggle("paused", paused);
+      dot.classList.toggle("snapshot", !demoTimer && isSnap);
+      dot.classList.toggle("live", !demoTimer && !isSnap && hasData && !paused && computeRateHz(store) > 0);
+      dot.classList.toggle("paused", !isSnap && paused);
     }
 
-    const hz = computeRateHz();
+    const modeBadge = q("ch-mode-badge");
+    if (modeBadge) {
+      if (!demoTimer && isSnap) {
+        modeBadge.hidden = false;
+        const kindTxt = store.kind === "history" ? pick("历史回放", "History") : pick("文件", "File");
+        const namePart = store.label ? ` · ${store.label}` : "";
+        modeBadge.textContent = `${kindTxt}${namePart}`;
+        delete modeBadge.dataset.tip;
+        modeBadge.title = pick(
+          "当前处于隔离快照边界，实时串口/网络包不会混入此图；点「返回实时流」恢复实时接收。",
+          "Isolated snapshot boundary active: live port traffic will not mix into this chart. Click Back to Live to resume.",
+        );
+      } else {
+        modeBadge.hidden = true;
+      }
+    }
+
+    const backBtn = q("ch-back-live");
+    if (backBtn) backBtn.hidden = Boolean(demoTimer) || !isSnap;
+
+    const hz = computeRateHz(store);
     const ratePart = hz >= 0.5 ? ` · ${hz >= 10 ? hz.toFixed(0) : hz.toFixed(1)} Hz` : "";
-    const stateTag = paused
+    const stateTag = paused && !isSnap
       ? ` · ${pick("已暂停", "Paused")}`
       : demoTimer
         ? ` · ${pick("演示中", "Demo")}`
         : "";
     const summary = hasData
-      ? `${channels.length} ${pick("通道", "ch")} · ${xs.length} ${pick("点", "pts")}${ratePart}${stateTag}`
+      ? `${store.channels.length} ${pick("通道", "ch")} · ${store.xs.length} ${pick("点", "pts")}${ratePart}${stateTag}`
       : pick("等待数据…", "Waiting for data…");
     const pill = q("ch-stat-pill");
     if (pill) pill.textContent = summary;
     const srcSpan = q("ch-src");
-    if (srcSpan) srcSpan.textContent = hasData ? `${channels.length} ${pick("通道", "ch")} / ${xs.length} ${pick("点", "pts")}` : pick("等待数据…", "Waiting…");
+    if (srcSpan) {
+      srcSpan.textContent = hasData
+        ? `${store.channels.length} ${pick("通道", "ch")} / ${store.xs.length} ${pick("点", "pts")}`
+        : pick("等待数据…", "Waiting…");
+    }
 
     const igBadge = q("ch-ignored-badge");
     if (igBadge) {
-      if (ignoredLines > 0) {
+      if (store.ignoredLines > 0) {
         igBadge.hidden = false;
-        igBadge.textContent = pick(`已跳过 ${ignoredLines} 行非数值`, `${ignoredLines} non-numeric skipped`);
+        igBadge.textContent = pick(`已跳过 ${store.ignoredLines} 行非数值`, `${store.ignoredLines} non-numeric skipped`);
         delete igBadge.dataset.tip;
-        igBadge.title = lastIgnoredSample
-          ? pick(`最近跳过行：${lastIgnoredSample}`, `Last skipped: ${lastIgnoredSample}`)
+        igBadge.title = store.lastIgnoredSample
+          ? pick(`最近跳过行：${store.lastIgnoredSample}`, `Last skipped: ${store.lastIgnoredSample}`)
           : "";
       } else {
         igBadge.hidden = true;
@@ -699,12 +1259,17 @@ export function createLiveChart(ctx) {
 
     const diag = q("ch-empty-diag");
     if (diag) {
-      if (!hasData && ignoredLines > 0) {
+      if (!hasData && store.ignoredLines > 0) {
         diag.hidden = false;
-        const snippet = lastIgnoredSample.length > 68 ? `${lastIgnoredSample.slice(0, 68)}…` : lastIgnoredSample;
+        const snippet = store.lastIgnoredSample.length > 68
+          ? `${store.lastIgnoredSample.slice(0, 68)}…`
+          : store.lastIgnoredSample;
+        const prefix = isSnap && store.label
+          ? pick(`已加载「${store.label}」，`, `Loaded "${store.label}", `)
+          : "";
         diag.textContent = pick(
-          `已收到 ${ignoredLines} 行文本，但当前模式未解析出数值（示例：${snippet}）。可尝试切换「解析格式」或使用「自定义正则」。`,
-          `Received ${ignoredLines} line(s), none matched current parser (e.g. ${snippet}). Try switching Format or Custom Regex.`,
+          `${prefix}已收到 ${store.ignoredLines} 行文本，但当前模式未解析出数值（示例：${snippet}）。可尝试切换「解析格式」或使用「自定义正则」。`,
+          `${prefix}checked ${store.ignoredLines} line(s), none matched current parser (e.g. ${snippet}). Try switching Format or Custom Regex.`,
         );
       } else {
         diag.hidden = true;
@@ -713,104 +1278,20 @@ export function createLiveChart(ctx) {
 
     const errEl = q("ch-regex-err");
     if (errEl) {
-      errEl.hidden = !lastRegexError;
-      errEl.textContent = lastRegexError ? `${pick("正则语法错误：", "Regex error: ")}${lastRegexError}` : "";
+      errEl.hidden = !store.lastRegexError;
+      errEl.textContent = store.lastRegexError ? `${pick("正则语法错误：", "Regex error: ")}${store.lastRegexError}` : "";
     }
 
     const csvBtn = q("ch-export-csv");
     const pngBtn = q("ch-export-png");
     if (csvBtn) csvBtn.disabled = !hasData;
     if (pngBtn) pngBtn.disabled = !hasData;
-  }
-
-  function ensureChannel(key) {
-    let ch = channelByKey.get(key);
-    if (ch) return ch;
-    if (channels.length >= MAX_CHANNELS) return null;
-    const idx = channels.length;
-    ch = {
-      key,
-      label: key,
-      color: CHART_PALETTE[idx % CHART_PALETTE.length],
-      hidden: false,
-      values: new Array(xs.length).fill(null),
-    };
-    channels.push(ch);
-    channelByKey.set(key, ch);
-    channelsDirty = true;
-    return ch;
-  }
-
-  function appendEntries(entries, tsMs = Date.now()) {
-    if (!entries || !entries.length) return false;
-    if (!startTsMs) startTsMs = tsMs;
-    const rowChannels = [];
-    for (const item of entries) {
-      const ch = ensureChannel(item.key);
-      if (ch) rowChannels.push([ch, item.value]);
-    }
-    if (!rowChannels.length) return false;
-
-    sampleSeq++;
-    xs.push(sampleSeq);
-    const rawSec = Number(((tsMs - startTsMs) / 1000).toFixed(3));
-    const prevSec = relSec.length ? relSec[relSec.length - 1] : -Infinity;
-    // 同毫秒批量到达的多行串口拆包也保持严格递增，避免时间轴模式下折线垂直重叠
-    relSec.push(rawSec > prevSec ? rawSec : Number((prevSec + 0.001).toFixed(3)));
-    for (const ch of channels) ch.values.push(null);
-    const lastIdx = xs.length - 1;
-    for (const [ch, val] of rowChannels) ch.values[lastIdx] = val;
-
-    parsedLines++;
-    recentPointTimes.push(tsMs);
-    trimToKeep();
-    dirty = true;
-    return true;
-  }
-
-  function trimToKeep() {
-    const keep = Math.max(100, Math.min(20000, Number(prefs.keep) || 2000));
-    if (xs.length > keep) {
-      const cut = xs.length - keep;
-      xs = xs.slice(cut);
-      relSec = relSec.slice(cut);
-      for (const ch of channels) ch.values = ch.values.slice(cut);
-    }
-  }
-
-  function ingestLine(line, tsMs = Date.now()) {
-    const trimmed = String(line || "").trim();
-    if (!trimmed) return false;
-    const res = parseTelemetryLine(trimmed, { mode: prefs.mode, customRegex: prefs.customRegex });
-    if (res && res.error) {
-      lastRegexError = res.error;
-      dirty = true;
-      return false;
-    }
-    lastRegexError = "";
-    if (!res || !res.entries.length) {
-      ignoredLines++;
-      lastIgnoredSample = stripAnsiAndPrefix(trimmed) || trimmed;
-      dirty = true;
-      return false;
-    }
-    return appendEntries(res.entries, tsMs);
-  }
-
-  function feed(slotId, text) {
-    if (!text) return;
-    const sid = Number(slotId) || 1;
-    const lines = lineBuf.push(`main#${sid}`, text);
-    if (!lines.length) return;
-    if (!matchesSlot(sid)) return;
-    if (paused || demoTimer) return;
-    clearedByUser = false;
-    const now = Date.now();
-    for (const line of lines) ingestLine(line, now);
+    const pauseBtn = q("ch-pause");
+    if (pauseBtn) pauseBtn.disabled = isSnap && !demoTimer;
   }
 
   // ── 2. uPlot 构建、主题自适应配色与缩放锁定 ──────────────────────
-  function buildPlotOptions() {
+  function buildPlotOptions(store) {
     const box = q("chart-box");
     const w = Math.max(240, (box?.clientWidth || 640));
     const h = Math.max(200, (box?.clientHeight || 340) - 34);
@@ -826,7 +1307,7 @@ export function createLiveChart(ctx) {
       },
       series: [
         { label: prefs.xAxis === "time" ? "t (s)" : "#" },
-        ...channels.map((ch) => ({
+        ...store.channels.map((ch) => ({
           label: ch.label || ch.key,
           stroke: ch.color,
           width: 1.75,
@@ -876,12 +1357,16 @@ export function createLiveChart(ctx) {
         chart.destroy();
         chart = null;
       }
-      if (!channels.length || !xs.length || !box.clientWidth) return;
+      const store = activeStore();
+      renderedStoreRef = store;
+      if (!store.channels.length || !store.xs.length || !box.clientWidth) return;
       try {
         const Plot = await ensureUPlot();
-        if (!channels.length || !xs.length || !box.clientWidth) return;
-        const data = [currentXData(), ...channels.map((ch) => ch.values)];
-        chart = new Plot(buildPlotOptions(), data, box);
+        const latestStore = activeStore();
+        renderedStoreRef = latestStore;
+        if (!latestStore.channels.length || !latestStore.xs.length || !box.clientWidth) return;
+        const data = [currentXData(latestStore), ...latestStore.channels.map((ch) => ch.values)];
+        chart = new Plot(buildPlotOptions(latestStore), data, box);
         channelsDirty = false;
       } catch (error) {
         onError?.(error);
@@ -895,8 +1380,9 @@ export function createLiveChart(ctx) {
   function resize() {
     const box = q("chart-box");
     if (!box || !isVisible()) return;
+    const store = activeStore();
     if (!chart) {
-      if (channels.length && xs.length) void rebuildChart();
+      if (store.channels.length && store.xs.length) void rebuildChart();
       return;
     }
     const w = Math.max(240, box.clientWidth || 640);
@@ -908,8 +1394,9 @@ export function createLiveChart(ctx) {
     isZoomed = false;
     const btn = q("ch-reset-zoom");
     if (btn) btn.classList.remove("primary");
-    if (chart && xs.length) {
-      chart.setData([currentXData(), ...channels.map((ch) => ch.values)], true);
+    const store = activeStore();
+    if (chart && store.xs.length) {
+      chart.setData([currentXData(store), ...store.channels.map((ch) => ch.values)], true);
     }
   }
 
@@ -917,33 +1404,34 @@ export function createLiveChart(ctx) {
   function renderChannelList() {
     const list = q("ch-ch-list");
     if (!list) return;
+    const store = activeStore();
     const showAllBtn = q("ch-show-all");
     if (showAllBtn) {
-      const anyHidden = channels.some((c) => c.hidden);
+      const anyHidden = store.channels.some((c) => c.hidden);
       showAllBtn.textContent = anyHidden ? pick("全部显示", "Show All") : pick("全部隐藏", "Hide All");
-      showAllBtn.disabled = channels.length === 0;
+      showAllBtn.disabled = store.channels.length === 0;
     }
 
-    if (!channels.length) {
+    if (!store.channels.length) {
       list.innerHTML = `<div class="ch-ch-empty">${pick("收到数值后自动生成通道", "Channels appear automatically once numeric data arrives")}</div>`;
       return;
     }
 
-    // 避免输入框聚焦编辑时重建 DOM 打断输入：若通道数一致，仅局部更新数值！
     const existingRows = list.querySelectorAll(".ch-ch-row");
-    if (existingRows.length === channels.length) {
+    if (existingRows.length === store.channels.length && list.dataset.storeRef === String(store.kind + ":" + store.label)) {
       let matchAll = true;
       existingRows.forEach((row, i) => {
-        if (row.dataset.key !== channels[i].key) matchAll = false;
+        if (row.dataset.key !== store.channels[i].key) matchAll = false;
       });
       if (matchAll) {
-        updateChannelStatsOnly(existingRows);
+        updateChannelStatsOnly(store, existingRows);
         return;
       }
     }
 
+    list.dataset.storeRef = String(store.kind + ":" + store.label);
     list.innerHTML = "";
-    channels.forEach((ch, idx) => {
+    store.channels.forEach((ch, idx) => {
       const stats = computeSeriesStats(ch.values);
       const row = document.createElement("div");
       row.className = "ch-ch-row" + (ch.hidden ? " is-hidden" : "");
@@ -957,7 +1445,7 @@ export function createLiveChart(ctx) {
         ch.hidden = !chk.checked;
         row.classList.toggle("is-hidden", ch.hidden);
         if (chart && chart.series[idx + 1]) chart.setSeries(idx + 1, { show: !ch.hidden });
-        const anyH = channels.some((c) => c.hidden);
+        const anyH = store.channels.some((c) => c.hidden);
         if (showAllBtn) showAllBtn.textContent = anyH ? pick("全部显示", "Show All") : pick("全部隐藏", "Hide All");
       };
 
@@ -1006,9 +1494,9 @@ export function createLiveChart(ctx) {
     });
   }
 
-  function updateChannelStatsOnly(rows) {
+  function updateChannelStatsOnly(store, rows) {
     rows.forEach((row, idx) => {
-      const ch = channels[idx];
+      const ch = store.channels[idx];
       if (!ch) return;
       const stats = computeSeriesStats(ch.values);
       const cur = row.querySelector(".ch-val-cur");
@@ -1023,19 +1511,21 @@ export function createLiveChart(ctx) {
     if (!dirty) return;
     if (!isVisible()) return;
     dirty = false;
+    const store = activeStore();
     updateStatusUi();
     renderChannelList();
-    if (!channels.length || !xs.length) {
+    if (!store.channels.length || !store.xs.length) {
+      renderedStoreRef = store;
       if (chart) {
         chart.destroy();
         chart = null;
       }
       return;
     }
-    if (!chart || channelsDirty || chart.series.length - 1 !== channels.length) {
+    if (!chart || channelsDirty || renderedStoreRef !== store || chart.series.length - 1 !== store.channels.length) {
       void rebuildChart();
     } else {
-      chart.setData([currentXData(), ...channels.map((ch) => ch.values)], !isZoomed);
+      chart.setData([currentXData(store), ...store.channels.map((ch) => ch.values)], !isZoomed);
     }
   }
 
@@ -1045,12 +1535,196 @@ export function createLiveChart(ctx) {
     renderTimer = setInterval(flushFrame, ms);
   }
 
-  // ── 5. 操作：演示波形 / 从日志导入 / 暂停 / 导出 / 清空 ─────────────
+  // ── 5. 实时喂数 / 传输历史同步 / 本地文件导入 / 演示波形 / 导出 ─────
+  function feed(slotId, text) {
+    if (!text) return;
+    const sid = Number(slotId) || 1;
+    const lines = lineBuf.push(`main#${sid}`, text);
+    if (!lines.length) return;
+    const store = getSlotStore(sid);
+    // 严格数据边界：该槽位若锁定在「历史会话快照」，绝不混入任何实时串口包！
+    if (store.locked) return;
+    if (paused && store === activeStore()) return;
+    store.clearedByUser = false;
+    const now = Date.now();
+    for (const line of lines) ingestLineInto(store, line, now);
+  }
+
+  function syncSessionHistory({ slotId, path = "", entries = [], force = false, silentToast = false } = {}) {
+    if (!force && !prefs.syncHistory) return { synced: false, reason: "disabled" };
+    const sid = Number(slotId) || Number(getActiveSlotId()) || 1;
+    const store = getSlotStore(sid);
+    const label = basenameOf(path) || pick("历史会话", "History Session");
+
+    store.kind = "history";
+    store.locked = true;
+    store.label = label;
+    store.clearedByUser = false;
+    store.autoImportedOnce = true;
+    store.rawReplay = { type: "history", slotId: sid, path, entries };
+    lineBuf.clear(`main#${sid}`);
+
+    const parsed = parseSessionEntries(entries, { mode: prefs.mode, customRegex: prefs.customRegex });
+    const count = applyParsedDocumentTo(store, parsed);
+
+    // 若当前图表正在查看这个槽位（跟随当前主连接且激活就是该槽位，或显式绑定到 main#<sid>），立刻刷新画布
+    const viewingThisSlot = !demoTimer && sourceKey !== "file" && resolveTargetSlotId() === sid;
+    if (viewingThisSlot) {
+      isZoomed = false;
+      channelsDirty = true;
+      dirty = true;
+      applyTexts();
+      if (isVisible()) flushFrame();
+    } else {
+      refreshSources();
+    }
+    if (!silentToast && count > 0) {
+      toast(pick(
+        `图表已同步历史会话「${label}」（${store.channels.length} 通道 · ${count} 点）`,
+        `Chart synced history "${label}" (${store.channels.length} ch · ${count} pts)`,
+      ));
+    }
+    return {
+      synced: true,
+      points: count,
+      channels: store.channels.length,
+      ignored: store.ignoredLines,
+      label,
+    };
+  }
+
+  function importDataText(text, filename = "import.csv") {
+    if (demoTimer) stopDemo();
+    const cleanName = basenameOf(filename) || "import.csv";
+    const parsed = parseImportDocument(text, { mode: prefs.mode, customRegex: prefs.customRegex });
+    if (parsed.error) {
+      toast(`${pick("解析失败：", "Parse error: ")}${parsed.error}`, true);
+      return { ok: false, error: parsed.error };
+    }
+    if (!parsed.rows.length) {
+      toast(pick(`文件「${cleanName}」中未找到符合当前格式的数值数据`, `No numeric data found in "${cleanName}"`), true);
+      return { ok: false, points: 0, ignored: parsed.ignored };
+    }
+
+    if (sourceKey !== "file") prevLiveSourceKey = sourceKey;
+    fileStore = createDatasetStore("file");
+    fileStore.label = cleanName;
+    fileStore.rawReplay = { type: "file", text, filename: cleanName };
+    const count = applyParsedDocumentTo(fileStore, parsed);
+
+    // 若文件带有明确时间轴且用户当前仍为默认序号，自动切到对应轴展示更直观
+    if (parsed.xMode === "time" && prefs.xAxis !== "time") {
+      prefs.xAxis = "time";
+      const xSel = q("ch-xaxis");
+      if (xSel) xSel.value = "time";
+    }
+    sourceKey = "file";
+    isZoomed = false;
+    channelsDirty = true;
+    dirty = true;
+    applyTexts();
+    flushFrame();
+    toast(pick(
+      `已导入「${cleanName}」（${fileStore.channels.length} 通道 · ${count} 点）`,
+      `Imported "${cleanName}" (${fileStore.channels.length} ch · ${count} pts)`,
+    ));
+    return { ok: true, points: count, channels: fileStore.channels.length, label: cleanName };
+  }
+
+  async function pickAndImportFile() {
+    try {
+      if (openFile) {
+        const picked = await openFile();
+        if (!picked || typeof picked.text !== "string") return;
+        importDataText(picked.text, picked.name || "data.csv");
+        return;
+      }
+      // 浏览器预览兜底：原生 <input type="file">
+      const input = document.createElement("input");
+      input.type = "file";
+      input.accept = ".csv,.tsv,.jsonl,.json,.log,.txt";
+      input.onchange = async () => {
+        const f = input.files?.[0];
+        if (!f) return;
+        const txt = await f.text();
+        importDataText(txt, f.name);
+      };
+      input.click();
+    } catch (error) {
+      toast(String(error && error.message ? error.message : error), true);
+    }
+  }
+
+  function reparseActiveSnapshot() {
+    const store = activeStore();
+    if (!store.rawReplay) return;
+    if (store.rawReplay.type === "file") {
+      const parsed = parseImportDocument(store.rawReplay.text, { mode: prefs.mode, customRegex: prefs.customRegex });
+      applyParsedDocumentTo(store, parsed);
+    } else if (store.rawReplay.type === "history") {
+      const parsed = parseSessionEntries(store.rawReplay.entries, { mode: prefs.mode, customRegex: prefs.customRegex });
+      applyParsedDocumentTo(store, parsed);
+    }
+    isZoomed = false;
+    channelsDirty = true;
+    dirty = true;
+    applyTexts();
+    flushFrame();
+  }
+
+  function returnToLive() {
+    if (demoTimer) stopDemo();
+    if (sourceKey === "file") {
+      sourceKey = prevLiveSourceKey || "active";
+      isZoomed = false;
+      channelsDirty = true;
+      dirty = true;
+      applyTexts();
+      flushFrame();
+      toast(pick("已切回实时数据流", "Switched back to live stream"));
+      return;
+    }
+    const sid = resolveTargetSlotId();
+    const store = getSlotStore(sid);
+    resetStoreData(store, { keepKind: false });
+    store.clearedByUser = false;
+    lineBuf.clear(`main#${sid}`);
+    isZoomed = false;
+    channelsDirty = true;
+    dirty = true;
+    applyTexts();
+    flushFrame();
+    toast(pick("已退出历史回放，恢复实时接收", "Exited history snapshot, live streaming resumed"));
+  }
+
+  function onSlotReconnected(slotId) {
+    const sid = Number(slotId) || 1;
+    const store = slotStores.get(sid);
+    if (!store || store.kind !== "history") return;
+    // 用户在该标签页重新建立真实硬件连接时，自动解除旧历史快照锁定，开始接收新会话实时数据
+    resetStoreData(store, { keepKind: false });
+    store.clearedByUser = false;
+    lineBuf.clear(`main#${sid}`);
+    if (store === activeStore()) {
+      isZoomed = false;
+      channelsDirty = true;
+      dirty = true;
+      applyTexts();
+      if (isVisible()) flushFrame();
+    } else {
+      refreshSources();
+    }
+  }
+
   function stopDemo() {
     if (!demoTimer) return;
     clearInterval(demoTimer);
     demoTimer = null;
+    demoStore = null;
+    channelsDirty = true;
+    dirty = true;
     applyTexts();
+    if (isVisible()) flushFrame();
   }
 
   function toggleDemo() {
@@ -1060,98 +1734,91 @@ export function createLiveChart(ctx) {
       return;
     }
     if (paused) paused = false;
-    clearedByUser = false;
-    // 若当前已有非演示数据则先清空，避免通道混淆
-    if (channels.length && !channels.some((c) => c.key === "temp")) {
-      resetDataOnly();
-    }
+    demoStore = createDatasetStore("demo");
     demoTick = 0;
     const stepDemo = (tsOverride) => {
-      if (paused) return;
+      if (paused || !demoStore) return;
       const t = demoTick * 0.08;
       const temp = Number((25 + 4.2 * Math.sin(t) + (Math.random() - 0.5) * 0.18).toFixed(3));
       const pidOut = Number((18 + 6.5 * Math.cos(t * 0.7) + 1.5 * Math.sin(t * 2.1)).toFixed(3));
       const volt = Number((3.3 + 0.12 * (Math.sin(t * 1.6) >= 0 ? 1 : -1) + (Math.random() - 0.5) * 0.02).toFixed(3));
-      ingestLine(`temp=${temp}C, pid=${pidOut}, vcc=${volt}V`, typeof tsOverride === "number" ? tsOverride : Date.now());
+      ingestLineInto(demoStore, `temp=${temp}C, pid=${pidOut}, vcc=${volt}V`, typeof tsOverride === "number" ? tsOverride : Date.now());
       demoTick++;
     };
-    // 立刻预热 40 个点让用户秒见流畅波形（时间轴均匀展开），再按 20Hz 持续推送
     const now = Date.now();
-    for (let i = 0; i < 40; i++) stepDemo(now - (40 - i) * 50);
-    flushFrame();
     demoTimer = setInterval(() => stepDemo(), 50);
+    for (let i = 0; i < 40; i++) stepDemo(now - (40 - i) * 50);
+    channelsDirty = true;
+    dirty = true;
     applyTexts();
+    flushFrame();
     toast(pick("已启动演示波形（温度 / PID / 电压）", "Demo waveform started (temp / pid / vcc)"));
   }
 
   function importFromLog({ silentEmpty = false } = {}) {
     if (demoTimer) stopDemo();
+    if (sourceKey === "file") sourceKey = prevLiveSourceKey || "active";
     const slotId = resolveTargetSlotId();
-    const rawLines = getSlotLogLines ? getSlotLogLines(slotId) : [];
-    if (!rawLines || !rawLines.length) {
+    const store = getSlotStore(slotId);
+
+    const rawEntries = getSlotLogEntries
+      ? getSlotLogEntries(slotId)
+      : (getSlotLogLines ? (getSlotLogLines(slotId) || []).map((text) => ({ dir: "RX", ts_ms: Date.now(), text })) : []);
+
+    if (!rawEntries || !rawEntries.length) {
       if (!silentEmpty) toast(pick("当前数据源日志为空", "No log lines in selected source"), true);
       return 0;
     }
-    const candidateLines = [];
-    for (const chunk of rawLines) {
-      for (const line of String(chunk || "").split(/\r?\n/)) {
-        if (line.trim()) candidateLines.push(line);
-      }
+
+    const parsed = parseSessionEntries(rawEntries, { mode: prefs.mode, customRegex: prefs.customRegex });
+    if (parsed.error) {
+      if (!silentEmpty) toast(`${pick("正则错误：", "Regex error: ")}${parsed.error}`, true);
+      return 0;
     }
-    // 预扫描检查是否有可解析行，避免覆盖已有数据
-    let matched = 0;
-    const parsedBatch = [];
-    for (const line of candidateLines) {
-      const r = parseTelemetryLine(line, { mode: prefs.mode, customRegex: prefs.customRegex });
-      if (r && r.entries && r.entries.length) {
-        parsedBatch.push(r.entries);
-        matched++;
-      }
-    }
-    if (!matched) {
+    if (!parsed.rows.length) {
       if (!silentEmpty) {
         toast(pick("当前日志中未找到符合解析格式的数值行", "No numeric lines matched the active parser"), true);
       }
       return 0;
     }
-    resetDataOnly();
-    clearedByUser = false;
-    const baseMs = Date.now() - parsedBatch.length * 20;
-    parsedBatch.forEach((entries, idx) => appendEntries(entries, baseMs + idx * 20));
-    dirty = true;
-    flushFrame();
-    if (!silentEmpty) {
-      toast(pick(`已从日志导入 ${matched} 个采样点`, `Imported ${matched} samples from log`));
-    }
-    return matched;
-  }
 
-  function resetDataOnly() {
-    sampleSeq = 0;
-    startTsMs = 0;
-    xs = [];
-    relSec = [];
-    channels = [];
-    channelByKey = new Map();
-    parsedLines = 0;
-    ignoredLines = 0;
-    lastIgnoredSample = "";
-    lastRegexError = "";
-    recentPointTimes = [];
+    resetStoreData(store, { keepKind: true });
+    store.clearedByUser = false;
+    const count = applyParsedDocumentTo(store, parsed);
     isZoomed = false;
     channelsDirty = true;
-    lineBuf.clear();
+    dirty = true;
+    applyTexts();
+    flushFrame();
+    if (!silentEmpty) {
+      toast(pick(`已从日志导入 ${count} 个采样点`, `Imported ${count} samples from log`));
+    }
+    return count;
+  }
+
+  function clear() {
+    if (demoTimer) {
+      stopDemo();
+      toast(pick("演示波形已清空", "Demo waveform cleared"));
+      return;
+    }
+    if (sourceKey === "file") {
+      fileStore = null;
+      sourceKey = prevLiveSourceKey || "active";
+    } else {
+      const sid = resolveTargetSlotId();
+      const store = getSlotStore(sid);
+      resetStoreData(store, { keepKind: false });
+      store.clearedByUser = true;
+      lineBuf.clear(`main#${sid}`);
+    }
+    isZoomed = false;
+    channelsDirty = true;
+    dirty = false;
     if (chart) {
       chart.destroy();
       chart = null;
     }
-  }
-
-  function clear() {
-    stopDemo();
-    resetDataOnly();
-    clearedByUser = true;
-    dirty = false;
     applyTexts();
     toast(pick("图表已清空", "Chart cleared"));
   }
@@ -1169,8 +1836,9 @@ export function createLiveChart(ctx) {
   }
 
   async function exportCsv() {
-    if (!xs.length || !channels.length) return;
-    const csv = formatChartCsv(currentXData(), channels, prefs.xAxis === "time" ? "time_s" : "sample");
+    const store = activeStore();
+    if (!store.xs.length || !store.channels.length) return;
+    const csv = formatChartCsv(currentXData(store), store.channels, prefs.xAxis === "time" ? "time_s" : "sample");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const saved = await saveChartFile({
       defaultPath: `kdock-chart-${stamp}.csv`,
@@ -1182,6 +1850,7 @@ export function createLiveChart(ctx) {
   }
 
   async function exportPng() {
+    const store = activeStore();
     if (!chart || !chart.ctx || !chart.ctx.canvas) return;
     const srcCanvas = chart.ctx.canvas;
     const pad = 18;
@@ -1193,11 +1862,10 @@ export function createLiveChart(ctx) {
     c.fillStyle = resolveCanvasColor("var(--surface-1)", "#141923");
     c.fillRect(0, 0, out.width, out.height);
 
-    // 顶部图例条
     c.font = "600 13px system-ui, -apple-system, sans-serif";
     let lx = pad;
     const ly = pad + 14;
-    for (const ch of channels) {
+    for (const ch of store.channels) {
       if (ch.hidden) continue;
       c.fillStyle = ch.color;
       c.fillRect(lx, ly - 9, 10, 10);
@@ -1234,16 +1902,30 @@ export function createLiveChart(ctx) {
     q("ch-reset-zoom").onclick = resetZoom;
     q("ch-demo").onclick = toggleDemo;
     q("ch-empty-demo").onclick = toggleDemo;
+    q("ch-import-file").onclick = () => void pickAndImportFile();
+    q("ch-empty-import-file").onclick = () => void pickAndImportFile();
     q("ch-import-log").onclick = () => importFromLog({ silentEmpty: false });
     q("ch-empty-import").onclick = () => importFromLog({ silentEmpty: false });
+    q("ch-back-live").onclick = returnToLive;
     q("ch-export-csv").onclick = () => void exportCsv();
     q("ch-export-png").onclick = () => void exportPng();
     q("ch-clear").onclick = clear;
 
     q("ch-source").onchange = () => {
-      sourceKey = q("ch-source").value || "active";
-      lineBuf.clear();
-      updateStatusUi();
+      const next = q("ch-source").value || "active";
+      if (next !== "file") prevLiveSourceKey = next;
+      sourceKey = next;
+      if (demoTimer) stopDemo();
+      isZoomed = false;
+      channelsDirty = true;
+      dirty = true;
+      applyTexts();
+      flushFrame();
+    };
+
+    q("ch-sync-history").onchange = () => {
+      prefs.syncHistory = Boolean(q("ch-sync-history").checked);
+      savePrefs(prefs);
     };
 
     const syncRegexVis = () => {
@@ -1253,35 +1935,38 @@ export function createLiveChart(ctx) {
     syncRegexVis();
     q("ch-mode").onchange = () => {
       prefs.mode = q("ch-mode").value;
-      lastRegexError = "";
+      activeStore().lastRegexError = "";
       savePrefs(prefs);
       syncRegexVis();
-      updateStatusUi();
+      if (activeStore().rawReplay) reparseActiveSnapshot();
+      else updateStatusUi();
     };
 
     q("ch-regex").value = prefs.customRegex;
     q("ch-regex").oninput = () => {
       prefs.customRegex = q("ch-regex").value;
       savePrefs(prefs);
-      // 实时校验正则语法
+      const st = activeStore();
       if (prefs.customRegex.trim()) {
         try {
           new RegExp(prefs.customRegex, "g");
-          lastRegexError = "";
+          st.lastRegexError = "";
         } catch (err) {
-          lastRegexError = err && err.message ? err.message : String(err);
+          st.lastRegexError = err && err.message ? err.message : String(err);
         }
       } else {
-        lastRegexError = "";
+        st.lastRegexError = "";
       }
-      updateStatusUi();
+      if (!st.lastRegexError && st.rawReplay && prefs.mode === "regex") reparseActiveSnapshot();
+      else updateStatusUi();
     };
 
     q("ch-xaxis").value = prefs.xAxis;
     q("ch-xaxis").onchange = () => {
       prefs.xAxis = q("ch-xaxis").value === "time" ? "time" : "index";
       savePrefs(prefs);
-      if (chart && xs.length) void rebuildChart();
+      const st = activeStore();
+      if (chart && st.xs.length) void rebuildChart();
     };
 
     q("ch-sample").value = String(prefs.sampleMs);
@@ -1297,28 +1982,27 @@ export function createLiveChart(ctx) {
       prefs.keep = Math.max(100, Math.min(20000, Number(q("ch-keep").value) || 2000));
       q("ch-keep").value = String(prefs.keep);
       savePrefs(prefs);
-      trimToKeep();
+      const st = activeStore();
+      trimStoreToKeep(st);
       dirty = true;
       flushFrame();
     };
 
     q("ch-show-all").onclick = () => {
-      const anyHidden = channels.some((c) => c.hidden);
+      const st = activeStore();
+      const anyHidden = st.channels.some((c) => c.hidden);
       const nextHidden = !anyHidden;
-      channels.forEach((ch, idx) => {
+      st.channels.forEach((ch, idx) => {
         ch.hidden = nextHidden;
         if (chart && chart.series[idx + 1]) chart.setSeries(idx + 1, { show: !nextHidden });
       });
-      // 强制重建行列表同步复选框状态
       const list = q("ch-ch-list");
       if (list) list.innerHTML = "";
       renderChannelList();
     };
 
-    // 双击画布快速复位缩放
     q("chart-box").addEventListener("dblclick", resetZoom);
 
-    // 响应容器大小变化（拖拽分栏 / 窗口缩放）
     if (typeof ResizeObserver !== "undefined") {
       resizeObserver = new ResizeObserver(() => {
         if (isVisible()) resize();
@@ -1326,7 +2010,6 @@ export function createLiveChart(ctx) {
       resizeObserver.observe(q("chart-box"));
     }
 
-    // 监听明暗主题切换，自动重绘坐标轴与网格色
     if (typeof MutationObserver !== "undefined") {
       themeObserver = new MutationObserver(() => {
         if (chart && isVisible()) void rebuildChart();
@@ -1345,9 +2028,9 @@ export function createLiveChart(ctx) {
 
   function onShow() {
     refreshSources();
-    // 首次打开且尚未收到数据时，若当前连接已有可解析历史行，自动回填让用户立刻看到曲线
-    if (!xs.length && !clearedByUser && !autoImportedOnce) {
-      autoImportedOnce = true;
+    const st = activeStore();
+    if (!demoTimer && st.kind === "live" && !st.xs.length && !st.clearedByUser && !st.autoImportedOnce) {
+      st.autoImportedOnce = true;
       importFromLog({ silentEmpty: true });
     }
     dirty = true;
@@ -1365,6 +2048,11 @@ export function createLiveChart(ctx) {
 
   return {
     feed,
+    syncSessionHistory,
+    importDataText,
+    pickAndImportFile,
+    returnToLive,
+    onSlotReconnected,
     onShow,
     resize,
     refreshSources,
@@ -1373,20 +2061,27 @@ export function createLiveChart(ctx) {
     importFromLog,
     clear,
     resetZoom,
-    getState: () => ({
-      sourceKey,
-      mode: prefs.mode,
-      sampleMs: prefs.sampleMs,
-      keep: prefs.keep,
-      xAxis: prefs.xAxis,
-      paused,
-      isZoomed,
-      demoRunning: !!demoTimer,
-      points: xs.length,
-      parsedLines,
-      ignoredLines,
-      channels: channels.map((c) => ({ key: c.key, label: c.label, color: c.color, hidden: c.hidden })),
-    }),
+    getState: () => {
+      const st = activeStore();
+      return {
+        sourceKey,
+        datasetKind: st.kind,
+        datasetLocked: st.locked,
+        datasetLabel: st.label,
+        syncHistory: prefs.syncHistory,
+        mode: prefs.mode,
+        sampleMs: prefs.sampleMs,
+        keep: prefs.keep,
+        xAxis: prefs.xAxis,
+        paused,
+        isZoomed,
+        demoRunning: !!demoTimer,
+        points: st.xs.length,
+        parsedLines: st.parsedLines,
+        ignoredLines: st.ignoredLines,
+        channels: st.channels.map((c) => ({ key: c.key, label: c.label, color: c.color, hidden: c.hidden })),
+      };
+    },
     destroy,
   };
 }

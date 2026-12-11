@@ -1627,7 +1627,7 @@ export async function createTransferTabsBridge(ctx) {
     } catch (e) { toast(String(e), true); }
   }
 
-  async function loadSession({ dlgOpen, toast, pushSys, outPathSet, reloadFromBackend }) {
+  async function loadSession({ dlgOpen, toast, pushSys, outPathSet, reloadFromBackend, onSessionLoaded }) {
     try {
       const defaultPath = await defaultLoadDir();
       const p = await dlgOpen({
@@ -1640,11 +1640,13 @@ export async function createTransferTabsBridge(ctx) {
       if (!p) return;
       const path0 = typeof p === "string" ? p : p.path;
       rememberRootDir(path0);
-      const n = await invoke("load_session", { path: path0, slotId: manager.activeLinkId });
+      const slotId = manager.activeLinkId;
+      const n = await invoke("load_session", { path: path0, slotId });
       outPathSet(path0);
       toast(`已从 ${path0} 加载 ${n} 行`, false);
       void window.kdockNotify?.show?.({ level: "info", title: en("加载会话"), message: `${n} · ${path0}`, duration: 3200, dedupeKey: "xfer-session" });
-      await reloadFromBackend();
+      const entries = await reloadFromBackend();
+      onSessionLoaded?.({ slotId, path: path0, count: n, entries: Array.isArray(entries) ? entries : [] });
     } catch (e) { toast(String(e), true); }
   }
 
