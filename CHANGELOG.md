@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.68 -->
+## v0.3.68
+
+### 新增
+
+- feat(env): add component search and rewrite driver descriptions in neutral copy
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.67 -->
 ## v0.3.67
 

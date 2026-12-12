@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.68 -->
+## v0.3.68
+
+### 新增
+
+- feat(env): add component search and rewrite driver descriptions in neutral copy
+
+### Dependencies
+
+- Update kdock-core to 0.3.68.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.67 -->
 ## v0.3.67
 
