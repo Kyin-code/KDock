@@ -8152,9 +8152,27 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] .navsec,
 :root[data-glass="1"] .panelbox,
 :root[data-glass="1"] .xfer-tabbar,
-:root[data-glass="1"] .outhead {
+:root[data-glass="1"] .outhead,
+:root[data-glass="1"] .qstable,
+:root[data-glass="1"] .card,
+:root[data-glass="1"] .ts-section,
+:root[data-glass="1"] .agentpane #ag-info,
+:root[data-glass="1"] .agentpane #ag-ctx,
+:root[data-glass="1"] .sms-tabs,
+:root[data-glass="1"] .sms-card,
+:root[data-glass="1"] .sms-ed-card,
+:root[data-glass="1"] .sms-empty,
+:root[data-glass="1"] .sms-drawer,
+:root[data-glass="1"] .sms-mini-row,
+:root[data-glass="1"] .sms-info-banner,
+:root[data-glass="1"] .sms-json-preview,
+:root[data-glass="1"] .mcp-probe {
   background: color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent);
 }
+:root[data-glass="1"] .qshead {
+  background: color-mix(in srgb, var(--surface-3) var(--glass-card, 64%), transparent);
+}
+:root[data-glass="1"] .inpane,
 :root[data-glass="1"] .shellcard .toolbar,
 :root[data-glass="1"] .shellcard .inpane,
 :root[data-glass="1"] .outfoot {
@@ -8163,10 +8181,63 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] .rx,
 :root[data-glass="1"] .shellcard .outpane > .rx,
 :root[data-glass="1"] .agentbox,
+:root[data-glass="1"] .agbrbody,
 :root[data-glass="1"] .framebox,
+:root[data-glass="1"] .flashlog,
+:root[data-glass="1"] #dbg-out,
+:root[data-glass="1"] #fl-log,
+:root[data-glass="1"] .seqlog,
 :root[data-glass="1"] .ch-stage,
 :root[data-glass="1"] .ch-empty {
   background: color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent);
+}
+/* 全局输入框、下拉框与多行编辑框：跟随玻璃通透度变化，并保留略高于画布的不透明底限以保证文字与光标清晰 */
+:root[data-glass="1"] input[type="text"]:not(.ch-name),
+:root[data-glass="1"] input[type="search"],
+:root[data-glass="1"] input[type="number"],
+:root[data-glass="1"] input[type="password"],
+:root[data-glass="1"] input:not([type]),
+:root[data-glass="1"] select,
+:root[data-glass="1"] textarea,
+:root[data-glass="1"] #ag-input,
+:root[data-glass="1"] .helpsearch,
+:root[data-glass="1"] .sms-readonly {
+  background-color: color-mix(in srgb, var(--surface-0) var(--glass-input, 66%), transparent);
+  border-color: color-mix(in srgb, hsl(var(--border)) 72%, hsl(0 0% 100% / var(--glass-edge-a, 0.14)));
+}
+:root[data-glass="1"] input[type="text"]:not(.ch-name):focus,
+:root[data-glass="1"] input[type="search"]:focus,
+:root[data-glass="1"] input[type="number"]:focus,
+:root[data-glass="1"] input[type="password"]:focus,
+:root[data-glass="1"] input:not([type]):focus,
+:root[data-glass="1"] select:focus,
+:root[data-glass="1"] textarea:focus,
+:root[data-glass="1"] #ag-input:focus,
+:root[data-glass="1"] .helpsearch:focus-within {
+  background-color: color-mix(in srgb, var(--surface-0) var(--glass-input-focus, 76%), transparent);
+}
+:root[data-glass="1"] select option {
+  background-color: var(--surface-overlay);
+  color: hsl(var(--foreground));
+}
+:root[data-glass="1"] .btn:not(.primary):not(.danger),
+:root[data-glass="1"] .agwelcome-chip,
+:root[data-glass="1"] .sms-filter:not(.active) {
+  background: color-mix(in srgb, var(--surface-2) var(--glass-input, 66%), transparent);
+}
+:root[data-glass="1"] .btn:not(.primary):not(.danger):hover:not(:disabled),
+:root[data-glass="1"] .sms-filter:not(.active):hover {
+  background: color-mix(in srgb, var(--surface-3) var(--glass-input-focus, 78%), transparent);
+}
+:root[data-glass="1"] .agwelcome-chip:hover {
+  background: hsl(var(--primary) / 0.16);
+}
+:root[data-glass="1"] .agmsg.assistant > .bubble {
+  background: color-mix(in srgb, var(--surface-2) var(--glass-input, 66%), transparent);
+}
+:root[data-glass="1"] .seg,
+:root[data-glass="1"] .agptabs {
+  background: color-mix(in srgb, var(--surface-0) var(--glass-input, 66%), transparent);
 }
 :root[data-glass="1"] .ch-toolbar,
 :root[data-glass="1"] .ch-empty-card {
@@ -8189,6 +8260,14 @@ html[data-tab="usb"] .params {
   -webkit-backdrop-filter: blur(calc(var(--glass-blur, 12px) + 6px)) saturate(var(--glass-sat, 1.55));
   box-shadow: var(--shadow-2), inset 0 1px 0 hsl(0 0% 100% / var(--glass-edge-a, 0.16));
 }
+:root[data-glass="1"] #settings-modal .modalnav,
+:root[data-glass="1"] #help-modal .helphead,
+:root[data-glass="1"] #help-modal .helppane {
+  background: color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent);
+}
+:root[data-glass="1"] #settings-modal .modalcontent {
+  background: transparent;
+}
 /* 背景图作用域选「仅工作区」且关闭动态氛围时，仅工作区面板保持玻璃通透，外框/侧栏回归实心 */
 :root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .titlebar {
   background: var(--bar-bg);
@@ -8207,8 +8286,28 @@ html[data-tab="usb"] .params {
   -webkit-backdrop-filter: none;
 }
 :root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .navsec,
-:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .panelbox {
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .panelbox,
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .qstable,
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .agentpane #ag-info,
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .agentpane #ag-ctx,
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .btn:not(.primary):not(.danger) {
   background: var(--surface-2);
+}
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .agptabs {
+  background: var(--surface-3);
+}
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .agbrbody {
+  background: var(--surface-0);
+}
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params input[type="text"]:not(.ch-name),
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params input[type="search"],
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params input[type="number"],
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params input[type="password"],
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params input:not([type]),
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params select,
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params textarea,
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .seg {
+  background-color: var(--surface-1);
 }
 
 /* ── Theme Studio Settings UI (.ts-*) ── */
