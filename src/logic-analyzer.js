@@ -53,6 +53,7 @@ const COLORS = ["#4ea1ff", "#ffd166", "#7ee787", "#ff8fa3", "#c792ea", "#7fd1e0"
 const COLORS_LIGHT = ["#1d6ce0", "#c27803", "#1e8e3e", "#d6336c", "#7c3aed", "#0284c7", "#c2410c", "#475569",
   "#2563eb", "#b45309", "#15803d", "#be123c", "#6d28d9", "#0e7490", "#9a3412", "#334155"];
 const laIsLight = () =>
+  document.documentElement.dataset.resolvedTheme === "light" ||
   document.documentElement.dataset.theme === "light" ||
   (document.documentElement.dataset.theme === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
 const chanColor = (ch, idx) => {
@@ -419,18 +420,40 @@ function renderAll() { renderWave(); renderLabels(); renderReadout(); renderDecL
 
 function cv() { return $id("la-canvas"); }
 
+/** 以未缩放 CSS 布局像素返回波形区精确整数尺寸（避免 --ui-scale 缩放时 viewBox 被压缩发糊）。 */
+function laSize() {
+  const c = cv();
+  const wrap = $id("la-wrap");
+  const target = c || wrap;
+  if (!target) return { W: 0, H: 0 };
+  return { W: Math.round(target.clientWidth), H: Math.round(target.clientHeight) };
+}
+
+function ensureHtmlLayer(id, cls) {
+  let node = $id(id);
+  if (node) return node;
+  const wrap = $id("la-wrap");
+  if (!wrap) return null;
+  node = document.createElement("div");
+  node.id = id;
+  node.className = cls;
+  node.setAttribute("aria-hidden", "true");
+  wrap.insertBefore(node, cv());
+  return node;
+}
+
 function svgEsc(s) {
   return String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
-/** 波形与左侧通道列共用这一套行高，避免两边错位。 */
+/** 波形与左侧通道列共用这一套整数行高，确保 100%~200% 缩放下逐像素对齐。 */
 function laGeom(H) {
   const rows = Math.max(1, rowsOut().rows);
-  const AXIS = 28, PAD = 8;
-  const minRow = 20 * LA.rowScale, maxRow = 36 * LA.rowScale;
-  const rowH = Math.max(minRow, Math.min(maxRow, (H - AXIS - PAD) / rows));
+  const AXIS = 28, PAD = 6;
+  const minRow = Math.round(22 * LA.rowScale), maxRow = Math.round(38 * LA.rowScale);
+  const rowH = Math.floor(Math.max(minRow, Math.min(maxRow, (H - AXIS - PAD) / rows)));
   return { AXIS, PAD, rows, rowH };
 }
 function renderWave() {
@@ -439,58 +462,75 @@ function renderWave() {
   const base = $id("la-wave-svg");
   const overlay = $id("la-overlay-svg");
   if (!c || !wrap || !base || !overlay) return;
+  const textLayer = ensureHtmlLayer("la-text-layer", "latextlayer");
+  const curLayer = ensureHtmlLayer("la-cur-layer", "latextlayer lawave-overlay");
   // 行多了（10 路 + 一堆解码器）就别硬挤：把下限同步给外层 .lagrid，让整页滚而不是下溢压住光标栏
   const rowsWant = LA.chans.length + LA.dec.filter((d) => d.on !== false).length;
-  const minH = Math.max(260, rowsWant * 25 * LA.rowScale + 48);
+  const minH = Math.max(260, Math.round(rowsWant * 26 * LA.rowScale + 44));
   const grid = wrap.parentElement;
   if (grid && grid.style.minHeight !== minH + "px") grid.style.minHeight = minH + "px";
   if (wrap.style.minHeight !== minH + "px") wrap.style.minHeight = minH + "px";
-  const box = c.getBoundingClientRect();
-  if (box.width < 4 || box.height < 4) return;          // 还没布局好（隐藏中）就别画，否则画布被压成 0×0
-  // 画布现在只负责接收鼠标/键盘事件；真正的波形由 SVG 按最终设备像素绘制。
+  const { W, H } = laSize();
+  if (W < 4 || H < 4) return;          // 还没布局好（隐藏中）就别画，否则画布被压成 0×0
+  // 画布现在只负责接收鼠标/键盘事件；波形由 1:1 SVG 绘制，文本由原生 HTML 层渲染以保持 ClearType 锐利度。
   if (c.width !== 1 || c.height !== 1) { c.width = 1; c.height = 1; }
-  const W = box.width, H = box.height;
-  const css = getComputedStyle(document.documentElement);
-  const fg = `hsl(${css.getPropertyValue("--foreground") || "210 20% 92%"})`;
-  const muted = `hsl(${css.getPropertyValue("--muted-foreground") || "215 15% 65%"} / .9)`;
-  const line = `hsl(${css.getPropertyValue("--surface-line") || "220 15% 28%"})`;
+  const isLight = laIsLight();
   const { AXIS, rowH } = laGeom(H);
   const { dec } = rowsOut();
   const x2t = (x) => LA.view.t0 + (x / W) * LA.view.span;
   const t2x = (t) => (t - LA.view.t0) / LA.view.span * W;
 
   const key = [
-    LA.dataVer, W.toFixed(3), H.toFixed(3), LA.view.t0, LA.view.span, LA.n, LA.rate, LA.rowScale, laIsLight() ? "L" : "D",
+    LA.dataVer, W, H, LA.view.t0, LA.view.span, LA.n, LA.rate, LA.rowScale,
+    isLight ? "L" : "D", document.documentElement.dataset.scheme || "",
     LA.chans.map((ch, idx) => `${ch.name}:${chanColor(ch, idx)}:${ch.on ? 1 : 0}`).join("|"),
     JSON.stringify(LA.dec),
   ].join("~");
   if (LA.renderKey !== key) {
     const out = [];
-    out.push(`<rect x="0" y="0" width="${W}" height="${H}" fill="${line}" fill-opacity="0.025"/>`);
-    // 行底色 + 分隔线
+    const textHtml = [];
+    // 时间轴表头底色
+    out.push(`<rect x="0" y="0" width="${W}" height="${AXIS}" fill="hsl(var(--foreground))" fill-opacity="${isLight ? 0.035 : 0.04}"/>`);
+    // 行底色 + 1px 清晰分隔线
     const allRows = LA.chans.length + dec.length;
     for (let r = 0; r < allRows; r++) {
       const y = AXIS + r * rowH;
-      if (r % 2) out.push(`<rect x="0" y="${y}" width="${W}" height="${rowH}" fill="${line}" fill-opacity="0.10"/>`);
-      out.push(`<line x1="0" y1="${y + rowH}" x2="${W}" y2="${y + rowH}" stroke="${line}" stroke-opacity="0.42" shape-rendering="crispEdges"/>`);
+      if (r % 2) out.push(`<rect x="0" y="${y}" width="${W}" height="${rowH}" fill="hsl(var(--foreground))" fill-opacity="${isLight ? 0.024 : 0.03}"/>`);
+      out.push(`<line x1="0" y1="${y + rowH - 0.5}" x2="${W}" y2="${y + rowH - 0.5}" stroke="var(--surface-line)" stroke-opacity="0.55" shape-rendering="crispEdges"/>`);
     }
-    // 时间轴
+    if (dec.length && LA.chans.length) {
+      const sepY = AXIS + LA.chans.length * rowH - 0.5;
+      out.push(`<line x1="0" y1="${sepY}" x2="${W}" y2="${sepY}" stroke="var(--surface-line)" stroke-opacity="0.95" shape-rendering="crispEdges"/>`);
+    }
+    // 时间轴刻度 + 虚线网格 + 原生清晰刻度文字
     const step = niceStep(LA.view.span, Math.max(2, Math.round(W / 110)));
     const first = Math.ceil(LA.view.t0 / step) * step;
-    for (let t = first; t <= LA.view.t0 + LA.view.span; t += step) {
-      const x = Math.round(t2x(t)) + 0.5;
-      out.push(`<line x1="${x}" y1="${AXIS}" x2="${x}" y2="${H}" stroke="${line}" stroke-opacity="0.50" shape-rendering="crispEdges"/>`);
-      out.push(`<text class="la-timelabel" x="${Math.max(2, Math.min(W - 60, x + 4))}" y="${AXIS / 2 + 1}" fill="${muted}" font-size="11.5" dominant-baseline="middle">${svgEsc(fmtT(t, LA.view.span))}</text>`);
+    let lastTickRight = -Infinity;
+    for (let t = first; t <= LA.view.t0 + LA.view.span + step * 1e-6; t += step) {
+      const xi = Math.round(t2x(t));
+      if (xi < -2 || xi > W + 2) continue;
+      const x = xi + 0.5;
+      out.push(`<line x1="${x}" y1="${AXIS - 5}" x2="${x}" y2="${AXIS}" stroke="var(--surface-line)" stroke-opacity="0.85" shape-rendering="crispEdges"/>`);
+      out.push(`<line x1="${x}" y1="${AXIS}" x2="${x}" y2="${H}" stroke="var(--surface-line)" stroke-opacity="0.42" stroke-dasharray="2 3" shape-rendering="crispEdges"/>`);
+      const txt = fmtT(t, LA.view.span);
+      const estW = txt.length * 7 + 8;
+      const lx = Math.max(4, Math.min(W - estW, xi + 5));
+      if (lx >= lastTickRight + 6) {
+        textHtml.push(`<span class="la-tick" style="left:${lx}px">${svgEsc(txt)}</span>`);
+        lastTickRight = lx + estW;
+      }
     }
-    out.push(`<line x1="0" y1="${AXIS}" x2="${W}" y2="${AXIS}" stroke="${line}" stroke-opacity="0.8" shape-rendering="crispEdges"/>`);
+    out.push(`<line x1="0" y1="${AXIS - 0.5}" x2="${W}" y2="${AXIS - 0.5}" stroke="var(--surface-line)" stroke-opacity="0.95" shape-rendering="crispEdges"/>`);
 
-    // 波形：确定电平走实线，一列内多次跳变只画半透明活动带。
+    // 波形：确定电平走清晰实线，一列内多次跳变只画半透明活动带。
     const x0i = Math.max(0, Math.floor(LA.view.t0 * LA.rate));
     const x1i = Math.min(LA.n - 1, Math.ceil((LA.view.t0 + LA.view.span) * LA.rate));
     LA.chans.forEach((ch, r) => {
       if (!ch.on) return;
-      const top = AXIS + r * rowH, h = Math.max(8, rowH - 7);
-      const yHi = Math.round(top + 4), yLo = Math.round(top + h);
+      const top = AXIS + r * rowH;
+      const padV = Math.max(3, Math.round(rowH * 0.16));
+      const yHi = top + padV + 0.5;
+      const yLo = top + rowH - padV - 0.5;
       let ds = "", db = "", prevY = null;
       for (let px = 0; px < W; px++) {
         const i0 = Math.max(x0i, Math.floor(x2t(px) * LA.rate));
@@ -510,73 +550,120 @@ function renderWave() {
         }
       }
       const col = chanColor(ch, r);
-      if (ds) out.push(`<path d="${ds}" fill="none" stroke="${col}" stroke-width="1.25" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
-      if (db) out.push(`<path d="${db}" fill="none" stroke="${col}" stroke-opacity="0.30" stroke-width="1" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
+      if (ds) out.push(`<path d="${ds}" fill="none" stroke="${col}" stroke-width="1.5" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
+      if (db) out.push(`<path d="${db}" fill="none" stroke="${col}" stroke-opacity="0.32" stroke-width="1" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
     });
 
-    // 解码器行
+    // 解码器行：SVG 画清晰胶囊边框，原生 HTML 渲染文字（自动裁剪防越界、无描边模糊）
+    const estLabelW = (s) => {
+      let w = 12;
+      for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) > 127 ? 11.5 : 6.8;
+      return Math.ceil(w);
+    };
     LA.decHits = [];
     dec.forEach((d, k) => {
-      const top = AXIS + (LA.chans.length + k) * rowH, h = Math.max(9, rowH - 7);
-      let lastLabelRight = -Infinity;
+      const top = AXIS + (LA.chans.length + k) * rowH;
+      const padV = Math.max(3, Math.round(rowH * 0.14));
+      const ry = top + padV;
+      const rh = Math.max(12, rowH - padV * 2);
+      let lastCalloutRight = -Infinity;
       for (const it of decodeOf(d)) {
         const xa = t2x(it.i0 / LA.rate), xb = t2x(it.i1 / LA.rate);
         if (xb < -20 || xa > W + 20) continue;
-        const w = Math.max(9, xb - xa);
+        const rx = Math.round(xa);
+        const rw = Math.max(4, Math.round(xb) - rx);
         const col = CLS_COLOR[it.cls] || "#4ea1ff";
         const label = String(it.text);
-        const need = Math.max(22, label.length * 6.1 + 8);
-        out.push(`<g><rect x="${Math.round(xa) + 0.5}" y="${Math.round(top + 4) + 0.5}" width="${Math.round(w)}" height="${h}" rx="2" fill="${col}" fill-opacity="0.18" stroke="${col}" stroke-width="1" shape-rendering="crispEdges"/><title>${svgEsc(label)}</title></g>`);
-        let tx = null;
-        if (w >= need + 6) tx = Math.round(xa) + 4;
-        else if (w >= 10 && xa >= lastLabelRight + 6) tx = Math.round(xa + w) + 4;
-        else if (xa >= lastLabelRight + need + 8) tx = Math.round(xa) + 4;
-        if (tx != null && tx < W - 6) {
-          out.push(`<text class="la-declabel" x="${tx}" y="${top + h / 2 + 3}" fill="${fg}" stroke="var(--surface-0)" stroke-width="2.5" paint-order="stroke" font-size="10.5" dominant-baseline="middle">${svgEsc(label)}</text>`);
-          lastLabelRight = tx + need;
+        const fullW = estLabelW(label);
+        out.push(`<rect x="${rx + 0.5}" y="${ry + 0.5}" width="${Math.max(3, rw - 1)}" height="${Math.max(10, rh - 1)}" rx="3" fill="${col}" fill-opacity="${isLight ? 0.14 : 0.20}" stroke="${col}" stroke-opacity="0.82" stroke-width="1" shape-rendering="crispEdges"/>`);
+        if (rw >= fullW || rw >= 54) {
+          // 宽帧：文字严丝合缝贴在胶囊内部，超出宽度自动省略，绝不串行或压到相邻边框
+          const lx = Math.max(0, rx + 1);
+          const maxW = Math.min(W - lx, Math.max(10, rx + rw - lx - 1));
+          if (maxW >= 18) {
+            textHtml.push(`<span class="la-declabel inside" style="left:${lx}px;top:${ry}px;max-width:${maxW}px;height:${rh}px">${svgEsc(label)}</span>`);
+            lastCalloutRight = Math.max(lastCalloutRight, rx + rw);
+          }
+        } else if (rx + rw >= lastCalloutRight + 6 && rx + rw < W - 26) {
+          // 窄脉冲或宽文本短周期（如缩放后的 UART / PWM / I2C）：在右侧放干净胶囊标签，自动避让避免叠字与无意义截断
+          const lx = Math.max(2, rx + rw + 4);
+          const maxW = Math.min(200, W - lx - 4);
+          const estW = Math.min(maxW, fullW + 4);
+          if (maxW >= 24) {
+            textHtml.push(`<span class="la-declabel callout" style="left:${lx}px;top:${ry}px;max-width:${maxW}px;height:${rh}px;--la-col:${col}">${svgEsc(label)}</span>`);
+            lastCalloutRight = lx + estW;
+          }
         }
-        LA.decHits.push({ x0: xa, x1: xa + w, y0: top + 4, y1: top + 4 + h, it, kind: d.kind, col });
+        LA.decHits.push({ x0: xa, x1: Math.max(xa + 8, xb), y0: ry, y1: ry + rh, it, kind: d.kind, col });
       }
     });
     base.setAttribute("viewBox", `0 0 ${W} ${H}`);
     base.setAttribute("width", String(W));
     base.setAttribute("height", String(H));
     base.innerHTML = out.join("");
+    if (textLayer) textLayer.innerHTML = textHtml.join("");
     LA.renderKey = key;
   }
-  renderOverlay(overlay, W, H, AXIS, rowH, t2x, fg, muted);
+  renderOverlay(overlay, curLayer, textLayer, W, H, AXIS, t2x);
 }
 
-function renderOverlay(svg, W, H, AXIS, rowH, t2x, fg, muted) {
+function renderOverlay(svg, curLayer, textLayer, W, H, AXIS, t2x) {
   const out = [];
+  const badges = [];
   if (LA.hoverDec) {
     const h = LA.hoverDec;
-    out.push(`<rect x="${Math.round(h.x0) + 0.5}" y="${Math.round(h.y0) + 0.5}" width="${Math.round(h.x1 - h.x0)}" height="${Math.round(h.y1 - h.y0)}" rx="2" fill="${h.col}" fill-opacity="0.18" stroke="${h.col}" stroke-width="1.5" shape-rendering="crispEdges"/>`);
+    const rx = Math.round(h.x0);
+    const rw = Math.max(4, Math.round(h.x1 - h.x0));
+    out.push(`<rect x="${rx + 0.5}" y="${Math.round(h.y0) + 0.5}" width="${Math.max(3, rw - 1)}" height="${Math.max(10, Math.round(h.y1 - h.y0) - 1)}" rx="3" fill="${h.col}" fill-opacity="0.22" stroke="${h.col}" stroke-width="1.5" shape-rendering="crispEdges"/>`);
   }
   const drawCur = (t, color, dash, name, alpha) => {
     if (t == null) return;
-    const x = Math.round(t2x(t)) + 0.5;
-    if (x < -10 || x > W + 10) return;
-    out.push(`<line x1="${x}" y1="${AXIS - 4}" x2="${x}" y2="${H}" stroke="${color}" stroke-opacity="${alpha == null ? 1 : alpha}" stroke-width="1.2" ${dash ? 'stroke-dasharray="5 4"' : ""} shape-rendering="crispEdges"/>`);
-    if (name) out.push(`<text x="${Math.max(2, Math.min(W - 24, x + 4))}" y="9" fill="${color}" font-size="10.5" font-weight="600" dominant-baseline="middle">${svgEsc(name)}</text>`);
+    const xi = Math.round(t2x(t));
+    if (xi < -10 || xi > W + 10) return;
+    const x = xi + 0.5;
+    out.push(`<line x1="${x}" y1="${AXIS}" x2="${x}" y2="${H}" stroke="${color}" stroke-opacity="${alpha == null ? 1 : alpha}" stroke-width="1.25" ${dash ? 'stroke-dasharray="5 4"' : ""} shape-rendering="crispEdges"/>`);
+    if (name) badges.push({ x: xi, color, name });
   };
   drawCur(LA.cur.a, laIsLight() ? "#c27803" : "#ffd166", false, "A", 1);
   drawCur(LA.cur.b, laIsLight() ? "#1e8e3e" : "#7ee787", true, "B", 1);
   LA.marks.forEach((m, i) => drawCur(m.t, m.color, false, String(i + 1), 1));
-  if (LA.hover != null) drawCur(LA.hover, muted, true, "", 0.55);
+  if (LA.hover != null) drawCur(LA.hover, "hsl(var(--muted-foreground))", true, "", 0.55);
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   svg.setAttribute("width", String(W));
   svg.setAttribute("height", String(H));
   svg.innerHTML = out.join("");
+  const badgeSpans = [];
+  if (curLayer) {
+    badges.sort((a, b) => a.x - b.x);
+    let lastRight = -Infinity;
+    const badgeHtml = [];
+    for (const b of badges) {
+      const bw = Math.max(18, b.name.length * 7 + 10);
+      let bx = Math.max(2, Math.min(W - bw - 2, b.x - Math.floor(bw / 2)));
+      if (bx < lastRight + 3) bx = Math.min(W - bw - 2, lastRight + 3);
+      badgeHtml.push(`<span class="la-curbadge" style="left:${bx}px;background:${b.color}">${svgEsc(b.name)}</span>`);
+      badgeSpans.push([bx - 3, bx + bw + 3]);
+      lastRight = bx + bw;
+    }
+    curLayer.innerHTML = badgeHtml.join("");
+  }
+  // 隐藏被光标徽章压住的刻度文字，避免 "0 ms" 露半个字在 [A] 下面
+  if (textLayer) {
+    for (const tk of textLayer.querySelectorAll(".la-tick")) {
+      const tx0 = parseFloat(tk.style.left) || 0;
+      const tx1 = tx0 + (tk.offsetWidth || 36);
+      const hit = badgeSpans.some(([b0, b1]) => tx0 < b1 && tx1 > b0);
+      tk.style.visibility = hit ? "hidden" : "";
+    }
+  }
 }
 
 function renderLabels() {
   const box = $id("la-labels");
   if (!box) return;
-  const { on, dec } = rowsOut();
-  const c = cv();
-  const H = c ? c.getBoundingClientRect().height : 300;
-  const { AXIS, rowH } = laGeom(H);
+  const { dec } = rowsOut();
+  const { H } = laSize();
+  const { AXIS, rowH } = laGeom(H || 300);
   box.textContent = "";
   const pad = el("div", "lalabel-h"); pad.style.height = AXIS + "px"; pad.textContent = T("通道");
   box.appendChild(pad);
@@ -593,8 +680,8 @@ function renderLabels() {
     r.onclick = () => { LA.sel = i; renderAll(); };
     box.appendChild(r);
   });
-  dec.forEach((d) => {
-    const r = el("div", "lalabel ladec");
+  dec.forEach((d, k) => {
+    const r = el("div", "lalabel ladec" + (k === 0 && LA.chans.length ? " ladec-first" : ""));
     r.style.height = rowH + "px";
     const del = el("button", "laeye", "✕"); del.title = T("删掉这个解码器");
     del.onclick = () => {
@@ -608,7 +695,7 @@ function renderLabels() {
   });
   if (LA.chans.some((c2) => !c2.on)) {
     const b = el("button", "btn tiny", T("显示全部通道"));
-    b.style.margin = "4px 0";
+    b.style.margin = "4px 6px";
     b.onclick = () => { LA.chans.forEach((c2) => { c2.on = true; }); renderAll(); };
     box.appendChild(b);
   }
@@ -853,10 +940,10 @@ function bindInteract() {
   const c = cv();
   if (!c || c.__bound) return;
   c.__bound = true;
-  const x2t = (x) => { const W = c.getBoundingClientRect().width; return LA.view.t0 + (x / W) * LA.view.span; };
+  const x2t = (x) => { const W = Math.max(1, laSize().W); return LA.view.t0 + (x / W) * LA.view.span; };
   c.addEventListener("wheel", (e) => {
     e.preventDefault();
-    const W = c.getBoundingClientRect().width;
+    const W = Math.max(1, laSize().W);
     if (e.shiftKey) { LA.view.t0 += (e.deltaY > 0 ? 1 : -1) * LA.view.span * 0.1; }
     else {
       const t = x2t(e.offsetX);
@@ -868,7 +955,7 @@ function bindInteract() {
     clampView(); renderWave(); renderReadout();
   }, { passive: false });
   c.addEventListener("pointerdown", (e) => {
-    const W = c.getBoundingClientRect().width;
+    const W = Math.max(1, laSize().W);
     const ck = cursorAt(e.offsetX, W);
     const mi = markerAt(e.offsetX, W);
     if (ck) {
@@ -888,7 +975,7 @@ function bindInteract() {
     LA.hover = x2t(e.offsetX);
     const hit = LA.decHits.find((h) => e.offsetX >= h.x0 && e.offsetX <= h.x1 && e.offsetY >= h.y0 && e.offsetY <= h.y1);
     LA.hoverDec = hit || null;
-    const W = c.getBoundingClientRect().width;
+    const W = Math.max(1, laSize().W);
     const onLine = !!cursorAt(e.offsetX, W) || markerAt(e.offsetX, W) >= 0;
     c.style.cursor = hit ? "pointer" : onLine ? "ew-resize" : "";
     if ($id("la-msg")) $id("la-msg").textContent = hit
@@ -943,7 +1030,7 @@ function bindInteract() {
   // 键盘：← → 平移，+ - 缩放，Home 回起点
   c.tabIndex = 0;
   c.addEventListener("keydown", (e) => {
-    const W = c.getBoundingClientRect().width;
+    const W = Math.max(1, laSize().W);
     const pan = (dir) => { LA.view.t0 += dir * LA.view.span * 0.2; clampView(); renderWave(); renderReadout(); };
     if (e.key === "ArrowLeft") pan(-1);
     else if (e.key === "ArrowRight") pan(1);
@@ -960,7 +1047,7 @@ function bindInteract() {
 }
 
 function zoomAt(x, k) {
-  const c = cv(); const W = c.getBoundingClientRect().width;
+  const W = Math.max(1, laSize().W);
   const t = LA.view.t0 + (x / W) * LA.view.span;
   const span = Math.min(LA.n / LA.rate, Math.max(1 / LA.rate * 4, LA.view.span * k));
   LA.view.t0 = t - (x / W) * span;
@@ -1203,8 +1290,8 @@ export function initLogic() {
   btn("la-import", () => importFile());
   btn("la-bin", () => importBin(""));
   btn("la-fit", () => { fitView(); renderAll(); });
-  btn("la-zin", () => zoomAt(cv().getBoundingClientRect().width / 2, 0.8));
-  btn("la-zout", () => zoomAt(cv().getBoundingClientRect().width / 2, 1.25));
+  btn("la-zin", () => zoomAt(laSize().W / 2, 0.8));
+  btn("la-zout", () => zoomAt(laSize().W / 2, 1.25));
   btn("la-row-dec", () => {
     LA.rowScale = Math.max(0.75, Math.round((LA.rowScale - 0.15) * 100) / 100);
     localStorage.setItem("kdock_la_row_scale", String(LA.rowScale));
@@ -1286,9 +1373,16 @@ export function initLogic() {
     }
   });
   window.addEventListener("resize", () => { if (!$id("la-canvas").closest("[hidden]")) renderAll(); });
+  if (typeof ResizeObserver === "function" && $id("la-wrap")) {
+    let roRaf = 0;
+    new ResizeObserver(() => {
+      if ($id("la-canvas")?.closest("[hidden]")) return;
+      if (roRaf) return;
+      roRaf = requestAnimationFrame(() => { roRaf = 0; renderAll(); });
+    }).observe($id("la-wrap"));
+  }
   /* 有效 DPR 变了（换个缩放的显示器、改软件的"放大"）但不一定伴随 resize：
-     用 matchMedia 监听"当前这个 dppx"，命中一次就重画并重新挂一次监听。
-     不补这一步，画布会保持旧的位图被拉伸贴上去 —— 表现就是"页面突然糊了"。 */
+     用 matchMedia 监听"当前这个 dppx"，命中一次就重画并重新挂一次监听。 */
   const watchDpr = () => {
     const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
     const on = () => { renderAll(); watchDpr(); };
@@ -1300,6 +1394,9 @@ export function initLogic() {
   loadScenario(scn ? scn.value : undefined);   // 进页面先给一段示例，省得对着空屏
   if (window.kdockOnLang) window.kdockOnLang(() => { renderAll(); });
   new MutationObserver(() => { if (!$id("la-canvas").closest("[hidden]")) renderAll(); })
-    .observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    .observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-resolved-theme", "data-scheme", "data-ui-scale"],
+    });
   requestAnimationFrame(() => renderAll());
 }

@@ -34,17 +34,29 @@ try {
   });
 
   // 1. Initial bus scenario rendered waveforms, labels, decoders, and results
-  const initState = await page.evaluate(() => ({
-    wavePaths: document.querySelectorAll("#la-wave-svg path").length,
-    chanLabels: document.querySelectorAll("#la-labels .lalabel:not(.ladec)").length,
-    decRows: document.querySelectorAll("#la-dec-list .ladecrow").length,
-    decResults: document.querySelectorAll("#la-dec-results .ladecresult").length,
-    overflow: document.documentElement.scrollWidth > window.innerWidth + 2,
-  }));
+  const initState = await page.evaluate(() => {
+    const svg = document.getElementById("la-wave-svg");
+    const firstLine = document.querySelector("#la-wave-svg line");
+    return {
+      wavePaths: document.querySelectorAll("#la-wave-svg path").length,
+      chanLabels: document.querySelectorAll("#la-labels .lalabel:not(.ladec)").length,
+      decRows: document.querySelectorAll("#la-dec-list .ladecrow").length,
+      decResults: document.querySelectorAll("#la-dec-results .ladecresult").length,
+      htmlTicks: document.querySelectorAll("#la-text-layer .la-tick").length,
+      htmlDecLabels: document.querySelectorAll("#la-text-layer .la-declabel").length,
+      svgExact1to1: svg?.getAttribute("viewBox") === `0 0 ${svg?.clientWidth} ${svg?.clientHeight}`,
+      gridStrokeValid: !!firstLine && getComputedStyle(firstLine).stroke !== "none",
+      overflow: document.documentElement.scrollWidth > window.innerWidth + 2,
+    };
+  });
   assert.ok(initState.wavePaths >= 10, `expected >=10 SVG waveform paths, got ${initState.wavePaths}`);
   assert.equal(initState.chanLabels, 10, "bus scenario should render 10 channel labels");
   assert.equal(initState.decRows, 6, "bus scenario should have 6 decoders");
   assert.ok(initState.decResults >= 20, `expected decoded results in bus scenario, got ${initState.decResults}`);
+  assert.ok(initState.htmlTicks >= 3, `expected native HTML time ticks, got ${initState.htmlTicks}`);
+  assert.ok(initState.htmlDecLabels >= 3, `expected native HTML decoder labels, got ${initState.htmlDecLabels}`);
+  assert.equal(initState.svgExact1to1, true, "SVG viewBox must match clientWidth x clientHeight 1:1");
+  assert.equal(initState.gridStrokeValid, true, "gridlines must resolve a valid stroke color");
   assert.equal(initState.overflow, false, "logic analyzer page has horizontal overflow");
 
   // 1b. Shorter viewport must not let waveform grid spill over the cursor bar

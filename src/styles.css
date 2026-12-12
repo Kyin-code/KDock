@@ -1728,31 +1728,76 @@ html.noparam[data-tab="agent"] .split {
 .nodecfg .btnrow { margin: 6px 0 2px; }
 .nodecfg code { background: hsl(var(--accent)); padding: 0 3px; border-radius: 4px; }
 
-/* ── 逻辑分析仪：左边通道列 + 右边波形（canvas）── */
+/* ── 逻辑分析仪：左边通道列 + 右边波形（1:1 SVG 波形 + 原生 HTML 清晰文本层）── */
 .lagrid { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 6px; flex: 1 0 auto; min-height: 260px; }
-.lalabels { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; border: 1px solid var(--surface-line); border-radius: 10px; background: var(--surface-1); padding: 0 4px; }
-.lalabel-h { display: flex; align-items: center; font-size: 11.5px; color: hsl(var(--muted-foreground)); padding-left: 6px; }
-.lalabel { display: flex; align-items: center; gap: 5px; min-width: 0; cursor: pointer; border-top: 1px solid var(--surface-line-soft); font-size: 12px; }
-.lalabel.sel { background: hsl(var(--primary) / 0.12); }
+.lalabels {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden;
+  border: 1px solid var(--surface-line); border-radius: 10px; background: var(--surface-1); padding: 0;
+}
+.lalabel-h {
+  display: flex; align-items: center; flex: 0 0 auto; box-sizing: border-box;
+  font-size: 11px; font-weight: 600; color: hsl(var(--muted-foreground));
+  padding: 0 10px; background: hsl(var(--foreground) / 0.03);
+  border-bottom: 1px solid var(--surface-line);
+}
+.lalabel {
+  display: flex; align-items: center; gap: 6px; flex: 0 0 auto; min-width: 0; box-sizing: border-box;
+  padding: 0 8px; cursor: pointer; border-bottom: 1px solid var(--surface-line-soft); font-size: 12px;
+}
+.lalabel.sel { background: hsl(var(--primary) / 0.13); }
 .lalabel.off { opacity: .45; }                                  /* 隐藏的通道：留在列表里，灰掉，点头上的圈再打开 */
 .lalabel.off .ladot { filter: grayscale(1); }
 .lalabel .laeye { flex: 0 0 auto; width: 16px; height: 16px; padding: 0; line-height: 1; font-size: 10px; border: none; background: transparent; color: hsl(var(--muted-foreground)); cursor: pointer; }
 .lalabel .laeye:hover { color: hsl(var(--primary)); }
 .lalabel .ladot { flex: 0 0 auto; width: 8px; height: 8px; border-radius: 50%; }
-.lalabel .laname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lalabel .laval { flex: 0 0 auto; font-family: Consolas, monospace; font-size: 11px; color: hsl(var(--foreground) / 0.75); }
+.lalabel .laname { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.lalabel .laval { flex: 0 0 auto; font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: 11px; font-weight: 600; color: hsl(var(--foreground) / 0.8); }
 .lalabel.ladec { color: hsl(var(--primary)); }
-.lawrap { position: relative; min-height: 260px; min-width: 12rem; }
-.lawavesvg {
-  position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden;
-  border: 1px solid var(--surface-line); border-radius: 10px;
-  background: var(--surface-0); pointer-events: none;
+.lalabel.ladec-first { border-top: 1px solid var(--surface-line); }
+.lawrap {
+  position: relative; min-height: 260px; min-width: 12rem; overflow: hidden;
+  border: 1px solid var(--surface-line); border-radius: 10px; background: var(--surface-0);
 }
-.lawavesvg text { font-family: Consolas, "Cascadia Mono", ui-monospace, monospace; }
-.lawave-overlay { background: transparent; border-color: transparent; z-index: 1; }
+.lawavesvg {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  overflow: hidden; border: 0; background: transparent; pointer-events: none;
+}
+.latextlayer {
+  position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden;
+  pointer-events: none; z-index: 1; user-select: none; -webkit-user-select: none;
+}
+.lawave-overlay { z-index: 2; }
+#la-cur-layer { z-index: 3; }
+.la-tick {
+  position: absolute; top: 0; height: 28px; display: inline-flex; align-items: center;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 11px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground)); white-space: nowrap;
+}
+.la-declabel {
+  position: absolute; box-sizing: border-box; display: inline-flex; align-items: center;
+  font-family: "Cascadia Mono", Consolas, var(--font-ui), monospace;
+  font-size: 11px; font-weight: 550; line-height: 1; font-variant-numeric: tabular-nums;
+  color: hsl(var(--foreground)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.la-declabel.inside { padding: 0 5px; }
+.la-declabel.callout {
+  padding: 0 6px; border-radius: 4px;
+  background: color-mix(in srgb, var(--surface-1) 92%, transparent);
+  border: 1px solid color-mix(in srgb, var(--la-col, hsl(var(--primary))) 52%, transparent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.28);
+}
+.la-curbadge {
+  position: absolute; top: 5px; height: 18px; padding: 0 5px;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 4px;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 10.5px; font-weight: 700; line-height: 1;
+  color: #0b0f17; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+}
 .lacanvas-input {
-  position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%;
-  min-width: 0; min-height: 0; border: none; border-radius: 10px;
+  position: absolute; inset: 0; z-index: 4; width: 100%; height: 100%;
+  min-width: 0; min-height: 0; border: none;
   background: transparent; outline: none;
 }
 .laviewbar, .lacurbar { gap: 8px; flex-wrap: wrap; }
@@ -8274,8 +8319,16 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] #fl-log,
 :root[data-glass="1"] .seqlog,
 :root[data-glass="1"] .ch-stage,
-:root[data-glass="1"] .ch-empty {
+:root[data-glass="1"] .ch-empty,
+:root[data-glass="1"] .lawrap {
   background: color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent);
+}
+:root[data-glass="1"] .lalabels,
+:root[data-glass="1"] .ladecresults {
+  background: color-mix(in srgb, var(--surface-1) var(--glass-card, 64%), transparent);
+}
+:root[data-glass="1"] .ladecrow {
+  background: color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent);
 }
 /* 全局输入框、下拉框与多行编辑框：跟随玻璃通透度变化，并保留略高于画布的不透明底限以保证文字与光标清晰 */
 :root[data-glass="1"] input[type="text"]:not(.ch-name),
