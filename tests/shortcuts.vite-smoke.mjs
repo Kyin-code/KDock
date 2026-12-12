@@ -33,10 +33,15 @@ try {
     rows: document.querySelectorAll(".sc-action").length,
     groups: document.querySelectorAll(".sc-group").length,
     search: !!document.querySelector(".sc-search"),
+    defaultLabels: document.querySelectorAll(".sc-default").length,
+    customCountText: document.querySelector(".sc-custom-count")?.textContent || "",
     overflow: document.documentElement.scrollWidth - window.innerWidth,
   }));
-  if (initial.definitions !== 21 || initial.rows !== 21) {
+  if (initial.definitions !== 22 || initial.rows !== 22) {
     throw new Error(`Shortcut action list is incomplete: ${JSON.stringify(initial)}`);
+  }
+  if (initial.defaultLabels !== 0 || initial.customCountText !== "") {
+    throw new Error(`Unmodified shortcuts should not show redundant default labels: ${JSON.stringify(initial)}`);
   }
   if (initial.browserReload !== "Ctrl+R") {
     throw new Error(`Browser reload shortcut is not wired: ${JSON.stringify(initial)}`);
@@ -71,11 +76,17 @@ try {
   const customized = await page.evaluate(() => ({
     binding: window.__shortcutManager.bindingFor("nav.link"),
     label: document.querySelector('.sc-action[data-action="nav.link"] .shortcutkey')?.textContent,
+    defaultHint: document.querySelector('.sc-action[data-action="nav.link"] .sc-default')?.textContent || "",
+    defaultLabels: document.querySelectorAll(".sc-default").length,
+    customCountText: document.querySelector(".sc-custom-count")?.textContent || "",
     stored: JSON.parse(localStorage.getItem("kdock_shortcuts") || "{}"),
     message: document.querySelector(".sc-message")?.textContent,
   }));
   if (customized.binding !== "Ctrl+Alt+9" || customized.label !== "Ctrl+Alt+9") {
     throw new Error(`Recording a custom shortcut failed: ${JSON.stringify(customized)}`);
+  }
+  if (customized.defaultLabels !== 1 || !customized.defaultHint.includes("Ctrl+Alt+1") || !customized.customCountText.includes("1")) {
+    throw new Error(`Customized shortcut should display its original default hint and custom count: ${JSON.stringify(customized)}`);
   }
   if (customized.stored["nav.link"] !== "Ctrl+Alt+9" || !customized.message.includes("已保存")) {
     throw new Error(`Custom shortcut was not persisted or confirmed: ${JSON.stringify(customized)}`);
@@ -99,8 +110,10 @@ try {
   const reset = await page.evaluate(() => ({
     binding: window.__shortcutManager.bindingFor("nav.link"),
     customCount: window.__shortcutManager.customCount(),
+    defaultLabels: document.querySelectorAll(".sc-default").length,
+    customCountText: document.querySelector(".sc-custom-count")?.textContent || "",
   }));
-  if (reset.binding !== "Ctrl+Alt+1" || reset.customCount !== 0) {
+  if (reset.binding !== "Ctrl+Alt+1" || reset.customCount !== 0 || reset.defaultLabels !== 0 || reset.customCountText !== "") {
     throw new Error(`Single shortcut reset failed: ${JSON.stringify(reset)}`);
   }
 

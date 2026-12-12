@@ -111,13 +111,14 @@ export function mountShortcutSettings({ root, manager, getLang }) {
     key.textContent = manager.labelFor(def.id);
     key.title = pick("点击后按下新的组合键", "Click, then press a new shortcut");
     key.addEventListener("click", () => startRecording(def, key));
-    const defLabel = document.createElement("span");
-    defLabel.className = "sc-default";
     const customized = manager.hasCustom(def.id);
-    defLabel.textContent = customized
-      ? pick(`默认 ${def.defaultBinding}`, `Default ${def.defaultBinding}`)
-      : pick("默认", "Default");
-    bindingWrap.append(key, defLabel);
+    bindingWrap.append(key);
+    if (customized) {
+      const defLabel = document.createElement("span");
+      defLabel.className = "sc-default";
+      defLabel.textContent = pick(`默认 ${def.defaultBinding}`, `Default ${def.defaultBinding}`);
+      bindingWrap.append(defLabel);
+    }
 
     const reset = document.createElement("button");
     reset.type = "button";
@@ -150,7 +151,7 @@ export function mountShortcutSettings({ root, manager, getLang }) {
     resetAll.disabled = manager.customCount() === 0;
     countEl.textContent = manager.customCount()
       ? pick(`${manager.customCount()} 项已自定义`, `${manager.customCount()} customized`)
-      : pick("全部为默认值", "All defaults");
+      : "";
     root.querySelector(".sc-summary").textContent = pick(
       `${manager.defs.length} 个可配置动作。录制新组合键后立即生效；同一个组合键不能绑定两个动作。`,
       `${manager.defs.length} configurable actions. New shortcuts apply immediately; one chord cannot run two actions.`,
