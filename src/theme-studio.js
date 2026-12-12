@@ -851,8 +851,6 @@ export function createThemeStudio({
       <div class="ts-section">
         <div class="ts-head">
           <span class="cardtitle" id="ts-lbl-dyn"></span>
-          <span class="grow"></span>
-          <span class="lb" id="ts-lbl-dyn-note"></span>
         </div>
         <div class="ts-atm-grid" id="ts-atm-grid"></div>
         <div class="ts-sliders">
@@ -1128,14 +1126,13 @@ export function createThemeStudio({
     setTxt("ts-lbl-dark-presets", "深色主题", "Dark themes");
     setTxt("ts-lbl-light-presets", "浅色主题", "Light themes");
     setTxt("ts-lbl-dyn", "动态主题与质感", "Dynamic atmosphere & surface");
-    setTxt("ts-lbl-dyn-note", "后台自动暂停动画，保护续航", "Auto-pauses in background");
     setTxt("ts-lbl-atm-int", "氛围强度", "Atmosphere");
     setTxt("ts-lbl-glass", "面板通透度", "Panel translucency");
     setTxt("ts-lbl-glass-blur", "磨砂模糊度", "Frost blur");
     setTxt(
       "ts-lbl-glass-scope",
-      "面板级玻璃通透：控制窗口内动态氛围与自定义背景图的透出程度与磨砂强度（不穿透系统桌面）。",
-      "Panel-level glass: controls how much in-window dynamic atmosphere and custom wallpaper show through panels (window itself remains opaque to the OS desktop).",
+      "仅作用于窗口内氛围与背景图，不穿透桌面。",
+      "Applies to in-window atmosphere & wallpaper only.",
     );
     setTxt("ts-lbl-accent", "强调色微调", "Accent override");
     setTxt("ts-lbl-custom-acc", "自选色", "Custom");

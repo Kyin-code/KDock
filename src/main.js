@@ -9312,10 +9312,8 @@ function syncSettingsHeader(section) {
     .find((item) => item.dataset.set === section)
     || document.querySelector(".modaltab.active");
   const title = document.getElementById("set-section-title");
-  const desc = document.getElementById("set-section-desc");
   const label = tab?.querySelector("b")?.textContent?.trim() || tab?.textContent?.trim() || "";
   if (title) title.textContent = en(label);
-  if (desc) desc.textContent = en(tab?.dataset.desc || "");
 }
 function openSettings(section) {
   const m = document.getElementById("settings-modal");
@@ -9372,7 +9370,7 @@ function bindSettings() {
       if (b.dataset.set === "help") void buildHelpIndex();
       if (b.dataset.set === "netip") { bindNetip(); netipLoad(); }
       if (b.dataset.set === "theme") { tbSyncTheme(); void ensureThemeStudio().then((api) => api.mountUi()); }
-      if (b.dataset.set === "about" || b.dataset.set === "general") agRenderAbout();
+      if (b.dataset.set === "about") agRenderAbout();
       if (LANG === "en") setTimeout(() => langWalk(), 0);   // 这一页里运行时拼出来的文字
     };
   });
@@ -9426,18 +9424,6 @@ function bindSettings() {
   }
   if (document.getElementById("set-open-changelog")) {
     document.getElementById("set-open-changelog").onclick = () => openExternal(KDOCK_REPO + "/blob/main/CHANGELOG.md");
-  }
-  if (document.getElementById("set-about-github")) {
-    document.getElementById("set-about-github").onclick = () => openExternal(KDOCK_REPO);
-  }
-  if (document.getElementById("set-about-more")) {
-    document.getElementById("set-about-more").onclick = () => {
-      document.querySelectorAll(".modaltab").forEach((x) => x.classList.toggle("active", x.dataset.set === "about"));
-      document.querySelectorAll(".setpane").forEach((p) => { p.hidden = p.dataset.setpane !== "about"; });
-      syncSettingsHeader("about");
-      agLoadTools();
-      agRenderAbout();
-    };
   }
   agLoadVersion();
   m.addEventListener("click", (e) => { if (e.target === m) closeSettings(); });
@@ -13469,13 +13455,6 @@ function agRenderAbout() {
     aboutRow(full, en("仓库"), KDOCK_REPO, "mono", KDOCK_REPO);
     aboutRow(full, en("开源协议"), en("Apache-2.0（见仓库里的 LICENSE / NOTICE）"));
     aboutRow(full, en("构建"), en("Tauri 2 · Rust + 原生 JS"));
-  }
-  const mini = document.getElementById("set-about-mini");
-  if (mini) {
-    mini.textContent = "";
-    aboutRow(mini, en("版本"), "v" + appVersion, "ok");
-    aboutRow(mini, en("作者"), "Kyin (任开炎)");
-    aboutRow(mini, en("仓库"), KDOCK_REPO, "", KDOCK_REPO);
   }
   const ver = document.getElementById("set-versioning");
   if (ver) {

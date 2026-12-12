@@ -19,7 +19,6 @@ export function mountShortcutSettings({ root, manager, getLang }) {
       <span class="sc-custom-count"></span>
       <button type="button" class="btn small sc-reset-all"></button>
     </div>
-    <div class="sc-summary"></div>
     <div class="sc-message" role="status" aria-live="polite"></div>
     <div class="sc-groups"></div>
     <p class="hint sc-footnote"></p>
@@ -152,13 +151,9 @@ export function mountShortcutSettings({ root, manager, getLang }) {
     countEl.textContent = manager.customCount()
       ? pick(`${manager.customCount()} 项已自定义`, `${manager.customCount()} customized`)
       : "";
-    root.querySelector(".sc-summary").textContent = pick(
-      `${manager.defs.length} 个可配置动作。录制新组合键后立即生效；同一个组合键不能绑定两个动作。`,
-      `${manager.defs.length} configurable actions. New shortcuts apply immediately; one chord cannot run two actions.`,
-    );
     root.querySelector(".sc-footnote").textContent = pick(
-      "导航默认使用 Ctrl+Alt+数字。为避免误触，普通字母或数字必须搭配 Ctrl / Alt；F1、F7、F11 等功能键可以单独使用。",
-      "Navigation defaults use Ctrl+Alt+numbers. Plain letters/numbers require Ctrl or Alt; function keys such as F1, F7 and F11 may be used alone.",
+      "点击键帽录制，Esc 取消，Backspace / Delete 停用。",
+      "Click a shortcut to record. Esc cancels; Backspace / Delete disables.",
     );
     if (message) setMessage(message, messageTone);
     groups.replaceChildren();

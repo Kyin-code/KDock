@@ -258,10 +258,7 @@
     <div id="settings-modal" class="modal" hidden>
       <div class="modalbox">
         <div class="modalhead">
-          <div class="settings-headcopy">
-            <span class="modaltitle">设置</span>
-            <span class="modal-subtitle">配置界面、模型、工具与设备联动</span>
-          </div>
+          <span class="modaltitle">设置</span>
           <span class="grow"></span>
           <button id="settings-close" class="tb-wbtn">×</button>
         </div>
@@ -269,17 +266,17 @@
           <div class="modalnav">
             <div class="modalnav-group">
               <div class="modalnav-label">基础</div>
-              <button class="modaltab active" data-set="general" data-desc="语言、输出目录与启动行为">
+              <button class="modaltab active" data-set="general">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-settings"></use></svg>
                 <span class="modaltab-copy"><b>通用</b><small>界面与运行习惯</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
-              <button class="modaltab" data-set="theme" data-desc="主题、配色、字号与界面缩放">
+              <button class="modaltab" data-set="theme">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-palette"></use></svg>
                 <span class="modaltab-copy"><b>主题与配色</b><small>外观与显示比例</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
-              <button class="modaltab" data-set="shortcuts" data-desc="查看、录制和恢复应用快捷键">
+              <button class="modaltab" data-set="shortcuts">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-keyboard"></use></svg>
                 <span class="modaltab-copy"><b>快捷键</b><small>录制与冲突检查</small></span>
                 <span class="modaltab-arrow">›</span>
@@ -287,22 +284,22 @@
             </div>
             <div class="modalnav-group">
               <div class="modalnav-label">Agent 与工具</div>
-              <button class="modaltab" data-set="model" data-desc="选择模型、供应商、上下文与思考强度">
+              <button class="modaltab" data-set="model">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-sparkles"></use></svg>
                 <span class="modaltab-copy"><b>模型与供应商</b><small>模型、密钥与能力</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
-              <button class="modaltab" data-set="skills" data-desc="管理全局指导、技能、工作区技能与斜杠指令">
+              <button class="modaltab" data-set="skills">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-layers"></use></svg>
                 <span class="modaltab-copy"><b>技能</b><small>流程、指导与归档</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
-              <button class="modaltab" data-set="tools" data-desc="按类别开关 Agent 工具，并搜索工具说明">
+              <button class="modaltab" data-set="tools">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-sliders"></use></svg>
                 <span class="modaltab-copy"><b>工具</b><small>能力开关与检索</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
-              <button class="modaltab" data-set="mcp" data-desc="配置远程 HTTP 或本地 stdio MCP 服务">
+              <button class="modaltab" data-set="mcp">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-server"></use></svg>
                 <span class="modaltab-copy"><b>MCP</b><small>服务、请求头与测试</small></span>
                 <span class="modaltab-arrow">›</span>
@@ -310,27 +307,27 @@
             </div>
             <div class="modalnav-group">
               <div class="modalnav-label">连接与系统</div>
-              <button class="modaltab" data-set="kb" data-desc="设置共享浏览器首页，并进入浏览器页面">
+              <button class="modaltab" data-set="kb">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-globe"></use></svg>
                 <span class="modaltab-copy"><b>浏览器</b><small>共享首页与登录态</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
-              <button class="modaltab" data-set="netip" data-desc="公网归属探测、请求预算与网络重试">
+              <button class="modaltab" data-set="netip">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-network"></use></svg>
                 <span class="modaltab-copy"><b>网络与归属地</b><small>归属、配额与重试</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
-              <button class="modaltab" data-set="cache" data-desc="查看和清理应用持久化数据">
+              <button class="modaltab" data-set="cache">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-database"></use></svg>
                 <span class="modaltab-copy"><b>缓存</b><small>数据目录与清理</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
-              <button class="modaltab" data-set="help" data-desc="按页面查找功能说明和操作流程">
+              <button class="modaltab" data-set="help">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-help"></use></svg>
                 <span class="modaltab-copy"><b>帮助</b><small>流程与故障排查</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
-              <button class="modaltab" data-set="about" data-desc="版本、更新、开源许可和数据目录">
+              <button class="modaltab" data-set="about">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-info"></use></svg>
                 <span class="modaltab-copy"><b>关于与数据</b><small>版本、许可与更新</small></span>
                 <span class="modaltab-arrow">›</span>
@@ -340,7 +337,6 @@
           <div class="modalcontent">
             <header class="settings-section-head">
               <h2 id="set-section-title">通用</h2>
-              <p id="set-section-desc">语言、输出目录与启动行为</p>
             </header>
             <div class="settings-panes">
             <div class="setpane" data-setpane="general">
@@ -355,20 +351,13 @@
                 <button id="set-output-dir-pick" class="btn small">选择目录</button>
                 <button id="set-output-dir-open" class="btn small">打开</button>
               </div>
-              <p class="hint">用于保存日志、Agent 工具输出、分析器日志、逻辑分析采集和下载文件。目录不存在时会自动创建。</p>
+              <p class="hint" data-en="Stores logs, tool output, captures, and downloads. Created automatically if missing.">保存日志、工具输出、采集与下载文件，不存在时自动创建。</p>
               <div class="cardtitle">行为</div>
               <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-tray" /><span class="ts-switch-track"></span><span>关闭到托盘</span></label></div>
               <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-autostart" /><span class="ts-switch-track"></span><span>开机自启</span></label></div>
               <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-reconnect" checked /><span class="ts-switch-track"></span><span>断线自动重连</span></label></div>
               <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-ascii-default" /><span class="ts-switch-track"></span><span data-en="Default to ASCII mode (global)">默认开启 ASCII 交互（全局）</span></label></div>
-              <p class="hint" data-en="Global default. Each transfer follows it unless overridden under Transfer → More → Interaction.">全局默认值。各传输连接默认「跟随全局」，也可在「传输 → 更多 → 交互」中按连接单独覆盖。</p>
-              <div class="cardtitle">关于本软件</div>
-              <div id="set-about-mini" class="aginfo"></div>
-              <div class="trow">
-                <button id="set-about-github" class="btn small">GitHub 仓库</button>
-                <span class="grow"></span>
-                <button id="set-about-more" class="btn small">更多（版本管理 / 数据目录）…</button>
-              </div>
+              <p class="hint" data-en="Can be overridden per connection under Transfer → More → Interaction.">可在「传输 → 更多 → 交互」按连接单独覆盖。</p>
             </div>
             <div class="setpane" data-setpane="theme" hidden>
               <div id="theme-studio-root" class="ts-root"></div>
@@ -383,13 +372,13 @@
                   <select id="ui-zoom" class="tight"></select>
                 </div>
               </div>
-              <p class="hint">整体按倍数缩放（控件 / 文本 / 字号一起变），并自动叠加系统的显示缩放。</p>
+              <p class="hint" data-en="Stacks on top of the OS display scale.">自动叠加系统显示缩放。</p>
               <div class="fontstudio">
                 <div class="fontstudio-head">
                   <span class="fontstudio-badge" aria-hidden="true">Aa</span>
                   <div>
                     <strong data-en="Interface font">界面字体</strong>
-                    <span data-en="Applies to settings, Agent, transfer and most interface text. Code and HEX areas keep a monospaced font.">应用于设置、Agent、传输和大多数界面文字；代码与 HEX 区域仍保留等宽字体。</span>
+                    <span data-en="Code and HEX areas keep a monospaced font.">代码与 HEX 区域保持等宽字体。</span>
                   </div>
                 </div>
                 <div class="fontstudio-row">
@@ -405,11 +394,9 @@
                   <span data-en="Agent · firmware analysis · Serial 01:23:45">Agent · 固件分析 · Serial 01:23:45</span>
                   <small>The quick brown fox jumps over the lazy dog. 0123456789</small>
                 </div>
-                <p class="fontstudio-note" data-en="Fonts fall back to installed system fonts. A missing family does not fail, but may look close to the default font.">字体会自动回落到系统中文字体。找不到所选字体时不会报错，但实际效果可能接近默认字体。</p>
               </div>
             </div>
             <div class="setpane" data-setpane="shortcuts" hidden>
-              <div class="cardtitle">快捷键</div>
               <div id="set-shortcuts"></div>
             </div>
             <div class="setpane" data-setpane="model" hidden>
@@ -440,8 +427,7 @@
                   <button id="ag-prov-export" class="btn small">导出…</button>
                   <button id="ag-prov-testall" class="btn small">全部测试</button>
                 </div>
-                <p class="hint">导入 / 导出的是 profile（<b>不含密钥</b>：密钥用 Windows DPAPI 按当前用户加密，
-                  换机器本来就带不走，导过去重新粘一次）。</p>
+                <p class="hint" data-en="Import / export excludes API keys.">导入 / 导出不含 API Key。</p>
               </div>
 
               <!-- ② 添加模型：先选预设，再填表单；模型目录是另一条入口 -->
@@ -462,7 +448,7 @@
                     <button id="ag-open-catalog" class="btn small">从模型目录选择</button>
                   </div>
                   <div id="ag-preset-grid" class="preset-grid"></div>
-                  <p class="hint">选择服务商后会带入地址、模型和建议参数；你只需要补 API Key。自建网关选最后一项。</p>
+                  <p class="hint" data-en="Presets prefill endpoint and defaults; just add your API key.">选中预设后自动带入默认参数，仅需填写 API Key。</p>
                 </section>
 
                 <section id="ag-prov-step-form" hidden>
@@ -475,8 +461,6 @@
                       <option value="anthropic">Anthropic（/v1/messages）</option>
                     </select>
                   </div>
-                  <p class="hint">DeepSeek 两种都支持：OpenAI 兼容填 <code>https://api.deepseek.com</code>，
-                    Anthropic 格式填 <code>https://api.deepseek.com/anthropic</code>。</p>
                   <div class="field"><label for="ag-p-model">模型</label>
                     <div class="inline grow">
                       <input id="ag-p-model" class="grow" placeholder="deepseek-chat" list="ag-model-list" />
@@ -511,7 +495,6 @@
                   <div class="modelcap-switches">
                     <label class="chk"><input type="checkbox" id="ag-p-tools" checked /> 支持工具调用</label>
                     <label class="chk"><input type="checkbox" id="ag-p-stream" checked /> 流式输出</label>
-                    <span class="hint">代码 Agent 建议保留工具调用；流式输出用于实时显示生成过程。</span>
                   </div>
                   <details class="provadvanced" id="ag-prov-advanced">
                     <summary>
@@ -522,7 +505,7 @@
                     <div class="field"><label>可用思考强度</label>
                       <div id="ag-p-reasoning-modes" class="effortchips"></div>
                     </div>
-                    <p class="hint">只勾选这个供应商/模型确认支持的档位。Agent 面板会按这里列出可选值；不同厂商未支持的档位可能返回 400。</p>
+                    <p class="hint" data-en="Enable only levels supported by this model to avoid 400 errors.">仅勾选模型支持的档位，未支持的档位可能返回 400。</p>
                     <div class="field"><label for="ag-p-reasoning">默认思考强度</label>
                       <select id="ag-p-reasoning">
                         <option value="">跟随模型默认</option>
@@ -533,7 +516,7 @@
                       <span id="ag-p-reason-test-state" class="lb"></span>
                     </div>
                     <div id="ag-p-reason-result" class="reasonresult" hidden></div>
-                    <p class="hint">测试会对每个已勾选档位真实发一次小请求（会产生少量 token 费用），记录接口可见的思考正文、首字延迟、出字耗时和 token。隐藏 CoT 的厂商可能显示 0 字；这只能说明未暴露，不代表没有思考。</p>
+                    <p class="hint" data-en="Sends one short request per checked level (uses a small amount of tokens); hidden-CoT models may report 0 chars.">向已勾选档位各发一次短请求（消耗少量 token）；隐藏 CoT 可能显示 0 字。</p>
                     <div class="field"><label for="ag-p-price-cur">价格</label>
                       <select id="ag-p-price-cur" class="tight">
                         <option value="USD">美元 / 百万 token</option>
@@ -564,17 +547,16 @@
                         <option value="0.9"></option><option value="1"></option>
                       </datalist>
                     </div>
-                    <p class="hint">温度 = 回答的"随机性"：0 最稳（每次几乎一样，调试/工具调用建议 0~0.3）；越高越发散（0.7~1.0 适合写作）。</p>
+                    <p class="hint" data-en="0 is most deterministic (0–0.3 recommended for debugging); higher is more creative.">0 更稳定（调试建议 0~0.3），越高越发散。</p>
                   </details>
                   <details class="provadvanced" id="ag-prov-meta">
                     <summary><span>内部 ID 与维护</span><span class="grow"></span><span class="provsummary">一般无需修改</span></summary>
-                    <div class="field"><label for="ag-p-id">内部 ID</label><input id="ag-p-id" placeholder="deepseek（只给程序用，随便起）" /></div>
-                    <p class="hint">新模型可留空，保存时会根据名称生成。编辑已有模型时请保持原 ID。</p>
+                    <div class="field"><label for="ag-p-id">内部 ID</label><input id="ag-p-id" data-en-ph="Auto-generated if empty" placeholder="留空自动生成" /></div>
+                    <p class="hint" data-en="Keep the original ID when editing an existing model.">编辑已有模型时请保持原 ID。</p>
                   </details>
                   <div class="trow">
                     <button id="ag-p-models" class="btn small">拉模型列表</button>
-                    <button id="ag-p-ping" class="btn small">测试</button>
-                    <span class="hint">直接使用当前填写的参数测试，不需要先保存</span>
+                    <button id="ag-p-ping" class="btn small" data-en-title="Test with current form values without saving" title="使用当前表单参数直接测试，无需先保存">测试</button>
                   </div>
                   <p class="hint" id="ag-key-hint"></p>
                   <div class="trow endcap">
@@ -590,7 +572,7 @@
                   <button id="md-back" class="provback" title="返回">←</button>
                   <div class="provwizard-copy">
                     <div class="provwizard-title">从模型目录添加</div>
-                    <div class="provwizard-sub">搜索 models.dev，自动带入连接参数</div>
+                    <div class="provwizard-sub" data-en="models.dev (OpenAI-compatible &amp; Anthropic)">models.dev（仅列 OpenAI 兼容 / Anthropic 模型）</div>
                   </div>
                 </div>
                 <div class="trow">
@@ -598,7 +580,6 @@
                   <button id="md-refresh" class="btn small">刷新目录</button>
                   <span id="md-state" class="lb"></span>
                 </div>
-                <p class="hint">目录来自 models.dev，只显示当前后端可直连的 OpenAI 兼容 / Anthropic 模型。</p>
                 <div class="mdgrid">
                   <div id="md-providers" class="mdproviders"></div>
                   <div id="md-models" class="mdmodels"></div>
@@ -629,11 +610,9 @@
             <div class="setpane" data-setpane="netip" hidden>
               <div class="cardtitle" data-en="Public IP location">公网 IP 归属</div>
               <div id="netip-summary" class="aginfo"></div>
-              <p class="hint" data-en="The title bar shows only the country/region, never the actual public IP; KDock does not persist your public IP. Probes are awakened by Windows network changes and run only after an adapter, default route or proxy change. Cached data is shown first.">顶栏只显示国家/地区，不显示实际公网 IP；软件也不会持久化公网 IP。
-                由 Windows 网络变化事件唤醒，仅在网卡、默认路由或代理配置变化后探测；界面始终先显示缓存。</p>
+              <p class="hint" data-en="Shows country/region only without saving your public IP; re-probes on network or proxy changes.">仅显示国家/地区，不保存公网 IP；网络或代理变化时自动探测。</p>
               <div class="cardtitle" data-en="Request budget">请求预算</div>
               <div id="netip-budget" class="aginfo"></div>
-              <p class="hint" data-en="At most 100 requests per day; usage persists across restarts. No location probes run after the daily limit is reached.">每日总计最多 100 次，跨软件重启累计；达到上限后当天不再进行归属地探测。</p>
               <div class="cardtitle" data-en="Triggers and retries">触发与重试</div>
               <div class="trow">
                 <label class="lb" for="netip-retry" data-en="Retries after network loss">断网重试次数</label>
@@ -647,14 +626,14 @@
                 <span class="grow"></span>
                 <span id="netip-state" class="lb"></span>
               </div>
-              <p class="hint" data-en="Retries are limited to 10 and apply only to manual refreshes. Automatic probes use 5s / 15s / 60s / 180s / 300s backoff; local network checks do not consume the quota.">重试次数最多 10 次，仅用于手动刷新；自动探测采用 5s / 15s / 60s / 180s / 300s 指数退避，本地网络检查不消耗额度。</p>
+              <p class="hint" data-en="Retries apply to manual refresh only (max 10); automatic probes use exponential backoff.">重试仅用于手动刷新（上限 10 次）；自动探测采用指数退避。</p>
             </div>
             <div class="setpane" data-setpane="cache" hidden>
               <div class="cachehero">
                 <span class="cachehero-ico" aria-hidden="true"><svg><use href="#ni-database"></use></svg></span>
                 <div class="cachehero-copy">
                   <strong>持久化数据</strong>
-                  <p>查看 KDock 在本机保存的配置、会话、密钥和文件。可逐项选择后清理；删除完成会重启应用。</p>
+                  <p data-en="Clear local config, sessions, and cache by category; the app restarts after deletion.">按类清理本机配置、会话与缓存；删除完成后自动重启应用。</p>
                 </div>
                 <button id="cache-reload" class="btn small">↻ 刷新</button>
               </div>
@@ -671,8 +650,7 @@
             </div>
 
             <div class="setpane" data-setpane="help" hidden>
-              <div class="cardtitle">功能帮助</div>
-              <p class="hint">按 F1 打开当前页面的帮助，或从下面选择。</p>
+              <p class="hint" data-en="Press F1 anytime for context help.">按 F1 可随时打开当前页帮助。</p>
               <div class="trow">
                 <button id="set-help-open" class="btn small primary">打开当前页帮助</button>
                 <span class="grow"></span>
@@ -733,11 +711,10 @@
               <div id="skills-studio-root" class="sms-root"></div>
             </div>
 
-            <!-- 工具：只读清单 + 开关（工具定义在请求最前面，是最大的那一块 token） -->
+            <!-- 工具：只读清单 + 开关 -->
             <div class="setpane" data-setpane="tools" hidden>
-              <div class="cardtitle">agent 能用的工具<span class="grow"></span><span id="set-tool-sum" class="lb"></span></div>
-              <p class="hint">这里是<b>只读清单 + 使用/不使用</b>：关掉用不上的工具，模型会少被无关工具干扰、少误调。
-                开关对<b>新会话</b>生效（工具清单按会话固定，这样前面的上下文才好复用缓存）。</p>
+              <div class="cardtitle" data-en="Available tools">可用工具<span class="grow"></span><span id="set-tool-sum" class="lb"></span></div>
+              <p class="hint" data-en="Disable unused tools to reduce mis-calls; changes apply to new sessions.">关闭不需要的工具可减少误调；开关对新会话生效。</p>
               <input id="set-tool-filter" class="dirinput" placeholder="搜索工具名 / 说明" />
               <div id="set-tool-list" class="agentlist scrollable"></div>
             </div>
@@ -749,7 +726,6 @@
 
             <!-- 共享内部浏览器：浏览器页与 Agent 浏览器共用同一个当前页面 -->
             <div class="setpane" data-setpane="kb" hidden>
-              <div class="cardtitle">共享浏览器首页</div>
               <div class="field"><label for="set-kb-home">首页</label>
                 <input id="set-kb-home" placeholder="https://…（可留空）" /></div>
               <div class="trow">
@@ -758,7 +734,7 @@
                 <span class="grow"></span>
                 <span id="set-kb-state" class="lb"></span>
               </div>
-              <p class="hint">浏览器页和 Agent 右栏共用同一页面、登录状态和导航历史。</p>
+              <p class="hint" data-en="Shared with the Agent browser sidebar.">浏览器页与 Agent 侧栏共用同一页面与登录态。</p>
             </div>
 
             </div>

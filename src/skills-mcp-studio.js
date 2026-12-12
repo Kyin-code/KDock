@@ -744,7 +744,7 @@ export function createSkillsMcpStudio({
       <div class="sms-info-banner">
         <div>
           <strong>${pick("全局指导（AGENTS.md）", "Global guidance (AGENTS.md)")}</strong>
-          <p>${pick("每轮对话都会注入系统提示，适合定义回复风格、输出习惯和设备操作安全准则。", "Applied on every Agent turn. Ideal for reply tone, conventions, and hardware safety rules.")}</p>
+          <p>${pick("每轮对话自动注入系统提示。", "Injected into the system prompt on every turn.")}</p>
         </div>
         <button type="button" id="sk-guid-open" class="btn small" title="${esc(sk.guidancePath)}">${pick("打开目录", "Open folder")}</button>
       </div>

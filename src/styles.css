@@ -3824,7 +3824,7 @@ input.num.ag-token-input,
 .modalcontent .trow.grow { flex: 1 1 auto; min-width: 0; }
 /* 设置 → 快捷键：动作清单 + 键帽 + 冲突提示，按 JetBrains 的配置习惯排列。 */
 .sc-toolbar {
-  display: flex; align-items: center; gap: 8px; padding: 9px 10px;
+  display: flex; align-items: center; gap: 8px; padding: 9px 10px; margin-bottom: 10px;
   border: 1px solid var(--surface-line); border-radius: 11px; background: var(--surface-2);
 }
 .sc-search { flex: 1 1 auto; min-width: 160px; max-width: 430px; height: 30px !important; }
@@ -6252,14 +6252,13 @@ html[data-tab="usb"] .params {
   border-radius: 18px;
 }
 #settings-modal .modalhead {
-  flex: 0 0 58px;
-  height: 58px;
+  flex: 0 0 50px;
+  height: 50px;
   padding: 0 14px 0 22px;
   background: var(--surface-2);
   border-bottom: 1px solid var(--surface-line);
 }
-.settings-headcopy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-#settings-modal .modaltitle { font-size: 17px; line-height: 1.2; letter-spacing: .1px; }
+#settings-modal .modaltitle { font-size: 16px; line-height: 1.2; letter-spacing: .1px; }
 .modal-subtitle {
   color: hsl(var(--muted-foreground)); font-size: 11px; line-height: 1.35;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -6425,16 +6424,12 @@ html[data-tab="usb"] .params {
   background: var(--surface-1);
 }
 .settings-section-head {
-  flex: 0 0 auto; padding: 20px 30px 16px;
+  flex: 0 0 auto; padding: 16px 30px 14px;
   border-bottom: 1px solid var(--surface-line-soft);
   background: linear-gradient(180deg, hsl(var(--foreground) / .025), transparent);
 }
 .settings-section-head h2 {
-  color: hsl(var(--foreground)); font-size: 24px; font-weight: 650; line-height: 1.2;
-}
-.settings-section-head p {
-  margin-top: 6px; color: hsl(var(--muted-foreground));
-  font-size: 12px; line-height: 1.5;
+  color: hsl(var(--foreground)); font-size: 20px; font-weight: 650; line-height: 1.25;
 }
 .settings-panes {
   flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
