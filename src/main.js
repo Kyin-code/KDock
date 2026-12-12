@@ -7370,6 +7370,7 @@ function bindUsb() {
    前端只做：列出来、给按钮、把日志和进度画出来。 */
 let envData = null;                 // env_scan 的结果
 let envKind = "全部";               // 类别过滤
+let envQuery = "";                  // 搜索关键词
 let envBusy = null;                 // 正在装的组件 id
 
 /** 这一块元素多，抽个建元素的小工具（main.js 其它页是手搓 document.createElement） */
@@ -7485,24 +7486,46 @@ function envRenderGrid() {
       seg.appendChild(label);
     }
   }
-  const items = all.filter((x) =>
-    (envKind === "全部" || x.kind === envKind) && (!onlyMissing || !x.installed || x.outdated));
+  const tokens = envQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const matchQuery = (x) => {
+    if (!tokens.length) return true;
+    const hay = [x.id, x.name, en(x.name), x.desc, en(x.desc), x.kind, en(x.kind), x.path, x.detail]
+      .filter(Boolean).join(" ").toLowerCase();
+    return tokens.every((tk) => hay.includes(tk));
+  };
+  const baseMatched = all.filter((x) => (!onlyMissing || !x.installed || x.outdated) && matchQuery(x));
+  const items = baseMatched.filter((x) => envKind === "全部" || x.kind === envKind);
   if ($("env-sum")) {
     const ok = all.filter((x) => x.installed).length;
     const bad = all.filter((x) => !x.installed).length;
     const up = all.filter((x) => x.outdated).length;
+    const qNote = tokens.length ? en(" · 匹配 ") + items.length : "";
     $("env-sum").textContent = en("已装 ") + ok + "/" + all.length +
-      (bad ? en(" · 未装 ") + bad : "") + (up ? en(" · 可更新 ") + up : "");
+      (bad ? en(" · 未装 ") + bad : "") + (up ? en(" · 可更新 ") + up : "") + qNote;
   }
   if ($("env-hint-line")) {
     const miss = (envData.missingRequired || []).map((k) => {
       const it = all.find((x) => x.id === k);
       return en(it ? it.name : k);
     });
-    $("env-hint-line").textContent = miss.length ? en("缺必需项：") + miss.join("、") : en("必需项都齐了");
+    $("env-hint-line").textContent = miss.length ? en("缺必需项：") + miss.join("、") : en("必需项已就绪");
   }
   box.textContent = "";
-  if (!items.length) { box.appendChild(envEl("p", "hint", en("没有符合条件的组件"))); return; }
+  if (!items.length) {
+    const empty = envEl("div", "envempty");
+    empty.appendChild(envEl("p", "hint", en("没有符合条件的组件")));
+    if (tokens.length && envKind !== "全部" && baseMatched.length) {
+      const btnAll = envEl("button", "btn small", `${en("在全部类别中查看")} (${baseMatched.length})`);
+      btnAll.onclick = () => {
+        envKind = "全部";
+        if (seg) seg.dataset.built = "";
+        envRenderGrid();
+      };
+      empty.appendChild(btnAll);
+    }
+    box.appendChild(empty);
+    return;
+  }
   for (const it of items) {
     const card = envEl("div", "envcard" + (it.installed ? (it.outdated ? "" : " ok") : " bad"));
     const top = envEl("div", "ktop");
@@ -7527,11 +7550,11 @@ function envRenderGrid() {
       acts.appendChild(b);
     } else {
       const b = envEl("button", "btn small", en("打开官网"));
-      b.title = en("这个要登录 / 同意条款才能下：官网下完，把安装包丢进内置目录就能一键装。");
+      b.title = en("需在官网下载安装包，放入内置驱动目录后可本地安装。");
       b.onclick = () => openExternal(it.url);
       acts.appendChild(b);
-      const b2 = envEl("button", "btn small", en("我下好了，用本地的装"));
-      b2.title = en("把安装包放进 <exe 同目录>\\drivers\\<组件id>\\ 之后再点这个");
+      const b2 = envEl("button", "btn small", en("从本地包安装"));
+      b2.title = en("将安装包放入 <exe 同目录>\\drivers\\<组件id>\\ 后点击安装");
       b2.onclick = () => envInstall(it.id);
       acts.appendChild(b2);
     }
@@ -7560,7 +7583,7 @@ function envRenderFirst() {
     d.appendChild(envEl("span", "v" + (cls ? " " + cls : ""), v));
     box.appendChild(d);
   };
-  row(en("必需项"), miss.length ? miss.map((x) => en(x.name)).join("、") : en("齐了"), miss.length ? "err" : "");
+  row(en("必需项"), miss.length ? miss.map((x) => en(x.name)).join("、") : en("已就绪"), miss.length ? "err" : "");
   row(en("可更新"), up.length ? up.map((x) => en(x.name) + " " + x.version + " → " + (x.minVersion || "")).join("、") : en("无"), "");
   row(en("上次扫描"), new Date().toLocaleTimeString(), "");
 }
@@ -7711,7 +7734,7 @@ function bindEnv() {
   if ($("env-scan")) $("env-scan").onclick = async () => { envLog(en("开始扫描本机…")); await envRefresh(true); envLog(en("扫描完成")); };
   if ($("env-fix-required")) $("env-fix-required").onclick = async () => {
     const miss = (envData ? envData.items || [] : []).filter((x) => x.required && !x.installed && x.autoInstall);
-    if (!miss.length) return toast(en("必需项没有能一键装的（点卡片上的官网入口自己去装）"));
+    if (!miss.length) return toast(en("无自动安装的必需项，请通过对应卡片的官网链接下载安装"));
     for (const m of miss) await envInstall(m.id);
   };
   for (const [btn, inp] of [["env-dir-pick", "env-dir"], ["env-dir-pick2", "env-dir2"]]) {
@@ -7723,6 +7746,18 @@ function bindEnv() {
   }
   for (const id of ["env-dir", "env-dir2"]) if ($(id)) $(id).onchange = (e) => setDir(e.target.value.trim());
   if ($("env-only-missing")) $("env-only-missing").onchange = () => envRenderGrid();
+  const envSearch = $("env-search");
+  if (envSearch) {
+    envSearch.oninput = () => { envQuery = envSearch.value; envRenderGrid(); };
+    envSearch.onkeydown = (e) => {
+      if (e.key === "Escape" && envSearch.value) {
+        e.preventDefault();
+        envSearch.value = "";
+        envQuery = "";
+        envRenderGrid();
+      }
+    };
+  }
   // 后端装东西时的进度：下载百分比 / 解包 / 装驱动 / git clone
   __envRuntimeBind();
   listen("env://progress", (ev) => {

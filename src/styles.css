@@ -5877,6 +5877,9 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
 
 /* ================= 环境配置页 ================= */
 .envpane { gap: 8px; }
+.envtoolbar { flex-wrap: wrap; gap: 8px; }
+.envsearch { flex: 0 1 250px; min-width: 160px; height: 28px !important; font-size: 12px; }
+.envempty { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 6px 2px; }
 .envdir { max-width: 22rem; height: 26px; }
 .envgrid {
   display: grid; grid-template-columns: repeat(auto-fill, minmax(21rem, 1fr));
@@ -8320,14 +8323,16 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] .seqlog,
 :root[data-glass="1"] .ch-stage,
 :root[data-glass="1"] .ch-empty,
-:root[data-glass="1"] .lawrap {
+:root[data-glass="1"] .lawrap,
+:root[data-glass="1"] .envlog {
   background: color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent);
 }
 :root[data-glass="1"] .lalabels,
 :root[data-glass="1"] .ladecresults {
   background: color-mix(in srgb, var(--surface-1) var(--glass-card, 64%), transparent);
 }
-:root[data-glass="1"] .ladecrow {
+:root[data-glass="1"] .ladecrow,
+:root[data-glass="1"] .envcard {
   background: color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent);
 }
 /* 全局输入框、下拉框与多行编辑框：跟随玻璃通透度变化，并保留略高于画布的不透明底限以保证文字与光标清晰 */

@@ -1060,12 +1060,13 @@
             <button id="env-rt-prepare" class="btn small primary" data-en="Prepare / update analyzer">准备 / 更新分析器</button>
             <button id="env-rt-open" class="btn small" title="打开分析器所在目录">定位</button>
           </div>
-          <div class="trow">
+          <div class="trow envtoolbar">
             <span class="lb">环境配置</span>
             <span id="env-sum" class="lb"></span>
             <span class="grow"></span>
-            <label class="chk" title="扫描会读 PATH / 注册表 / pnputil 的驱动列表和各盘常见目录"><input type="checkbox" id="env-only-missing" /> 只看缺失</label>
-            <button id="env-scan" class="btn small primary" title="强制重新检测驱动 / 工具链并刷新列表">刷新同步</button>
+            <input id="env-search" class="dirinput envsearch" type="search" autocomplete="off" placeholder="搜索组件、驱动、功能…" />
+            <label class="chk" title="扫描 PATH、注册表、pnputil 驱动列表及常见目录"><input type="checkbox" id="env-only-missing" /> 只看缺失</label>
+            <button id="env-scan" class="btn small primary" title="重新检测驱动与工具链并刷新列表">刷新同步</button>
           </div>
           <div class="trow envfilters">
             <span class="lb">类别</span>
@@ -2279,9 +2280,9 @@
           <div class="cardtitle">首次运行检查</div>
           <div id="env-first" class="aginfo dcinfo"></div>
           <div class="btnrow">
-            <button id="env-fix-required" class="btn primary">装齐必需项</button>
+            <button id="env-fix-required" class="btn primary" data-en="Install required">安装必需项</button>
           </div>
-          <p class="hint">「必需项」指的是认不出设备就没法干活的那几个（比如 CH340 串口驱动）。缺了会在启动后提示一次，随时可以在这里补。</p>
+          <p class="hint" data-en="Required items are core connection drivers (such as CH340). Missing items trigger a startup notice.">必需项为基础连接驱动（如 CH340 串口驱动），缺失时会在启动后提示。</p>
 
           <details class="adv">
             <summary>安装位置与内置驱动</summary>
@@ -2291,7 +2292,7 @@
                 <button id="env-dir-pick2" class="btn icon" title="选目录">…</button>
               </div>
             </div>
-            <p class="hint">便携类（工具链 zip / git 仓库）解到这儿；winget 装的走系统默认位置。留空 = 自动（优先默认环境目录，没有就用用户目录下 KDock\env）。</p>
+            <p class="hint" data-en="Portable tools (archives and Git repositories) extract here; winget packages install to their system defaults. Leave blank for the default environment directory.">便携工具（压缩包与 Git 仓库）解压至此目录；winget 组件安装至系统默认路径。留空则自动使用默认环境目录。</p>
             <p class="hint">小驱动可放入 <code id="env-bundled-path">drivers\&lt;组件id&gt;\</code>（支持 exe / msi / inf），安装时优先使用本地包。</p>
           </details>
 
