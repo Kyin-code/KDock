@@ -8,7 +8,7 @@ import { EN } from "../src/locales/en.js";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const dictionary = EN;
-const versionLabels = ["当前版本", "更新方式", "固件包版本"]
+const versionLabels = ["当前版本", "固件包版本"]
   .map((label) => dictionary[label] || label);
 
 const server = await createServer({
@@ -364,8 +364,7 @@ try {
       box.innerHTML = "";
       const values = [
         "v0.3.31",
-        "Checks on startup, or click Check for updates above",
-        "Three-part PD_HW.PD_SW.PD_FIX (stored in the .fw header; independent of the app version)",
+        "PD_HW.PD_SW.PD_FIX (standalone .fw version)",
       ];
       labels.forEach((label, index) => {
         const row = document.createElement("div");

@@ -6344,7 +6344,80 @@ html[data-tab="usb"] .params {
   :root[data-theme="auto"] #settings-modal .modaltab.active .modaltab-copy small,
   :root[data-theme="auto"] .helppagebtn.active .helppagebtn-copy small { color: hsl(var(--primary)); }
 }
-#set-datadir { white-space: pre-line; }
+/* 设置 → 关于与数据：紧凑分层卡片 */
+#settings-modal .setpane.about-pane { gap: 12px; }
+.about-card {
+  display: flex; flex-direction: column; gap: 10px;
+  padding: 15px 18px;
+  border: 1px solid var(--surface-line-soft); border-radius: 14px;
+  background: var(--surface-2);
+}
+.about-hero {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--surface-line-soft);
+}
+.about-brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.about-logo {
+  width: 38px; height: 38px; flex: 0 0 38px;
+  display: grid; place-items: center; border-radius: 11px;
+  background: linear-gradient(135deg, hsl(var(--primary)), color-mix(in srgb, hsl(var(--primary)) 72%, #fff));
+  color: hsl(var(--primary-foreground));
+  font-size: 18px; font-weight: 800; letter-spacing: -.5px;
+  box-shadow: 0 4px 14px hsl(var(--primary) / .28);
+}
+.about-brand-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.about-brand-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.about-name { font-size: 16px; font-weight: 700; color: hsl(var(--foreground)); line-height: 1.25; }
+.about-ver-badge {
+  display: inline-flex; align-items: center; height: 20px; padding: 0 8px;
+  border-radius: 999px; border: 1px solid hsl(var(--success) / .32);
+  background: hsl(var(--success) / .13); color: hsl(var(--success));
+  font: 600 11px/1 var(--font-mono);
+}
+.about-tagline { font-size: 12px; color: hsl(var(--muted-foreground)); line-height: 1.4; }
+.about-hero-acts { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; flex: 0 0 auto; }
+.about-update-status {
+  margin-top: -2px; font-size: 11.5px; color: hsl(var(--muted-foreground)); line-height: 1.5;
+}
+.about-update-status:empty { display: none; }
+.about-card-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.about-card-title {
+  margin: 0; font-size: 11px; font-weight: 700; letter-spacing: .65px;
+  text-transform: uppercase; color: hsl(var(--primary));
+}
+.about-kv { margin: 0; gap: 0; }
+.about-kv:empty { display: none; }
+.about-kv .row {
+  grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+  align-items: baseline; gap: 14px; padding: 7px 0;
+  border-top: 1px solid var(--surface-line-soft);
+  cursor: default;
+}
+.about-kv .row:first-child { border-top: 0; padding-top: 0; }
+.about-kv .row:last-child { padding-bottom: 0; }
+.about-kv .v {
+  white-space: normal; overflow-wrap: anywhere;
+  color: hsl(var(--foreground)); user-select: text;
+}
+.about-kv .v.mono { font-family: var(--font-mono); font-size: 12px; }
+.about-links {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
+  padding-top: 10px; border-top: 1px solid var(--surface-line-soft);
+}
+.about-tools {
+  margin: 0; padding: 12px 18px;
+  border: 1px solid var(--surface-line-soft); border-radius: 14px;
+  background: var(--surface-2);
+}
+.about-tools > summary {
+  cursor: pointer; font-size: 12.5px; font-weight: 600; color: hsl(var(--foreground));
+}
+.about-tools[open] > summary { margin-bottom: 10px; }
+.about-tools .agentlist { max-height: 260px; overflow-y: auto; }
 
 #settings-modal .modalcontent {
   min-width: 0; min-height: 0; padding: 0;
@@ -8169,7 +8242,15 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] .sms-json-preview,
 :root[data-glass="1"] .mcp-probe,
 :root[data-glass="1"] .sc-toolbar,
-:root[data-glass="1"] .sc-action {
+:root[data-glass="1"] .sc-action,
+:root[data-glass="1"] .about-card,
+:root[data-glass="1"] .about-tools,
+:root[data-glass="1"] #settings-modal .setpane > .field,
+:root[data-glass="1"] #settings-modal .setpane > .trow,
+:root[data-glass="1"] #settings-modal .setpane > .setcard,
+:root[data-glass="1"] #settings-modal .setpane > .aginfo,
+:root[data-glass="1"] #settings-modal .setpane > .helpindex,
+:root[data-glass="1"] .fontstudio {
   background: color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent);
 }
 :root[data-glass="1"] .sc-action:focus-within,

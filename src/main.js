@@ -9453,17 +9453,20 @@ function bindSettings() {
   if (zh) zh.onclick = () => { applyLang("zh"); toast("语言：中文"); };
   if (enb) enb.onclick = () => { applyLang("en"); toast("Language: English"); };
   syncLangButtons();
+  const openDataDir = document.getElementById("set-datadir-open");
+  if (openDataDir) {
+    openDataDir.onclick = () => {
+      if (agAboutData?.dataDir) invoke("open_folder", { path: agAboutData.dataDir }).catch((e) => toast(String(e)));
+    };
+  }
   invoke("agent_config_get").then((c) => {
-    const el = document.getElementById("set-datadir");
-    if (el) {
-      const scheme = c.secretScheme === "dpapi"
-        ? "Windows DPAPI" + en("（按当前用户加密）")
-        : en("明文（非 Windows）");
-      el.textContent =
-        `${en("数据目录：")}${c.dataDir}\n` +
-        `${en("密钥存储：")}${scheme}\n` +
-        `${en("供应商")} ${c.providers.length} ${en("个 · 已存密钥")} ${(c.secrets || []).length}`;
-    }
+    agAboutData = {
+      dataDir: c.dataDir || "",
+      secretScheme: c.secretScheme || "",
+      providers: (c.providers || []).length,
+      secrets: (c.secrets || []).length,
+    };
+    agRenderAbout();
   }).catch(() => {});
 }
 
@@ -13401,6 +13404,7 @@ const TOOL_DESC_EN = {
 const KDOCK_REPO = "https://github.com/Kyin-code/KDock";
 const KDOCK_AUTHOR = "https://github.com/Kyin-code";
 let appVersion = "0.1.0";
+let agAboutData = null;
 let appUpdateControllerPromise = null;
 
 function openExternal(url) {
@@ -13456,14 +13460,15 @@ function aboutRow(box, k, v, cls, title) {
 }
 
 function agRenderAbout() {
+  const badge = document.getElementById("set-about-ver-badge");
+  if (badge) badge.textContent = "v" + appVersion;
   const full = document.getElementById("set-about");
   if (full) {
     full.textContent = "";
-    aboutRow(full, en("版本"), "v" + appVersion, "ok");
     aboutRow(full, en("作者"), "Kyin (任开炎)", "", KDOCK_AUTHOR);
-    aboutRow(full, en("仓库"), KDOCK_REPO, "", KDOCK_REPO);
-    aboutRow(full, en("协议"), en("Apache-2.0（见仓库里的 LICENSE / NOTICE）"));
-    aboutRow(full, en("构建"), "Tauri 2 · Rust + 原生 JS");
+    aboutRow(full, en("仓库"), KDOCK_REPO, "mono", KDOCK_REPO);
+    aboutRow(full, en("开源协议"), en("Apache-2.0（见仓库里的 LICENSE / NOTICE）"));
+    aboutRow(full, en("构建"), en("Tauri 2 · Rust + 原生 JS"));
   }
   const mini = document.getElementById("set-about-mini");
   if (mini) {
@@ -13475,9 +13480,20 @@ function agRenderAbout() {
   const ver = document.getElementById("set-versioning");
   if (ver) {
     ver.textContent = "";
-    aboutRow(ver, en("当前版本"), "v" + appVersion, "ok");
-    aboutRow(ver, en("更新方式"), en("启动自动检查更新，或点击上方「检查更新」获取安装包"));
-    aboutRow(ver, en("固件包版本"), en("三段式 PD_HW.PD_SW.PD_FIX（写在 .fw 包头里，与应用版本无关）"));
+    aboutRow(ver, en("当前版本"), "v" + appVersion, "ok mono");
+    aboutRow(ver, en("固件包版本"), en("PD_HW.PD_SW.PD_FIX（.fw 独立版本）"));
+  }
+  const dd = document.getElementById("set-datadir");
+  const openBtn = document.getElementById("set-datadir-open");
+  if (openBtn) openBtn.hidden = !agAboutData?.dataDir;
+  if (dd && agAboutData) {
+    dd.textContent = "";
+    const scheme = agAboutData.secretScheme === "dpapi"
+      ? "Windows DPAPI" + en("（按当前用户加密）")
+      : en("明文（非 Windows）");
+    aboutRow(dd, en("路径"), agAboutData.dataDir || "—", "mono", agAboutData.dataDir || "");
+    aboutRow(dd, en("密钥存储"), scheme);
+    aboutRow(dd, en("已配置"), `${en("供应商")} ${agAboutData.providers} ${en("个 · 已存密钥")} ${agAboutData.secrets}`);
   }
 }
 

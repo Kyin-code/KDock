@@ -802,8 +802,8 @@ export const HELP_GROUPS = [
       {
         id: "help-settings-about",
         title: "关于与版本",
-        zh: "查看当前应用版本、手动「检查更新」、语义化版本说明、数据目录位置，以及折叠的内置工具总览。",
-        en: "View the installed app version, manually check for updates, read semantic-version notes, inspect the data directory path, and browse the collapsible built-in tools overview."
+        zh: "查看当前应用版本与固件包版本、手动「检查更新」、打开本地数据目录，以及浏览内置工具总览。",
+        en: "View the app and firmware package versions, manually check for updates, open the local data directory, and browse the built-in tools overview."
       },
     ],
   },

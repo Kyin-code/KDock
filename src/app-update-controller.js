@@ -27,7 +27,7 @@ export function createAppUpdateController({
     const lastCheck = Number(storage.getItem("kdock_update_last_check") || 0);
     if (lastError) setStatus(`${translate("更新检查失败：")}${lastError}`, true);
     else if (lastCheck > 0) setStatus(`${translate("上次检查：")}${new Date(lastCheck).toLocaleString()}`);
-    else setStatus(translate("启动后自动检查，也可手动检查"));
+    else setStatus("");
   }
 
   async function check(manual = false) {

@@ -681,31 +681,48 @@
               <div id="set-help-list" class="helpindex"></div>
             </div>
 
-            <div class="setpane" data-setpane="about" hidden>
-              <div class="cardtitle">关于 KDock</div>
-              <div id="set-about" class="aginfo"></div>
-              <div class="trow">
-                <button id="set-open-github" class="btn small primary">打开 GitHub 仓库</button>
-                <button id="set-open-author" class="btn small">作者主页</button>
-                <button id="set-check-update" class="btn small">检查更新</button>
-                <button id="set-open-changelog" class="btn small">更新日志</button>
-                <span id="set-update-status" class="lb updatestatus"></span>
-              </div>
-              <p class="hint">KDock 以 <b>Apache-2.0</b> 开源，欢迎 issue / PR。第三方组件与借鉴声明见仓库里的
-                <code>NOTICE</code>。</p>
+            <div class="setpane about-pane" data-setpane="about" hidden>
+              <section class="about-card">
+                <div class="about-hero">
+                  <div class="about-brand">
+                    <span class="about-logo" aria-hidden="true">K</span>
+                    <div class="about-brand-copy">
+                      <div class="about-brand-row">
+                        <strong class="about-name">KDock</strong>
+                        <span id="set-about-ver-badge" class="about-ver-badge">v0.1.0</span>
+                      </div>
+                      <span class="about-tagline" data-en="Open-source embedded workbench">开源嵌入式调试与 AI 工作台</span>
+                    </div>
+                  </div>
+                  <div class="about-hero-acts">
+                    <button id="set-check-update" class="btn small primary">检查更新</button>
+                    <button id="set-open-changelog" class="btn small">更新日志</button>
+                  </div>
+                </div>
+                <div id="set-update-status" class="about-update-status updatestatus"></div>
+                <div id="set-about" class="aginfo about-kv"></div>
+                <div class="about-links">
+                  <button id="set-open-github" class="btn small">GitHub 仓库</button>
+                  <button id="set-open-author" class="btn small">作者主页</button>
+                </div>
+              </section>
 
-              <div class="cardtitle">版本信息</div>
-              <div id="set-versioning" class="aginfo"></div>
-              <p class="hint">
-                <b>应用版本</b>遵循<a href="https://semver.org/lang/zh-CN/" target="_blank" rel="noreferrer">语义化版本</a>
-                <code>MAJOR.MINOR.PATCH</code>，可在上方检查并获取官方更新。<br />
-                <b>固件包版本</b>是另一套：<code>.fw</code> 包头里的三段式版本号（PD_HW.PD_SW.PD_FIX），
-                由设备端规则决定是否允许升级或降级，与应用版本无关。
-              </p>
+              <section class="about-card">
+                <div class="about-card-head">
+                  <h3 class="about-card-title">版本信息</h3>
+                </div>
+                <div id="set-versioning" class="aginfo about-kv"></div>
+              </section>
 
-              <div class="cardtitle">数据目录</div>
-              <p class="hint" id="set-datadir"></p>
-              <details class="adv">
+              <section class="about-card">
+                <div class="about-card-head">
+                  <h3 class="about-card-title">数据目录</h3>
+                  <button id="set-datadir-open" class="btn small" hidden data-en="Open folder">打开目录</button>
+                </div>
+                <div id="set-datadir" class="aginfo about-kv"></div>
+              </section>
+
+              <details class="adv about-tools">
                 <summary>内置工具总览</summary>
                 <div id="ag-tool-list" class="agentlist"></div>
               </details>
