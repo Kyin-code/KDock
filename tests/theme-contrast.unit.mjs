@@ -1,10 +1,14 @@
 import assert from "node:assert/strict";
+import { SCENES } from "../src/theme-scenes.js";
 import { readFileSync } from "node:fs";
 import { TS_ACCENT_HEX, accentToken, foreground, luminance } from "../src/theme-colors.js";
 
 const css = readFileSync(new URL("../src/theme-palettes.css", import.meta.url), "utf8");
 const palettes = [...css.matchAll(/:root([^{}]+)\{([^}]+)\}/g)];
-assert.equal(palettes.length, 20);
+assert.equal(palettes.length, 16 + SCENES.length);
+for (const { id } of SCENES) {
+  assert.ok(palettes.some(([,selector]) => selector.includes('data-scene="' + id + '"')), id);
+}
 let minimum = 21;
 function check(label, a, b) {
   const x = luminance(a), y = luminance(b);

@@ -3117,7 +3117,10 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .agmsg.user > .bubble {
   background: hsl(var(--primary) / 0.12); border: 1px solid hsl(var(--primary) / 0.32);
 }
-.agmsg.assistant > .bubble { background: var(--surface-2); border: 1px solid var(--surface-line); }
+.agmsg.assistant > .bubble {
+  padding: 0; border: 0; border-radius: 0; background: transparent;
+  min-width: 0; width: 100%;
+}
 .agmsg.note > .bubble {
   background: transparent; border: 1px dashed var(--surface-line);
   color: hsl(var(--muted-foreground)); font-size: 11.5px; padding: 5px 9px;
@@ -3833,7 +3836,6 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .agentchat > .agmsg.user > .head { justify-content: flex-end; }
 .agentchat > .agmsg.user > .bubble { max-width: 82%; }
 .agentchat > .agmsg.assistant { align-items: flex-start; }
-.agentchat > .agmsg.assistant > .bubble { max-width: 92%; }
 .agentchat > .agtool { align-self: flex-start; max-width: 92%; }
 .agentchat > .agmsg.note { align-items: center; }
 .agentchat > .agmsg.note > .bubble { max-width: 100%; text-align: center; }
@@ -4568,10 +4570,7 @@ input.num.ag-token-input,
 .agentchat .agmsg.note { align-items: center; }
 .agentchat .agmsg.note > .bubble { max-width: 100%; text-align: center; }
 .agentchat .agmsg.user > .head { justify-content: flex-end; }
-.agentchat .agmsg.user > .bubble,
-.agentchat .agmsg.assistant > .bubble {
-  max-width: 86%;
-}
+.agentchat .agmsg.user > .bubble { max-width: 86%; }
 .agentchat .agmsg.user > .agmeta {
   align-self: flex-end;
   padding-right: 2px;
@@ -7751,8 +7750,9 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] .agwelcome-chip:hover {
   background: hsl(var(--primary) / 0.16);
 }
-:root[data-glass="1"] .agmsg.assistant > .bubble {
-  background: color-mix(in srgb, var(--surface-2) var(--glass-input, 66%), transparent);
+/* Keep the entire transcript legible on busy wallpapers. */
+:root[data-glass="1"] .agentchat:has(.agmsg.assistant) {
+  background-color: color-mix(in srgb, var(--surface-2) 64%, transparent);
 }
 :root[data-glass="1"] .seg,
 :root[data-glass="1"] .agptabs {
@@ -9342,6 +9342,10 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
 [data-scene="summer"] { --scene-image: url("../assets/themes/summer.webp"); }
 [data-scene="winter"] { --scene-image: url("../assets/themes/winter.webp"); }
 [data-scene="railgun"] { --scene-image: url("../assets/themes/railgun.webp"); }
+[data-scene="meadow"] { --scene-image: url("../assets/themes/meadow.webp"); --scene-pos: 62% 50%; }
+[data-scene="raincat"] { --scene-image: url("../assets/themes/raincat.webp"); --scene-pos: 63% 69%; }
+[data-scene="lantern"] { --scene-image: url("../assets/themes/lantern.webp"); --scene-pos: 65% 46%; }
+[data-scene="whale"] { --scene-image: url("../assets/themes/whale.webp"); --scene-pos: 48% 47%; }
 #kd-scene { display: none; }
 :root[data-scene] #kd-scene {
   display: block;
@@ -9351,6 +9355,12 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   overflow: hidden;
   background: var(--scene-image) var(--scene-pos, 60% 52%) / cover no-repeat;
   opacity: var(--scene-opacity);
+}
+/* In compact layout the send/connection strips cover the lower half of the scene. */
+@container app (max-width:980px) and (max-height:700px) {
+  :root[data-scene="raincat"] #kd-scene {
+    background-size: auto max(142%, 67cqw); background-position: 53% bottom;
+  }
 }
 :root[data-scene] .ts-prev-bg {
   background: var(--scene-image) var(--scene-pos, 60% 52%) / cover no-repeat;
@@ -9420,7 +9430,7 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
 .ts-scene::before {
   content: "";
   display: block;
-  height: clamp(64px, 12cqw, 112px);
+  height: clamp(58px, 11cqw, 106px);
   background: var(--scene-image) 55% 52% / cover;
 }
 .ts-scene > span { display: block; padding: 6px 2px; overflow-wrap: anywhere; }

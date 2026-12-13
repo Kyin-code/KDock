@@ -4,6 +4,10 @@ export const SCENES = [
   { id: "summer", name: "夏日礁岸", en: "Summer Reef", preset: "porcelain" },
   { id: "winter", name: "冬日雪人", en: "Winter Snowman", preset: "latte" },
   { id: "railgun", name: "学园都市 · 超电磁炮", en: "Academy City · Railgun", preset: "tokyo", dark: true },
+  { id: "meadow", name: "草甸秋千", en: "Meadow Swing", preset: "mint" },
+  { id: "raincat", name: "雨窗眠猫", en: "Rainy Cat Café", preset: "paper" },
+  { id: "lantern", name: "萤火汤泉", en: "Firefly Springs", preset: "emerald", dark: true },
+  { id: "whale", name: "云海鲸梦", en: "Whale Reverie", preset: "mocha", dark: true },
 ];
 
 export function normalizeScene(raw) {

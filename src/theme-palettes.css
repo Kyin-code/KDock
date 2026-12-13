@@ -637,3 +637,20 @@
   --primary: 196 100% 71%; --primary-foreground: 0 0% 0%; --foreground: 219 100% 97%; --muted-foreground: 219 57% 85%;
   --surface-0: #0d1629; --surface-1: #111b31; --surface-2: #16233e; --surface-3: #233657;
 }
+
+:root[data-scene="meadow"][data-preset] {
+  --primary: 151 53% 26%; --primary-foreground: 0 0% 100%; --foreground: 157 38% 15%; --muted-foreground: 148 22% 29%;
+  --surface-0: #fcfff9; --surface-1: #f0f8e7; --surface-2: #f7fcf3; --surface-3: #dfefd3;
+}
+:root[data-scene="raincat"][data-preset] {
+  --primary: 24 64% 33%; --primary-foreground: 0 0% 100%; --foreground: 22 29% 17%; --muted-foreground: 22 15% 30%;
+  --surface-0: #fffbf7; --surface-1: #f7eddf; --surface-2: #fff7ec; --surface-3: #ebddce;
+}
+:root[data-scene="lantern"][data-preset] {
+  --primary: 159 59% 70%; --primary-foreground: 0 0% 0%; --foreground: 156 53% 94%; --muted-foreground: 163 26% 78%;
+  --surface-0: #091a20; --surface-1: #10262a; --surface-2: #153035; --surface-3: #224246;
+}
+:root[data-scene="whale"][data-preset] {
+  --primary: 259 100% 84%; --primary-foreground: 0 0% 0%; --foreground: 244 89% 97%; --muted-foreground: 236 43% 84%;
+  --surface-0: #151831; --surface-1: #1c2041; --surface-2: #222749; --surface-3: #343964;
+}

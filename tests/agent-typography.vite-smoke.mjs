@@ -36,6 +36,32 @@ try {
   });
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
 
+  // Preserve markup needed for streaming and code, but only show a user bubble.
+  const messages = await page.evaluate(() => {
+    const root = document.documentElement;
+    const reply = document.querySelector(".agmsg.assistant");
+    const read = msg => {
+      const style = getComputedStyle(msg.querySelector(".bubble"));
+      return { bg: style.backgroundColor, border: style.borderTopWidth, radius: style.borderRadius, padding: style.paddingLeft };
+    };
+    const before = root.getAttribute("data-glass");
+    const result = ["0", "1"].map(glass => {
+      root.dataset.glass = glass;
+      reply.classList.toggle("streaming", glass === "1");
+      return [read(reply), read(document.querySelector(".agmsg.user"))];
+    });
+    reply.classList.remove("streaming");
+    if (before == null) delete root.dataset.glass;
+    else root.dataset.glass = before;
+    return result;
+  });
+  for (const [assistant, user] of messages) {
+    if (assistant.bg !== "rgba(0, 0, 0, 0)" || [assistant.border, assistant.radius, assistant.padding].some(v => v !== "0px")
+        || user.bg === assistant.bg || user.radius === "0px" || user.border === "0px") {
+      throw new Error("Unexpected chat bubble styling: " + JSON.stringify({ assistant, user }));
+    }
+  }
+
   const style = async (selector, pseudo = null) => page.locator(selector).first().evaluate(
     (el, p) => {
       const s = getComputedStyle(el, p);
