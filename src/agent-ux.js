@@ -379,16 +379,7 @@ export function createAgentUx(deps) {
         const files = [...(e.clipboardData?.files || [])];
         if (!files.length) return;
         e.preventDefault();
-        for (const file of files.slice(0, 4)) {
-          try {
-            const buf = new Uint8Array(await file.arrayBuffer());
-            const ext = (file.type && file.type.split("/")[1]) || "bin";
-            const name = file.name || `paste-${Date.now()}.${ext}`;
-            await attachBytes(name, buf);
-          } catch (err) {
-            toast(String(err));
-          }
-        }
+        try { await attachBytes(files); } catch (err) { toast(String(err)); }
       });
       // 浏览器级拖入文件（例如拖拽日志/代码文件）
       inp.addEventListener("dragover", (e) => {
@@ -403,14 +394,7 @@ export function createAgentUx(deps) {
         const files = [...(e.dataTransfer?.files || [])];
         if (!files.length) return;
         e.preventDefault();
-        for (const file of files.slice(0, 4)) {
-          try {
-            const buf = new Uint8Array(await file.arrayBuffer());
-            await attachBytes(file.name || `drop-${Date.now()}.bin`, buf);
-          } catch (err) {
-            toast(String(err));
-          }
-        }
+        try { await attachBytes(files); } catch (err) { toast(String(err)); }
       });
     }
 

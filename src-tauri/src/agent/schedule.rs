@@ -371,6 +371,7 @@ pub fn handle_cli_argv(app: &AppHandle, argv: &[String]) -> bool {
             task.session_id.clone(),
             task.prompt.clone(),
             None,
+            None,
         ) {
             let _ = app2.emit(
                 "agent://toast",
@@ -465,7 +466,7 @@ fn tick_once(app: &AppHandle) {
         }
     }
     for t in due {
-        match super::agent_send(app.clone(), t.session_id.clone(), t.prompt.clone(), None) {
+        match super::agent_send(app.clone(), t.session_id.clone(), t.prompt.clone(), None, None) {
             Ok(_) => {
                 let _ = app.emit("agent://toast", json!({ "text": format!("定时任务 {} 已触发", t.id) }));
             }

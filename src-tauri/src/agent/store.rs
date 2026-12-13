@@ -152,6 +152,8 @@ pub struct Provider {
     pub supports_tools: bool,
     #[serde(default = "default_true")]
     pub supports_stream: bool,
+    #[serde(default)]
+    pub supports_vision: bool,
     /// 老配置没有这一段；缺省时界面会按模型名给一份默认价格，保存后以这里为准。
     #[serde(default)]
     pub pricing: Option<ModelPricing>,

@@ -9934,25 +9934,13 @@ function agEnsureUx() {
         if (!(await agConfirm(`删掉对话「${sess.title || "无标题"}」？`, en("删除对话"), true))) return;
         try {
           await invoke("agent_session_delete", { id: sess.id });
+          (await agMaterials()).forget(sess.id).catch(e=>toast(String(e)));
         } catch (e) { toast(String(e)); return; }
         agClearSessionApprovals(sess.id, en("已删除"));
         if (agMeta && agMeta.id === sess.id) { agResetStreamState(); agSetMeta(null, "deleted"); agEvents = []; agRender(); }
         agLoadTree();
       },
-      attachBytes: async (name, bytes) => {
-        if (!agMeta) await agNewSession(undefined, { keepInput: true });
-        if (!agMeta) return;
-        const saved = await invoke("agent_workspace_write_bytes", {
-          sessionId: agMeta.id, path: name, data: Array.from(bytes),
-        });
-        const box = agEl("ag-input");
-        if (box) {
-          box.value = (box.value ? box.value.replace(/\s*$/, "") + "\n\n" : "") +
-            `（附件：${name}，已经放进会话工作区，你可以用 workspace_read 读它）`;
-          box.focus();
-        }
-        toast(en("已附上 ") + name + "\n" + saved);
-      },
+      attachBytes: agAttachFiles,
       openGoalEditor: () => {
         const card = agEl("ag-goal-card");
         const text = agEl("ag-goal-text");
@@ -10029,6 +10017,13 @@ function agMdTable(s) {
 }
 
 /** 轻量安全 markdown：代码块 / 表格 / 标题 / 引用 / 列表 / 链接 / 行内代码 / 粗斜删除线 */
+const agMaterials = () => import("./agent-materials.js");
+async function agAttachFiles(files) {
+  if (!agMeta) await agNewSession(undefined, { keepInput:true });
+  if (!agMeta) return;
+  const sid = agMeta.id;
+  await (await agMaterials()).attachFiles(sid, files, toast);
+}
 function agMd(text) {
   const visuals = [];
   let src = String(text == null ? "" : text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
@@ -10058,6 +10053,8 @@ function agMd(text) {
     inlines.push(code);
     return "\u0000I" + (inlines.length - 1) + "\u0000";
   });
+  const maths = [];
+  s = s.replace(/\$\$[^]*?\$\$|\\\[[^]*?\\\]|\\\(.+?\\\)|\$(?![\s$])[^$\n]+?\$/g, m => "\u0000M" + (maths.push(m)-1) + "\u0000");
   s = agMdTable(s);
   // 块级元素（标题 / 引用 / 列表 / 分隔线）
   s = s.split("\n").map((line) => {
@@ -10087,7 +10084,7 @@ function agMd(text) {
   });
   s = s.replace(/\u0000V(\d+)\u0000/g, (_m, i) =>
     `<div class="agvizmount" data-viz="${encodeURIComponent(visuals[Number(i)] || "")}"></div>`);
-  return s;
+  return s.replace(/\u0000M(\d+)\u0000/g, (_,i) => '<span class="agmath">' + (maths[i] || "") + "</span>");
 }
 
 let agVisualImport = null;
@@ -10100,6 +10097,10 @@ function agDecorateCodeBlocks(root) {
 }
 
 function agDecorateAssistant(root) {
+  if (root.querySelector(".agmath, pre[data-lang], .agvizmount") || root.textContent.includes("#p")) {
+    const sid = agMeta?.id;
+    agMaterials().then(m => m.decorate(root, sid, toast)).catch(e=>toast(String(e)));
+  }
   agDecorateCodeBlocks(root);
   if (!root?.querySelector(".agvizmount")) return;
   agVisualImport ||= import("./agent-visualize.js");
@@ -10277,7 +10278,13 @@ function agMsgNode(kind, text, ev, opts = {}) {
   const body = document.createElement("div");
   body.className = "bubble";
   if (kind === "assistant") body.innerHTML = agMd(text);
-  else body.textContent = text;
+  else {
+    body.textContent = text;
+    if (kind === "user" && text.includes(".kdock-attachments/")) {
+      const sid = agMeta?.id;
+      agMaterials().then(m=>m.references(body,sid,toast));
+    }
+  }
   if (kind === "assistant") agDecorateAssistant(body);
   if (head.childNodes.length) wrap.appendChild(head);
   wrap.appendChild(body);
@@ -11041,6 +11048,7 @@ function agSetMeta(m, why) {
   window.__agMeta = (window.__agMeta || []).concat([why + ":" + (m && m.id ? String(m.id).slice(-6) : "null")]);
   if (window.__agMeta.length > 50) window.__agMeta.shift();
   agMeta = m;
+  agMaterials().then(mod => mod.setSession(agMeta?.id));
   agRunning = !!(m && agRunSessions.has(m.id));
   agClearIdleStopping();
   agPaintRunUi();
@@ -12094,8 +12102,8 @@ async function agSend(forcedText = null) {
   const box = agEl("ag-input");
   const fromInput = typeof forcedText !== "string";
   const backup = fromInput ? box.value : "";
-  const text = String(fromInput ? backup : forcedText).trim();
-  if (!text) return toast("先写点东西");
+  let text = String(fromInput ? backup : forcedText).trim();
+  if (!text && (!fromInput || agEl("ag-attachments").hidden)) return toast("先写点东西");
   if (!agMeta) { await agNewSession(undefined, { keepInput: true }); if (!agMeta) return; }
   const sid = agMeta.id;
   if (agStoppingSessions.has(sid)) {
@@ -12115,6 +12123,14 @@ async function agSend(forcedText = null) {
     return;
   }
   const runningNow = agRunSessions.has(sid);
+  let files;
+  if (fromInput && !agEl("ag-attachments").hidden) {
+    try {
+      files = await (await agMaterials()).prepare(sid,agCfg,agMeta,runningNow);
+      if (!files || agMeta?.id !== sid || box.value !== backup) return;
+      text = [text,files.note].filter(Boolean).join("\n\n");
+    } catch(e) { return toast(String(e)); }
+  }
   if (fromInput) {
     box.value = "";
     agUxApi?.saveDraft(sid);
@@ -12131,7 +12147,8 @@ async function agSend(forcedText = null) {
     agUpdateHeader();
   }
   try {
-    const r = await invoke("agent_send", { sessionId: sid, text, providerId: agCfg ? agCfg.activeId : null });
+    const r = await invoke("agent_send", { sessionId: sid, text, providerId: agCfg ? agCfg.activeId : null, vision:files?.vision });
+    files?.done();
     const sameView = !!(agMeta && agMeta.id === sid);
     if (r && r.queued) {
       if (!runningNow) {
@@ -12295,26 +12312,11 @@ async function bindAgent() {
       }
     };
   }
-  if (agEl("ag-attach")) {
-    agEl("ag-attach").onclick = async () => {
-      if (!agMeta) { await agNewSession(undefined, { keepInput: true }); if (!agMeta) return; }
-      const p = await dlgOpen({ title: "选要附给 agent 的文件", multiple: false, directory: false });
-      const path0 = typeof p === "string" ? p : (p && p.path);
-      if (!path0) return;
-      try {
-        const buf = await readFile(path0);
-        const name = path0.replace(/.*[\\/]/, "");
-        const saved = await invoke("agent_workspace_write_bytes", {
-          sessionId: agMeta.id, path: name, data: Array.from(buf),
-        });
-        const box = agEl("ag-input");
-        box.value = (box.value ? box.value.replace(/\s*$/, "") + "\n\n" : "") +
-          `（附件：${name}，已经放进会话工作区，你可以用 workspace_read 读它）`;
-        box.focus();
-        toast("已附上 " + name + "\n" + saved);
-      } catch (e) { toast(String(e)); }
-    };
-  }
+  agEl("ag-attach").onclick = () => agAttachFiles().catch(e=>toast(String(e)));
+  agEl("ag-artifacts").onclick = async () => {
+    if (!agMeta) await agNewSession(undefined, { keepInput:true });
+    if (agMeta) (await agMaterials()).library(agMeta.id,toast);
+  };
   if (agEl("ag-ws-new")) agEl("ag-ws-new").onclick = agNewWorkspace;
   if (agEl("ag-more")) {
     agEl("ag-more").onclick = (e) => {
@@ -12373,6 +12375,7 @@ async function bindAgent() {
       const delId = agMeta.id;
       try {
         await invoke("agent_session_delete", { id: delId });
+          (await agMaterials()).forget(delId).catch(e=>toast(String(e)));
       } catch (e) {
         toast(String(e));
         return;
@@ -12609,6 +12612,7 @@ function agPickPreset(p) {
     agEl("ag-p-id").title = "";
   }
   agClearModelPicker();
+  agEl("ag-p-vision").checked = !!p.supports_vision;
   agEl("ag-p-id").value = p.id;
   agEl("ag-p-name").value = p.name;
   agEl("ag-p-endpoint").value = p.endpoint;
@@ -12825,6 +12829,7 @@ function agFormProvider() {
     max_messages: 40,
     supports_tools: agEl("ag-p-tools").checked,
     supports_stream: agEl("ag-p-stream").checked,
+    supports_vision: agEl("ag-p-vision").checked,
     pricing: agPricingFromForm(),
   };
 }
@@ -13078,6 +13083,7 @@ function agFillProvider(id) {
   agSetReasoningModes(p.reasoning_efforts || [], p.reasoning_effort || "");
   agEl("ag-p-tools").checked = !!p.supports_tools;
   agEl("ag-p-stream").checked = !!p.supports_stream;
+  agEl("ag-p-vision").checked = !!p.supports_vision;
   agFillPricingForm(agEffectivePricing(p));
   agUpdateAdvancedSummary();
 }
@@ -13109,6 +13115,7 @@ async function agSaveProvider() {
     max_messages: 40,
     supports_tools: agEl("ag-p-tools").checked,
     supports_stream: agEl("ag-p-stream").checked,
+    supports_vision: agEl("ag-p-vision").checked,
     pricing: agPricingFromForm(),
   };
   try {
@@ -13617,7 +13624,8 @@ const TOOL_DESC_EN = {
   scope_screenshot: "Screenshot the scope as a PNG and report where it was saved.",
   scope_control: "Change scope settings: channel scale/offset/display/coupling/probe, timebase, trigger source & level, sweep, RUN/STOP, autoset.",
   workspace_list: "List a workspace-relative or absolute directory (read-only).",
-  workspace_read: "Read workspace-relative or absolute text files (read-only; writes stay inside the workspace).",
+  workspace_read: "Read paginated PDF/DOCX/XLSX/PPTX or workspace-relative or absolute text files (read-only; writes stay inside the workspace).",
+  latex_report: "Compile a restricted LaTeX document and optional visualize figure into a versioned PDF.",
   workspace_write: "Write a file into the workspace (creates directories).",
   workspace_mkdir: "Create a directory in the workspace.",
   skill_list: "List installed skills (name + description).",
@@ -14302,6 +14310,8 @@ function agFlowKindsBrief() {
 }
 
 const AG_HOST = {
+  latex_report: async (args,ctx) => (await import("./agent-artifacts.js")).report(args,ctx),
+  document_read: async (args,ctx) => (await import("./agent-documents.js")).documentRead(args,ctx),
   // 逻辑分析仪：读结果（只读）+ 改配置（不动数据）+ 采集 + 存盘
   async la_state() { const m = await loadLogicPage(); m.initLogic(); return m.laAgentState(); },
   async la_read(a) { const m = await loadLogicPage(); m.initLogic(); return m.laAgentRead(a || {}); },

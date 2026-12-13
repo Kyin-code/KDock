@@ -88,6 +88,11 @@ pub fn to_anthropic_messages(messages: &[Value]) -> (String, Vec<Value>) {
                 }
             }
             "user" => {
+                if let Some(parts) = m["content"].as_array() {
+                    let blocks = parts.iter().filter_map(super::materials::anthropic_block).collect();
+                    push_blocks(&mut out, "user", blocks);
+                    continue;
+                }
                 let t = m.get("content").and_then(|c| c.as_str()).unwrap_or("");
                 if !t.is_empty() {
                     push_blocks(&mut out, "user", vec![json!({ "type": "text", "text": t })]);
@@ -361,23 +366,13 @@ pub fn chat_once(
         )
         .timeout(Duration::from_secs(300));
     let resp = req.send_string(&payload).map_err(|e| {
-        // 复用手写的错误说明（含 400/422 落盘请求体的便利）
+        // Keep documents and base64 image blocks out of diagnostic files.
         let (msg, retry) = match e {
             ureq::Error::Status(code, r) => {
                 let body = r.into_string().unwrap_or_default();
                 let brief: String = body.chars().take(600).collect();
-                let mut hint = String::new();
-                if code == 400 || code == 422 {
-                    let path = std::env::temp_dir().join("kdock-agent-last-request.json");
-                    if std::fs::write(&path, &payload).is_ok() {
-                        hint = format!(
-                            "\n（发出去的请求已存到 {}，可以打开对着看）",
-                            path.display()
-                        );
-                    }
-                }
                 (
-                    format!("模型返回 HTTP {}：{}{}", code, brief.trim(), hint),
+                    format!("模型返回 HTTP {}：{}", code, brief.trim()),
                     code == 429 || (500..600).contains(&code),
                 )
             }

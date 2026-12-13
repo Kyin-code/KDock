@@ -2209,6 +2209,7 @@ dependencies = [
 name = "kdock"
 version = "0.3.71"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "crc32fast",
  "des",
@@ -2232,6 +2233,7 @@ dependencies = [
  "tauri-plugin-fs",
  "tauri-plugin-single-instance",
  "tauri-plugin-window-state",
+ "tempfile",
  "ureq",
  "url",
  "webpki-roots 1.0.9",

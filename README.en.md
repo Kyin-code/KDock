@@ -46,6 +46,8 @@ An NSIS installer (`KDock_*_x64-setup.exe`) is also available. Windows x64 and W
 | Agent and automation | Workspaces, skills, MCP, shared browser, Windows UI automation, subagents, command sandbox and schedules |
 
 The Agent supports OpenAI-compatible and Anthropic providers, so you can bring your own model service.
+
+See the [Agent file and report guide (Chinese)](docs/14-Agent文件与报告.md) for vision, PDF and Office reading, pinouts and report versions. LaTeX reports require Tectonic on PATH or an absolute KDOCK_TECTONIC path. Open Files & reports → New report → Compiler requirements to prepare the template cache.
 Repeatable debug steps can be stored as workflows, skills or `AGENTS.md`.
 
 ## Build from source

@@ -3,12 +3,13 @@
 //! 不引入 Tesseract/本地模型：Win10/11 已经带 OCR 引擎和语言包，缺语言包时返回
 //! 一句能看懂的错。只做“把 PNG 里的文字读出来”，图片理解仍交给视觉模型。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::OnceLock;
 
 const SCRIPT: &str = r#"
-param([Parameter(Mandatory=$true)][string]$Path)
+$ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$Path = $env:KDOCK_OCR_INPUT
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
   $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
@@ -26,22 +27,16 @@ $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($Path)) ([Win
 $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+$zh = [Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | Where-Object { $_.LanguageTag -like "zh-*" } | Select-Object -First 1
+$engine = if ($zh) { [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($zh) } else { [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages() }
 if (-not $engine) { throw "No Windows OCR language pack is available" }
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-$result.Text
-"#;
-
-fn script_path() -> Result<&'static PathBuf, String> {
-    static PATH: OnceLock<PathBuf> = OnceLock::new();
-    if let Some(p) = PATH.get() {
-        return Ok(p);
-    }
-    let p = std::env::temp_dir().join("kdock_ocr.ps1");
-    std::fs::write(&p, SCRIPT).map_err(|e| format!("写 OCR 脚本失败: {e}"))?;
-    let _ = PATH.set(p);
-    PATH.get().ok_or_else(|| "OCR 脚本初始化失败".to_string())
+if ($zh -and $result.Text -notmatch '[\u3400-\u9fff]') {
+  $fallback = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+  if ($fallback) { $result = Await ($fallback.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]) }
 }
+$result.Text -replace '(?<=[\u3400-\u9fff]) +(?=[\u3400-\u9fff])',''
+"#;
 
 /// 对一张本地图片跑 Windows OCR
 pub fn ocr_image(path: &Path) -> Result<String, String> {
@@ -53,16 +48,12 @@ pub fn ocr_image(path: &Path) -> Result<String, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        let script = script_path()?;
         let mut cmd = Command::new("powershell.exe");
-        cmd.args([
+        cmd.env("KDOCK_OCR_INPUT", path).args([
             "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            &script.to_string_lossy(),
-            "-Path",
-            &path.to_string_lossy(),
+            "-NonInteractive",
+            "-Command",
+            SCRIPT,
         ]);
         cmd.creation_flags(0x0800_0000);
         let out = cmd
@@ -83,4 +74,17 @@ pub fn ocr_image(path: &Path) -> Result<String, String> {
             Ok(text)
         }
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+#[ignore = "requires Windows OCR language packs and a scan fixture"]
+fn scan_fixture() {
+    let path = std::env::var_os("KDOCK_TEST_SCAN").expect("KDOCK_TEST_SCAN");
+    let text = ocr_image(Path::new(&path)).unwrap();
+    assert!(text.contains("KDock"), "missing test marker");
+    assert!(
+        text.contains("图片") || text.contains("附件"),
+        "missing CJK"
+    );
 }

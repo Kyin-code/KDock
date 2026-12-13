@@ -578,6 +578,10 @@ pub fn probe(srv: &McpServer) -> Result<(Value, Vec<Value>), String> {
 
 /// 调一个工具，把 content 拼成文本
 pub fn call_tool(srv: &McpServer, tool: &str, args: &Value) -> Result<String, String> {
+    call_with_workspace(srv,tool,args,None)
+}
+
+fn call_with_workspace(srv:&McpServer,tool:&str,args:&Value,workspace:Option<&std::path::Path>)->Result<String,String>{
     enum CallOutcome {
         Ok(String),
         ToolErr(String),
@@ -593,7 +597,7 @@ pub fn call_tool(srv: &McpServer, tool: &str, args: &Value) -> Result<String, St
             Duration::from_secs(120),
         ) {
             Ok(r) => {
-                let text = render_content(&r);
+                let text = render_content(&r,workspace);
                 if r.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) {
                     CallOutcome::ToolErr(text)
                 } else {
@@ -630,12 +634,30 @@ pub fn call_tool(srv: &McpServer, tool: &str, args: &Value) -> Result<String, St
     }
 }
 
-fn render_content(result: &Value) -> String {
+fn render_content(result: &Value, workspace:Option<&std::path::Path>) -> String {
     if let Some(arr) = result.get("content").and_then(|c| c.as_array()) {
         let mut out = Vec::new();
         for item in arr {
             match item.get("type").and_then(|t| t.as_str()) {
                 Some("text") => out.push(item.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string()),
+                Some("image") if workspace.is_some() => {
+                    use base64::Engine;
+                    let img=item["data"].as_str().filter(|s|s.len()<=12_000_000)
+                        .and_then(|s|base64::engine::general_purpose::STANDARD.decode(s).ok());
+                    let path=img.and_then(|bytes|{
+                        let name=match image::guess_format(&bytes).ok()? {
+                            image::ImageFormat::Png=>"mcp.png",
+                            image::ImageFormat::Jpeg=>"mcp.jpg",
+                            _=>return None
+                        };
+                        super::materials::attach(workspace?,name,&bytes).ok()
+                    });
+                    out.push(match path {
+                        Some(p)=>format!("MCP 图片已保存，可调用 image_ocr 读取文字，或让用户确认视觉输入 [{p}#p1]"),
+                        None=>"MCP image is invalid, unsupported or too large".into(),
+                    });
+                }
+                Some("resource") if item["resource"]["text"].is_string()=>out.push(item["resource"]["text"].as_str().unwrap_or_default().to_string()),
                 Some(other) => out.push(format!("[{other} 内容]")),
                 None => out.push(item.to_string()),
             }
@@ -803,13 +825,26 @@ pub fn describe(app: &AppHandle, id: &str) -> Result<String, String> {
 }
 
 /// 让 agent 调用的入口：`mcp__<server>__<tool>`
-pub fn call_by_full_name(app: &AppHandle, full: &str, args: &Value) -> Result<String, String> {
+pub fn call_by_full_name(app: &AppHandle, full: &str, args: &Value, workspace:&std::path::Path) -> Result<String, String> {
     let (sid, tool) = parse_tool_name(full).ok_or_else(|| format!("不是 MCP 工具名: {full}"))?;
     let srv = find(app, &sid).ok_or_else(|| format!("没有配置 MCP 服务 {sid}"))?;
-    call_tool(&srv, &tool, args)
+    call_with_workspace(&srv, &tool, args,Some(workspace))
 }
 
 /// 让前端知道 MCP 配置目录在哪
 pub fn dir_hint(app: &AppHandle) -> String {
     mcp_path(app).map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+}
+
+#[test]
+fn image_result_is_local_and_not_in_prompt() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let dir = tempfile::tempdir().unwrap();
+    let image = include_bytes!("../../icons/icon.png");
+    let data = STANDARD.encode(image);
+    let result = json!({"content":[{"type":"image","data":data},{"type":"resource","resource":{"text":"caption"}}]});
+    let output = render_content(&result, Some(dir.path()));
+    assert!(output.contains("caption") && !output.contains(&data));
+    let path = output.split_once('[').unwrap().1.split_once("#p1]").unwrap().0;
+    assert_eq!(std::fs::read(dir.path().join(path)).unwrap(),image);
 }

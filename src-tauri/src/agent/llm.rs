@@ -160,7 +160,10 @@ pub fn estimate_tokens(text: &str) -> usize {
 pub fn estimate_messages_tokens(messages: &[Value]) -> usize {
     messages
         .iter()
-        .map(|m| estimate_tokens(&m.to_string()) + 4)
+        .map(|m| match m.get("content").and_then(Value::as_array) {
+            Some(parts) => parts.iter().map(|p| if p["type"] == "image_url" { 2048 } else { estimate_tokens(&p.to_string()) }).sum::<usize>() + 4,
+            None => estimate_tokens(&m.to_string()) + 4,
+        })
         .sum()
 }
 

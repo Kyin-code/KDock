@@ -46,6 +46,8 @@
 | Agent 与自动化 | 工作区、技能、MCP、共享浏览器、Windows UI 自动化、子 Agent、命令沙箱、定时任务 |
 
 Agent 支持 OpenAI-compatible 与 Anthropic 接口，可接入自己的模型供应商。
+
+[Agent 文件、图片和报告指南](docs/14-Agent文件与报告.md)涵盖多模态输入、PDF 与 Office 文档、封装绘图、LaTeX 编译和成果版本。
 常用调试步骤可以固化成工作流、技能或 `AGENTS.md`，下次直接复用。
 
 ## 从源码编译

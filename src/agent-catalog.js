@@ -159,6 +159,7 @@ export function createAgentCatalog({ en, toast, invoke, getCfg, pickPreset, reco
           output: Number(c.output) || 0,
           cache: Number(c.cache_read) || 0,
           reasoning: !!m.reasoning,
+          vision: !!m.modalities?.input?.includes("image"),
           status: m.status || "",
           release: m.release_date || "",
         });
@@ -353,6 +354,7 @@ export function createAgentCatalog({ en, toast, invoke, getCfg, pickPreset, reco
       max_messages: 40,
       supports_tools: true,
       supports_stream: true,
+      supports_vision: m.vision===true,
       pricing: {
         currency: "USD", peak_enabled: false,
         peak_hit: m.cache, peak_miss: m.input, peak_out: m.output,

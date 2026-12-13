@@ -495,6 +495,7 @@
                   </div>
                   <div class="modelcap-switches">
                     <label class="chk"><input type="checkbox" id="ag-p-tools" checked /> 支持工具调用</label>
+                    <label class="chk"><input type="checkbox" id="ag-p-vision" /> <span data-en="Vision input">支持图片输入</span></label>
                     <label class="chk"><input type="checkbox" id="ag-p-stream" checked /> 流式输出</label>
                   </div>
                   <details class="provadvanced" id="ag-prov-advanced">
@@ -1131,6 +1132,7 @@
               </div>
               <textarea id="ag-goal-text" rows="2" placeholder="写下希望 Agent 持续完成的目标"></textarea>
             </div>
+            <div id="ag-attachments" hidden></div>
             <div id="ag-pending" class="agpending" hidden></div>
             <div class="aginputwrap">
               <textarea id="ag-input" rows="3" placeholder="说明目标、现象或贴一段日志；Enter 发送，Shift+Enter 换行"></textarea>
@@ -1138,6 +1140,7 @@
             </div>
             <div class="trow agcomposer">
               <button id="ag-attach" class="btn small agattach" title="附上本机文件：复制进会话工作区，agent 就能读它">📎 文件</button>
+              <button id="ag-artifacts" class="btn small" data-en="Files &amp; reports">成果</button>
               <label id="ag-perm-wrap" class="agctl">
                 <select id="ag-perm" class="tight" title="agent 的权限：只读 / 危险动作先问 / 全自动">
                   <option value="read">只读</option>

@@ -188,3 +188,13 @@ console.log(JSON.stringify({
   bitfieldRows: bf32.rows.length,
   timingCycles: timing.maxCycles,
 }, null, 2));
+
+for (const pkg of ["XYZ-8","QFN-31","LQFP-300","SOIC-7","BGA-63","DIP","BADQFP-64"]) {
+  assert.throws(()=>resolvePackageSpec({package:pkg}),pkg);
+}
+assert.throws(()=>resolvePackageSpec({package:"DIP-8",count:10}));
+assert.throws(()=>resolvePackageSpec({package:"DIP-8",direction:"cw"}));
+assert.throws(()=>buildPinoutLayout({package:"DIP-8",pins:[{pin:1},{pin:1}]}));
+assert.throws(()=>buildPinoutLayout({package:"BGA-64",pins:{"1":"X",A1:"Y"}}));
+assert.throws(()=>buildPinoutLayout({package:"DIP-8",pins:{"9":"X"}}));
+assert.equal(buildPinoutLayout({package:"DIP-8",pins:["CLK"]}).spec.missing,7);

@@ -542,6 +542,14 @@ function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
   saveBtn.onclick = () => downloadSvgMarkup(serializeSvgForExport(svgEl), config.title || config.type);
 
   tools.append(copyBtn, saveBtn);
+  for(const label of ["PNG","PDF",en?"Edit":"编辑"]) {
+    const b=makeToolButton(label,label);
+    b.onclick=async()=>{
+      const {diagramAction}=await import("./agent-artifacts.js");
+      await diagramAction(label,mount.dataset.session,config,svgEl);
+    };
+    tools.append(b);
+  }
   applyZoom(zoomCache.get(mount) ?? 1);
   return tools;
 }
@@ -1084,6 +1092,8 @@ export function renderVisualization(mount, configOverride) {
   bindTooltip(canvas);
   if (["pie", "donut"].includes(config.type)) canvas.appendChild(pieLegend(config));
   mount.appendChild(canvas);
+  if (config.source || config.type==="pinout") mount.appendChild(html("small","agviz-origin",
+    (isEnglish()?"Source · ":"来源 · ")+String(config.source || (isEnglish()?"Unverified dimensions · diagram only":"尺寸未经核对，仅供示意"))));
   const legend = extraLegend ? renderLegendItems(extraLegend) : chartLegend(config);
   if (legend) mount.appendChild(legend);
   renderCache.set(mount, config);

@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "test:vite": "node tests/runtime-graph.vite-smoke.mjs",
     "test:vite:rtos": "node tests/runtime-rtos.vite-smoke.mjs",
+    "test:vite:materials": "node tests/agent-materials.vite-smoke.mjs",
     "test:vite:agent": "node tests/agent-typography.vite-smoke.mjs",
     "test:vite:agent-stop": "node tests/agent-stop.vite-smoke.mjs",
     "test:flash": "node tests/flash-rom.unit.mjs",
@@ -51,7 +52,11 @@
     "@tauri-apps/plugin-autostart": "^2.7.0",
     "@tauri-apps/plugin-dialog": "^2.8.2",
     "@tauri-apps/plugin-fs": "^2.7.0",
+    "fflate": "^0.8.4",
     "i18next": "^26.6.0",
+    "katex": "^0.19.1",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
     "uplot": "^1.6.32"
   },
   "devDependencies": {

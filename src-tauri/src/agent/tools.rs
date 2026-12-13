@@ -278,15 +278,24 @@ pub fn catalog() -> Vec<ToolDef> {
     );
     push(
         "workspace_read",
-        "读文本文件（只读）。相对路径按工作区解析；绝对路径可直接读取，包括工作区外项目。一次可以给 path，或 paths 数组批量读（推荐）。完全访问模式下 workspace_edit/write/mkdir 也可使用工作区外绝对路径。",
+        "读文本、PDF、DOCX、XLSX、PPTX，扫描页可 OCR。文档用 page 分页，输出引用保留 [路径#p页码]。相对路径按工作区解析；绝对路径可直接读取，包括工作区外项目。一次可以给 path，或 paths 数组批量读（推荐）。完全访问模式下 workspace_edit/write/mkdir 也可使用工作区外绝对路径。",
         json!({"type":"object","properties":{
             "path":{"type":"string","description":"单个文件；相对工作区或绝对路径"},
             "paths":{"type":"array","items":{"type":"string"},"description":"批量读取多个文件"},
+            "page":{"type":"integer","minimum":1,"description":"PDF 页、幻灯片、工作表或 Word 段落组，从 1 起"},
+            "ocr":{"type":"boolean","description":"强制 OCR 此 PDF 页，无文字时自动 OCR"},
+            "offset":{"type":"integer","minimum":0,"description":"文本字节偏移，或文档页内字符偏移"},
             "start_line":{"type":"integer","description":"可选，从第几行开始读（1 基，适合大文件分页）"},
             "end_line":{"type":"integer","description":"可选，读到第几行（含）"},
             "max_bytes":{"type":"integer","description":"默认 65536"}
         }}),
         false,
+    );
+    push(
+        "latex_report",
+        "离线编译完整 LaTeX 文档为 PDF，返回附件引用并保存可编辑版本。限 article/report，fontspec、geometry、graphicx、amsmath、amssymb、booktabs 等，中文用 Microsoft YaHei。禁止自定义宏及外部文件。可选 figure 为 visualize JSON 对象，文中用 \\includegraphics[width=0.8\\linewidth]{figure.png}。",
+        json!({"type":"object","properties":{"source":{"type":"string"},"title":{"type":"string"},"figure":{"type":"object"}},"required":["source"]}),
+        true,
     );
     push(
         "workspace_write",
@@ -1600,7 +1609,7 @@ fn subagent_spawn(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         let _ = store::session_delete(ctx.app, &sub.id);
         return Err(format!("子会话元数据写入失败，已取消启动：{e}"));
     }
-    if let Err(e) = crate::agent::agent_send(ctx.app.clone(), sub.id.clone(), task, None) {
+    if let Err(e) = crate::agent::agent_send(ctx.app.clone(), sub.id.clone(), task, None, None) {
         let _ = store::session_delete(ctx.app, &sub.id);
         return Err(format!("启动子会话失败：{e}"));
     }
@@ -1728,8 +1737,10 @@ fn parallel_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                 super::CURRENT_STOP.with(|slot| *slot.borrow_mut() = worker_stop);
                 let approve = |_: &str, _: &Value| Err("parallel_read 不执行危险工具".to_string());
                 let allowed = |_: &str, _: &Value| true;
-                let host = |_: &str, _: &Value, _: u64| {
-                    Err("parallel_read 不执行 host 工具".to_string())
+                let host = |tool: &str, args: &Value, ms: u64| {
+                    if tool != "document_read" {return Err("parallel_read 不执行 host 工具".to_string());}
+                    let state=app.state::<std::sync::Arc<super::AgentState>>();
+                    super::host_call(&app,&state,&sid,tool,args,ms)
                 };
                 let log = |_: &str| {};
                 let st = app.state::<std::sync::Arc<super::AgentState>>().inner().clone();
@@ -2153,6 +2164,9 @@ mod tests {
             assert!(names.contains(&n), "缺工具 {n}");
         }
         assert!(is_dangerous("workspace_run"));
+        assert!(is_dangerous("latex_report"));
+        assert!(is_mutating_for_readonly("latex_report"));
+        assert!(is_host("latex_report"));
         assert!(is_dangerous("workspace_test"));
         assert!(is_dangerous("workspace_check"));
         assert!(is_dangerous("subagent_spawn"));
@@ -2515,7 +2529,7 @@ pub fn tool_category(name: &str) -> &'static str {
         || name.starts_with("parallel_")
         || name.starts_with("tool_")
         || name.starts_with("web_")
-        || matches!(name, "local_run" | "output_read")
+        || matches!(name, "local_run" | "output_read" | "latex_report")
     {
         "工作区与执行"
     } else if name.starts_with("device_") || name.starts_with("firmware_") || name == "flash" {
@@ -2586,7 +2600,7 @@ pub fn is_core_tool(name: &str) -> bool {
 pub fn is_dangerous(name: &str) -> bool {
     matches!(
         name,
-        "link_send" | "device_push" | "firmware_upgrade" | "flash" | "local_run" | "workspace_run" | "workspace_test" | "workspace_check" | "subagent_spawn" | "port_write" | "flow_set" | "flow_add_node" | "flow_connect" | "flow_delete"
+        "latex_report" | "link_send" | "device_push" | "firmware_upgrade" | "flash" | "local_run" | "workspace_run" | "workspace_test" | "workspace_check" | "subagent_spawn" | "port_write" | "flow_set" | "flow_add_node" | "flow_connect" | "flow_delete"
             | "web_download" | "browser_click" | "browser_fill" | "desktop_action"
             | "port_open" | "port_close" | "link_open" | "link_close"
             | "ssh_run"
@@ -2633,6 +2647,7 @@ fn is_mutating_for_readonly(name: &str) -> bool {
     matches!(
         name,
         "workspace_write"
+            | "latex_report"
             | "workspace_edit"
             | "workspace_mkdir"
             | "device_pull"
@@ -3139,7 +3154,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
         "tool_load" => tool_load(ctx, args),
         "tool_refresh" => tool_refresh(ctx, args),
         "ssh_run" => ssh_run(ctx, args),
-        other if other.starts_with("mcp__") => super::mcp::call_by_full_name(ctx.app, other, args),
+        other if other.starts_with("mcp__") => super::mcp::call_by_full_name(ctx.app, other, args, &ctx.workspace),
         other if !is_known(other) => Err(format!("不认识工具 {other}")),
         other => Err(format!("工具 {other} 还没实现")),
     }
@@ -4795,11 +4810,17 @@ fn workspace_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             if paths.is_empty() {
                 return Err("paths 不能为空".into());
             }
-            let max = arg_u64(args, "max_bytes", 32_768) as usize;
+            let max = arg_u64(args, "max_bytes", 32_768).clamp(16,262144) as usize;
             let mut out = Vec::new();
             for p in paths {
                 let rel = p.as_str().ok_or("paths 里必须是字符串")?;
                 let path = store::resolve_read_path(&ctx.workspace, rel)?;
+                if super::materials::document_path(&path) {
+                    let mut one=args.clone(); one["path"]=json!(rel); one["max_bytes"]=json!(max);
+                    if let Some(obj)=one.as_object_mut(){obj.remove("paths");}
+                    out.push((ctx.host)("document_read",&one,90000)?);
+                    continue;
+                }
                 let (cut, total) = read_file_capped(&path, max)
                     .map_err(|e| format!("读不了 {rel}: {e}"))?;
                 let suffix = if total > cut.len() as u64 {
@@ -4815,38 +4836,34 @@ fn workspace_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             return Ok(out.join("\n\n"));
         }
         let rel = arg_str(args, "path").ok_or("缺少 path")?;
-        let max = arg_u64(args, "max_bytes", 65_536) as usize;
-        let start_line = args.get("start_line").and_then(|v| v.as_u64()).map(|n| n.max(1) as usize);
-        let end_line = args.get("end_line").and_then(|v| v.as_u64()).map(|n| n.max(1) as usize);
+        let max = arg_u64(args, "max_bytes", 65_536).clamp(16,262144) as usize;
         let path = store::resolve_read_path(&ctx.workspace, &rel)?;
-        if start_line.is_some() || end_line.is_some() {
-            let (raw, total) = read_file_capped(&path, max.max(512 * 1024))
-                .map_err(|e| format!("读不了 {rel}: {e}"))?;
-            let text = text_and_hex(&raw);
-            let lines: Vec<&str> = text.lines().collect();
-            let from = start_line.unwrap_or(1).saturating_sub(1).min(lines.len());
-            let to = end_line.unwrap_or(lines.len()).min(lines.len()).max(from);
-            let mut body = lines[from..to]
-                .iter()
-                .enumerate()
-                .map(|(idx, l)| format!("{}: {l}", from + idx + 1))
-                .collect::<Vec<_>>()
-                .join("\n");
-            if total > raw.len() as u64 {
-                body.push_str(&format!("\n…(文件共 {total} 字节，仅扫描前 {} 字节)", raw.len()));
-            }
-            return Ok(truncate_chars(body, max.max(8_000)));
+        if super::materials::document_path(&path) {
+            return (ctx.host)("document_read",args,90000);
         }
-        let (cut, total) = read_file_capped(&path, max)
-            .map_err(|e| format!("读不了 {rel}: {e}"))?;
-        let mut body = text_and_hex(&cut);
-        if total > cut.len() as u64 {
-            body.push_str(&format!(
-                "\n…(已截断：显示 {} / {} 字节；可用 start_line/end_line 分页读取)",
-                cut.len(),
-                total
-            ));
+        if args.get("start_line").is_some() || args.get("end_line").is_some() {
+            let from=arg_u64(args,"start_line",1).max(1);
+            let end=arg_u64(args,"end_line",u64::MAX);
+            let (raw,line,cut)=super::materials::read_lines(&path,from,end,max)?;
+            let text=text_and_hex(&raw);
+            let mut body=text.lines().enumerate().map(|(i,s)|format!("{}: {s}",from+i as u64)).collect::<Vec<_>>().join("\n");
+            if cut {body.push_str(&format!("\n…截断于第 {line} 行，下一次从该行续读，超长单行请用 offset"));}
+            return Ok(body);
         }
+        use std::io::{Read,Seek,SeekFrom};
+        let offset=arg_u64(args,"offset",0);
+        let mut f=std::fs::File::open(&path).map_err(|e|e.to_string())?;
+        let total=f.metadata().map_err(|e|e.to_string())?.len();
+        if offset>total {return Err("offset exceeds file size".into());}
+        f.seek(SeekFrom::Start(offset)).map_err(|e|e.to_string())?;
+        let mut cut=Vec::new();
+        f.take(max as u64).read_to_end(&mut cut).map_err(|e|e.to_string())?;
+        if let Err(e)=std::str::from_utf8(&cut) {
+            if e.error_len().is_none() && offset+(cut.len() as u64) < total {cut.truncate(e.valid_up_to());}
+        }
+        let next=offset+cut.len() as u64;
+        let mut body=text_and_hex(&cut);
+        if total>next {body.push_str(&format!("\n…已截断，下一段 offset={next}，共 {total} 字节"));}
         Ok(body)
     })
 }

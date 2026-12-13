@@ -12,6 +12,8 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+base64 = "0.22"
+tempfile = "3"
 image = { version = "0.24.9", features = ["jpeg", "png"] }
 screenshots = "0.8.10"
 # image-png：内嵌 icons/icon.png 做兜底图标（任务栏/托盘都要）

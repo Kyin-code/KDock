@@ -163,6 +163,7 @@ export function createLocalData({ invoke, en, toast, escapeHtml }) {
     const fileKeys = keys.filter((k) => k !== "local");
     try {
       if (fileKeys.length) await invoke("cache_delete", { keys: fileKeys });
+      if (fileKeys.includes("sessions")) await (await import("./agent-materials.js")).forget();
       if (clearLocal) {
         for (const k of Object.keys(localStorage)) {
           if (k.startsWith("kdock_") || k.startsWith("h7test_")) localStorage.removeItem(k);

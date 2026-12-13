@@ -17,6 +17,7 @@ pub mod fingerprint;
 pub mod llm;
 pub mod mcp;
 pub mod pricing;
+pub mod materials;
 pub mod sandbox;
 pub mod schedule;
 pub mod store;
@@ -99,6 +100,8 @@ pub struct RunHandle {
     pub stop: Arc<AtomicBool>,
     /// 运行中用户"补充"的话：等这一轮的下一个边界再并进对话。
     pub pending: Mutex<Vec<String>>,
+    // Per-run only. Do not persist binary data or replay it to another provider.
+    vision: Vec<String>,
 }
 
 impl RunHandle {
@@ -106,6 +109,7 @@ impl RunHandle {
         Self {
             stop: Arc::new(AtomicBool::new(false)),
             pending: Mutex::new(Vec::new()),
+            vision: Vec::new(),
         }
     }
 }
@@ -1613,7 +1617,7 @@ fn state_note(
         );
     }
     parts.push(
-        "消息图表=可用（```visualize JSON``` 支持 line/area/bar/barh/scatter/pie/donut/sparkline/pinout/bitfield/timing/svg，也可直接输出 ```svg``` 矢量图）"
+        "workspace_read 支持 PDF/DOCX/XLSX/PPTX，page 从 1 起，引用附件原文写 [文件相对路径#p页码]。图像只在本轮有图片块时可见，否则使用 image_ocr 并说明限制。生成 PDF 用 tool_load 加载 latex_report，失败时提供完整的 latex 围栏代码（article + fontspec，中文用 Microsoft YaHei）。公式用 $...$ 或 $$...$$。封装必须核对型号、脚数和手册，source 写明出处页码，未知尺寸标示意。消息图表=可用（```visualize JSON``` 支持 line/area/bar/barh/scatter/pie/donut/sparkline/pinout/bitfield/timing/svg，也可直接输出 ```svg``` 矢量图）"
             .to_string(),
     );
     if !goal.trim().is_empty() {
@@ -2771,6 +2775,7 @@ fn run_turn(
 
     // goal / 称呼这类"会话状态"走注记（见 Event::State），不再进系统提示
     let _ = append_state_note(&app, &session_id);
+    let vision_turn = messages.first().cloned().unwrap_or_default();
     let result: Result<(), String> = (|| {
         for text in &messages {
             store::session_append(
@@ -2842,11 +2847,12 @@ fn run_turn(
             // 工具定义也在 prompt 里，估算时得一起算，否则阈值永远踩不准（estimate_tokens 已按 token 估算，不能再 / 4）
             let tools_est =
                 llm::estimate_tokens(&serde_json::to_string(&tools_schema).unwrap_or_default());
-            let (messages, trim) = trim_for_request_detailed(
+            let (mut messages, trim) = trim_for_request_detailed(
                 events_to_messages(&app, &session_id, &events, &ws),
                 budget_now.max(1),
-                tools_est,
+                tools_est + handle.vision.len() * 2048,
             );
+            materials::add_vision(&mut messages, &vision_turn, &handle.vision);
             if trim.before > trim.trigger || trim.did_trim {
                 let reported = store::session_meta_of(&app, &session_id)
                     .map(|m| m.last_tokens)
@@ -3322,6 +3328,7 @@ pub fn agent_send(
     session_id: String,
     text: String,
     provider_id: Option<String>,
+    vision: Option<materials::VisionInput>,
 ) -> Result<Value, String> {
     let st = app.state::<Arc<AgentState>>().inner().clone();
     if text.trim().is_empty() {
@@ -3341,10 +3348,15 @@ pub fn agent_send(
         provider.effective_reasoning_effort(&meta.reasoning_effort);
     // **同步占坑**：判断和插入/排队在同一把锁里。运行中的补充消息进入
     // pending；run_turn 收尾时会在同一把锁下接续，不会落进已脱离 map 的句柄。
-    let handle = Arc::new(RunHandle::new());
+    let mut new_run = RunHandle::new();
+    if let Some(input) = vision {
+        new_run.vision = input.check(&provider)?;
+    }
+    let handle = Arc::new(new_run);
     {
         let mut g = st.runs.lock().map_err(|_| "run mutex".to_string())?;
         if let Some(cur) = g.get(&session_id).cloned() {
+            if !handle.vision.is_empty() { return Err("请等当前轮结束后再发送图片".into()); }
             if cur.stop.load(Ordering::Relaxed) {
                 return Err("当前轮正在停止，等会话空闲后再发送".into());
             }

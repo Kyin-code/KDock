@@ -82,8 +82,20 @@ function parsePair(val, fallback) {
 }
 
 export function resolvePackageSpec(config) {
-  const pkgRaw = String(config.package || config.pkg || "LQFP-64").trim();
+  const pkgRaw = String(config.package || config.pkg || "").trim();
   const upper = pkgRaw.toUpperCase();
+  const label = /^((?:LF|TF|UF|F)?BGA|WLCSP|CSP|(?:V|W|U|H|HV)?QFN|UFQFPN|MLF|DFN|WSON|USON|P?DIP|TSSOP|SSOP|MSOP|TSOP|SOIC|SOP|[TLPM]?QFP)[ -]?(\d+)?$/.exec(upper);
+  if (!label) throw Error("Unsupported package / 不支持的封装 " + pkgRaw);
+  if ((config.view && config.view !== "top") || (config.pin1 && config.pin1 !== "top-left") ||
+      (config.direction && config.direction !== "ccw")) {
+    throw Error("Top view, upper-left Pin 1, CCW only / 仅支持顶视图、左上角 Pin 1、逆时针编号");
+  }
+  for (const k of ["pitch_mm","lead_span_mm","lead_width_mm","lead_length_mm","ball_mm","body_mm","ep_mm"]) {
+    if (config[k]==null || (k==="ep_mm" && config[k]===false)) continue;
+    const values = Array.isArray(config[k]) ? config[k] : [config[k]];
+    if ((Array.isArray(config[k]) && (!["ep_mm","body_mm"].includes(k) || values.length!==2)) ||
+        values.some(v=>typeof v!=="number" || v<0.001 || v>500)) throw Error("Invalid dimension / 无效尺寸 " + k);
+  }
   let family = "qfp";
   let familyLabel = "LQFP";
   if (/\b(BGA|LFBGA|TFBGA|UFBGA|FBGA|WLCSP|CSP)\b|BGA|WLCSP/.test(upper)) {
@@ -106,21 +118,14 @@ export function resolvePackageSpec(config) {
     familyLabel = /TQFP/.test(upper) ? "TQFP" : "LQFP";
   }
 
-  const countMatch = /(\d{1,3})\s*$/.exec(upper.replace(/[^A-Z0-9]+$/g, ""));
-  let pinCount = Number(config.pin_count ?? config.pins_count ?? config.count);
-  if (!Number.isFinite(pinCount) || pinCount <= 0) {
-    pinCount = countMatch ? Number(countMatch[1]) : (family === "bga" ? 64 : family === "dip" || family === "soic" ? 16 : 64);
+  familyLabel = label[1];
+  const counts = [label[2], config.pin_count, config.pins_count, config.count].filter(v=>v!=null).map(Number);
+  const pinCount = counts[0];
+  if (!Number.isInteger(pinCount) || pinCount<4 || pinCount>256 || counts.some(v=>v!==pinCount)) {
+    throw Error("Invalid/conflicting pin count / 引脚数须明确且一致 (4–256) " + pkgRaw);
   }
-  pinCount = Math.max(4, Math.min(256, Math.round(pinCount)));
-
   const isQuad = family === "qfp" || family === "qfn";
-  const isDual = family === "dip" || family === "soic" || family === "dfn";
-  if (isQuad && pinCount % 4 !== 0) {
-    pinCount = Math.max(8, Math.round(pinCount / 4) * 4);
-  } else if (isDual && pinCount % 2 !== 0) {
-    pinCount = Math.max(4, Math.round(pinCount / 2) * 2);
-  }
-
+  if (family !== "bga" && pinCount % (isQuad?4:2)) throw Error("Unequal sides unsupported / 无法等分引脚 " + pkgRaw);
   let body;
   let leadSpan;
   let pitch;
@@ -136,7 +141,7 @@ export function resolvePackageSpec(config) {
       rows = rows || side;
       cols = cols || Math.ceil(pinCount / rows);
     }
-    pinCount = rows * cols;
+    if (![rows,cols].every(v=>Number.isInteger(v)&&v>0) || rows*cols!==pinCount) throw Error("BGA rows × cols ≠ pin count / 球阵列与脚数不符");
     pitch = Number(config.pitch_mm) > 0 ? Number(config.pitch_mm) : (rows >= 10 ? 0.5 : 0.8);
     body = parsePair(config.body_mm, [
       Number(((cols - 1) * pitch + 2 * pitch).toFixed(2)),
@@ -193,6 +198,7 @@ export function resolvePackageSpec(config) {
     }
   }
 
+  if ((family !== "bga" && leadW>pitch) || leadSpan < body[0] || (ep && (ep[0]>body[0] || ep[1]>body[1]))) throw Error("Inconsistent dimensions / 尺寸冲突");
   return {
     raw: pkgRaw,
     family,
@@ -219,14 +225,18 @@ export function resolvePackageSpec(config) {
 function normalizePinMap(rawPins) {
   const map = new Map();
   if (!rawPins) return map;
+  const put=(key,value)=>{
+    if(map.has(key)) throw Error("Duplicate pin / 重复引脚 " + key);
+    map.set(key,value);
+  };
   if (Array.isArray(rawPins)) {
     rawPins.forEach((entry, idx) => {
       if (entry == null) return;
       if (typeof entry === "string") {
-        map.set(String(idx + 1), { name: entry.trim(), group: "", color: "", desc: "" });
+        put(String(idx + 1), { name: entry.trim(), group: "", color: "", desc: "" });
       } else if (typeof entry === "object") {
         const key = String(entry.pin ?? entry.ball ?? entry.id ?? (idx + 1)).trim().toUpperCase();
-        map.set(key, {
+        put(key, {
           name: String(entry.name || entry.label || "").trim(),
           group: String(entry.group || "").trim().toLowerCase(),
           color: String(entry.color || "").trim(),
@@ -238,9 +248,9 @@ function normalizePinMap(rawPins) {
     for (const [k, entry] of Object.entries(rawPins)) {
       const key = String(k).trim().toUpperCase();
       if (typeof entry === "string") {
-        map.set(key, { name: entry.trim(), group: "", color: "", desc: "" });
+        put(key, { name: entry.trim(), group: "", color: "", desc: "" });
       } else if (entry && typeof entry === "object") {
-        map.set(key, {
+        put(key, {
           name: String(entry.name || entry.label || "").trim(),
           group: String(entry.group || "").trim().toLowerCase(),
           color: String(entry.color || "").trim(),
@@ -400,6 +410,13 @@ export function buildPinoutLayout(config, { isEnglish = false } = {}) {
     }
   }
 
+  const assigned=new Set();
+  for (const key of pinMap.keys()) {
+    const pin=pins.find(p=>p.key===key || String(p.num)===key);
+    if(!pin || assigned.has(pin.num)) throw Error("Invalid or duplicate pin / 无效或重复引脚 " + key);
+    assigned.add(pin.num);
+  }
+  spec.missing=pins.filter(p=>!p.name).length;
   return {
     spec,
     pins,
@@ -714,6 +731,9 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
     `${isEnglish ? "Body" : "本体"} ${spec.bodyH} mm`,
     { vertical: true, offset: 11 });
 
+  const warning = (isEnglish ? "Diagram · Unnamed pins " : "示意图 · 未标注引脚 ") + spec.missing;
+  svg.appendChild(el("text", {x:cx,y:viewH-22,"text-anchor":"middle",class:"agviz-dim-text"},warning));
+  svg.appendChild(el("desc", {}, String(config.source || warning)));
   const footText = `${spec.displayName} · ${spec.bodyW}×${spec.bodyH} mm · Pitch ${spec.pitch} mm${!isLeadless ? ` · Lead Span ${spec.leadSpan} mm` : ""}${spec.ep ? ` · EP ${spec.ep[0]}×${spec.ep[1]} mm` : ""}${spec.landPattern ? (isEnglish ? " · Land Pattern" : " · 含焊盘") : ""}`;
   svg.appendChild(el("text", {
     x: cx, y: viewH - 8, "text-anchor": "middle", class: "agviz-dim-text",
@@ -735,7 +755,7 @@ function drawBga(config, layout, { color, isEnglish = false }) {
   const padL = 42;
   const padT = 44;
   const padR = 36;
-  const padB = 34;
+  const padB = 50;
   const viewW = Math.round(bodyW + padL + padR);
   const viewH = Math.round(bodyH + padT + padB);
   const bx = padL;
@@ -751,6 +771,9 @@ function drawBga(config, layout, { color, isEnglish = false }) {
   });
   svg.appendChild(el("title", {}, config.title || spec.displayName));
 
+  const warning=(isEnglish ? "Diagram · Unnamed pins " : "示意图 · 未标注引脚 ") + spec.missing;
+  svg.appendChild(el("desc", {}, String(config.source || warning)));
+  svg.appendChild(el("text", {x:viewW/2,y:viewH-24,"text-anchor":"middle",class:"agviz-dim-text"},warning));
   const ch = Math.max(10, step * 0.5);
   const d = `M${bx + ch},${by} L${bx + bodyW},${by} L${bx + bodyW},${by + bodyH} L${bx},${by + bodyH} L${bx},${by + ch} Z`;
   svg.appendChild(el("path", { d, class: "agviz-ic-shell" }));
