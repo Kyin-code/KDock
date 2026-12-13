@@ -468,7 +468,7 @@ function renderWave() {
   const rowsWant = LA.chans.length + LA.dec.filter((d) => d.on !== false).length;
   const minH = Math.max(260, Math.round(rowsWant * 26 * LA.rowScale + 44));
   const grid = wrap.parentElement;
-  if (grid && grid.style.minHeight !== minH + "px") grid.style.minHeight = minH + "px";
+  if (grid && grid.style.getPropertyValue("--la-min-height") !== minH + "px") grid.style.setProperty("--la-min-height", minH + "px");
   if (wrap.style.minHeight !== minH + "px") wrap.style.minHeight = minH + "px";
   const { W, H } = laSize();
   if (W < 4 || H < 4) return;          // 还没布局好（隐藏中）就别画，否则画布被压成 0×0

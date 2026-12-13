@@ -1,5 +1,7 @@
 // English UI dictionary for KDock (deduplicated canonical map).
 export const EN = {
+  "更多参数": "More settings",
+  "完整配置": "Full setup",
   "调试": "Debug",
   "设备": "Device",
   "工具": "Tools",

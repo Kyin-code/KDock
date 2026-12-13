@@ -1269,6 +1269,7 @@
               <span class="lb">算式</span>
               <input id="calc-expr" class="calcexprin" spellcheck="false"
                 placeholder="0x1F &amp; (0x0F &lt;&lt; 2)   ·   1.5e3 * 2   ·   (1&lt;&lt;16)-1   ·   ~0 &amp; 0xFF" />
+              <button class="btn small narrow-only" id="calc-show-history" aria-expanded="false" aria-controls="calc-history-pane">历史</button>
               <button id="calc-go" class="btn primary" title="算一次（回车同效）">=</button>
             </div>
             <div class="calcbody">
@@ -1702,7 +1703,7 @@
             <div id="sq-canvas" class="seqcanvas" tabindex="0">
               <svg id="sq-edges" class="seqedges"><g id="sq-edges-g"></g></svg>
               <div id="sq-nodes" class="seqnodes"></div>
-              <div class="seqhint lb">每个「步骤」绑一个连接（主连接#N / 中控连接 / 临时串口 / 临时 TCP·UDP / 本机命令），发完可勾「等待数据」；拖底部圆点连线，滚轮缩放，Delete 删除选中项</div>
+              <div class="seqhint lb" title="每个「步骤」绑一个连接（主连接#N / 中控连接 / 临时串口 / 临时 TCP·UDP / 本机命令），发完可勾「等待数据」；拖底部圆点连线，滚轮缩放，Delete 删除选中项">每个「步骤」绑一个连接（主连接#N / 中控连接 / 临时串口 / 临时 TCP·UDP / 本机命令），发完可勾「等待数据」；拖底部圆点连线，滚轮缩放，Delete 删除选中项</div>
             </div>
           </div>
           <div class="vsplit" id="sq-log-grip" title="拖动调整日志高度"></div>
@@ -2387,6 +2388,7 @@
           <div class="btnrow">
             <button id="open" class="btn primary">连接</button>
             <button id="close" class="btn">断开</button>
+            <button type="button" class="btn small narrow-only" data-expand="link" aria-expanded="false">更多参数</button>
           </div>
           <div class="cardtitle">统计</div>
           <div id="stats" class="stats">—</div>
@@ -2755,7 +2757,7 @@
         </div>
 
         <!-- 计算器参数：这里只放历史记录（标记过的才会留下），值本身在中间显示区 -->
-        <div class="parampane" data-param="calc" hidden>
+        <div class="parampane" id="calc-history-pane" data-param="calc" hidden>
           <div class="cardtitle">历史记录
             <span class="grow"></span>
             <span id="calc-hist-count" class="lb"></span>
@@ -2890,6 +2892,7 @@
         </div>
         <!-- 烧录参数 -->
         <div class="parampane" data-param="flash" hidden>
+          <button type="button" class="btn small narrow-only" data-expand="flash" aria-expanded="false">完整配置</button>
           <details class="adv" id="fl-tools-box">
             <summary>烧录工具路径</summary>
             <div class="field">
@@ -3242,6 +3245,11 @@
 
         <!-- 逻辑分析仪参数 -->
         <div class="parampane" data-param="logic" hidden>
+          <div class="narrow-only la-tabs">
+            <button class="btn small" data-decode="setup" aria-pressed="true">解码器</button>
+            <button class="btn small" data-decode="results" aria-pressed="false">解码结果</button>
+          </div>
+          <div class="la-setup">
           <div class="cardtitle">解码器</div>
           <div class="btnrow">
             <select id="la-proto" class="tight" title="协议"></select>
@@ -3249,9 +3257,12 @@
           </div>
           <div id="la-dec-list" class="ladeclist"></div>
 
+          </div>
+          <div class="la-results">
           <div class="cardtitle">解码结果<span class="grow"></span><span id="la-dec-count" class="lb"></span></div>
           <div id="la-dec-results" class="ladecresults"></div>
           <p class="hint">缩小时波形上的标签会自动避让；完整结果始终在这里。</p>
+          </div>
 
           <details class="adv">
             <summary>数据来源与采样率</summary>

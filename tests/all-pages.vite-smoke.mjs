@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { mockDesktop } from "./mock-desktop.mjs";
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1488,6 +1490,65 @@ try {
 
   // Resolution / UI zoom matrix. Representative pages cover the densest
   // layouts (Agent, runtime, scope, env, browser, USB and tools).
+  // Use the production entry point for generated nodes, keypad and SVG geometry.
+  const app = await browser.newPage({ viewport: { width: 1280, height: 860 }, reducedMotion: "reduce" });
+  app.setDefaultTimeout(5000);
+  await mockDesktop(app);
+  await app.addInitScript(() => localStorage.setItem("kdock_seq_log_h", "460"));
+  await app.goto(`http://127.0.0.1:${port}/`);
+  await app.waitForFunction(() => window.__xferTabs);
+  const show = async (tab, target) => {
+    await app.locator(`.navitem[data-tab="${tab}"]`).evaluate((el) => el.click());
+    await app.waitForSelector(target, { timeout: 5000 });
+    await app.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  };
+  await show("seq", ".seqnode.k-start");
+  for (const [width, height] of [[1280,860], [1024,768], [980,700], [960,640], [900,600]]) {
+    await app.setViewportSize({ width, height });
+    await app.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    const [canvas, log, node] = await Promise.all(["#sq-canvas", "#sq-logbox", ".seqnode.k-start"]
+      .map((sel) => app.locator(sel).first().boundingBox()));
+    assert.ok(canvas.y + canvas.height <= log.y && node.y >= canvas.y && node.x >= canvas.x &&
+      node.y + node.height <= canvas.y + canvas.height && node.x + node.width <= canvas.x + canvas.width,
+      JSON.stringify({ width, height, canvas, log, node }));
+  }
+  await show("calc", "#calc-pad button");
+  const digits = await app.evaluate(() => Array.from({ length: 10 }, (_, n) => {
+    const { x, y } = document.querySelector(`#calc-pad [data-act="d:${n}"]`).getBoundingClientRect();
+    return { x, y };
+  }));
+  for (const n of [7, 4, 1]) {
+    const [a,b,c] = digits.slice(n, n+3);
+    assert.ok(a.y === b.y && a.y === c.y && a.x < b.x && b.x < c.x && a.x === digits[0].x, JSON.stringify(digits));
+  }
+  assert.ok(digits[7].y < digits[4].y && digits[4].y < digits[1].y && digits[1].y < digits[0].y);
+  await app.click("#calc-show-history");
+  assert.ok(await app.isVisible("#calc-hist-clear"));
+  await show("logic", "#la-demo");
+  await app.click("#la-demo");
+  await app.waitForSelector("#la-labels .lalabel:not(.ladec)", {timeout:5000});
+  const waves = await app.evaluate(() => {
+    const wrap = document.querySelector("#la-wrap").getBoundingClientRect();
+    const params = document.querySelector(".params").getBoundingClientRect();
+    const bottom = document.querySelector(".lagrid").getBoundingClientRect().bottom;
+    const rows = [...document.querySelectorAll("#la-labels .lalabel:not(.ladec)")].map(el => el.getBoundingClientRect());
+    return { height: wrap.height, params: params.height, count: rows.filter(r => r.bottom <= Math.min(wrap.bottom,params.y,bottom) && r.top >= wrap.top).length };
+  });
+  assert.ok(waves.params <= 175 && waves.count >= 4, JSON.stringify(waves));
+  await show("link", '[data-expand="link"]');
+  await app.click('[data-expand="link"]');
+  await app.waitForSelector("#serial-dtr", {timeout:3000});
+  await app.click("#serial-dtr");
+  const checked = await app.isChecked("#serial-dtr");
+  await app.setViewportSize({ width:1280, height:860 });
+  assert.equal(await app.isChecked("#serial-dtr"), checked);
+  await app.setViewportSize({ width:900, height:600 });
+  assert.equal(await app.isChecked("#serial-dtr"), checked);
+  await show("flash", '[data-expand="flash"]');
+  await app.click('[data-expand="flash"]');
+  await app.waitForSelector("#fl-tool-openocd", {timeout:3000});
+  await app.close();
+
   const matrixPages = ["link", "agent", "kb", "env", "runtime", "scope", "logic", "usb", "calc"];
   const matrix = [
     { name: "1920x1080@100", width: 1920, height: 1080, scale: 1 },

@@ -5062,7 +5062,7 @@ function bindInpaneResize() {
   let sy = 0, h0 = 0;
   grip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
-    sy = e.clientY; h0 = box.getBoundingClientRect().height;
+    sy = e.clientY; h0 = box.offsetHeight;
     grip.classList.add("dragging");
     try { grip.setPointerCapture(e.pointerId); } catch (_) {}
     e.preventDefault(); e.stopPropagation();
@@ -8905,7 +8905,23 @@ function bindLogResize(gripId, boxId, key) {
   const grip = $(gripId), box = $(boxId);
   if (!grip || !box) return;
   const saved = Number(localStorage.getItem(key) || 0);
-  if (saved > 40) box.style.height = saved + "px";
+  // Keep a wide-window preference intact while the canvas is temporarily short.
+  const limit = (want) => {
+    const parent = box.parentElement;
+    const h = parent.clientHeight;
+    if (!h) return want;
+    let max = h * 0.7;
+    if (boxId === "sq-logbox") {
+      const top = parent.querySelector(".framebox.grow");
+      const reserved = h - top.offsetHeight - box.offsetHeight;
+      max = Math.min(h * 0.35, h - reserved - 140);
+    }
+    return Math.max(66, Math.min(want, Math.floor(max)));
+  };
+  let preferred = saved > 40 ? saved : box.offsetHeight || 148;
+  const restore = () => { box.style.height = limit(preferred) + "px"; };
+  if (saved > 40) restore();
+  if (boxId === "sq-logbox") new ResizeObserver(restore).observe(box.parentElement);
   let sy = 0, h0 = 0;
   grip.addEventListener("pointerdown", (e) => {
     sy = e.clientY; h0 = box.getBoundingClientRect().height;
@@ -8915,14 +8931,14 @@ function bindLogResize(gripId, boxId, key) {
   });
   grip.addEventListener("pointermove", (e) => {
     if (!grip.classList.contains("dragging")) return;
-    const pane = box.parentElement.getBoundingClientRect().height;
-    const want = Math.max(66, Math.min(h0 - (e.clientY - sy), Math.round(pane * 0.7)));
+    const want = limit(h0 - (e.clientY - sy) / (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale")) || 1));
     box.style.height = want + "px";
   });
   const done = () => {
     if (!grip.classList.contains("dragging")) return;
     grip.classList.remove("dragging");
-    localStorage.setItem(key, String(Math.round(box.getBoundingClientRect().height)));
+    preferred = box.offsetHeight;
+    localStorage.setItem(key, String(preferred));
     sqRedrawEdges && sqRedrawEdges();
     chartResize && chartResize();
   };
@@ -15103,6 +15119,30 @@ async function main() {
 
   applyLang(LANG);
   bindTitleBar();
+  for (const btn of document.querySelectorAll("[data-expand]")) {
+    btn.onclick = () => {
+      const pane = btn.closest(".parampane");
+      const open = pane.classList.toggle("expanded");
+      btn.setAttribute("aria-expanded", String(open));
+      if (open) {
+        const adv = pane.querySelector("[data-mode]:not([hidden]) details.adv, #fl-tools-box");
+        if (adv) adv.open = true;
+      }
+      btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+  }
+  $("calc-show-history").onclick = (e) => {
+    const btn = e.currentTarget;
+    const open = btn.getAttribute("aria-expanded") !== "true";
+    if (open) setNoParam(false, false);
+    btn.setAttribute("aria-expanded", String(open));
+  };
+  for (const btn of document.querySelectorAll("[data-decode]")) {
+    btn.onclick = () => {
+      for (const item of btn.parentElement.children) item.setAttribute("aria-pressed", String(item === btn));
+      btn.closest(".params").scrollTop = 0;
+    };
+  }
   bindLogResize("sq-log-grip", "sq-logbox", "kdock_seq_log_h");
   bindLogResize("fl-log-grip", "fl-logbox", "kdock_flash_log_h");
   bindTheme();
