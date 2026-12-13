@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.71 -->
+## v0.3.71
+
+### 修复
+
+- fix(ui): improve button proportions, tactile depth, and 2K/720p layout alignment
+
+### Dependencies
+
+- Update kdock-core to 0.3.71.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.70 -->
 ## v0.3.70
 
