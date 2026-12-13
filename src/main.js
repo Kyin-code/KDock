@@ -684,7 +684,6 @@ function bindEncoding() {
     redrawRx();
     const msg = `${en("显示编码已切到 ")}${encMode.toUpperCase()}`;
     toast(msg, false);
-    toast(msg, false);
   };
 }
 
@@ -8926,7 +8925,7 @@ function bindLogResize(gripId, boxId, key) {
     let max = h * 0.7;
     if (boxId === "sq-logbox") {
       const top = parent.querySelector(".framebox.grow");
-      const reserved = h - top.offsetHeight - box.offsetHeight;
+      const reserved = Math.max(0, h - top.offsetHeight - box.offsetHeight);
       max = Math.min(h * 0.35, h - reserved - 140);
     }
     return Math.max(66, Math.min(want, Math.floor(max)));
