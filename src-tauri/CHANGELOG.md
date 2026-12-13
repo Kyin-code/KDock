@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.72 -->
+## v0.3.72
+
+### 新增
+
+- feat(agent): add vision, document readers, versioned LaTeX reports and validated diagrams
+
+### Dependencies
+
+- Update kdock-core to 0.3.72.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.71 -->
 ## v0.3.71
 
