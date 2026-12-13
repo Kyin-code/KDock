@@ -35,6 +35,7 @@
     "test:vite:update": "node tests/app-update-ui.vite-smoke.mjs",
     "test:adb": "node tests/adb-wireless.unit.mjs",
     "test:vite:settings": "node tests/settings-ui.vite-smoke.mjs",
+    "test:vite:scenes": "node tests/theme-scenes.vite-smoke.mjs",
     "test:vite:help": "node tests/help-ui.vite-smoke.mjs",
     "test:browser": "node tests/shared-browser.unit.mjs",
     "test:visualize": "node tests/agent-visualize.unit.mjs",

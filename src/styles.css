@@ -9967,3 +9967,141 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   .sms-card-acts { justify-content: flex-end; }
 }
 
+/* Full-window scenes. One image behind the entire split, independent of zoom,
+   toolbar height, terminal scrolling and the user's custom wallpaper paths. */
+[data-scene="autumn"] { --scene-image: url("../assets/themes/autumn.webp"); --scene-pos: 55% 48%; }
+[data-scene="summer"] { --scene-image: url("../assets/themes/summer.webp"); }
+[data-scene="winter"] { --scene-image: url("../assets/themes/winter.webp"); }
+[data-scene="railgun"] { --scene-image: url("../assets/themes/railgun.webp"); }
+:root[data-scene="autumn"][data-preset] {
+  --primary: 17 71% 33%; --foreground: 24 41% 15%; --muted-foreground: 24 23% 26%;
+  --surface-0: #fffcf5; --surface-1: #fff2df; --surface-2: #fff8ed; --surface-3: #f5e4cd;
+  --warning: 24 88% 31%;
+}
+:root[data-scene="summer"][data-preset] {
+  --primary: 190 100% 25%; --foreground: 203 60% 16%; --muted-foreground: 202 35% 29%;
+  --surface-0: #fafdfe; --surface-1: #eef9fa; --surface-2: #f7fcfd; --surface-3: #d8edef;
+}
+:root[data-scene="winter"][data-preset] {
+  --primary: 234 36% 46%; --foreground: 232 36% 21%; --muted-foreground: 226 31% 32%;
+  --surface-0: #fcfcff; --surface-1: #f2f3fc; --surface-2: #f8f8ff; --surface-3: #e1e5f5;
+}
+:root[data-scene="railgun"][data-preset] {
+  --primary: 196 100% 71%; --foreground: 219 100% 97%; --muted-foreground: 219 57% 85%;
+  --surface-0: #0d1629; --surface-1: #111b31; --surface-2: #16233e; --surface-3: #233657;
+}
+#kd-scene { display: none; }
+:root[data-scene] #kd-scene {
+  display: block;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  background: var(--scene-image) var(--scene-pos, 60% 52%) / cover no-repeat;
+  opacity: var(--scene-opacity);
+}
+:root[data-scene] .ts-prev-bg {
+  background: var(--scene-image) var(--scene-pos, 60% 52%) / cover no-repeat;
+  inset: 0;
+  filter: none;
+  opacity: var(--scene-opacity);
+}
+:root[data-scene] .ts-prev-left {
+  background: color-mix(in srgb, var(--surface-1) 87%, transparent);
+  padding: 8px;
+  border-radius: 8px;
+}
+:root[data-scene] .ts-prev-term { background: color-mix(in srgb, var(--term-bg, var(--surface-0)) 90%, transparent); }
+:root[data-scene] .btn.primary { background: hsl(var(--primary)); box-shadow: none; }
+:root[data-scene] .navsec { background: transparent; }
+:root[data-scene] :is(.nav, .params) {
+  background: color-mix(in srgb, var(--surface-1) max(52%, var(--glass-surf)), transparent);
+}
+:root[data-scene] .workpane.shell {
+  backdrop-filter: none;
+  background: transparent;
+}
+:root[data-scene] .shellcard :is(.xfer-tabbar, .outhead, .toolbar, .inpane, .outfoot) {
+  background: color-mix(in srgb, var(--surface-1) max(64%, var(--glass-card)), transparent);
+  backdrop-filter: blur(var(--glass-blur));
+}
+/* Keep the picture clear in unused space. Only text-bearing rows get a scrim.
+   Alternate terminal palettes and ANSI sessions need their own dark/light base. */
+:root[data-scene] .shellcard .outpane > #rx {
+  background: transparent;
+  --log-paper: var(--term-bg, var(--surface-0));
+}
+:root[data-scene] #rx .rxline {
+  background: color-mix(in srgb, var(--log-paper) 86%, transparent);
+}
+:root[data-scene] #rx .ts { color: var(--term-dim, hsl(var(--muted-foreground))); }
+:root[data-scene] .shellcard .outpane > #rx.typing {
+  background: color-mix(in srgb, var(--log-paper) 88%, transparent);
+}
+:root[data-scene][data-term-theme]:not([data-term-theme="follow"]) #rx .rx-l { color: var(--term-fg); }
+:root[data-scene][data-term-theme]:not([data-term-theme="follow"]) #rx .sys { color: var(--term-ok); }
+:root[data-scene][data-term-theme]:not([data-term-theme="follow"]) #rx .tx { color: var(--term-tx); }
+:root[data-scene] .workpane:not(.shell):not(.kbpane) {
+  background: color-mix(in srgb, var(--surface-2) max(68%, var(--glass-work)), transparent);
+}
+:root[data-scene] :is(.lawrap, .ch-stage, .seqcanvas, .modalbox, .panelbox) {
+  background-color: color-mix(in srgb, var(--surface-1) 92%, transparent);
+}
+#ts-scenes {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 9px;
+  container-type: inline-size;
+}
+.ts-scene {
+  min-width: 0;
+  position: relative;
+  padding: 0;
+  border: 1px solid var(--surface-line);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--surface-1);
+  color: hsl(var(--foreground));
+  font: 600 12px/1.35 var(--font-ui, inherit);
+  cursor: pointer;
+}
+.ts-scene::before {
+  content: "";
+  display: block;
+  height: clamp(64px, 12cqw, 112px);
+  background: var(--scene-image) 55% 52% / cover;
+}
+.ts-scene > span { display: block; padding: 6px 2px; overflow-wrap: anywhere; }
+.ts-scene:hover { border-color: hsl(var(--primary)); }
+.ts-scene:focus-visible, .ts-scene[aria-pressed="true"] {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 1px;
+}
+.ts-scene[aria-pressed="true"] .ts-card-check { opacity: 1; transform: none; font-style: normal; }
+@container app (max-width: 820px) {
+  #ts-scenes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+/* Sparse maple leaves are entirely decorative and stay behind controls. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-falling-leaves] #kd-scene i {
+    position: absolute;
+    width: 21px; height: 23px;
+    left: 20%; top: -24px;
+    background: linear-gradient(110deg, #ffb333, #d8430e 62%, #a01d0b);
+    clip-path: polygon(49% 0,59% 33%,78% 17%,71% 44%,98% 38%,84% 55%,97% 60%,58% 76%,52% 74%,54% 100%,49% 100%,48% 74%,7% 78%,18% 62%,0 42%,30% 46%,21% 17%,42% 34%);
+    animation: kd-leaf 16s linear infinite -4s;
+  }
+  :root[data-falling-leaves] #kd-scene i:nth-child(2) { left: 33%; animation-duration: 19s; animation-delay: -13s; }
+  :root[data-falling-leaves] #kd-scene i:nth-child(3) { left: 52%; animation-duration: 14s; animation-delay: -7s; }
+  :root[data-falling-leaves] #kd-scene i:nth-child(4) { left: 65%; animation-duration: 21s; animation-delay: -18s; }
+  :root[data-falling-leaves] #kd-scene i:nth-child(5) { left: 75%; animation-duration: 17s; animation-delay: -2s; }
+}
+@keyframes kd-leaf {
+  0%   { transform: translate(0, 0) rotate(15deg); opacity: 0; }
+  24%  { transform: translate(-5cqw, 26cqh) rotate(-65deg) rotateY(56deg); opacity: .85; }
+  48%  { transform: translate(1cqw, 52cqh) rotate(45deg) rotateY(-5deg); }
+  75%  { transform: translate(-6cqw, 80cqh) rotate(160deg) rotateY(64deg); opacity: .8; }
+  100% { transform: translate(-3cqw, 108cqh) rotate(250deg); opacity: 0; }
+}
+

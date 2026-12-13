@@ -3,6 +3,8 @@
  * 按需懒加载（打开设置 → 主题与配色，或启用背景图/星尘画布时加载），零首屏 JS 负担。
  */
 
+import { effectiveTheme, normalizeScene, SCENES } from "./theme-scenes.js";
+
 export const THEME_STUDIO_KEY = "kdock_theme_studio";
 
 export const DARK_PRESETS = [
@@ -179,6 +181,7 @@ export const BG_ANCHORS = [
 ];
 
 export const DEFAULT_THEME_STUDIO = {
+  scene: normalizeScene(),
   mode: "dark",
   darkPreset: "obsidian",
   lightPreset: "porcelain",
@@ -221,6 +224,7 @@ function clamp(n, lo, hi, fallback) {
 export function sanitizeThemeStudio(raw) {
   const base = structuredClone(DEFAULT_THEME_STUDIO);
   if (!raw || typeof raw !== "object") return base;
+  base.scene = normalizeScene(raw.scene);
   if (raw.mode === "dark" || raw.mode === "light" || raw.mode === "auto") base.mode = raw.mode;
   if (VALID_DARK.has(raw.darkPreset)) base.darkPreset = raw.darkPreset;
   if (VALID_LIGHT.has(raw.lightPreset)) base.lightPreset = raw.lightPreset;
@@ -317,6 +321,7 @@ export function createThemeStudio({
   const isEn = () => getLang() === "en";
   const pick = (zh, enText) => (isEn() ? enText : zh);
   const $ = (id) => document.getElementById(id);
+  const runtime = () => effectiveTheme(getState());
 
   // ── 1. Dynamic Canvas Engine (Nebula Stardust Bokeh & Matrix Hex Rain) ──
   let canvasRaf = 0;
@@ -474,8 +479,7 @@ export function createThemeStudio({
   let circadianTimer = null;
   function syncCircadian() {
     if (circadianTimer) { clearInterval(circadianTimer); circadianTimer = null; }
-    const st = getState();
-    if (st.atmosphere !== "circadian") return;
+    if (runtime().atmosphere !== "circadian") return;
     const paint = () => {
       const isLight = document.documentElement.dataset.resolvedTheme === "light";
       const [a, b, c] = circadianPalette(isLight);
@@ -519,7 +523,7 @@ export function createThemeStudio({
   }
 
   function applyBgVisualVars() {
-    const { bg } = getState();
+    const { bg } = runtime();
     const r = document.documentElement.style;
     const active = !!(bg.enabled && bgCurrentPath);
     document.documentElement.dataset.bgOn = active ? "1" : "0";
@@ -599,6 +603,7 @@ export function createThemeStudio({
   }
 
   async function scanBgFolder(folder, quiet = false) {
+    const seq = bgLoadSeq;
     const dir = String(folder || "").trim();
     if (!dir) {
       bgFolderImages = [];
@@ -606,12 +611,14 @@ export function createThemeStudio({
     }
     try {
       const list = await invoke("bg_list_images", { dir });
+      if (seq !== bgLoadSeq) return [];
       bgFolderImages = Array.isArray(list) ? list : [];
       if (!bgFolderImages.length && !quiet) {
         toast(pick("所选目录里没有找到支持的图片文件", "No supported images found in that folder"), true);
       }
       return bgFolderImages;
     } catch (e) {
+      if (seq !== bgLoadSeq) return [];
       bgFolderImages = [];
       if (!quiet) toast(String(e), true);
       return [];
@@ -634,13 +641,13 @@ export function createThemeStudio({
   }
 
   async function stepBg(delta = 1, notify = false) {
-    const st = getState();
+    const st = runtime();
     if (!st.bg.enabled || st.bg.source !== "folder") {
       if (notify) toast(pick("先在「设置 → 主题与配色」启用壁纸目录模式", "Enable folder mode in Settings → Theme first"));
       return false;
     }
     if (!bgFolderImages.length && st.bg.folder) {
-      await scanBgFolder(st.bg.folder, !notify);
+      if (!(await scanBgFolder(st.bg.folder, !notify)).length) return false;
     }
     const next = pickNextFolderImage(delta);
     if (!next) return false;
@@ -654,7 +661,7 @@ export function createThemeStudio({
 
   function restartBgTimer() {
     if (bgRotateTimer) { clearInterval(bgRotateTimer); bgRotateTimer = null; }
-    const { bg } = getState();
+    const { bg } = runtime();
     if (!bg.enabled || bg.source !== "folder" || !(bg.intervalMin > 0)) return;
     bgRotateTimer = setInterval(() => {
       if (!document.hidden) void stepBg(1, false);
@@ -662,7 +669,10 @@ export function createThemeStudio({
   }
 
   async function syncBackground(onStartup = false) {
-    const { bg } = getState();
+    // Invalidate pending file reads and directory scans when switching sources.
+    const seq = ++bgLoadSeq;
+    const { bg } = runtime();
+    bgErrorText = "";
     restartBgTimer();
     if (!bg.enabled) {
       clearBgSlots();
@@ -678,6 +688,7 @@ export function createThemeStudio({
         return;
       }
       await scanBgFolder(bg.folder, true);
+      if (seq !== bgLoadSeq) return;
       if (!bgFolderImages.length) {
         clearBgSlots();
         applyBgVisualVars();
@@ -712,7 +723,7 @@ export function createThemeStudio({
 
   function syncRuntime(opts = {}) {
     syncCircadian();
-    const st = getState();
+    const st = runtime();
     if (st.atmosphere === "nebula" || st.atmosphere === "matrix") startCanvasFx(st.atmosphere);
     else stopCanvasFx();
     if (!opts.skipBgReload) void syncBackground(!!opts.onStartup);
@@ -758,10 +769,12 @@ export function createThemeStudio({
   }
 
   function updateStudio(patch, opts = {}) {
+    const current = getState();
     const next = sanitizeThemeStudio({
-      ...getState(),
+      ...current,
       ...patch,
-      bg: patch.bg ? { ...getState().bg, ...patch.bg } : getState().bg,
+      scene: { ...current.scene, ...patch.scene },
+      bg: { ...current.bg, ...patch.bg },
     });
     setState(next, opts);
     applyCoreTheme(next);
@@ -809,6 +822,34 @@ export function createThemeStudio({
     }
     studioMounted = true;
     host.innerHTML = `
+      <section class="ts-section ts-scenes" aria-labelledby="ts-scenes-title">
+        <div class="ts-head">
+          <span class="cardtitle" id="ts-scenes-title"></span>
+          <span class="grow"></span>
+          <button type="button" id="ts-scene-reset" class="btn small" hidden></button>
+        </div>
+        <div id="ts-scenes"></div>
+        <div class="ts-sliders" id="ts-scene-controls" hidden>
+          <label class="ts-slider">
+            <span id="ts-lbl-scene-opacity"></span>
+            <input id="ts-scene-opacity" type="range" min="0" max="100" />
+            <code id="ts-scene-opacity-val"></code>
+          </label>
+          <label class="ts-slider">
+            <span id="ts-lbl-scene-glass"></span>
+            <input id="ts-scene-glass" type="range" min="0" max="80" />
+            <code id="ts-scene-glass-val"></code>
+          </label>
+        </div>
+        <div class="ts-head" id="ts-scene-leaf-row" hidden>
+          <label class="ts-switch">
+            <input id="ts-scene-leaves" type="checkbox" />
+            <span class="ts-switch-track"></span>
+            <span id="ts-lbl-scene-leaves"></span>
+          </label>
+          <span class="lb" id="ts-scene-motion-note"></span>
+        </div>
+      </section>
       <div class="ts-preview" id="ts-preview">
         <div class="ts-prev-atm" aria-hidden="true"></div>
         <div class="ts-prev-bg" id="ts-prev-bg"></div>
@@ -832,7 +873,7 @@ export function createThemeStudio({
         </div>
       </div>
 
-      <div class="ts-section">
+      <div class="ts-section ts-classic">
         <div class="ts-head">
           <span class="cardtitle" id="ts-lbl-mode"></span>
           <span class="grow"></span>
@@ -848,7 +889,7 @@ export function createThemeStudio({
         <div class="ts-grid" id="ts-light-grid"></div>
       </div>
 
-      <div class="ts-section">
+      <div class="ts-section ts-classic">
         <div class="ts-head">
           <span class="cardtitle" id="ts-lbl-dyn"></span>
         </div>
@@ -879,13 +920,15 @@ export function createThemeStudio({
             <span id="ts-lbl-custom-acc"></span>
           </label>
         </div>
+      </div>
+      <div class="ts-section">
         <div class="ts-subrow">
           <label class="lb" for="ts-term-theme" id="ts-lbl-term"></label>
           <select id="ts-term-theme" class="tight"></select>
         </div>
       </div>
 
-      <div class="ts-section ts-bg-section">
+      <div class="ts-section ts-bg-section ts-classic">
         <div class="ts-head">
           <span class="cardtitle" id="ts-lbl-bg"></span>
           <span class="grow"></span>
@@ -956,6 +999,27 @@ export function createThemeStudio({
         </div>
       </div>
     `;
+
+    for (const scene of SCENES) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "ts-scene";
+      button.dataset.scene = scene.id;
+      button.innerHTML = '<span></span><i class="ts-card-check" aria-hidden="true">✓</i>';
+      button.onclick = () => updateStudio({ scene: { id: scene.id } });
+      $("ts-scenes").appendChild(button);
+    }
+    $("ts-scene-reset").onclick = () => {
+      const active = $("ts-scenes").querySelector('[aria-pressed="true"]');
+      updateStudio({ scene: { id: "" } });
+      active?.focus({ preventScroll: true });
+    };
+    for (const key of ["opacity", "glass"]) {
+      $("ts-scene-" + key).oninput = (e) =>
+        updateStudio({ scene: { [key]: Number(e.target.value) } }, { skipBgReload: true });
+    }
+    $("ts-scene-leaves").onchange = (e) =>
+      updateStudio({ scene: { leaves: e.target.checked } }, { skipBgReload: true });
 
     // Populate preset cards
     const darkGrid = $("ts-dark-grid");
@@ -1114,6 +1178,29 @@ export function createThemeStudio({
     if (!studioMounted) return;
     const st = getState();
     const setTxt = (id, zh, enText) => { const el = $(id); if (el) el.textContent = pick(zh, enText); };
+    setTxt("ts-scenes-title", "全窗场景", "Window scenes");
+    setTxt("ts-scene-reset", "恢复原主题", "Restore previous theme");
+    setTxt("ts-lbl-scene-opacity", "背景强度", "Wallpaper opacity");
+    setTxt("ts-lbl-scene-glass", "面板通透度", "Panel translucency");
+    setTxt("ts-lbl-scene-leaves", "动态落叶", "Falling leaves");
+    setTxt("ts-scene-motion-note", "跟随系统减少动态效果设置", "Respects reduced motion");
+    const active = !!st.scene.id;
+    $("ts-scene-reset").hidden = !active;
+    $("ts-scene-controls").hidden = !active;
+    $("ts-scene-leaf-row").hidden = st.scene.id !== "autumn";
+    $("ts-scene-leaves").checked = st.scene.leaves;
+    $("theme-studio-root").querySelectorAll(".ts-classic").forEach((el) => { el.hidden = active; });
+    for (const scene of SCENES) {
+      const button = $("ts-scenes").querySelector(`[data-scene="${scene.id}"]`);
+      button.setAttribute("aria-pressed", String(st.scene.id === scene.id));
+      button.firstElementChild.textContent = pick(scene.name, scene.en);
+    }
+    for (const key of ["opacity", "glass"]) {
+      const input = $("ts-scene-" + key);
+      input.value = String(st.scene[key]);
+      setRangeFill(input);
+      $("ts-scene-" + key + "-val").textContent = st.scene[key] + "%";
+    }
     setTxt("ts-prev-title", "实时外观预览", "Live appearance preview");
     setTxt("ts-prev-cta", "连接设备", "Connect");
     setTxt("ts-prev-ok", "● 已连接", "● Connected");
@@ -1254,11 +1341,11 @@ export function createThemeStudio({
   }
 
   window.addEventListener("resize", () => {
-    const a = getState().atmosphere;
+    const a = runtime().atmosphere;
     if (a === "nebula" || a === "matrix") startCanvasFx(a);
   });
   document.addEventListener("visibilitychange", () => {
-    const a = getState().atmosphere;
+    const a = runtime().atmosphere;
     if (a === "nebula" || a === "matrix") {
       if (document.hidden) stopCanvasFx();
       else startCanvasFx(a);
@@ -1271,6 +1358,7 @@ export function createThemeStudio({
     syncRuntime,
     stepBg,
     destroy() {
+      bgLoadSeq++;
       stopCanvasFx();
       if (bgRotateTimer) clearInterval(bgRotateTimer);
       if (circadianTimer) clearInterval(circadianTimer);

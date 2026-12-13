@@ -7,6 +7,7 @@ import { readFile, writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from "./flash-rom.js";
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
 import { createShortcutManager } from "./shortcuts.js";
+import { effectiveTheme, normalizeScene } from "./theme-scenes.js";
 import {
   agentDisplayName,
   assistantMetaText,
@@ -7928,13 +7929,14 @@ function hexToHslFast(hex) {
 function normalizeThemeStudioFast(raw) {
   const lt = localStorage.getItem("kdock_theme") || "dark", ls = localStorage.getItem("kdock_scheme") || "ocean";
   const base = {
+    scene: normalizeScene(raw?.scene),
     mode: lt === "light" || lt === "auto" ? lt : "dark",
     darkPreset: TS_LEGACY_DARK[ls] || "obsidian", lightPreset: TS_LEGACY_LIGHT[ls] || "porcelain",
     accent: "", accentHex: "#38bdf8", atmosphere: "aurora", atmIntensity: 68, glass: 46, glassBlur: 12, terminalTheme: "follow",
     bg: { enabled: false, source: "file", file: "", folder: "", order: "random", intervalMin: 0, scope: "window", opacity: 55, blur: 0, dim: 10, fit: "cover", anchor: "center", lastImage: "" },
   };
   if (!raw || typeof raw !== "object") return base;
-  const merged = { ...base, ...raw, bg: { ...base.bg, ...(raw.bg && typeof raw.bg === "object" ? raw.bg : {}) } };
+  const merged = { ...base, ...raw, scene: base.scene, bg: { ...base.bg, ...(raw.bg && typeof raw.bg === "object" ? raw.bg : {}) } };
   if (raw.glassBlur == null && typeof raw.glass === "number") {
     merged.glassBlur = Math.round((Math.max(0, Math.min(100, raw.glass)) / 100) * 16);
   }
@@ -7951,19 +7953,25 @@ const themeIsLight = () =>
 
 function applyThemeStudioFast(st, persistLocal = false) {
   themeStudioState = normalizeThemeStudioFast(st);
+  const view = effectiveTheme(themeStudioState);
+  const { scene } = view;
   const root = document.documentElement, r = root.style;
-  const resolvedLight = themeStudioState.mode === "light" ||
-    (themeStudioState.mode === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
-  root.dataset.theme = themeStudioState.mode;
+  if (scene.id) root.dataset.scene = scene.id;
+  else delete root.dataset.scene;
+  root.toggleAttribute("data-falling-leaves", scene.id === "autumn" && scene.leaves && scene.opacity > 0);
+  r.setProperty("--scene-opacity", String(scene.opacity / 100));
+  const resolvedLight = view.mode === "light" ||
+    (view.mode === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
+  root.dataset.theme = view.mode;
   root.dataset.resolvedTheme = resolvedLight ? "light" : "dark";
-  root.dataset.preset = resolvedLight ? themeStudioState.lightPreset : themeStudioState.darkPreset;
-  root.dataset.atm = themeStudioState.atmosphere;
-  root.dataset.termTheme = themeStudioState.terminalTheme;
-  root.dataset.bgScope = themeStudioState.bg.scope;
-  const hasBackdrop = themeStudioState.atmosphere !== "none" || themeStudioState.bg.enabled;
-  const glassVal = Math.max(0, Math.min(100, Number(themeStudioState.glass) || 0));
-  const blurVal = Math.max(0, Math.min(24, Math.round(Number(themeStudioState.glassBlur ?? 10) || 0)));
-  root.dataset.glass = (glassVal > 0 && hasBackdrop) ? "1" : "0";
+  root.dataset.preset = resolvedLight ? view.lightPreset : view.darkPreset;
+  root.dataset.atm = view.atmosphere;
+  root.dataset.termTheme = view.terminalTheme;
+  root.dataset.bgScope = view.bg.scope;
+  const hasBackdrop = view.atmosphere !== "none" || view.bg.enabled;
+  const glassVal = Math.max(0, Math.min(100, Number(view.glass) || 0));
+  const blurVal = Math.max(0, Math.min(24, Math.round(Number(view.glassBlur ?? 10) || 0)));
+  root.dataset.glass = scene.id || (glassVal > 0 && hasBackdrop) ? "1" : "0";
   const g = glassVal / 100;
   r.setProperty("--atm-intensity", String((themeStudioState.atmIntensity || 68) / 100));
   // 面板通透度（0% 实心 → 100% 晶透玻璃）与磨砂模糊度（0px–24px）解耦控制，并联动饱和度增强玻璃质感
@@ -7978,7 +7986,7 @@ function applyThemeStudioFast(st, persistLocal = false) {
   r.setProperty("--glass-blur", `${glassVal > 0 ? blurVal : 0}px`);
   r.setProperty("--glass-sat", (1 + g * 0.75).toFixed(2));
   r.setProperty("--glass-edge-a", (0.06 + g * 0.16).toFixed(2));
-  const hex = themeStudioState.accent === "custom" ? themeStudioState.accentHex : (TS_ACCENT_HEX[themeStudioState.accent] || "");
+  const hex = view.accent === "custom" ? view.accentHex : (TS_ACCENT_HEX[view.accent] || "");
   const hsl = hex ? hexToHslFast(hex) : null;
   if (hsl) {
     const l = resolvedLight ? Math.min(46, Math.max(30, hsl.l)) : Math.max(62, Math.min(78, hsl.l));
@@ -8027,8 +8035,11 @@ function applyScheme(id) {
   themeStudioApi?.refreshUi(); uiPrefsSave();
 }
 function applyTheme(mode) {
-  applyThemeStudioFast({ ...themeStudioState, mode: mode === "light" || mode === "auto" ? mode : "dark" }, true);
-  themeStudioApi?.syncRuntime({ skipBgReload: true }); uiPrefsSave();
+  const { scene } = themeStudioState;
+  applyThemeStudioFast({ ...themeStudioState, scene: { ...scene, id: "" }, mode: mode === "light" || mode === "auto" ? mode : "dark" }, true);
+  if (scene.id) syncThemeStudioRuntimeIfNeeded();
+  else themeStudioApi?.syncRuntime({ skipBgReload: true });
+  uiPrefsSave();
 }
 function applyThemeStudioExternal(raw) { applyThemeStudioFast(raw, true); syncThemeStudioRuntimeIfNeeded(true); }
 
