@@ -937,10 +937,11 @@ export function createLiveChart(ctx) {
       <div class="ch-toolbar">
         <div class="ch-stat-group">
           <span id="ch-live-dot" class="ch-live-dot" aria-hidden="true"></span>
+          <span id="ch-source-tag" class="ch-source-tag"></span>
           <span id="ch-mode-badge" class="ch-mode-badge" hidden></span>
+          <button id="ch-back-live" class="btn small primary" type="button" hidden></button>
           <span id="ch-stat-pill" class="ch-stat-pill"></span>
           <span id="ch-ignored-badge" class="ch-ignored-badge" hidden></span>
-          <button id="ch-back-live" class="btn small primary" type="button" hidden></button>
         </div>
         <div class="ch-actions">
           <button id="ch-pause" class="btn small" type="button"></button>
@@ -950,6 +951,7 @@ export function createLiveChart(ctx) {
           <button id="ch-import-log" class="btn small" type="button"></button>
           <button id="ch-export-csv" class="btn small" type="button"></button>
           <button id="ch-export-png" class="btn small" type="button"></button>
+          <span class="ch-act-sep" aria-hidden="true"></span>
           <button id="ch-clear" class="btn small danger" type="button"></button>
         </div>
       </div>
@@ -1217,6 +1219,24 @@ export function createLiveChart(ctx) {
       dot.classList.toggle("paused", !isSnap && paused);
     }
 
+    const srcTag = q("ch-source-tag");
+    if (srcTag) {
+      let srcLabel;
+      if (demoTimer) {
+        srcLabel = pick("演示", "Demo");
+      } else if (sourceKey === "file") {
+        srcLabel = pick("本地文件", "Local File");
+      } else {
+        const slots = listSlots() || [];
+        const slot = sourceKey === "active"
+          ? slots.find((s) => s.active)
+          : slots.find((s) => (s.conn || `main#${s.id}`) === sourceKey);
+        srcLabel = slot?.displayName || pick("实时流", "Live");
+      }
+      srcTag.textContent = srcLabel;
+      srcTag.title = srcLabel;
+    }
+
     const modeBadge = q("ch-mode-badge");
     if (modeBadge) {
       if (!demoTimer && isSnap) {
@@ -1225,7 +1245,7 @@ export function createLiveChart(ctx) {
         const namePart = store.label ? ` · ${store.label}` : "";
         modeBadge.textContent = `${kindTxt}${namePart}`;
         delete modeBadge.dataset.tip;
-        modeBadge.title = pick(
+        modeBadge.title = `${kindTxt}${namePart} — ` + pick(
           "当前处于隔离快照边界，实时串口/网络包不会混入此图；点「返回实时流」恢复实时接收。",
           "Isolated snapshot boundary active: live port traffic will not mix into this chart. Click Back to Live to resume.",
         );

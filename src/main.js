@@ -1706,6 +1706,8 @@ function flSyncButtons(mainConnected) {
   if (sel && !connected && !flEntries.length && (!sel.options.length || (sel.options.length === 1 && !sel.options[0].value))) {
     sel.innerHTML = '<option value="">' + en("未连接") + '</option>';
   }
+  if ($("fl-reconnect")) $("fl-reconnect").hidden = connected;
+  if ($("fl-list")) $("fl-list").classList.toggle("primary", connected);
   if ($("fl-mkdir")) $("fl-mkdir").disabled = !netOn;
   if ($("fl-del")) $("fl-del").disabled = !netOn || !(sel && sel.value);
 }
@@ -1856,7 +1858,7 @@ async function flOpenNet() {
       $("fl-items").innerHTML = '<option value="">' + en("（TFTP 没有列表：直接填路径取/送）") + '</option>';
       flEntries = [];
     } else {
-      $("fl-dir").value = "/";
+      if (!$("fl-dir").value.trim()) $("fl-dir").value = "/";
       flList();
     }
   } catch (e) {
@@ -1953,6 +1955,7 @@ $("fl-mode").onchange = () => {
 };
 if ($("fl-items")) $("fl-items").onchange = () => flSyncButtons();
 $("fl-open").onclick = flConnect;
+if ($("fl-reconnect")) $("fl-reconnect").onclick = flConnect;
 $("fl-close").onclick = async () => {
   if (flIsNet()) await flCloseNet();
   else await doClose();
@@ -6741,8 +6744,35 @@ function bindQuickSend() {
 const T = (s) => en(s);
 let usbData = null;
 let usbBusy = false;
+let usbScanErr = "";
 let usbSel = null;          // { kind: "port" | "dev", key }
 let usbAutoTimer = null;
+
+function openEnvWithQuery(query) {
+  showPane("env");
+  const inp = $("env-search");
+  if (inp) {
+    inp.value = query || "";
+    envQuery = inp.value;
+    envKind = "全部";
+    const seg = $("env-kinds");
+    if (seg) seg.dataset.built = "";
+    envRenderGrid();
+  }
+}
+
+function setMonAction(id, label, onClick) {
+  const btn = $(id);
+  if (!btn) return;
+  if (!label) {
+    btn.hidden = true;
+    btn.onclick = null;
+    return;
+  }
+  btn.textContent = label;
+  btn.onclick = onClick;
+  btn.hidden = false;
+}
 
 /** Windows 设备问题码（CM_PROB_*）的常见几项 */
 const USB_PROBLEM = { 1: "设备未配置", 10: "无法启动", 22: "已停用", 24: "设备未安装", 28: "没有驱动", 31: "驱动加载失败", 43: "驱动故障" };
@@ -6760,6 +6790,7 @@ async function usbRefresh() {
   usbBusy = true;
   try {
     const fresh = await invoke("usb_diag");
+    usbScanErr = "";
     // 若用户之前通过 UAC「管理员读取」拿到了 Hub 端口拓扑，定期无权限轮询绝不能把 hubs 清空覆盖掉
     if (usbData && usbData.admin && (!fresh.hubs || !fresh.hubs.length)) {
       usbData = { ...fresh, admin: true, hubs: usbData.hubs };
@@ -6768,7 +6799,9 @@ async function usbRefresh() {
     }
     usbRenderAll();
   } catch (e) {
-    usbMsg(String(e && e.message ? e.message : e), true);
+    usbScanErr = String(e && e.message ? e.message : e);
+    usbMsg(usbScanErr, true);
+    usbRenderList();
   } finally { usbBusy = false; }
 }
 
@@ -6834,6 +6867,38 @@ function usbRenderList() {
   const keepTop = box.scrollTop;
   box.textContent = "";
   const serials = (usbData && usbData.serial) || [];
+  const hubs = (usbData && usbData.hubs) || [];
+  const devices = (usbData && usbData.devices) || [];
+  if (!serials.length && !hubs.length && !devices.length) {
+    const empty = document.createElement("div");
+    empty.className = "mon-empty";
+    const title = document.createElement("strong");
+    const desc = document.createElement("p");
+    desc.className = "hint";
+    if (usbScanErr) {
+      title.textContent = T("设备扫描失败");
+      desc.textContent = usbScanErr;
+      const retry = document.createElement("button");
+      retry.className = "btn small";
+      retry.textContent = T("重试");
+      retry.onclick = () => usbRefresh();
+      empty.append(title, desc, retry);
+    } else if (!usbData) {
+      title.textContent = T("正在扫描设备…");
+      desc.textContent = T("点击右上「重新扫描」可立即刷新设备列表。");
+      empty.append(title, desc);
+    } else {
+      title.textContent = T("未检测到设备");
+      desc.textContent = T("请确认 USB 设备已接入并供电，或点右上按钮重新扫描。");
+      const retry = document.createElement("button");
+      retry.className = "btn small";
+      retry.textContent = T("重新扫描");
+      retry.onclick = () => usbRefresh();
+      empty.append(title, desc, retry);
+    }
+    box.appendChild(empty);
+    return;
+  }
   if (serials.length) {
     const sh = document.createElement("div");
     sh.className = "usbhub";
@@ -6852,7 +6917,6 @@ function usbRenderList() {
       box.appendChild(row);
     }
   }
-  const hubs = (usbData && usbData.hubs) || [];
   if (hubs.length) {
     for (const h of hubs) {
       const head = document.createElement("div");
@@ -7074,11 +7138,13 @@ function usbCapRedraw() {
 }
 
 async function usbCapInfo() {
+  setMonAction("usb-cap-action", null);
   try {
     const d = await invoke("usbpcap_info");
     usbCapDevices = d.devices || [];
     if (!d.commandInstalled && !d.installed) {
       usbCapState("bad", T("未安装 USBPcap"));
+      setMonAction("usb-cap-action", T("前往环境配置"), () => openEnvWithQuery("USBPcap"));
       if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
       return;
     }
@@ -7091,11 +7157,13 @@ async function usbCapInfo() {
     }
     if (!d.driverReady) {
       usbCapState("bad", T("USBPcap 驱动状态未知，请重新插拔设备或重启电脑"));
+      setMonAction("usb-cap-action", T("重试"), () => usbCapInfo());
       if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
       return;
     }
     if (!usbCapDevices.length) {
       usbCapState("bad", T("没有可用的根 Hub"));
+      setMonAction("usb-cap-action", T("重试"), () => usbCapInfo());
       if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
       return;
     }
@@ -7107,6 +7175,8 @@ async function usbCapInfo() {
       : T("已就绪"));
   } catch (e) {
     usbCapState("bad", String(e && e.message ? e.message : e));
+    setMonAction("usb-cap-action", T("重试"), () => usbCapInfo());
+    if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
   }
 }
 
@@ -7256,18 +7326,22 @@ function netSave() {
 async function netInfo() {
   const sel = $("net-iface");
   if (!sel) return;
+  setMonAction("net-action", null);
   try {
     const d = await invoke("tshark_info");
     sel.textContent = "";
     if (!d.installed) {
       const o = document.createElement("option"); o.textContent = T("未安装 tshark"); sel.appendChild(o);
       netState("bad", T("未安装 tshark"));
+      setMonAction("net-action", T("前往环境配置"), () => openEnvWithQuery("tshark"));
       if ($("net-start")) $("net-start").disabled = true;
       return;
     }
     if (!d.interfaces.length) {
       const o = document.createElement("option"); o.textContent = T("没有网卡"); sel.appendChild(o);
       netState("bad", T("没有网卡"));
+      setMonAction("net-action", T("重试"), () => netInfo());
+      if ($("net-start")) $("net-start").disabled = true;
       return;
     }
     for (const it of d.interfaces) {
@@ -7280,6 +7354,8 @@ async function netInfo() {
     netState("off", T("未抓包"));
   } catch (e) {
     netState("bad", String(e && e.message ? e.message : e));
+    setMonAction("net-action", T("重试"), () => netInfo());
+    if ($("net-start")) $("net-start").disabled = true;
   }
 }
 
@@ -7476,20 +7552,73 @@ function envProg(pct, name) {
   if (nm && name != null) nm.textContent = en(name);
 }
 
+let envScanState = "idle"; // "idle" | "scanning" | "ready" | "error"
+let envScanErr = "";
+
+function envSyncRequiredBtn() {
+  const btn = $("env-fix-required");
+  if (!btn) return;
+  if (envScanState === "scanning" || envScanState === "idle") {
+    btn.disabled = true;
+    btn.classList.remove("primary");
+    btn.textContent = en(envScanState === "scanning" ? "正在扫描本机…" : "尚未扫描");
+    return;
+  }
+  if (envScanState === "error") {
+    btn.disabled = false;
+    btn.classList.remove("primary");
+    btn.textContent = en("重新扫描");
+    return;
+  }
+  const all = (envData && envData.items) || [];
+  const miss = all.filter((x) => x.required && !x.installed);
+  const autoMiss = miss.filter((x) => x.autoInstall);
+  if (!miss.length) {
+    btn.disabled = true;
+    btn.classList.remove("primary");
+    btn.textContent = en("必需项已就绪");
+  } else if (autoMiss.length) {
+    btn.disabled = false;
+    btn.classList.add("primary");
+    btn.textContent = `${en("安装必需项")} (${autoMiss.length})`;
+  } else {
+    btn.disabled = false;
+    btn.classList.remove("primary");
+    btn.textContent = `${en("查看缺失必需项")} (${miss.length})`;
+  }
+}
+
 async function envRefresh(force) {
   const box = $("env-grid");
   if (!box) return;
   envSyncDirInputs();
   if (!envData || force) {
+    envScanState = "scanning";
+    envScanErr = "";
+    envSyncRequiredBtn();
+    envRenderFirst();
     if (!envData) { box.textContent = ""; box.appendChild(envEl("p", "hint", en("正在扫描本机…"))); }
     try {
       envData = await invoke("env_scan", { force: !!force, dir: envDirPref() || null });
+      envScanState = "ready";
     } catch (e) {
+      envScanState = "error";
+      envScanErr = String(e);
+      envSyncRequiredBtn();
+      envRenderFirst();
       box.textContent = "";
-      box.appendChild(envEl("p", "hint", en("扫描失败：") + String(e)));
+      const empty = envEl("div", "envempty");
+      empty.appendChild(envEl("p", "hint", en("扫描失败：") + envScanErr));
+      const retry = envEl("button", "btn small primary", en("重新扫描"));
+      retry.onclick = () => envRefresh(true);
+      empty.appendChild(retry);
+      box.appendChild(empty);
       return;
     }
+  } else {
+    envScanState = "ready";
   }
+  envSyncRequiredBtn();
   envRenderGrid();
   envRenderFirst();
 }
@@ -7602,10 +7731,7 @@ function envRenderGrid() {
 
 function envRenderFirst() {
   const box = $("env-first");
-  if (!box || !envData) return;
-  const all = envData.items || [];
-  const miss = all.filter((x) => x.required && !x.installed);
-  const up = all.filter((x) => x.outdated);
+  if (!box) return;
   box.textContent = "";
   const row = (k, v, cls) => {
     const d = envEl("div", "row");
@@ -7613,6 +7739,18 @@ function envRenderFirst() {
     d.appendChild(envEl("span", "v" + (cls ? " " + cls : ""), v));
     box.appendChild(d);
   };
+  if (envScanState === "scanning" || (envScanState === "idle" && !envData)) {
+    row(en("状态"), en(envScanState === "scanning" ? "正在扫描本机…" : "尚未扫描"), "");
+    return;
+  }
+  if (envScanState === "error" && !envData) {
+    row(en("状态"), en("扫描失败"), "err");
+    return;
+  }
+  if (!envData) return;
+  const all = envData.items || [];
+  const miss = all.filter((x) => x.required && !x.installed);
+  const up = all.filter((x) => x.outdated);
   row(en("必需项"), miss.length ? miss.map((x) => en(x.name)).join("、") : en("已就绪"), miss.length ? "err" : "");
   row(en("可更新"), up.length ? up.map((x) => en(x.name) + " " + x.version + " → " + (x.minVersion || "")).join("、") : en("无"), "");
   row(en("上次扫描"), new Date().toLocaleTimeString(), "");
@@ -7763,9 +7901,20 @@ function bindEnv() {
   const setDir = (v) => { localStorage.setItem("kdock_env_dir", v || ""); envSyncDirInputs(); };
   if ($("env-scan")) $("env-scan").onclick = async () => { envLog(en("开始扫描本机…")); await envRefresh(true); envLog(en("扫描完成")); };
   if ($("env-fix-required")) $("env-fix-required").onclick = async () => {
-    const miss = (envData ? envData.items || [] : []).filter((x) => x.required && !x.installed && x.autoInstall);
-    if (!miss.length) return toast(en("无自动安装的必需项，请通过对应卡片的官网链接下载安装"));
-    for (const m of miss) await envInstall(m.id);
+    if (envScanState === "error") { await envRefresh(true); return; }
+    const miss = (envData ? envData.items || [] : []).filter((x) => x.required && !x.installed);
+    const autoMiss = miss.filter((x) => x.autoInstall);
+    if (!autoMiss.length) {
+      if (miss.length && $("env-only-missing")) {
+        $("env-only-missing").checked = true;
+        envKind = "全部";
+        const seg = $("env-kinds");
+        if (seg) seg.dataset.built = "";
+        envRenderGrid();
+      }
+      return toast(en("无自动安装的必需项，请通过对应卡片的官网链接下载安装"));
+    }
+    for (const m of autoMiss) await envInstall(m.id);
   };
   for (const [btn, inp] of [["env-dir-pick", "env-dir"], ["env-dir-pick2", "env-dir2"]]) {
     if ($(btn)) $(btn).onclick = async () => {
@@ -7798,8 +7947,11 @@ function bindEnv() {
   // 切语言时这一页是运行时画的，得自己重画一遍
   window.kdockOnLang(() => {
     __envRuntimeBind();
+    envSyncRequiredBtn();
     if (envData) { envRenderGrid(); envRenderFirst(); }
+    else envRenderFirst();
   });
+  envSyncRequiredBtn();
   envRefresh();
 }
 
@@ -9399,6 +9551,7 @@ function openSettings(section) {
   if (section === "theme") void ensureThemeStudio().then((api) => api.mountUi());
   if (section === "skills") { void agLoadSkills(); void ensureSkillsMcpStudio().then((api) => api.mountSkills()); }
   if (section === "mcp") { void agLoadMcps(); void ensureSkillsMcpStudio().then((api) => api.mountMcp()); }
+  if (section === "tools") void renderToolsPage(true);
   if (section === "cache") void showLocalData();
   if (section === "about") agLoadTools();
   if (section === "help") void buildHelpIndex();
@@ -9434,7 +9587,7 @@ function bindSettings() {
       // 才切回来的，只重画旧快照就会看不见新技能（后端的目录指纹缓存很便宜）
       if (b.dataset.set === "skills") { void agLoadSkills(); void ensureSkillsMcpStudio().then((api) => api.mountSkills()); }
       if (b.dataset.set === "mcp") { void agLoadMcps(); void ensureSkillsMcpStudio().then((api) => api.mountMcp()); }
-      if (b.dataset.set === "tools") { agToolRows = []; renderToolsPage(); }
+      if (b.dataset.set === "tools") void renderToolsPage(true);
       if (b.dataset.set === "help") void buildHelpIndex();
       if (b.dataset.set === "netip") { bindNetip(); netipLoad(); }
       if (b.dataset.set === "theme") { tbSyncTheme(); void ensureThemeStudio().then((api) => api.mountUi()); }
@@ -13068,10 +13221,37 @@ function agRenderProviders() {
   if (!box) return;
   const list = (agCfg && agCfg.providers) || [];
   const secrets = (agCfg && agCfg.secrets) || [];
+  const pane = box.closest('[data-provtab-pane="use"]');
+  const currentCard = pane?.querySelector(".provcurrent");
+  const listHead = box.previousElementSibling;
+  const footer = pane?.querySelector(".prov-footer");
+  const hasAny = list.length > 0;
+  if (currentCard) currentCard.hidden = !hasAny;
+  if (listHead && listHead.classList.contains("cardtitle")) listHead.hidden = !hasAny;
+  if (footer) footer.hidden = !hasAny;
   box.innerHTML = "";
-  if (!list.length) {
-    box.innerHTML = '<div class="provempty"><b>' + en("还没有模型") + '</b><span>' +
-      en("点击上方「添加模型」，从预设或模型目录开始") + '</span></div>';
+  if (!hasAny) {
+    const empty = document.createElement("div");
+    empty.className = "provempty";
+    const title = document.createElement("b");
+    title.textContent = en("还没有模型");
+    const sub = document.createElement("span");
+    sub.textContent = en("从预设、模型目录添加，或导入已有配置。");
+    const acts = document.createElement("div");
+    acts.className = "provempty-acts";
+    const addBtn = document.createElement("button");
+    addBtn.type = "button";
+    addBtn.className = "btn small primary";
+    addBtn.textContent = en("＋ 添加模型");
+    addBtn.onclick = () => agBeginProviderAdd();
+    const impBtn = document.createElement("button");
+    impBtn.type = "button";
+    impBtn.className = "btn small";
+    impBtn.textContent = en("导入…");
+    impBtn.onclick = () => agImportProviders();
+    acts.append(addBtn, impBtn);
+    empty.append(title, sub, acts);
+    box.appendChild(empty);
   } else {
     for (const p of list) box.appendChild(agProvRow(p, secrets));
   }
@@ -13132,8 +13312,18 @@ async function agImportProviders() {
   } catch (e) { toast(String(e)); }
 }
 
+let agSkillsErr = "";
+let agMcpsErr = "";
+
 async function agLoadSkills() {
-  agSkills = await invoke("agent_skills").catch(() => []);
+  try {
+    const rows = await invoke("agent_skills");
+    agSkills = Array.isArray(rows) ? rows : [];
+    agSkillsErr = "";
+  } catch (e) {
+    agSkills = [];
+    agSkillsErr = String(e && e.message ? e.message : e);
+  }
   agAlways = { slugs: [], bytes: 0, limit: 0 };        // 「常驻技能」已经取消了，留着这个变量只为兼容旧引用
   agRenderSkillTable();   // Agent 信息页：只展示 + 开关
   renderSkillsPage();     // 设置 → 技能：全部管理
@@ -13229,7 +13419,9 @@ function ensureSkillsMcpStudio() {
         toast,
         getLang: () => LANG,
         getGlobalSkills: () => agSkills || [],
+        getSkillsError: () => agSkillsErr,
         getMcps: () => agMcps || [],
+        getMcpsError: () => agMcpsErr,
         getCurrentWorkspace: () => (agMeta && agMeta.workspace) || "",
         onSkillsReload: () => agLoadSkills(),
         onMcpsReload: () => agLoadMcps(),
@@ -13249,17 +13441,97 @@ function renderMcpPage() {
 
 /* ── 设置 → 工具：只读清单 + 使用/不使用（对新会话生效）───────────── */
 let agToolRows = [];
-async function renderToolsPage() {
+let agToolsState = "idle"; // "idle" | "loading" | "ready" | "error"
+let agToolsErr = "";
+let agToolsReqSeq = 0;
+async function renderToolsPage(forceReload = false) {
   const box = agEl("set-tool-list");
   if (!box) return;
-  if (!agToolRows.length) agToolRows = await invoke("agent_tools_list").catch(() => []);
-  const kw = ((agEl("set-tool-filter") || {}).value || "").trim().toLowerCase();
-  const rows = agToolRows.filter((t) => !kw || (t.name + " " + (t.description || "")).toLowerCase().includes(kw));
+  const filterInput = agEl("set-tool-filter");
+  const sum = agEl("set-tool-sum");
+  if (forceReload || agToolsState === "idle") {
+    const req = ++agToolsReqSeq;
+    agToolsState = "loading";
+    agToolsErr = "";
+    if (filterInput) filterInput.disabled = true;
+    if (sum) sum.textContent = en("加载中…");
+    box.innerHTML = `<div class="provempty"><b>${escapeHtml(en("正在加载工具列表…"))}</b></div>`;
+    try {
+      const res = await invoke("agent_tools_list");
+      if (req !== agToolsReqSeq) return;
+      agToolRows = Array.isArray(res) ? res : [];
+      agToolsState = "ready";
+    } catch (e) {
+      if (req !== agToolsReqSeq) return;
+      agToolRows = [];
+      agToolsState = "error";
+      agToolsErr = String(e && e.message ? e.message : e);
+    } finally {
+      if (req === agToolsReqSeq && filterInput) filterInput.disabled = false;
+    }
+  }
   box.innerHTML = "";
+  if (agToolsState === "loading") {
+    box.innerHTML = `<div class="provempty"><b>${escapeHtml(en("正在加载工具列表…"))}</b></div>`;
+    return;
+  }
+  if (agToolsState === "error") {
+    if (sum) sum.textContent = en("加载失败");
+    const empty = document.createElement("div");
+    empty.className = "provempty";
+    const title = document.createElement("b");
+    title.textContent = en("读取工具列表失败");
+    const desc = document.createElement("span");
+    desc.textContent = agToolsErr;
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn small primary";
+    retry.textContent = en("重试");
+    retry.onclick = () => void renderToolsPage(true);
+    empty.append(title, desc, retry);
+    box.appendChild(empty);
+    return;
+  }
+  const kw = ((filterInput || {}).value || "").trim().toLowerCase();
+  const rows = agToolRows.filter((t) => !kw || (t.name + " " + (t.description || "")).toLowerCase().includes(kw));
   let onBytes = 0;
   for (const t of agToolRows) if (t.enabled) onBytes += t.bytes || 0;
-  const sum = agEl("set-tool-sum");
   if (sum) sum.textContent = `${agToolRows.filter((x) => x.enabled).length}/${agToolRows.length} · ${(onBytes / 1024).toFixed(1)} KB`;
+  if (!agToolRows.length) {
+    const empty = document.createElement("div");
+    empty.className = "provempty";
+    const title = document.createElement("b");
+    title.textContent = en("暂无可用工具");
+    const desc = document.createElement("span");
+    desc.textContent = en("当前未发现已注册的 Agent 工具，可点击刷新重新读取。");
+    const refresh = document.createElement("button");
+    refresh.type = "button";
+    refresh.className = "btn small";
+    refresh.textContent = en("刷新");
+    refresh.onclick = () => void renderToolsPage(true);
+    empty.append(title, desc, refresh);
+    box.appendChild(empty);
+    return;
+  }
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "provempty";
+    const title = document.createElement("b");
+    title.textContent = en("没有匹配的工具");
+    const desc = document.createElement("span");
+    desc.textContent = en("尝试调整关键词或清除当前搜索条件。");
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "btn small";
+    clearBtn.textContent = en("清除筛选");
+    clearBtn.onclick = () => {
+      if (filterInput) filterInput.value = "";
+      void renderToolsPage(false);
+    };
+    empty.append(title, desc, clearBtn);
+    box.appendChild(empty);
+    return;
+  }
   const order = ["通信", "工作区与执行", "设备与固件", "安卓调试", "仪器与固件分析", "屏幕与图像", "中控编排", "技能与环境", "界面与上下文", "其他"];
   const groups = new Map();
   for (const t of rows) {
@@ -13271,8 +13543,7 @@ async function renderToolsPage() {
     try {
       const r = await invoke("agent_tools_bulk_set", { category: cat, on });
       toast(String((r && r.note) || ""));
-      agToolRows = [];
-      renderToolsPage();
+      void renderToolsPage(true);
     } catch (e) { toast(String(e)); }
   };
   for (const cat of [...order, ...groups.keys()].filter((v, i, a) => a.indexOf(v) === i)) {
@@ -13310,8 +13581,7 @@ async function renderToolsPage() {
         try {
           const r = await invoke("agent_tool_set", { name: t.name, on: sw.checked });
           toast(String((r && r.note) || ""));
-          agToolRows = [];
-          renderToolsPage();
+          void renderToolsPage(true);
         } catch (e) { toast(String(e)); sw.checked = !sw.checked; }
       };
       row.appendChild(nm); row.appendChild(tag); row.appendChild(sw);
@@ -13837,7 +14107,14 @@ async function agBrowserOpen(url) {
 }
 
 async function agLoadMcps() {
-  agMcps = await invoke("mcp_list").catch(() => []);
+  try {
+    const rows = await invoke("mcp_list");
+    agMcps = Array.isArray(rows) ? rows : [];
+    agMcpsErr = "";
+  } catch (e) {
+    agMcps = [];
+    agMcpsErr = String(e && e.message ? e.message : e);
+  }
   agRenderMcpTable();    // Agent 信息页：只展示 + 开关
   renderMcpPage();       // 设置 → MCP：全部管理
 }

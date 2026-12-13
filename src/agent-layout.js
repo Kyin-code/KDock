@@ -1,6 +1,8 @@
 export const AGENT_CHAT_MIN = 140;
 export const AGENT_INPUT_MIN = 180;
 export const AGENT_INPUT_DEFAULT = 320;
+const AGENT_SHORT_AVAIL = 560;
+const AGENT_SHORT_AUTO_MAX = 280;
 
 const AGENT_INPUT_KEY = "kdock_agent_input_h";
 const LEGACY_CHAT_KEY = "kdock_agent_chat_h";
@@ -133,16 +135,42 @@ export function bindAgentResize(doc = document, storage = localStorage) {
     else clampSaved();
   });
 
+  const textarea = doc.getElementById("ag-input");
+  const compactTarget = (availableHeight) => {
+    const cap = Math.min(AGENT_SHORT_AUTO_MAX, Math.max(AGENT_INPUT_MIN, availableHeight - AGENT_CHAT_MIN));
+    if (!textarea) return AGENT_INPUT_MIN;
+    const hasText = textarea.value.length > 0;
+    if (!hasText) return AGENT_INPUT_MIN;
+    const chrome = Math.max(82, unscaledHeight(inputPane) - unscaledHeight(textarea));
+    const lines = Math.max(1, textarea.value.split("\n").length);
+    const estText = Math.max(88, Math.min(textarea.scrollHeight || lines * 22 + 16, cap - chrome));
+    return Math.round(Math.max(AGENT_INPUT_MIN, Math.min(chrome + estText, cap)));
+  };
+
   const clampSaved = () => {
     if (unscaledHeight(workpane) <= 0) return;
     const availableHeight = unscaledHeight(box) + unscaledHeight(inputPane);
     const preferred = Number(storage.getItem(AGENT_INPUT_KEY) || 0);
-    const target = Number.isFinite(preferred) && preferred >= AGENT_INPUT_MIN
-      ? preferred
-      : unscaledHeight(inputPane);
+    let target;
+    if (Number.isFinite(preferred) && preferred >= AGENT_INPUT_MIN) {
+      target = preferred;
+    } else if (availableHeight <= AGENT_SHORT_AVAIL) {
+      target = compactTarget(availableHeight);
+    } else {
+      target = unscaledHeight(inputPane);
+    }
     const next = clampAgentInputHeight(target, availableHeight);
     apply(next);
   };
+  if (textarea) {
+    textarea.addEventListener("input", () => {
+      const preferred = Number(storage.getItem(AGENT_INPUT_KEY) || 0);
+      if (Number.isFinite(preferred) && preferred >= AGENT_INPUT_MIN) return;
+      if (unscaledHeight(workpane) <= 0) return;
+      const availableHeight = unscaledHeight(box) + unscaledHeight(inputPane);
+      if (availableHeight <= AGENT_SHORT_AVAIL) clampSaved();
+    });
+  }
   window.addEventListener("resize", clampSaved);
   if (typeof ResizeObserver === "function") {
     new ResizeObserver(clampSaved).observe(workpane);

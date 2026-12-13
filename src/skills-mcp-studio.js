@@ -199,7 +199,9 @@ export function createSkillsMcpStudio({
   toast,
   getLang,
   getGlobalSkills,
+  getSkillsError = () => "",
   getMcps,
+  getMcpsError = () => "",
   getCurrentWorkspace,
   onSkillsReload,
   onMcpsReload,
@@ -515,33 +517,57 @@ export function createSkillsMcpStudio({
     }
 
     const globals = getGlobalSkills() || [];
+    const loadErr = String(getSkillsError() || "").trim();
     const totalCount = globals.length + sk.wsSkills.length;
     const enabledGlobals = globals.filter((s) => s.enabled).length;
     const rows = combinedSkills();
+    const hasSkills = totalCount > 0;
     const wsOpts = sk.wsList.map((w) =>
       `<option value="${esc(w.path)}" ${w.path === sk.selectedWs ? "selected" : ""}>${esc(w.name || w.path)}</option>`
     ).join("");
 
+    const importSkillFile = async () => {
+      try {
+        const picked = await dlgOpen({
+          title: pick("导入技能：选择 SKILL.md", "Import skill: choose SKILL.md"),
+          multiple: false,
+          directory: false,
+          filters: [{ name: pick("技能文件", "Skill"), extensions: ["md"] }, { name: pick("所有文件", "All files"), extensions: ["*"] }],
+        });
+        if (!picked) return;
+        const p = typeof picked === "string" ? picked : picked.path;
+        if (!p) return;
+        const r = await invoke("agent_skill_import", { path: p });
+        toast(pick("已导入技能 → ", "Imported skill → ") + (r?.path || ""));
+        await onSkillsReload();
+        await refreshSkillData();
+      } catch (e) { toast(String(e), true); }
+    };
+
     host.innerHTML = `
       <div class="sms-toolbar">
-        <div class="sms-pills" role="tablist">
-          <button type="button" class="sms-filter ${sk.scopeFilter === "all" ? "active" : ""}" data-sf="all">${pick("全部", "All")} <span>${totalCount}</span></button>
-          <button type="button" class="sms-filter ${sk.scopeFilter === "global" ? "active" : ""}" data-sf="global">${pick("全局", "Global")} <span>${globals.length}</span></button>
-          <button type="button" class="sms-filter ${sk.scopeFilter === "workspace" ? "active" : ""}" data-sf="workspace">${pick("工作区", "Workspace")} <span>${sk.wsSkills.length}</span></button>
-        </div>
+        ${hasSkills ? `
+          <div class="sms-pills" role="tablist">
+            <button type="button" class="sms-filter ${sk.scopeFilter === "all" ? "active" : ""}" data-sf="all">${pick("全部", "All")} <span>${totalCount}</span></button>
+            <button type="button" class="sms-filter ${sk.scopeFilter === "global" ? "active" : ""}" data-sf="global">${pick("全局", "Global")} <span>${globals.length}</span></button>
+            <button type="button" class="sms-filter ${sk.scopeFilter === "workspace" ? "active" : ""}" data-sf="workspace">${pick("工作区", "Workspace")} <span>${sk.wsSkills.length}</span></button>
+          </div>
+        ` : `<span class="lb">${pick("技能库", "Skills library")}</span>`}
         <span class="grow"></span>
-        <button type="button" id="sk-btn-new" class="btn small primary">＋ ${pick("新建", "New")}</button>
-        <button type="button" id="sk-btn-import" class="btn small">${pick("导入…", "Import…")}</button>
-        <button type="button" id="sk-btn-archive" class="btn small ${sk.archiveOpen ? "active" : ""}">${pick("归档", "Archive")}${sk.archiveList.length ? ` (${sk.archiveList.length})` : ""}</button>
+        ${hasSkills ? `<button type="button" id="sk-btn-new" class="btn small primary">＋ ${pick("新建", "New")}</button>` : ""}
+        ${hasSkills ? `<button type="button" id="sk-btn-import" class="btn small">${pick("导入…", "Import…")}</button>` : ""}
+        ${(hasSkills || sk.archiveList.length > 0 || sk.archiveOpen) ? `<button type="button" id="sk-btn-archive" class="btn small ${sk.archiveOpen ? "active" : ""}">${pick("归档", "Archive")}${sk.archiveList.length ? ` (${sk.archiveList.length})` : ""}</button>` : ""}
         <button type="button" id="sk-btn-dir" class="btn small" title="${esc(sk.skillsDir)}">${pick("目录", "Folder")}</button>
       </div>
-      <div class="sms-subbar">
-        <input id="sk-search" class="sms-search" value="${esc(sk.search)}" placeholder="${pick("搜索技能名称或触发说明…", "Filter skills by name or description...")}" />
-        ${sk.wsList.length > 0 && sk.scopeFilter !== "global" ? `
-          <select id="sk-ws-pick" class="tight sms-ws-sel" title="${pick("切换工作区", "Select workspace")}">${wsOpts}</select>
-        ` : ""}
-        <span class="lb sms-stat">${pick(`全局已启用 ${enabledGlobals}/${globals.length}`, `${enabledGlobals}/${globals.length} global enabled`)}</span>
-      </div>
+      ${hasSkills ? `
+        <div class="sms-subbar">
+          <input id="sk-search" class="sms-search" value="${esc(sk.search)}" placeholder="${pick("搜索技能名称或触发说明…", "Filter skills by name or description...")}" />
+          ${sk.wsList.length > 0 && sk.scopeFilter !== "global" ? `
+            <select id="sk-ws-pick" class="tight sms-ws-sel" title="${pick("切换工作区", "Select workspace")}">${wsOpts}</select>
+          ` : ""}
+          <span class="lb sms-stat">${pick(`全局已启用 ${enabledGlobals}/${globals.length}`, `${enabledGlobals}/${globals.length} global enabled`)}</span>
+        </div>
+      ` : ""}
       ${sk.archiveOpen ? `
         <div class="sms-drawer">
           <div class="sms-drawer-head">
@@ -564,7 +590,7 @@ export function createSkillsMcpStudio({
     if (searchEl) {
       searchEl.oninput = (e) => {
         sk.search = e.target.value;
-        renderSkillCardsOnly();
+        renderSkillCardsOnly(null, importSkillFile, loadErr, totalCount);
       };
     }
     const wsPick = $("sk-ws-pick");
@@ -578,25 +604,9 @@ export function createSkillsMcpStudio({
         renderSkillsStudio();
       };
     }
-    $("sk-btn-new").onclick = () => void openSkillEditor(null);
-    $("sk-btn-import").onclick = async () => {
-      try {
-        const picked = await dlgOpen({
-          title: pick("导入技能：选择 SKILL.md", "Import skill: choose SKILL.md"),
-          multiple: false,
-          directory: false,
-          filters: [{ name: pick("技能文件", "Skill"), extensions: ["md"] }, { name: pick("所有文件", "All files"), extensions: ["*"] }],
-        });
-        if (!picked) return;
-        const p = typeof picked === "string" ? picked : picked.path;
-        if (!p) return;
-        const r = await invoke("agent_skill_import", { path: p });
-        toast(pick("已导入技能 → ", "Imported skill → ") + (r?.path || ""));
-        await onSkillsReload();
-        await refreshSkillData();
-      } catch (e) { toast(String(e), true); }
-    };
-    $("sk-btn-archive").onclick = () => { sk.archiveOpen = !sk.archiveOpen; renderSkillsStudio(); };
+    if ($("sk-btn-new")) $("sk-btn-new").onclick = () => void openSkillEditor(null);
+    if ($("sk-btn-import")) $("sk-btn-import").onclick = () => void importSkillFile();
+    if ($("sk-btn-archive")) $("sk-btn-archive").onclick = () => { sk.archiveOpen = !sk.archiveOpen; renderSkillsStudio(); };
     if ($("sk-archive-close")) $("sk-archive-close").onclick = () => { sk.archiveOpen = false; renderSkillsStudio(); };
     $("sk-btn-dir").onclick = async () => {
       try {
@@ -608,7 +618,7 @@ export function createSkillsMcpStudio({
     };
 
     if (sk.archiveOpen) renderArchiveItems();
-    renderSkillCardsOnly(rows);
+    renderSkillCardsOnly(rows, importSkillFile, loadErr, totalCount);
   }
 
   function renderArchiveItems() {
@@ -667,28 +677,51 @@ export function createSkillsMcpStudio({
     }
   }
 
-  function renderSkillCardsOnly(precomputed) {
+  function renderSkillCardsOnly(precomputed, importSkillFile, loadErr = "", totalCount = null) {
     const box = $("sk-cards");
     if (!box) return;
     const rows = precomputed || combinedSkills();
+    const total = totalCount == null ? ((getGlobalSkills() || []).length + sk.wsSkills.length) : totalCount;
+    const errText = loadErr || String(getSkillsError() || "").trim();
     box.innerHTML = "";
-    if (!rows.length) {
+    if (errText && !total) {
       box.innerHTML = `
         <div class="sms-empty">
-          <strong>${sk.search.trim() ? pick("没有匹配的技能", "No matching skills") : pick("还没有配置技能", "No skills yet")}</strong>
-          <p>${pick("技能是按需读取的流程文件（SKILL.md）：只在系统索引中占一行描述，命中时再读取正文。", "Skills are on-demand workflow guides (SKILL.md) that stay lightweight until needed.")}</p>
-          ${!sk.search.trim() ? `
-            <div class="sms-empty-acts">
-              <button type="button" class="btn small primary empty-new">＋ ${pick("新建技能", "Create skill")}</button>
-              <button type="button" class="btn small empty-imp">${pick("导入 SKILL.md", "Import SKILL.md")}</button>
-            </div>
-          ` : ""}
+          <strong>${pick("读取技能列表失败", "Failed to load skills")}</strong>
+          <p>${esc(errText)}</p>
+          <div class="sms-empty-acts">
+            <button type="button" class="btn small primary empty-retry">${pick("重试", "Retry")}</button>
+          </div>
         </div>
       `;
+      box.querySelector(".empty-retry").onclick = async () => {
+        await onSkillsReload();
+        await refreshSkillData();
+      };
+      return;
+    }
+    if (!rows.length) {
+      const filteredEmpty = total > 0;
+      box.innerHTML = `
+        <div class="sms-empty">
+          <strong>${filteredEmpty ? pick("没有匹配的技能", "No matching skills") : pick("还没有配置技能", "No skills yet")}</strong>
+          <p>${filteredEmpty
+            ? pick("当前筛选或搜索条件下没有找到技能。", "No skills match the current filter or search query.")
+            : pick("技能是按需读取的流程文件（SKILL.md）：只在系统索引中占一行描述，命中时再读取正文。", "Skills are on-demand workflow guides (SKILL.md) that stay lightweight until needed.")}</p>
+          <div class="sms-empty-acts">
+            ${filteredEmpty
+              ? `<button type="button" class="btn small empty-clear">${pick("清除筛选", "Clear filter")}</button>`
+              : `<button type="button" class="btn small primary empty-new">＋ ${pick("新建技能", "Create skill")}</button>
+                 <button type="button" class="btn small empty-imp">${pick("导入 SKILL.md", "Import SKILL.md")}</button>`}
+          </div>
+        </div>
+      `;
+      const eclear = box.querySelector(".empty-clear");
+      if (eclear) eclear.onclick = () => { sk.search = ""; sk.scopeFilter = "all"; renderSkillsStudio(); };
       const enew = box.querySelector(".empty-new");
       if (enew) enew.onclick = () => void openSkillEditor(null);
       const eimp = box.querySelector(".empty-imp");
-      if (eimp) eimp.onclick = () => $("sk-btn-import")?.click();
+      if (eimp) eimp.onclick = () => (importSkillFile ? void importSkillFile() : $("sk-btn-import")?.click());
       return;
     }
     for (const s of rows) {
@@ -1238,17 +1271,19 @@ export function createSkillsMcpStudio({
     }
 
     const list = getMcps() || [];
+    const loadErr = String(getMcpsError() || "").trim();
     const enabledCnt = list.filter((m) => m.enabled).length;
+    const hasServers = list.length > 0;
 
     root.innerHTML = `
       <div class="sms-toolbar">
         <div class="sms-summary">
           <strong>${pick("MCP 服务", "MCP servers")}</strong>
-          <span class="sms-pill pri">${pick(`已启用 ${enabledCnt} / 共 ${list.length}`, `${enabledCnt} / ${list.length} enabled`)}</span>
+          ${hasServers ? `<span class="sms-pill pri">${pick(`已启用 ${enabledCnt} / 共 ${list.length}`, `${enabledCnt} / ${list.length} enabled`)}</span>` : ""}
         </div>
         <span class="grow"></span>
-        <button type="button" id="mp-btn-add" class="btn small primary">＋ ${pick("添加服务", "Add server")}</button>
-        <button type="button" id="mp-btn-json" class="btn small">${pick("导入 JSON", "Import JSON")}</button>
+        ${hasServers ? `<button type="button" id="mp-btn-add" class="btn small primary">＋ ${pick("添加服务", "Add server")}</button>` : ""}
+        ${hasServers ? `<button type="button" id="mp-btn-json" class="btn small">${pick("导入 JSON", "Import JSON")}</button>` : ""}
         <button type="button" id="mp-btn-dir" class="btn small" title="${esc(mp.pathHint)}">${pick("目录", "Folder")}</button>
       </div>
       <div id="mp-cards" class="sms-list"></div>
@@ -1258,8 +1293,8 @@ export function createSkillsMcpStudio({
       </div>
     `;
 
-    $("mp-btn-add").onclick = () => openMcpEditor(null, "form");
-    $("mp-btn-json").onclick = () => openMcpEditor(null, "json");
+    if ($("mp-btn-add")) $("mp-btn-add").onclick = () => openMcpEditor(null, "form");
+    if ($("mp-btn-json")) $("mp-btn-json").onclick = () => openMcpEditor(null, "json");
     $("mp-btn-dir").onclick = async () => {
       try {
         const p = mp.pathHint || await invoke("mcp_path_hint");
@@ -1269,7 +1304,23 @@ export function createSkillsMcpStudio({
     };
 
     const box = $("mp-cards");
-    if (!list.length) {
+    if (loadErr && !hasServers) {
+      box.innerHTML = `
+        <div class="sms-empty">
+          <strong>${pick("读取 MCP 服务失败", "Failed to load MCP servers")}</strong>
+          <p>${esc(loadErr)}</p>
+          <div class="sms-empty-acts">
+            <button type="button" class="btn small primary mp-empty-retry">${pick("重试", "Retry")}</button>
+          </div>
+        </div>
+      `;
+      box.querySelector(".mp-empty-retry").onclick = async () => {
+        await onMcpsReload();
+        await refreshMcpData();
+      };
+      return;
+    }
+    if (!hasServers) {
       box.innerHTML = `
         <div class="sms-empty">
           <strong>${pick("还没有配置 MCP 服务", "No MCP servers configured")}</strong>

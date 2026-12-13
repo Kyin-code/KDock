@@ -1039,6 +1039,7 @@
             <button id="usb-cap-start" class="btn small primary">开始抓包</button>
             <button id="usb-cap-stop" class="btn small">停止抓包</button>
             <span id="usb-cap-state" class="lb">未抓包</span>
+            <button id="usb-cap-action" class="btn tiny" hidden></button>
             <label class="chk" title="只看控制传输：设备枚举和 RNDIS 握手都在这里"><input type="checkbox" id="usb-ctl-only" /> 只看控制传输</label>
           </div>
           <div class="trow" id="net-bar" hidden>
@@ -1046,6 +1047,7 @@
             <button id="net-start" class="btn small primary">开始抓包</button>
             <button id="net-stop" class="btn small">停止抓包</button>
             <span id="net-state" class="lb">未抓包</span>
+            <button id="net-action" class="btn tiny" hidden></button>
             <span id="net-hint" class="lb"></span>
           </div>
           <div id="usb-trace" class="usbtrace grow"></div>
@@ -1163,10 +1165,18 @@
         </div>
 
         <!-- 文件：大列表当操作区 -->
-        <div class="workpane" data-work="files" hidden>
+        <div class="workpane filespane" data-work="files" hidden>
           <div class="trow"><span class="lb">设备文件</span><span class="grow"></span>
             <label class="chk" title="列表左边显示行号（跟传输页的「序号」是同一个开关）"><input type="checkbox" id="fl-no" /> 序号</label>
             <span id="fl-state" class="dot"></span></div>
+          <div class="trow filespathbar">
+            <button id="fl-up" class="btn small" title="返回上级目录">上级</button>
+            <input id="fl-dir" class="dirinput grow" value="/" placeholder="/" aria-label="设备路径" />
+            <button id="fl-list" class="btn small primary">列出目录</button>
+            <button id="fl-mkdir" class="btn small" title="在设备/服务器上新建目录">新建目录</button>
+            <button id="fl-del" class="btn small danger" title="删掉列表里选中的那一个（目录也能删，非空目录会被拒绝）">删除选中</button>
+            <button id="fl-reconnect" class="btn small primary" data-en="Reconnect" hidden>重新连接</button>
+          </div>
           <select id="fl-items" size="18" class="list biglist"><option value="">未连接</option></select>
         </div>
 
@@ -2525,19 +2535,9 @@
             <button id="fl-close" class="btn">断开</button>
           </div>
           <div class="state"><span class="dot" id="fl-link">未连接</span></div>
-          <div class="cardtitle">目录</div>
-          <div class="field"><label for="fl-dir">路径</label><input id="fl-dir" value="/" placeholder="/" /></div>
-          <div class="btnrow">
-            <button id="fl-list" class="btn primary">列出目录</button>
-            <button id="fl-up" class="btn">上级</button>
-          </div>
-          <div class="btnrow">
-            <button id="fl-mkdir" class="btn small" title="在设备/服务器上新建目录">新建目录</button>
-            <button id="fl-del" class="btn small danger" title="删掉列表里选中的那一个（目录也能删，非空目录会被拒绝）">删除选中</button>
-          </div>
           <div class="cardtitle">取回本机</div>
           <div class="field"><label for="fl-save-dir" data-en="Save to">下载到</label><input id="fl-save-dir" placeholder="本机目录" data-en-ph="Local folder" /></div>
-          <div class="btnrow"><button id="fl-pull" class="btn">传回本机</button></div>
+          <div class="btnrow"><button id="fl-pull" class="btn" data-en="Download to PC">下载到本机</button></div>
           <div class="cardtitle">发到设备</div>
           <div class="field">
             <label>文件</label>
@@ -2547,7 +2547,7 @@
             </div>
           </div>
           <div class="field"><label for="fl-send-path">写到</label><input id="fl-send-path" placeholder="/config/xxx.bin" /></div>
-          <div class="btnrow"><button id="fl-send" class="btn primary">发送到设备</button></div>
+          <div class="btnrow"><button id="fl-send" class="btn primary" data-en="Upload to device">上传到设备</button></div>
 
           <!-- 内置 TFTP 服务端：给下位机/设备来取固件用（不依赖任何外部程序） -->
           <details class="adv" id="fl-tftp-srv-box">
