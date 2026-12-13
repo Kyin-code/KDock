@@ -7,6 +7,7 @@ import { readFile, writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from "./flash-rom.js";
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
 import { createShortcutManager } from "./shortcuts.js";
+import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
 import { effectiveTheme, normalizeScene } from "./theme-scenes.js";
 import {
   agentDisplayName,
@@ -1043,11 +1044,11 @@ function netipPaint(st) {
   const label = netipCountryLabel(b.country);
   const chip = $("ip-location-chip");
   if (chip) {
-    chip.textContent = `${en("当前：")}${label}`;
+    chip.textContent = en("公网 IP：") + (b.country ? label : en("未获取"));
     chip.title = b.updatedAt
       ? `${en("公网 IP 归属地")} · ${label}${b.city ? " · " + b.city : ""}`
       : en("公网 IP 归属地");
-    chip.classList.toggle("blocked", !!b.blocked);
+    chip.classList.toggle("blocked", !!b.blocked && !!b.country);
   }
   const summary = $("netip-summary");
   if (summary) {
@@ -1186,6 +1187,7 @@ async function refreshStats() {
     // 「已连接」并点不动，断开之后才回到「连接」。
     const busy = !!(s.connected || s.listening || s.reconnecting);
     const label = s.connected ? "已连接" : s.reconnecting ? "重连中" : s.listening ? "监听中" : "连接";
+    $("send").classList.toggle("primary", !!s.connected);
     const openBtn = $("open");
     if (openBtn) {
       if (openBtn.textContent !== en(label)) openBtn.textContent = en(label);
@@ -7912,20 +7914,6 @@ async function bindToolOptions() {
 
 // ---------------- 外观：Theme Studio（主题画廊 + 动态氛围 + 自定义背景图） ----------------
 const THEME_STUDIO_KEY = "kdock_theme_studio";
-const TS_ACCENT_HEX = { cyan: "#0ea5e9", indigo: "#6366f1", violet: "#a855f7", teal: "#14b8a6", emerald: "#10b981", rose: "#ec4899", crimson: "#f43f5e", amber: "#f59e0b" };
-const TS_LEGACY_DARK = { slate: "obsidian", ocean: "obsidian", mint: "nord", forest: "nord", twilight: "tokyo", amber: "oscillo", sakura: "mocha" };
-const TS_LEGACY_LIGHT = { slate: "porcelain", ocean: "porcelain", mint: "latte", forest: "latte", twilight: "latte", amber: "paper", sakura: "paper" };
-
-function hexToHslFast(hex) {
-  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ""));
-  if (!m) return null;
-  const r = parseInt(m[1], 16) / 255, g = parseInt(m[2], 16) / 255, b = parseInt(m[3], 16) / 255;
-  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
-  const s = d ? d / (l > 0.5 ? 2 - max - min : max + min) : 0;
-  const h = d ? (max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60 : 0;
-  return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
-}
-
 function normalizeThemeStudioFast(raw) {
   const lt = localStorage.getItem("kdock_theme") || "dark", ls = localStorage.getItem("kdock_scheme") || "ocean";
   const base = {
@@ -7986,13 +7974,10 @@ function applyThemeStudioFast(st, persistLocal = false) {
   r.setProperty("--glass-blur", `${glassVal > 0 ? blurVal : 0}px`);
   r.setProperty("--glass-sat", (1 + g * 0.75).toFixed(2));
   r.setProperty("--glass-edge-a", (0.06 + g * 0.16).toFixed(2));
-  const hex = view.accent === "custom" ? view.accentHex : (TS_ACCENT_HEX[view.accent] || "");
-  const hsl = hex ? hexToHslFast(hex) : null;
-  if (hsl) {
-    const l = resolvedLight ? Math.min(46, Math.max(30, hsl.l)) : Math.max(62, Math.min(78, hsl.l));
-    const v = `${hsl.h} ${Math.max(48, hsl.s)}% ${l}%`;
+  const v = accentToken(view, resolvedLight);
+  if (v) {
     r.setProperty("--primary", v); r.setProperty("--ring", v);
-    r.setProperty("--primary-foreground", resolvedLight ? "0 0% 100%" : "222 36% 10%");
+    r.setProperty("--primary-foreground", foreground(v));
   } else {
     r.removeProperty("--primary"); r.removeProperty("--ring"); r.removeProperty("--primary-foreground");
   }

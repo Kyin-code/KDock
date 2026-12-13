@@ -1,5 +1,8 @@
 // English UI dictionary for KDock (deduplicated canonical map).
 export const EN = {
+  "公网 IP：未获取": "Public IP: unavailable",
+  "公网 IP：": "Public IP: ",
+  "未获取": "unavailable",
   "更多参数": "More settings",
   "完整配置": "Full setup",
   "调试": "Debug",

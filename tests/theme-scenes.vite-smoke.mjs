@@ -31,11 +31,13 @@ let browser;
 try {
   await server.listen();
   browser = await chromium.launch({ executablePath, headless: true });
-  const page = await browser.newPage({ viewport: { width: 1280, height: 860 }, colorScheme: "dark" });
+  const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, colorScheme: "dark" });
+  const page = await context.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.stack || e.message));
   page.setDefaultTimeout(10000);
   await mockDesktop(page, initial);
+  const splash = await page.context().newPage();
   const open = async () => {
     await page.click("#tb-settings");
     await page.click('.modaltab[data-set="theme"]');
@@ -85,6 +87,13 @@ try {
     assert.equal(state.leaves, id === "autumn");
     assert.equal(state.mode, dark ? "dark" : "light");
     assert.equal(state.atm, "none");
+    await splash.goto(new URL("splash.html", page.url()).href);
+    const colors = (p) => p.evaluate(() => {
+      const root = document.documentElement, css = getComputedStyle(root);
+      return [root.dataset.resolvedTheme, ...["--surface-1", "--foreground", "--primary"].map(k => css.getPropertyValue(k).trim())];
+    });
+    assert.deepEqual(await colors(splash), await colors(page));
+    assert.equal(await splash.evaluate(() => performance.getEntriesByType("resource").some(r => r.name.includes(".webp"))), false);
     assert.equal((await page.locator("#rx").boundingBox()).height, originalHeight);
     await shot(id);
     if (id === "autumn") {
@@ -101,6 +110,7 @@ try {
     }
     await open();
   }
+  await splash.close();
   await choose("autumn");
   await page.setViewportSize({ width: 900, height: 600 });
   await shot("small");

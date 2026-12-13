@@ -25,8 +25,8 @@
       * { margin: 0; padding: 0; box-sizing: border-box; }
       html, body {
         height: 100%;
-        background: hsl(var(--bg));
-        color: hsl(var(--fg));
+        background: var(--surface-1, hsl(var(--bg)));
+        color: hsl(var(--foreground, var(--fg)));
         font-family: "Segoe UI Variable", "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
         user-select: none;
         -webkit-user-select: none;
@@ -40,7 +40,7 @@
       }
       .logo { width: 76px; height: 76px; object-fit: contain; filter: drop-shadow(0 6px 18px hsl(var(--primary) / 0.28)); }
       .name { font-size: 19px; font-weight: 650; letter-spacing: .6px; }
-      .sub { font-size: 12px; color: hsl(var(--muted)); }
+      .sub { font-size: 12px; color: hsl(var(--muted-foreground, var(--muted))); }
       .bar {
         width: 232px; height: 5px; margin-top: 6px; border-radius: 999px;
         background: hsl(var(--track)); overflow: hidden; position: relative;
@@ -54,7 +54,7 @@
         0%   { left: -40%; }
         100% { left: 100%; }
       }
-      .tip { font-size: 11.5px; color: hsl(var(--muted)); opacity: .85; margin-top: 2px; }
+      .tip { font-size: 11.5px; color: hsl(var(--muted-foreground, var(--muted))); opacity: .85; margin-top: 2px; }
     </style>
   </head>
   <body>
@@ -65,17 +65,21 @@
       <div class="sub" id="sub">Starting…</div>
       <div class="tip" id="tip">串口 / 网络调试 · 烧录 · OTA · 设备助手</div>
     </div>
-    <script>
+    <script type="module">
+      import { effectiveTheme, normalizeScene } from "./src/theme-scenes.js";
+      import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken } from "./src/theme-colors.js";
+      import "./src/theme-palettes.css";
       // 启动画面**不是靠延时**关的：前端把第一屏画完会通知后端来关它（后端另有 6 秒兜底）。
       // 超过 2.5 秒还没关，说明是"会话/技能比较多，正在加载"——把话说清楚，别让人以为卡住了。
       setTimeout(() => {
         const t = document.getElementById("tip");
         if (t) t.textContent = window.__splashLoadingText || "Loading sessions and skills…";
       }, 2500);
-      // 跟着上次选的主题/配色/语言走（读不到就用默认：深色 + 海洋蓝 + 英文）
+      // Use the same palette tokens as the main window without its wallpaper.
       try {
         const ls = (k, d) => localStorage.getItem("kdock_" + k) ?? localStorage.getItem("h7test_" + k) ?? d;
-        const lang = ls("lang", "en");
+        const lang = ls("lang", navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en");
+        document.documentElement.lang = lang;
         const EN = {
           tip: "Serial / network debug · flashing · OTA · device assistant",
           loading: "Loading sessions and skills (a lot of chats takes a moment)…",
@@ -85,18 +89,19 @@
           ? "串口 / 网络调试 · 烧录 · OTA · 设备助手"
           : EN.tip;
         document.getElementById("sub").textContent = lang === "zh" ? "正在启动…" : EN.boot;
-        const theme = ls("theme", "dark");
-        const light =
-          theme === "light" ||
-          (theme === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
-        if (light) document.documentElement.dataset.theme = "light";
-        // 配色 -> 主色相（和 main.js 里的 SCHEMES 保持一致）
-        const HUES = { slate: 220, ocean: 205, mint: 167, forest: 128, twilight: 255, amber: 35, sakura: 338 };
-        const id = ls("scheme", "ocean");
-        const h = HUES[id] || 205;
-        document.documentElement.style.setProperty("--primary", light ? `${h} 78% 46%` : `${h} 92% 72%`);
-        // 深色底跟主界面一样跟着配色走（主界面是 applyScheme 里有同样的规则）
-        if (!light) document.documentElement.style.setProperty("--bg", `${h} 24% 10%`);
+        let saved;
+        try { saved = JSON.parse(ls("theme_studio", "null")); } catch {}
+        const view = effectiveTheme({ ...saved, scene: normalizeScene(saved?.scene) });
+        const theme = view.mode || ls("theme", "dark");
+        const light = theme === "light" || (theme === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
+        const root = document.documentElement;
+        const scheme = ls("scheme", "ocean");
+        root.dataset.theme = root.dataset.resolvedTheme = light ? "light" : "dark";
+        root.dataset.preset = light ? (view.lightPreset || TS_LEGACY_LIGHT[scheme] || "porcelain")
+          : (view.darkPreset || TS_LEGACY_DARK[scheme] || "obsidian");
+        if (view.scene.id) root.dataset.scene = view.scene.id;
+        const primary = accentToken(view, light);
+        if (primary) root.style.setProperty("--primary", primary);
         window.__splashLoadingText = lang === "zh"
           ? "正在加载会话与技能（对话多时会慢一点）…"
           : EN.loading;
