@@ -8,6 +8,7 @@ import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from ".
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
 import { createShortcutManager } from "./shortcuts.js";
 import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
+import { bindDialogFocus } from "./dialog-focus.js";
 import { effectiveTheme, normalizeScene } from "./theme-scenes.js";
 import {
   agentDisplayName,
@@ -683,7 +684,7 @@ function bindEncoding() {
     redrawRx();
     const msg = `${en("显示编码已切到 ")}${encMode.toUpperCase()}`;
     toast(msg, false);
-    void notify({ level: "info", title: en("显示编码"), message: msg, duration: 2400, dedupeKey: "xfer-encoding" });
+    toast(msg, false);
   };
 }
 
@@ -1165,6 +1166,7 @@ async function refreshStats() {
       ? (s.connected ? namedDisplay : `${namedDisplay} · ${state}`)
       : (multiPrefix + (s.connected ? (s.label || en("已连接")) : state));
     chipSet(chip, s.connected);
+    syncUpgradeSummary();
     $("status").textContent = hasAlias
       ? (s.connected ? `${namedDisplay} · ${state} · ${s.label || ""}` : `${namedDisplay} · ${state}`)
       : (multiPrefix + (s.connected ? `${state} · ${s.label || ""}` : state));
@@ -1432,7 +1434,21 @@ let upgLocal = null;   // { name, bytes, info }
 let upgItems = [];     // 读到的候选包（喂给版本下拉框）
 let upgRunning = false;
 
+function syncUpgradeSummary() {
+  const summary = $("upgrade-summary");
+  summary.hidden = document.documentElement.dataset.tab !== "upgrade";
+  if (summary.hidden) return;
+  const chip = $("status-chip");
+  const target = chip.classList.contains("ok") ? chip.textContent : en("未连接设备");
+  const fw = upgSource === "local" ? (upgLocal && {name: upgLocal.name, version: upgLocal.info.version})
+    : upgItems[$("upg-version").selectedIndex];
+  const file = fw ? fw.name + " · v" + fw.version : en("未选择固件");
+  const text = target + "   /   " + file;
+  if (summary.textContent !== text) summary.title = summary.textContent = text;
+}
+$("upg-version").addEventListener("change", syncUpgradeSummary);
 function upgState(text, cls) {
+  syncUpgradeSummary();
   const el = $("upg-state");
   el.textContent = en(text);
   el.className = "dot" + (cls ? " " + cls : "");
@@ -1525,6 +1541,7 @@ function fillVersions(items) {
     sel.appendChild(o);
   });
   sel.selectedIndex = 0;
+  syncUpgradeSummary();
 }
 
 /** 版本内容也打到右边输出框 */
@@ -2184,6 +2201,7 @@ function showPane(tab) {
   if (work === "agent") agUnreadClear();      // 切过来就算看过了，清掉未读角标
   document.querySelectorAll("[data-param]").forEach((p) => { p.hidden = p.dataset.param !== tab; });
   document.documentElement.dataset.tab = tab;      // 窄窗样式要按"当前这一页"决定收不收那条参数带（如计算器）
+  syncUpgradeSummary();
   syncAgentParamsAuto(tab);
   syncBrowserParamsAuto(tab);
   if (tab === "runtime") void initRuntimePage();
@@ -3240,6 +3258,8 @@ async function flPickDev(x) {
 }
 
 function flashSync() {
+  $("fl-path").title = $("fl-path").value;
+  $("flash-copy").disabled = !$("fl-path").value.trim();
   const o = flashOpts("flash");
   const t = FL_TOOLS[o.tool];
   const ui = flashToolUi(o.tool);
@@ -3370,6 +3390,10 @@ async function flashAction(action) {
 }
 
 function bindFlash() {
+  $("flash-copy").onclick = async () => {
+    try { await navigator.clipboard.writeText($("fl-path").value); toast(en("已复制路径"), false); }
+    catch (e) { toast(String(e), true); }
+  };
   const on = () => flashSync();
   ["fl-tool", "fl-adapter", "fl-swd-iface", "fl-speed", "fl-target", "fl-probe", "fl-path", "fl-addr", "fl-extra", "fl-rom-port", "fl-rom-baud", "fl-netudp-host", "fl-netudp-port", "fl-netudp-iface"].forEach((id) => {
     const el = $(id);
@@ -6208,6 +6232,7 @@ function buildCmdTable() {
       const d2 = document.createElement("div");
       d2.className = "cdesc";
       const descShow = en(it.desc || "");
+      d2.title = [it.args, descShow].filter(Boolean).join(" — ");
       d2.innerHTML = it.args ? `<code>${escapeHtml(it.args)}</code> — ${escapeHtml(descShow)}` : escapeHtml(descShow);
       const go = document.createElement("button");
       go.className = "btn small cgo";
@@ -6475,7 +6500,7 @@ function cmdHelp() {
   toast([
     en("点名字=填进发送框；▶=直接发（带参数的会先填进去让你补）"),
     en("要加 / 改 / 删就点「✎ 编辑指令表」：组和指令都在那个弹窗里管，组名可以随便起"),
-    en("改完立刻存进 agent/commands.json，下次开机还在（「设置 → 缓存」里能看到、也能删）"),
+    en("改完立刻存进 agent/commands.json，下次开机还在（「设置 → 本地数据与缓存」里能看到、也能删）"),
     en("弹窗里的「恢复默认」= 回到内置的标准 Linux 指令集"),
   ].join("\n"));
 }
@@ -6547,6 +6572,7 @@ function qsActBtn(icon, tip, fn, cls) {
   if (sym) b.innerHTML = `<svg class="qsico" aria-hidden="true"><use href="#${sym}"></use></svg>`;
   else b.textContent = icon;
   b.title = en(tip);
+  b.setAttribute("aria-label", b.title);
   b.onclick = (ev) => { ev.stopPropagation(); fn(); };
   return b;
 }
@@ -6681,6 +6707,7 @@ function qsRender() {
       qsActBtn("edit", "改这一条", () => qsEditEntry(i)),
       qsActBtn("del", "删除这一条", () => { void qsDelItem(i); }, "del"),
     );
+    acts.onclick = (e) => e.stopPropagation();
     row.appendChild(acts);
     row.onclick = () => sendPayload(it.payload, it.hex);
     box.appendChild(row);
@@ -6695,6 +6722,7 @@ async function qsDelItem(i) {
   if (!it) return false;
   const label = it.label || it.payload || "";
   if (!(await agConfirm(`${en("确定删除快捷发送")}「${label}」？`, en("删除快捷发送"), true, en("删除")))) return false;
+  if (qsItems[i] !== it) return false;
   qsItems.splice(i, 1);
   qsSave();
   qsRender();
@@ -9169,7 +9197,6 @@ async function openHelp(anchor) {
     ? (sm.querySelector(".modaltab.active")?.dataset.set || "general")
     : "";
   const id = anchor || HELP_SETTINGS_ROOT[settingsPane] || HELP_PAGE_ROOT[helpCurrentPage()] || "help-work";
-  if (sm && !sm.hidden) closeSettings();
   const search = $("help-search");
   if (search) search.value = "";
   m.hidden = false;
@@ -9213,12 +9240,6 @@ function bindHelp() {
   }
   if ($("set-help-open")) $("set-help-open").onclick = () => openHelp();
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !m.hidden && !document.querySelector(".kdmodal")) {
-      e.preventDefault();
-      e.stopPropagation();
-      closeHelp();
-      return;
-    }
     if (!m.hidden && e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       const index = HELP_GROUPS.findIndex((group) => group.title === helpCurrentGroup);
       const next = index + (e.key === "ArrowRight" ? 1 : -1);
@@ -9379,6 +9400,7 @@ function openSettings(section) {
   if (section === "theme") void ensureThemeStudio().then((api) => api.mountUi());
   if (section === "skills") { void agLoadSkills(); void ensureSkillsMcpStudio().then((api) => api.mountSkills()); }
   if (section === "mcp") { void agLoadMcps(); void ensureSkillsMcpStudio().then((api) => api.mountMcp()); }
+  if (section === "cache") void showLocalData();
   if (section === "about") agLoadTools();
   if (section === "help") void buildHelpIndex();
   if (section === "netip") { bindNetip(); netipLoad(); }
@@ -9408,7 +9430,7 @@ function bindSettings() {
       if (b.dataset.set === "model") agProvTab("use");
       if (b.dataset.set === "shortcuts") void ensureShortcutSettings().then((ui) => ui?.refresh());
       if (b.dataset.set === "about") agLoadTools();
-      if (b.dataset.set === "cache") { cacheRender(); bindCache(); }
+      if (b.dataset.set === "cache") void showLocalData();
       // 技能页：**重新扫一遍再画** —— 用户可能是"打开技能目录、往里丢了一个 SKILL.md"
       // 才切回来的，只重画旧快照就会看不见新技能（后端的目录指纹缓存很便宜）
       if (b.dataset.set === "skills") { void agLoadSkills(); void ensureSkillsMcpStudio().then((api) => api.mountSkills()); }
@@ -9474,13 +9496,6 @@ function bindSettings() {
   }
   agLoadVersion();
   m.addEventListener("click", (e) => { if (e.target === m) closeSettings(); });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !m.hidden && !document.querySelector(".kdmodal")
-      && (!$("help-modal") || $("help-modal").hidden)) {
-      e.preventDefault();
-      closeSettings();
-    }
-  });
   const zh = document.getElementById("set-lang-zh");
   const enb = document.getElementById("set-lang-en");
   if (zh) zh.onclick = () => { applyLang("zh"); toast("语言：中文"); };
@@ -9689,7 +9704,7 @@ function agDialog(opts) {
     cancel.onclick = () => finish({ ok: false, value: "" });
     if (xbtn) xbtn.onclick = () => finish({ ok: false, value: "" });
     box.onclick = (e) => { if (e.target === box) finish({ ok: false, value: "" }); };
-    if (wantInput) setTimeout(() => { input.focus(); input.select(); }, 30);
+    if (wantInput) { input.focus(); input.select(); }
   });
 }
 const agConfirm = (text, title, danger, okText) =>
@@ -13596,175 +13611,10 @@ function kdForm({ title, fields, okText }) {
   });
 }
 
-/* ── 设置 → 缓存：列出全部持久化数据，按类删除 ─────────────────────── */
-let cacheRows = [];
-
-async function cacheRender() {
-  const box = document.getElementById("cache-list");
-  if (!box) return;
-  box.innerHTML = "";
-  let items = [];
-  try { items = await invoke("cache_items"); } catch (e) { box.innerHTML = '<p class="hint">' + escapeHtml(String(e)) + '</p>'; return; }
-  cacheRows = items;
-  for (const it of items) {
-    const row = document.createElement("div");
-    row.className = "cachecard" + (it.confirm ? " danger" : "") + (it.exists ? "" : " missing");
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.dataset.key = it.key;
-    cb.onchange = cacheSum;
-    cb.className = "cachecard-check";
-    const icon = document.createElement("span");
-    icon.className = "cachecard-icon";
-    icon.innerHTML = '<svg aria-hidden="true"><use href="#ni-database"></use></svg>';
-    const info = document.createElement("div");
-    info.className = "info";
-    const head = document.createElement("div");
-    head.className = "cachecard-head";
-    const t = document.createElement("div");
-    t.className = "nm"; t.textContent = en(it.title);
-    head.appendChild(t);
-    if (it.confirm) {
-      const danger = document.createElement("span");
-      danger.className = "cachecard-badge";
-      danger.textContent = en("会丢失数据");
-      head.appendChild(danger);
-    } else if (!it.exists) {
-      const missing = document.createElement("span");
-      missing.className = "cachecard-badge muted";
-      missing.textContent = en("（不存在）");
-      head.appendChild(missing);
-    }
-    const p = document.createElement("div");
-    p.className = "meta cmdp";
-    p.textContent = it.path;
-    p.title = it.path;
-    const w = document.createElement("div");
-    w.className = "warn";
-    w.textContent = en(it.warn || "");
-    const facts = document.createElement("div");
-    facts.className = "cachecard-facts";
-    if (it.files) facts.textContent = `${it.files} ${en("个文件")} · ${fmtBytes(it.bytes)}`;
-    else if (it.bytes) facts.textContent = fmtBytes(it.bytes);
-    info.append(head, p);
-    if (facts.textContent) info.appendChild(facts);
-    if (w.textContent) info.appendChild(w);
-    row.append(cb, icon, info);
-    box.appendChild(row);
-  }
-  cacheSum();
-}
-
-const fmtBytes = (b) => (b >= 1048576 ? (b / 1048576).toFixed(1) + " MB" : b >= 1024 ? (b / 1024).toFixed(1) + " KB" : (b || 0) + " B");
-
-function cacheSum() {
-  const selected = [...document.querySelectorAll("#cache-list input[type=checkbox]")]
-    .filter((c) => c.checked)
-    .map((c) => cacheRows.find((x) => x.key === c.dataset.key))
-    .filter(Boolean);
-  const sum = document.getElementById("cache-sum");
-  if (sum) {
-    const bytes = selected.reduce((total, item) => total + (Number(item.bytes) || 0), 0);
-    sum.textContent = selected.length
-      ? `${en("已选")} ${selected.length} ${en("项")}${bytes ? " · " + fmtBytes(bytes) : ""}`
-      : en("未选择项目");
-    const del = document.getElementById("cache-del");
-    if (del) del.disabled = selected.length === 0;
-  }
-}
-
-/** 删除确认：把选中的项列出来，每一项都能再勾一次（危险项默认勾上但要求显式确认） */
-function kdConfirmDelete(items) {
-  return new Promise((resolve) => {
-    const mask = document.createElement("div");
-    mask.className = "kdmodal";
-    const box = document.createElement("div");
-    box.className = "kdbox wide";
-    const t = document.createElement("div");
-    t.className = "kdttl"; t.textContent = en("确认删除这些缓存？");
-    const hint = document.createElement("p");
-    hint.className = "hint";
-    hint.textContent = en("勾选框里的会被删掉；删完软件会自动重启。带 ⚠ 的会丢数据（对话、密钥、供应商配置、技能副本），请确认你不需要它们。");
-    box.append(t, hint);
-    const list = document.createElement("div");
-    list.className = "kdlist";
-    const boxes = [];
-    for (const it of items) {
-      const r = document.createElement("label");
-      r.className = "kditem";
-      const cb = document.createElement("input");
-      cb.type = "checkbox"; cb.checked = true; cb.dataset.key = it.key;
-      const span = document.createElement("span");
-      span.innerHTML = (it.confirm ? "⚠ " : "") + escapeHtml(en(it.title)) +
-        `<br><code>${escapeHtml(it.path)}</code>` +
-        (it.warn ? `<br><span class="mhint">${escapeHtml(en(it.warn))}</span>` : "");
-      boxes.push(cb);
-      r.append(cb, span);
-      list.appendChild(r);
-    }
-    box.appendChild(list);
-    const acts = document.createElement("div");
-    acts.className = "kdacts";
-    const cancel = document.createElement("button");
-    cancel.className = "btn small"; cancel.textContent = en("取消");
-    const ok = document.createElement("button");
-    ok.className = "btn small danger"; ok.textContent = en("删除并重启");
-    acts.append(cancel, ok);
-    box.appendChild(acts);
-    mask.appendChild(box);
-    document.body.appendChild(mask);
-    const onKey = (e) => {
-      if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(null); }
-    };
-    const close = (v) => { document.removeEventListener("keydown", onKey, true); mask.remove(); resolve(v); };
-    document.addEventListener("keydown", onKey, true);
-    cancel.onclick = () => close(null);
-    ok.onclick = () => {
-      const keys = boxes.filter((b) => b.checked).map((b) => b.dataset.key);
-      if (!keys.length) { toast(en("一个都没勾")); return; }
-      close(keys);
-    };
-    mask.onclick = (e) => { if (e.target === mask) close(null); };
-  });
-}
-
-async function cacheDeleteFlow() {
-  const picked = [...document.querySelectorAll("#cache-list input[type=checkbox]")]
-    .filter((c) => c.checked)
-    .map((c) => cacheRows.find((x) => x.key === c.dataset.key))
-    .filter(Boolean);
-  if (!picked.length) return toast(en("先勾选要删的项"));
-  const keys = await kdConfirmDelete(picked);
-  if (!keys) return;
-  // "浏览器本地存储"这一项由前端清（后端只负责文件）
-  const clearLocal = keys.includes("local");
-  const fileKeys = keys.filter((k) => k !== "local");
-  try {
-    if (fileKeys.length) await invoke("cache_delete", { keys: fileKeys });
-    if (clearLocal) {
-      for (const k of Object.keys(localStorage)) {
-        if (k.startsWith("kdock_") || k.startsWith("h7test_")) localStorage.removeItem(k);
-      }
-    }
-    toast(en("已删除，正在重启…"));
-    await new Promise((r) => setTimeout(r, 600));
-    await invoke("app_restart");
-  } catch (e) { toast(String(e)); }
-}
-
-function bindCache() {
-  const reload = document.getElementById("cache-reload");
-  if (!reload) return;
-  reload.onclick = cacheRender;
-  document.getElementById("cache-all").onclick = () => {
-    document.querySelectorAll("#cache-list input[type=checkbox]").forEach((c) => { c.checked = true; });
-    cacheSum();
-  };
-  document.getElementById("cache-none").onclick = () => {
-    document.querySelectorAll("#cache-list input[type=checkbox]").forEach((c) => { c.checked = false; });
-    cacheSum();
-  };
-  document.getElementById("cache-del").onclick = cacheDeleteFlow;
+let localData;
+async function showLocalData() {
+  localData ??= import("./local-data.js").then(({createLocalData}) => createLocalData({invoke, en, toast, escapeHtml}));
+  (await localData)();
 }
 
 /* ── 设备 IP / 端口 历史：下次输入时给提示 ─────────────────────────── */
@@ -14751,6 +14601,7 @@ function applyLang(lang) {
   LANG = lang === "en" ? "en" : "zh";
   changeLanguage(appI18n, LANG);
   localStorage.setItem("kdock_lang", LANG);
+  syncUpgradeSummary();
   uiPrefsSave();
   document.documentElement.dataset.lang = LANG;
   syncLangButtons();
@@ -15099,6 +14950,7 @@ async function main() {
   initControls();
   bindTooltips();               // 悬停提示改自绘（原生 title 的气泡又慢又丑）
   bindPopoverDismissal(document, "details[data-popover][open]");
+  bindDialogFocus(kbSyncSoon);
   decorateHelpHeadings();       // 先把中文标题与帮助锚点对上，再切语言
   switchMode("serial");
 
@@ -15152,7 +15004,6 @@ async function main() {
   bindNetipEvents();
   bindHelp();
   bindShortcuts();
-  bindCache();
   bindAgent();
   bindAgentEvents();
   bindScope();

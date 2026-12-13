@@ -14,7 +14,7 @@ const DEFAULT_DURATIONS = {
   warn: 7500,
   error: 8500,
 };
-const MAX_VISIBLE = 5;
+const MAX_VISIBLE = 2;
 
 const ICONS = {
   info: '<svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7.5" stroke="currentColor" stroke-width="1.6"/><path d="M10 9v4.5M10 6.4v.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
@@ -130,6 +130,19 @@ export function createNotifier({
       : DEFAULT_DURATIONS[level];
     const actions = Array.isArray(opts.actions) ? opts.actions.filter((a) => a && a.label) : [];
 
+    if (level === "warn" || level === "error") {
+      actions.push({
+        label: translate("复制详情"), dismiss: false,
+        onClick: async () => {
+          try {
+            await navigator.clipboard.writeText([title, message, detail].filter(Boolean).join("\n"));
+            rec.el.querySelector(".kdn-act:last-child").textContent = translate("已复制");
+          } catch {
+            rec.el.querySelector(".kdn-act:last-child").textContent = translate("复制失败");
+          }
+        },
+      });
+    }
     rec.level = level;
     rec.el.className = `kdn-card kdn-${level}`;
     rec.el.dataset.level = level;
@@ -223,7 +236,9 @@ export function createNotifier({
     }
 
     while (active.size >= maxVisible) {
-      const oldest = active.values().next().value;
+      const ordinary = [...active.values()].find(r => r.leaving || ["info", "success"].includes(r.level));
+      if (!ordinary && ["info", "success"].includes(normalizeLevel(opts.level))) return null;
+      const oldest = ordinary || active.values().next().value;
       if (!oldest) break;
       removeNow(oldest);
     }

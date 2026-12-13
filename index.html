@@ -220,7 +220,7 @@
     </header>
 
     <!-- Agent 通用弹窗：确认 / 输入（WebView2 的 confirm/prompt 是空实现，必须自己做） -->
-    <div id="ag-dlg" class="modal" hidden>
+    <div id="ag-dlg" class="modal" role="dialog" aria-modal="true" aria-labelledby="ag-dlg-title" hidden>
       <div class="dlgbox">
         <div class="dlghead">
           <div class="dlgtitle" id="ag-dlg-title">确认</div>
@@ -236,10 +236,10 @@
       </div>
     </div>
 
-    <div id="app-update-dlg" class="modal" hidden>
+    <div id="app-update-dlg" class="modal" role="dialog" aria-modal="true" aria-labelledby="app-update-title" hidden>
       <div class="dlgbox">
         <div class="dlghead">
-          <div class="dlgtitle" data-en="New version available">发现新版本</div>
+          <div class="dlgtitle" id="app-update-title" data-en="New version available">发现新版本</div>
           <button type="button" id="app-update-close" class="dlgclose" title="关闭" aria-label="关闭">×</button>
         </div>
         <div class="dlgtext" id="app-update-text"></div>
@@ -256,12 +256,12 @@
     </div>
 
     <!-- 设置（原来的"配色与设置"弹层搬进来了；供应商/模型也在这里） -->
-    <div id="settings-modal" class="modal" hidden>
+    <div id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
       <div class="modalbox">
         <div class="modalhead">
-          <span class="modaltitle">设置</span>
+          <span class="modaltitle" id="settings-title">设置</span>
           <span class="grow"></span>
-          <button id="settings-close" class="tb-wbtn">×</button>
+          <button id="settings-close" class="tb-wbtn" aria-label="关闭">×</button>
         </div>
         <div class="modalbody">
           <div class="modalnav">
@@ -320,7 +320,7 @@
               </button>
               <button class="modaltab" data-set="cache">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-database"></use></svg>
-                <span class="modaltab-copy"><b>缓存</b><small>数据目录与清理</small></span>
+                <span class="modaltab-copy"><b>本地数据与缓存</b><small>数据目录与清理</small></span>
                 <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="help">
@@ -633,7 +633,7 @@
               <div class="cachehero">
                 <span class="cachehero-ico" aria-hidden="true"><svg><use href="#ni-database"></use></svg></span>
                 <div class="cachehero-copy">
-                  <strong>持久化数据</strong>
+                  <strong>本地数据与缓存</strong>
                   <p data-en="Clear local config, sessions, and cache by category; the app restarts after deletion.">按类清理本机配置、会话与缓存；删除完成后自动重启应用。</p>
                 </div>
                 <button id="cache-reload" class="btn small">↻ 刷新</button>
@@ -645,7 +645,7 @@
                 </div>
                 <span class="grow"></span>
                 <span id="cache-sum" class="lb"></span>
-                <button id="cache-del" class="btn small danger">删除选中</button>
+                <button id="cache-del" disabled class="btn small danger">删除选中</button>
               </div>
               <div id="cache-list" class="cache-list"></div>
             </div>
@@ -745,19 +745,19 @@
     </div>
 
     <!-- 上下文帮助：所有页面的标题栏 ?、F1、设置里的帮助入口都落到这里 -->
-    <div id="help-modal" class="modal" hidden>
+    <div id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
       <div class="modalbox helpbox">
         <div class="modalhead helphead">
           <span class="helphead-icon" aria-hidden="true">
             <svg><use href="#ni-help"></use></svg>
           </span>
           <div class="helphead-copy">
-            <span class="modaltitle" data-en="Help center">帮助中心</span>
+            <span class="modaltitle" id="help-title" data-en="Help center">帮助中心</span>
             <span id="help-page-label" class="modal-subtitle" data-en="Browse help by page">按页面浏览功能说明</span>
           </div>
           <span class="grow"></span>
           <span class="help-keyhint"><kbd>F1</kbd><span data-en="Current page">当前页面</span></span>
-          <button id="help-close" class="tb-wbtn">×</button>
+          <button id="help-close" class="tb-wbtn" aria-label="关闭">×</button>
         </div>
         <div class="modalbody helpbody">
           <aside class="helppane">
@@ -888,6 +888,7 @@
           </div>
           <div class="xfer-terminal-host" id="xfer-terminal-host">
           <div class="outhead">
+            <div id="upgrade-summary" hidden></div>
             <button id="out-dir" class="outdir" title="打开输出目录">
               <span class="ofi">📁</span>
               <span class="crumbs" id="out-crumbs"></span>
@@ -3043,16 +3044,16 @@
               <button id="fl-fw" class="btn file">选择固件文件</button>
             </div>
           </div>
-          <div class="field"><label for="fl-path">路径</label><input id="fl-path" placeholder="选文件后自动填" /></div>
+          <div class="field"><label for="fl-path">路径</label><div class="inline"><input id="fl-path" placeholder="选文件后自动填" /><button class="btn small" id="flash-copy">复制路径</button></div></div>
           <p class="hint" id="fl-fw-hint"><code>.hex</code> / <code>.elf</code> 自带地址；<code>.bin</code> 需填写起始地址。<code>.fw</code> 请在「固件升级」页或选择「网络设备 · SVC1 / .fw」使用。</p>
           <div class="field" id="fl-file-addr-row"><label for="fl-addr" id="fl-addr-label">地址</label><input id="fl-addr" value="0x08000000" /></div>
           <div class="btnrow">
-            <button id="fl-erase" class="btn danger">擦除</button>
             <button id="fl-do" class="btn primary">烧录</button>
           </div>
           <div class="btnrow">
             <button id="fl-verify" class="btn">校验</button>
             <button id="fl-reset" class="btn">复位</button>
+            <button id="fl-erase" class="btn danger">擦除</button>
           </div>
           <details class="adv">
             <summary>命令预览</summary>

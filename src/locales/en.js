@@ -1,5 +1,14 @@
 // English UI dictionary for KDock (deduplicated canonical map).
 export const EN = {
+  "本地数据与缓存": "Local data & cache",
+  "可重建缓存": "Rebuildable cache",
+  "用户配置与会话数据": "User settings and sessions",
+  "确认删除所选数据？": "Delete selected data?",
+  "删除后将自动重启。标有 ⚠ 的用户数据将永久丢失。": "KDock will restart automatically after deletion. User data marked ⚠ will be permanently lost.",
+  "复制路径": "Copy path",
+  "复制详情": "Copy details",
+  "未连接设备": "No device connected",
+  "改完立刻存进 agent/commands.json，下次开机还在（「设置 → 本地数据与缓存」里能看到、也能删）": "Changes are saved to agent/commands.json. Manage them in Settings → Local data & cache.",
   "公网 IP：未获取": "Public IP: unavailable",
   "公网 IP：": "Public IP: ",
   "未获取": "unavailable",

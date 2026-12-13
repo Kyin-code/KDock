@@ -17,6 +17,12 @@ export async function mockDesktop(page, initial = {}, lang = "zh") {
         if (cmd.startsWith("plugin:event|")) return ++seq;
         if (cmd === "ui_prefs_get") return JSON.parse(sessionStorage.getItem("prefs")) || { themeStudio: initial };
         if (cmd === "ui_prefs_set") sessionStorage.setItem("prefs", JSON.stringify(args.prefs));
+        if (cmd === "cache_items") return [
+          {key:"speed", title:"出字速度统计", path:"speed.json", files:1, bytes:128, exists:true},
+          {key:"sessions", title:"Agent 对话历史（含摘要与压缩前的原始记录）", path:"sessions", files:12, bytes:4096, exists:true, confirm:true},
+          {key:"mcp", title:"MCP 服务配置", path:"mcp.json", files:1, bytes:1024, exists:true},
+        ];
+        if (cmd === "cache_delete" || cmd === "app_restart") window.destructiveCall = cmd;
         if (cmd === "list_ports") return [{ port_name: "COM7" }];
         if (cmd === "adb_status") return { ok: false, path: "", version: "" };
         if (cmd === "agent_config_get") return { providers: [] };

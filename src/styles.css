@@ -209,7 +209,7 @@ body {
 /* ── 全局右侧弹出通知系统（跨所有页面复用：info / success / warn / error） ── */
 .kdn-stack {
   position: fixed;
-  top: 48px;
+  top: 86px;
   right: 14px;
   z-index: 2100;
   width: min(368px, calc(100vw - 28px));
@@ -5202,7 +5202,7 @@ input.num.ag-token-input,
   background: var(--surface-2);
 }
 .qshead, .qsrow {
-  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 40px 76px;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 36px 92px;
   align-items: center; gap: 6px; padding: 4px 8px; font-size: 12px;
 }
 .qshead {
@@ -5787,7 +5787,7 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
   }
   .params .parampane[data-param="cmds"] .cmdrow .cname { font-size: 12px; }
   .params .parampane[data-param="cmds"] .cmdrow .cdesc { font-size: 11.5px; }
-  .params .parampane[data-param="cmds"] .cmdrow .cgo.btn { width: 24px; height: 22px; }
+  .params .parampane[data-param="cmds"] .cmdrow .cgo.btn { width: 26px; height: 24px; }
   .params .parampane[data-param="cmds"] .cmdgrp { padding: 4px 8px 2px; }
 
   /* 4) 计算器：窄窗按需显示历史记录；显示区并成一行（左算式、右 = 进制 结果）；位板留 16 位 */
@@ -9475,3 +9475,19 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   }
   [data-work="logic"] .lagrid { min-height: 128px; flex: 1 1 0; overflow-y: auto; grid-template-rows: minmax(var(--la-min-height, 128px), 1fr); }
 }
+
+#upgrade-summary {
+  min-width:0; flex:1; font-size:12px; font-weight:600; line-height:22px;
+  white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:hsl(var(--foreground));
+}
+html[data-tab="upgrade"] .outhead { display:flex; height:32px; }
+html[data-tab="upgrade"] .outhead .crumbs { display:none; }
+#fl-erase { margin-left: 12px; border: 1px solid hsl(var(--destructive) / .6); }
+#fl-path { min-width:0; flex:1; }
+#flash-copy { flex:none; }
+.cache-list h3 { margin: 8px 0 2px; font-size:13px; }
+.qsrow .acts { gap: 1px; }
+.qsrow .qsic { width:27px; height:27px; flex:none; }
+.qsrow .qsic:first-child { margin-right:7px; color:hsl(var(--primary)); background:hsl(var(--primary) / .09); }
+.qsrow:not(:hover):not(:focus-within) .qsic:not(:first-child) { opacity:.66; }
+.kdn-detail, .kdn-msg { max-height: 5.8em; overflow-y:auto; white-space:pre-wrap; user-select:text; }

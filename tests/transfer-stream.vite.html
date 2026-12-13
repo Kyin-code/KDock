@@ -96,6 +96,7 @@
       dedupeKey: "main-link",
     });
     notifier.info("提示消息", { title: "状态提示" });
+    const infoBorder = getComputedStyle(document.querySelector(".kdn-card.kdn-info")).borderColor;
     notifier.error("连接被对端重置", { title: "连接失败" });
     const stack = document.getElementById("kd-notify-stack");
     const cards = [...stack.querySelectorAll(".kdn-card")];
@@ -104,7 +105,7 @@
     const stackStyle = getComputedStyle(stack);
     const warnBorder = getComputedStyle(warnCard).borderColor;
     const errBorder = getComputedStyle(stack.querySelector(".kdn-card.kdn-error")).borderColor;
-    const infoBorder = getComputedStyle(stack.querySelector(".kdn-card.kdn-info")).borderColor;
+    if (stack.querySelector(".kdn-info") || !stack.querySelector(".kdn-error .kdn-act")) throw new Error("Notification priority/copy failed");
     warnCard.querySelector(".kdn-act")?.click();
 
     clearTransferEntries(pending, buffer);
