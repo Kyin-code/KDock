@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.70 -->
+## v0.3.70
+
+### 修复
+
+- polish(ui): clarify empty states and compact controls across monitor, files, chart, agent, and settings
+
+### Dependencies
+
+- Update kdock-core to 0.3.70.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.69 -->
 ## v0.3.69
 
