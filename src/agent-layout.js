@@ -1,7 +1,7 @@
 export const AGENT_CHAT_MIN = 140;
 export const AGENT_INPUT_MIN = 180;
 export const AGENT_INPUT_DEFAULT = 320;
-const AGENT_SHORT_AVAIL = 560;
+const AGENT_SHORT_AVAIL = 640;
 const AGENT_SHORT_AUTO_MAX = 280;
 
 const AGENT_INPUT_KEY = "kdock_agent_input_h";

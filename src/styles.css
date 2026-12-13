@@ -455,9 +455,9 @@ html[data-fs="1"] .capbar { display: none; }
 .adbfound .btn { flex: 0 0 auto; height: 24px; padding: 0 9px; font-size: 11px; }
 /* ── 安卓 ADB 页：上面投屏、下面 shell 日志 ── */
 .adbpane { display: flex; flex-direction: column; gap: 8px; min-width: 0; min-height: 0; }
-.adbtabs { flex: 0 0 auto; display: flex; gap: 4px; padding: 3px; border-radius: 11px; background: var(--surface-3); }
+.adbtabs { flex: 0 0 auto; display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--surface-3); width: fit-content; max-width: 100%; }
 .adbtab {
-  flex: 1 1 0; height: 30px; border: 0; border-radius: 8px; background: transparent;
+  flex: 0 1 auto; min-width: 96px; padding: 0 18px; height: 32px; border: 0; border-radius: 8px; background: transparent;
   color: hsl(var(--muted-foreground)); font: inherit; font-size: 12.5px; cursor: pointer;
 }
 .adbtab:hover { color: hsl(var(--foreground)); }
@@ -648,8 +648,8 @@ select.list { height: auto; padding: 5px; border-radius: 10px; }
 select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; }
 
 .btn {
-  height: 30px; padding: 0 13px; cursor: pointer;
-  border: 1px solid hsl(var(--border) / 0.7); border-radius: 10px;
+  height: 32px; padding: 0 14px; cursor: pointer;
+  border: 1px solid hsl(var(--border) / 0.72); border-radius: 8px;
   background: var(--surface-2); color: hsl(var(--foreground));
   transition: background .16s ease, border-color .16s ease, filter .16s ease;
   white-space: nowrap;
@@ -659,7 +659,7 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 .btn.primary {
   background: hsl(var(--primary)); border-color: hsl(var(--primary));
   color: hsl(var(--primary-foreground)); font-weight: 550;
-  box-shadow: none;
+  box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.22), 0 1px 2px hsl(0 0% 0% / 0.16);
 }
 .btn.primary:hover { filter: brightness(1.06); }
 /* 「连接」按钮连上后的样子（连上=已连接，点不动；要重连先断开） */
@@ -667,8 +667,8 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
   background: hsl(var(--success) / 0.14); border-color: hsl(var(--success) / 0.45);
   color: hsl(var(--success)); cursor: default;
 }
-.btn.small { height: 26px; padding: 0 10px; font-size: 12px; border-radius: 8px; }
-.btn.icon { width: 30px; padding: 0; font-size: 14px; line-height: 1; }
+.btn.small { height: 27px; padding: 0 11px; font-size: 12px; border-radius: 7px; }
+.btn.icon { width: 31px; padding: 0; font-size: 14px; line-height: 1; }
 .btn.file { width: 100%; }
 .btn-ico {
   display: inline-block; width: 14px; height: 14px; margin-right: 4px;
@@ -727,7 +727,7 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 /* ── 参数区（宽窗在右栏，窄窗整行挪到下面）统一对齐 ────────────────────────────
    目标：一整栏只留两个左边缘 —— 标签统一右对齐到一处，控件（输入框 / 下拉 / 按钮 / 复选框）
    都从同一条竖线开始；控件高度也统一。以前是输入框在 88、按钮行在 12、复选框在 12，看着就散。 */
-.parampane { --plb: 4.2rem; --pgap: 8px; --pctl-h: 28px; }
+.parampane { --plb: 4.2rem; --pgap: 8px; --pctl-h: 31px; }
 .parampane .field {
   display: grid; grid-template-columns: var(--plb) minmax(0, 1fr); gap: var(--pgap);
   align-items: center; margin-bottom: 6px;
@@ -735,6 +735,8 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 .parampane .field > label { text-align: left; font-size: 12.5px; }
 .parampane input[type="text"], .parampane input[type="number"], .parampane input:not([type]),
 .parampane select, .parampane .btn, .parampane .btn.small, .parampane input.dirinput { height: var(--pctl-h); }
+.parampane .btnrow > .btn { height: 32px; }
+.parampane .btnrow > .btn.primary:only-child { height: 34px; }
 .parampane .dirinput { font-size: 12.5px; }
 /* 没有标签的行（按钮行 / 复选框 / 状态）也缩进到控件列，跟上面的输入框对齐；
    列表 / 表格 / 快捷发送那种数据行不缩进，它们本来就该占满宽 */
@@ -2868,7 +2870,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   padding: 8px 10px;
 }
 .shellcard .inpane.txpane > #tx { flex: 1 1 auto; min-width: 0; min-height: 44px; }
-.shellcard .inpane.txpane > #send { flex: 0 0 auto; align-self: stretch; min-width: 72px; }
+.shellcard .inpane.txpane > #send { flex: 0 0 auto; align-self: stretch; height: auto; min-height: 44px; min-width: 76px; }
 
 /* ==========================================================================
    最终布局：左 / 中 / 右 三栏拼成一整块
@@ -3617,7 +3619,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 }
 .agtable .sw:checked:active:not(:disabled)::after { width: 18px; transform: translateX(10px); }
 .agtable .sw:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--surface-2), 0 0 0 4px hsl(var(--primary) / 0.65); }
-.cardtitle .btn.small { margin-left: 6px; height: 20px; font-size: 11px; padding: 0 7px; }
+.cardtitle .btn.small { margin-left: 6px; height: 25px; font-size: 11.5px; padding: 0 9px; border-radius: 7px; }
 .navsub .sess.more { color: hsl(var(--muted-foreground)); font-style: italic; }
 
 /* 「Agent」那一行：菜单项 + 便签按钮共用一条整行高亮（原来蓝色只铺 Half 行，很难看） */
@@ -5482,6 +5484,9 @@ input.num.ag-token-input,
    计算器（重排）：上部 1/3 只看数据、下部 2/3 = 控制行 + 左键盘 / 右 32 位控制板
    ========================================================================== */
 .calcpane { gap: 0; }                      /* 上下两块自己拼，缝交给拖动条 */
+.calcpane > .calcview, .calcpane > .vsplit, .calcpane > .calcops {
+  max-width: 1320px; width: 100%; margin-inline: auto;
+}
 
 /* 表达式那一行（挪到下面了）：标签 + 输入 + = 按钮。
    这一行是"要敲的东西"，所以字号比别处大一档、上下留白也留足（原来 32px 高 / 13.5px 字太小）。 */
@@ -9230,9 +9235,14 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
 }
 .btn.primary, .agbreditor .btn.primary, .btn.primary:hover:not(:disabled) {
   background: hsl(var(--primary)); border-color: hsl(var(--primary));
-  color: hsl(var(--primary-foreground)); box-shadow: none; filter: none;
+  color: hsl(var(--primary-foreground));
+  box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.22), 0 1px 2px hsl(0 0% 0% / 0.16);
+  filter: none;
 }
-.btn.primary:hover:not(:disabled) { border-color: hsl(var(--primary-foreground) / .48); }
+.btn.primary:hover:not(:disabled) {
+  border-color: hsl(var(--primary-foreground) / .42);
+  filter: brightness(1.05);
+}
 .btn:focus-visible, .seg > label:has(input:focus-visible) {
   outline: 2px solid hsl(var(--primary)); outline-offset: 2px;
 }
@@ -9354,7 +9364,7 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   border-radius: 8px;
 }
 :root[data-scene] .ts-prev-term { background: color-mix(in srgb, var(--term-bg, var(--surface-0)) 90%, transparent); }
-:root[data-scene] .btn.primary { background: hsl(var(--primary)); box-shadow: none; }
+:root[data-scene] .btn.primary { background: hsl(var(--primary)); box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.2), 0 1px 2px hsl(0 0% 0% / 0.16); }
 :root[data-scene] .navsec { background: transparent; }
 :root[data-scene] :is(.nav, .params) {
   background: color-mix(in srgb, var(--surface-1) max(52%, var(--glass-surf)), transparent);
@@ -9497,8 +9507,9 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:hsl(var(--foreground));
 }
 html[data-tab="upgrade"] .outhead { display:flex; height:32px; }
-html[data-tab="upgrade"] .outhead .crumbs { display:none; }
-#fl-erase { margin-left: 12px; border: 1px solid hsl(var(--destructive) / .6); }
+html[data-tab="upgrade"] .outhead #out-dir { display:none; }
+.fl-danger-row { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--surface-line-soft); }
+#fl-erase { margin-left: 0; border: 1px solid hsl(var(--destructive) / .6); }
 #fl-path { min-width:0; flex:1; }
 #flash-copy { flex:none; }
 .cache-list h3 { margin: 8px 0 2px; font-size:13px; }
@@ -9519,6 +9530,6 @@ html[data-tab="upgrade"] .outhead .crumbs { display:none; }
 .mon-empty strong { font-size: 12.5px; color: hsl(var(--foreground)); }
 .mon-empty .hint { margin: 0; }
 .provempty-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
-@container app (max-height: 700px) {
+@container app (max-height: 760px) {
   .workpane[data-work="agent"] > .inpane { flex: 0 1 180px; }
 }
