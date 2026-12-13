@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.69 -->
+## v0.3.69
+
+### 修复
+
+- fix(ui): remove duplicate encoding toast and clamp sequencer resize reserve
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.68 -->
 ## v0.3.68
 
