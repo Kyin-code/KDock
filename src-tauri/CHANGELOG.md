@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.74 -->
+## v0.3.74
+
+### 修复
+
+- docs: lead with English, use sample screenshots and bundle third-party notices and analyzer sources
+
+### Dependencies
+
+- Update kdock-core to 0.3.74.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.73 -->
 ## v0.3.73
 
