@@ -3,7 +3,7 @@
  * 按需懒加载（打开设置 → 主题与配色，或启用背景图/星尘画布时加载），零首屏 JS 负担。
  */
 
-import { effectiveTheme, normalizeScene, SCENES } from "./theme-scenes.js";
+import { effectiveTheme, logTransparency, normalizeLogTransparency, normalizeScene, SCENES } from "./theme-scenes.js";
 
 export const THEME_STUDIO_KEY = "kdock_theme_studio";
 
@@ -192,6 +192,7 @@ export const DEFAULT_THEME_STUDIO = {
   glass: 46,
   glassBlur: 12,
   terminalTheme: "follow",
+  logTransparency: null,
   bg: {
     enabled: false,
     source: "file",
@@ -237,6 +238,7 @@ export function sanitizeThemeStudio(raw) {
     ? Math.round((base.glass / 100) * 16)
     : base.glassBlur;
   base.glassBlur = clamp(raw.glassBlur, 0, 24, blurFallback);
+  base.logTransparency = normalizeLogTransparency(raw.logTransparency);
   if (VALID_TERM.has(raw.terminalTheme)) base.terminalTheme = raw.terminalTheme;
   const b = raw.bg && typeof raw.bg === "object" ? raw.bg : {};
   base.bg.enabled = !!b.enabled;
@@ -926,6 +928,15 @@ export function createThemeStudio({
           <label class="lb" for="ts-term-theme" id="ts-lbl-term"></label>
           <select id="ts-term-theme" class="tight"></select>
         </div>
+        <label class="ts-slider">
+          <span id="ts-lbl-log-transparency"></span>
+          <input id="ts-log-transparency" type="range" min="0" max="100" aria-labelledby="ts-lbl-log-transparency" />
+          <code id="ts-log-transparency-val"></code>
+        </label>
+        <div class="ts-subrow">
+          <span class="hint grow" id="ts-log-note"></span>
+          <button type="button" class="btn small" id="ts-log-reset"></button>
+        </div>
       </div>
 
       <div class="ts-section ts-bg-section ts-classic">
@@ -1077,6 +1088,8 @@ export function createThemeStudio({
     $("ts-glass").oninput = (e) => updateStudio({ glass: Number(e.target.value) }, { skipBgReload: true });
     $("ts-glass-blur").oninput = (e) => updateStudio({ glassBlur: Number(e.target.value) }, { skipBgReload: true });
     $("ts-custom-acc").oninput = (e) => updateStudio({ accent: "custom", accentHex: e.target.value }, { skipBgReload: true });
+    $("ts-log-transparency").oninput = (e) => updateStudio({ logTransparency: Number(e.target.value) }, { skipBgReload: true });
+    $("ts-log-reset").onclick = () => updateStudio({ logTransparency: null }, { skipBgReload: true });
     $("ts-term-theme").onchange = (e) => updateStudio({ terminalTheme: e.target.value }, { skipBgReload: true });
 
     $("ts-bg-enable").onchange = (e) => {
@@ -1224,6 +1237,9 @@ export function createThemeStudio({
     setTxt("ts-lbl-accent", "强调色微调", "Accent override");
     setTxt("ts-lbl-custom-acc", "自选色", "Custom");
     setTxt("ts-lbl-term", "终端独立配色", "Terminal theme");
+    setTxt("ts-lbl-log-transparency", "传输日志透明度", "Transfer log transparency");
+    setTxt("ts-log-note", "只调节日志底色。100% 为全透明，文字不随底色变淡。", "Adjusts only the log background. At 100% the text stays opaque.");
+    setTxt("ts-log-reset", "跟随主题", "Use theme default");
     setTxt("ts-lbl-bg", "自定义背景图", "Custom background image");
     setTxt("ts-lbl-bg-enable", "启用背景图", "Enable");
     setTxt("ts-lbl-bg-src", "图片来源", "Source");
@@ -1283,6 +1299,11 @@ export function createThemeStudio({
     setRangeFill($("ts-glass-blur"));
     $("ts-glass-blur-val").textContent = `${st.glassBlur}px`;
 
+    const transparency = logTransparency(effectiveTheme(st));
+    $("ts-log-transparency").value = String(transparency);
+    setRangeFill($("ts-log-transparency"));
+    $("ts-log-transparency-val").textContent = transparency + "%";
+    $("ts-log-reset").disabled = st.logTransparency === null;
     fillOpts($("ts-term-theme"), TERMINAL_THEMES.map((t) => [t.id, pick(t.name, t.enName)]), st.terminalTheme);
 
     // Background Image Plus UI sync

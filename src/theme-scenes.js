@@ -21,6 +21,21 @@ export function normalizeScene(raw) {
   };
 }
 
+// null follows the scene or classic glass setting until manually overridden.
+export function normalizeLogTransparency(value) {
+  return Number.isFinite(value) ? Math.max(0, Math.min(100, Math.round(value))) : null;
+}
+
+export function logTransparency(view) {
+  const value = normalizeLogTransparency(view.logTransparency);
+  if (value !== null) return value;
+  if (view.scene.id) return view.terminalTheme === "follow" ? 100 : 15;
+  if (view.glass > 0 && (view.atmosphere !== "none" || view.bg.enabled)) {
+    return 100 - Math.round(96 - Math.min(view.glass, 100) * 0.9);
+  }
+  return 0;
+}
+
 // This is a rendering view only. Never persist it over the classic theme.
 export function effectiveTheme(st) {
   const scene = SCENES.find((s) => s.id === st.scene?.id);

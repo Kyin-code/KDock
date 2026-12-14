@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { mockDesktop } from "./mock-desktop.mjs";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -189,6 +191,38 @@ try {
         throw new Error(`Agent message alignment at ${width}×${height}: ${JSON.stringify(p)}`);
       }
     }
+  }
+  // The real composer replaces native policy selects with menu buttons.
+  for (const [width, height, zoom, locale] of [
+    [1440, 900, 1, "zh"], [1280, 720, 1, "en"], [900, 600, 1.25, "zh"], [900, 600, 1.75, "en"],
+  ]) {
+    const ui = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
+    await mockDesktop(ui, { scene: { id: "whale" } }, locale);
+    await ui.addInitScript(scale => localStorage.setItem("kdock_ui_zoom", String(scale)), zoom);
+    await ui.goto("http://127.0.0.1:" + port + "/");
+    await ui.waitForFunction(() => window.__xferTabs);
+    await ui.click('.navitem[data-tab="agent"]');
+    await ui.waitForSelector("#ag-perm-trigger");
+    const bar = await ui.evaluate(() => {
+      const row = document.querySelector(".agcomposer");
+      document.getElementById("ag-reasoning-wrap").hidden = false;
+      document.getElementById("ag-reasoning").replaceChildren(new Option("Medium"));
+      document.getElementById("ag-quick-model").replaceChildren(new Option("Provider / Model with a long name"));
+      const items = [...row.querySelectorAll("button, select")].filter(el => el.getClientRects().length);
+      const rects = items.map(el => el.getBoundingClientRect());
+      return {
+        heights: items.map(el => el.offsetHeight),
+        centered: items.every(el => getComputedStyle(el).textAlign === "center"),
+        aligned: rects.every(r => Math.abs(r.top - rects[0].top) <= 1),
+        separated: rects.every((r,i) => i === 0 || r.left >= rects[i-1].right - 1),
+        visible: row.scrollWidth <= row.clientWidth + 1 &&
+          row.getBoundingClientRect().bottom <= document.querySelector(".work").getBoundingClientRect().bottom + 1,
+        labels: [...row.querySelectorAll(".agselect-value")].every(el => el.scrollWidth <= el.clientWidth + 1),
+      };
+    });
+    assert.deepEqual(bar, { heights:Array(7).fill(32), centered:true, aligned:true, separated:true,
+      visible:true, labels:true }, [width, height, zoom, locale].join(" / "));
+    await ui.close();
   }
   console.log(JSON.stringify({
     ok: true,

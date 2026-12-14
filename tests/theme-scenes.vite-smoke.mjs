@@ -21,6 +21,9 @@ const initial = sanitizeThemeStudio({
   bg: { enabled: true, source: "folder", folder: "example", intervalMin: 5, scope: "workspace" },
 });
 assert.equal(effectiveTheme(initial), initial);
+assert.equal(initial.logTransparency, null);
+assert.equal(sanitizeThemeStudio({ logTransparency: 200 }).logTransparency, 100);
+assert.equal(sanitizeThemeStudio({ logTransparency: -1 }).logTransparency, 0);
 assert.deepEqual(sanitizeThemeStudio({ scene: { id: "../bad", opacity: 200, glass: -2, leaves: 1 } }).scene,
   { id: "", opacity: 100, glass: 0, leaves: false });
 
@@ -104,7 +107,9 @@ try {
       });
       const row = page.locator("#rx .rxline").filter({ hasText: "3.28" }).first();
       await row.waitFor();
-      assert.notEqual(await row.evaluate((el) => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+      assert.equal(await row.evaluate((el) => getComputedStyle(el).backgroundColor), "rgba(0, 0, 0, 0)");
+      assert.equal(await page.locator("#rx .rx-level").first().textContent(), "[INFO]");
+      assert.equal(await page.locator("html").evaluate(el => el.style.getPropertyValue("--log-opacity")), "0%");
       await shot("autumn-data");
       await page.click("#clear");
     }
@@ -121,6 +126,9 @@ try {
       input.value = String(value);
       input.dispatchEvent(new Event("input", { bubbles: true }));
     }
+    const log = document.getElementById("ts-log-transparency");
+    log.value = "72";
+    log.dispatchEvent(new Event("input", { bubbles: true }));
     localStorage.removeItem("kdock_theme_studio"); // Force restoration from the native prefs stub.
   });
   await page.reload();
@@ -128,6 +136,12 @@ try {
   assert.equal(await page.locator("#kd-scene").evaluate((el) => getComputedStyle(el).opacity), "0.74");
   await open();
   assert.equal(await page.inputValue("#ts-scene-glass"), "40");
+  assert.equal(await page.inputValue("#ts-log-transparency"), "72");
+  assert.equal(await page.textContent("#ts-log-transparency-val"), "72%");
+  assert.equal(await page.locator("html").evaluate(el => el.style.getPropertyValue("--log-opacity")), "28%");
+  assert.equal(await page.locator("#rx").evaluate(el => getComputedStyle(el).opacity), "1");
+  await page.click("#ts-log-reset");
+  assert.equal(await page.inputValue("#ts-log-transparency"), "100");
   assert.ok(await page.isChecked("#ts-scene-leaves"));
   await page.click("#ts-scene-reset");
   await page.waitForSelector("html[data-atm=matrix] #kd-work-bg-layer:not([hidden])");

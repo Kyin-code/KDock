@@ -11,7 +11,7 @@ import { bindPageFind } from "./page-find.js";
 import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
 import { createSessionStatus, paintSessionRow } from "./agent-session-status.js";
 import { bindDialogFocus } from "./dialog-focus.js";
-import { effectiveTheme, normalizeScene } from "./theme-scenes.js";
+import { effectiveTheme, logTransparency, normalizeLogTransparency, normalizeScene } from "./theme-scenes.js";
 import {
   agentDisplayName,
   assistantMetaText,
@@ -860,7 +860,14 @@ function lineRows(e) {
     ? `<span class="ts">[${fmtTs(e.ts_ms)}${dirOn ? " " + dir : ""}]</span> `
     : dirOn ? dir + " " : "";
   const no = e.no ?? rxEntryNo + 1;   // 半行（还没成整行）先按下一条的号显示
-  return entryLines(e).filter(Boolean).map((l, i) => logRowHtml(i === 0 ? no : null, pfx + l)).join("");
+  return entryLines(e).filter(Boolean).map((line, i) => {
+    // Only style plain severity tags. Preserve device-supplied ANSI spans.
+    if (e.dir === "RX" && line.startsWith("[")) {
+      line = line.replace(/^\[\s*(INFO|OK|WARN(?:ING)?|ERR(?:OR)?|FAIL|DEBUG)\s*\]/i,
+        (label, level) => '<span class="rx-level" data-level="' + level.toLowerCase() + '">' + label + '</span>');
+    }
+    return logRowHtml(i === 0 ? no : null, pfx + line);
+  }).join("");
 }
 
 /** 序号开关统一走这里：存本机、两个页面的勾选框同步、所有日志容器的列跟着显隐、文件列表重画 */
@@ -8102,13 +8109,14 @@ function normalizeThemeStudioFast(raw) {
   const lt = localStorage.getItem("kdock_theme") || "dark", ls = localStorage.getItem("kdock_scheme") || "ocean";
   const base = {
     scene: normalizeScene(raw?.scene),
+    logTransparency: normalizeLogTransparency(raw?.logTransparency),
     mode: lt === "light" || lt === "auto" ? lt : "dark",
     darkPreset: TS_LEGACY_DARK[ls] || "obsidian", lightPreset: TS_LEGACY_LIGHT[ls] || "porcelain",
     accent: "", accentHex: "#38bdf8", atmosphere: "aurora", atmIntensity: 68, glass: 46, glassBlur: 12, terminalTheme: "follow",
     bg: { enabled: false, source: "file", file: "", folder: "", order: "random", intervalMin: 0, scope: "window", opacity: 55, blur: 0, dim: 10, fit: "cover", anchor: "center", lastImage: "" },
   };
   if (!raw || typeof raw !== "object") return base;
-  const merged = { ...base, ...raw, scene: base.scene, bg: { ...base.bg, ...(raw.bg && typeof raw.bg === "object" ? raw.bg : {}) } };
+  const merged = { ...base, ...raw, scene: base.scene, logTransparency: base.logTransparency, bg: { ...base.bg, ...(raw.bg && typeof raw.bg === "object" ? raw.bg : {}) } };
   if (raw.glassBlur == null && typeof raw.glass === "number") {
     merged.glassBlur = Math.round((Math.max(0, Math.min(100, raw.glass)) / 100) * 16);
   }
@@ -8139,6 +8147,10 @@ function applyThemeStudioFast(st, persistLocal = false) {
   root.dataset.preset = resolvedLight ? view.lightPreset : view.darkPreset;
   root.dataset.atm = view.atmosphere;
   root.dataset.termTheme = view.terminalTheme;
+  const transparency = logTransparency(view);
+  root.toggleAttribute("data-log-custom", view.logTransparency !== null);
+  r.setProperty("--log-opacity", (100 - transparency) + "%");
+  r.setProperty("--log-halo", String(transparency / 100));
   root.dataset.bgScope = view.bg.scope;
   const hasBackdrop = view.atmosphere !== "none" || view.bg.enabled;
   const glassVal = Math.max(0, Math.min(100, Number(view.glass) || 0));

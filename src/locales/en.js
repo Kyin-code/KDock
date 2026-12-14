@@ -963,7 +963,7 @@ export const EN = {
   "切权限 ·": "permission · ",
   "停止 ·": "stop · ",
   "附上本机文件：复制进会话工作区，agent 就能读它": "Attach a local file: copied into the session workspace so the agent can read it",
-  "📎 文件": "📎 File",
+  "会话成果": "Files and reports",
   "agent 的权限：只读 / 危险动作先问 / 全自动": "Agent permission: read-only / ask before risky actions / fully automatic",
   "只读": "Read-only",
   "需要批准": "Ask",

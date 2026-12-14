@@ -1145,24 +1145,6 @@ input.qsinput, .qsinput { flex: 1 1 auto; width: auto; min-width: 0; height: 26p
     border-radius: var(--panel-radius);
     box-shadow: var(--shadow-2);
   }
-  [data-work="agent"] .agcomposer {
-    flex-wrap: nowrap;
-  }
-  [data-work="agent"] .agcomposer .agctl {
-    min-width: 0;
-  }
-  [data-work="agent"] .agcomposer .agctl-model {
-    flex: 1 1 160px;
-    min-width: 0;
-    overflow: hidden;
-  }
-  [data-work="agent"] .agcomposer .agctl-model select {
-    width: 100%;
-    min-width: 0;
-  }
-  [data-work="agent"] .agcomposer #ag-send {
-    flex: 0 0 auto;
-  }
   [data-work="agent"] {
     overflow: hidden;
   }
@@ -2906,7 +2888,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   flex-wrap: nowrap; min-width: 0; overflow-x: auto; overflow-y: hidden;
 }
 .workpane[data-work="agent"] > .inpane > .agcomposer > .grow {
-  flex: 1 1 8px; min-width: 8px;
+  flex: 1 1 0; min-width: 0;
 }
 
 /* ==========================================================================
@@ -3935,8 +3917,6 @@ input.num.ag-token-input,
 .chipbtn:hover { border-color: hsl(var(--primary)); background: var(--surface-3); }
 .chipbtn:active { background: hsl(var(--primary) / 0.2); }
 
-/* 对话页的模型快速切换 */
-#ag-quick-model { max-width: 240px; }
 /* ==========================================================================
    第三轮：composer 底栏、左栏会话列表、设置入口点得着
    ========================================================================== */
@@ -3945,52 +3925,71 @@ input.num.ag-token-input,
 .navfoot { padding: 8px 0 10px; }
 
 /* 输入框下面那一行（附件 / 权限 / 模型 / 发送） */
-.agcomposer { gap: 8px; padding-top: 2px; }
-.agctl {
-  display: inline-flex; align-items: center; gap: 6px; min-width: 0;
-  min-height: 32px; padding: 0 7px 0 9px; border: 1px solid transparent; border-radius: 9px;
-  background: transparent; color: hsl(var(--muted-foreground));
-  transition: background .15s ease;
+.agcomposer {
+  --ag-control-h: 32px;
+  container: composer / inline-size;
+  flex: none; align-items: center; gap: 5px;
 }
-.agcomposer .agattach {
-  height: 32px; min-height: 32px; padding: 0 10px;
-  border: 1px solid transparent; border-radius: 9px;
-  background: transparent; color: hsl(var(--muted-foreground));
-  transition: background .15s ease;
+.agcomposer > .btn, .agcomposer .agctl, .agcomposer .agselect-trigger, .agcomposer select {
+  display: inline-flex; align-items: center; justify-content: center;
+  height: var(--ag-control-h); min-height: var(--ag-control-h);
+  line-height: 18px; font-size: 12px; text-align: center; border-radius: 8px;
 }
-.agcomposer .agattach:hover {
-  border-color: transparent; background: hsl(var(--foreground) / .045); color: hsl(var(--foreground));
-}
-.agctl:focus-within { border-color: transparent; background: hsl(var(--primary) / .075); color: hsl(var(--foreground)); }
-.agctl:hover { border-color: transparent; background: hsl(var(--foreground) / .045); color: hsl(var(--foreground)); }
-.agctl-label { flex: 0 0 auto; font-size: 11.5px; letter-spacing: .15px; }
-.agctl select {
-  height: 26px; padding: 0 25px 0 2px; border: 0; background-color: transparent;
-  box-shadow: none; color: hsl(var(--foreground)); font-size: 12px;
-}
-.agctl select:focus { outline: none; }
-.agctl-model { min-width: 150px; flex: 0 1 280px; }
-#ag-quick-model { width: 100%; max-width: 240px; min-width: 120px; }
-#ag-reasoning { width: auto; min-width: 88px; max-width: 150px; }
-#ag-perm { width: auto; min-width: 76px; }
+.agcomposer > .btn { flex: none; padding: 0 10px; }
 .agcomposer > .btn.primary { min-width: 64px; font-weight: 600; }
-.agctl.agselect-ready { padding: 0; border: 0; background: transparent; }
-.agctl.agselect-ready:hover { border-color: transparent; background: transparent; }
-.agctl.agselect-ready > select { display: none; }
-.agselect-trigger {
-  display: inline-flex; align-items: center; gap: 7px; height: 32px; min-width: 108px;
-  padding: 0 9px; border: 1px solid transparent; border-radius: 9px;
-  background: transparent; color: hsl(var(--foreground));
-  font: inherit; font-size: 12px; cursor: pointer;
-  transition: background .15s ease;
+.agcomposer .agattach, .agcomposer .agselect-trigger, .agcomposer .agctl {
+  gap: 6px; min-width: 0; border: 0 solid transparent; background: transparent; color: hsl(var(--foreground));
+  box-shadow: none; transition: background .15s ease;
+}
+.agcomposer .agattach svg {
+  width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round;
+}
+.agcomposer .agattach:hover:not(:disabled), .agcomposer .agselect-trigger:hover, .agcomposer .agctl:not(.agselect-ready):hover {
+  background: hsl(var(--foreground) / .06); border-color: transparent;
+}
+.agcomposer .agctl { flex: 0 1 auto; min-width: 80px; }
+.agcomposer .agctl.agselect-ready { flex: none; min-width: 0; }
+.agcomposer .agctl-model { flex: 0 1 240px; min-width: 105px; }
+.agcomposer #ag-reasoning-wrap { flex: 0 1 140px; }
+.agcomposer .agctl select {
+  width: 100%; min-width: 0; padding: 0 20px; text-align-last: center;
+  text-overflow: ellipsis; cursor: pointer; border: 0; box-shadow: none;
+  background-color: transparent;
+}
+.agcomposer .agctl select:focus-visible, .agcomposer .agselect-trigger:focus-visible {
+  outline: 2px solid hsl(var(--ring)); outline-offset: -2px;
+}
+.agcomposer .agctl.agselect-ready > select { display: none; }
+.agcomposer .agselect-trigger { padding: 0 8px; width: auto; cursor: pointer; }
+.agcomposer .agselect-trigger[aria-expanded="true"] { background: hsl(var(--primary) / .12); }
+@container composer (max-width: 690px) {
+  .agcomposer > .btn { padding-inline: 6px; }
+  .agcomposer .agselect-trigger { padding: 0 4px; gap: 4px; }
+}
+@container composer (max-width: 610px) {
+  .agcomposer .agattach { width: 32px; padding: 0; }
+  .agcomposer .agattach span {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+  }
+  .agcomposer .agctl select { padding: 0 14px; background-position: calc(100% - 9px) center, calc(100% - 4px) center; }
+  .agcomposer .agctl { min-width: 72px; }
+  .agcomposer .agctl-model { min-width: 86px; }
+}
+@container composer (max-width: 480px) {
+  .agcomposer > .btn.primary { padding: 0 7px; min-width: 46px; }
+  .agcomposer .agctl { min-width: 54px; }
+  .agcomposer .agctl-model { min-width: 68px; }
+  .agcomposer .agctl select { padding: 0 4px; background-image: none; }
+  .agcomposer .agselect-trigger { max-width: 88px; }
+  .agcomposer .agselect-trigger .agselect-chev { display: none; }
+  .agcomposer .agselect-trigger::before { display: none; }
 }
 .agselect-trigger::before {
   content: ""; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%;
   background: currentColor; opacity: .9;
 }
-.agselect-trigger:hover { border-color: transparent; background: hsl(var(--foreground) / .045); }
-.agselect-trigger[aria-expanded="true"] { border-color: transparent; background: hsl(var(--foreground) / .065); }
-.agselect-value { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.agselect-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
 .agselect-chev {
   flex: 0 0 7px; width: 7px; height: 5px; overflow: hidden; font-size: 0;
   background: currentColor; clip-path: polygon(0 0, 100% 0, 50% 100%);
@@ -7959,6 +7958,11 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] .sms-filter:not(.active):hover {
   background: color-mix(in srgb, var(--surface-3) var(--glass-input-focus, 78%), transparent);
 }
+:root[data-glass="1"] .agcomposer .btn.agattach:not(:hover),
+:root[data-glass="1"] .agcomposer .agctl select {
+  background-color: transparent;
+  border-color: transparent;
+}
 :root[data-glass="1"] .agwelcome-chip:hover {
   background: hsl(var(--primary) / 0.16);
 }
@@ -9585,7 +9589,6 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   padding: 8px;
   border-radius: 8px;
 }
-:root[data-scene] .ts-prev-term { background: color-mix(in srgb, var(--term-bg, var(--surface-0)) 90%, transparent); }
 :root[data-scene] .btn.primary { background: hsl(var(--primary)); box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.2), 0 1px 2px hsl(0 0% 0% / 0.16); }
 :root[data-scene] .navsec { background: transparent; }
 :root[data-scene] :is(.nav, .params) {
@@ -9599,22 +9602,65 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   background: color-mix(in srgb, var(--surface-1) max(64%, var(--glass-card)), transparent);
   backdrop-filter: blur(var(--glass-blur));
 }
-/* Keep the picture clear in unused space. Only text-bearing rows get a scrim.
-   Alternate terminal palettes and ANSI sessions need their own dark/light base. */
-:root[data-scene] .shellcard .outpane > #rx {
+/* The log owns a single transparent surface. Text, line numbers and search
+   matches use distinct ink colors without tinting the wallpaper row by row. */
+:root[data-log-custom] .split:has(.workpane.shell:not([hidden]) #xfer-terminal-host:not([hidden])),
+:root[data-log-custom] .workpane.shell:has(#xfer-terminal-host:not([hidden])),
+:root[data-log-custom] .shellcard:has(#xfer-terminal-host:not([hidden])),
+:root[data-log-custom] #xfer-terminal-host {
   background: transparent;
-  --log-paper: var(--term-bg, var(--surface-0));
+  backdrop-filter: none;
 }
-:root[data-scene] #rx .rxline {
-  background: color-mix(in srgb, var(--log-paper) 86%, transparent);
+:root {
+  --log-ink: var(--term-fg, #f4f8ff);
+  --log-muted: #b4c8dc;
+  --log-info: #78d3ff;
+  --log-ok: var(--term-ok, #83edbf);
+  --log-warn: var(--term-warn, #ffce70);
+  --log-error: #ff949c;
+  --log-tx: var(--term-tx, #85bbff);
+  --log-sys: #dfbaff;
+  --log-edge: 4 10 24;
 }
-:root[data-scene] #rx .ts { color: var(--term-dim, hsl(var(--muted-foreground))); }
-:root[data-scene] .shellcard .outpane > #rx.typing {
-  background: color-mix(in srgb, var(--log-paper) 88%, transparent);
+:root[data-resolved-theme="light"][data-term-theme="follow"] {
+  --log-ink: #101d31;
+  --log-muted: #384960;
+  --log-info: #005490;
+  --log-ok: #006040;
+  --log-warn: #933900;
+  --log-error: #ab1035;
+  --log-tx: #0046a4;
+  --log-sys: #662189;
+  --log-edge: 255 255 255;
 }
-:root[data-scene][data-term-theme]:not([data-term-theme="follow"]) #rx .rx-l { color: var(--term-fg); }
-:root[data-scene][data-term-theme]:not([data-term-theme="follow"]) #rx .sys { color: var(--term-ok); }
-:root[data-scene][data-term-theme]:not([data-term-theme="follow"]) #rx .tx { color: var(--term-tx); }
+:root .shellcard .outpane > #rx, :root #ts-prev-term {
+  background: color-mix(in srgb, var(--term-bg, var(--surface-0)) var(--log-opacity, 100%), transparent);
+  color: var(--log-ink);
+  --edge: rgb(var(--log-edge) / var(--log-halo, 0));
+  text-shadow: 0 0 2px var(--edge), 0 0 3px var(--edge), 0 1px 1px var(--edge), 0 -1px 1px var(--edge);
+}
+:root #ts-prev-term { backdrop-filter: none; }
+#rx.lognum .nox { background: transparent; border-color: transparent; }
+#rx .nox, #rx .ts, #ts-prev-term .tm-dim, #rx [data-level="debug"] { color: var(--log-muted); }
+#rx .rx-l, #rx .hexdump { color: var(--log-ink); }
+#rx .tx, #ts-prev-term .tm-tx { color: var(--log-tx); }
+#rx .sys { color: var(--log-sys); }
+#rx .rx-level { font-weight: 650; }
+#rx [data-level="info"], #ts-prev-term .tm-rx { color: var(--log-info); }
+#rx [data-level="ok"], #ts-prev-term .tm-ok { color: var(--log-ok); }
+#rx [data-level^="warn"], #ts-prev-term .tm-warn { color: var(--log-warn); }
+#rx [data-level^="err"], #rx [data-level="fail"] { color: var(--log-error); }
+#rx::highlight(page-matches), #rx *::highlight(page-matches),
+#rx::highlight(kdock-match), #rx *::highlight(kdock-match) {
+  background-color: transparent;
+  color: var(--log-tx);
+  text-decoration: underline;
+}
+#rx::highlight(page-active), #rx *::highlight(page-active) {
+  background-color: transparent;
+  color: var(--log-error);
+  text-decoration: double underline;
+}
 :root[data-scene] .workpane:not(.shell):not(.kbpane) {
   background: color-mix(in srgb, var(--surface-2) max(68%, var(--glass-work)), transparent);
 }
@@ -9754,4 +9800,10 @@ html[data-tab="upgrade"] .outhead #out-dir { display:none; }
 .provempty-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
 @container app (max-height: 760px) {
   .workpane[data-work="agent"] > .inpane { flex: 0 1 180px; }
+}
+@container app (max-height: 510px) {
+  .workpane[data-work="agent"] { gap: 4px; padding-block: 5px; }
+  .workpane[data-work="agent"] > #ag-box { min-height: 64px; }
+  .workpane[data-work="agent"] > .inpane { min-height: 92px; max-height: 44%; gap: 4px; padding: 5px; }
+  .workpane[data-work="agent"] #ag-input { min-height: 40px; padding-block: 6px; }
 }

@@ -29,6 +29,7 @@ const fields = {
     ["ts-accents", "强调色", "Accent color", "颜色 配色"],
     ["ts-custom-acc", "自定义强调色", "Custom accent", "hex"],
     ["ts-term-theme", "终端主题", "Terminal theme"],
+    ["ts-log-transparency", "传输日志透明度", "Transfer log transparency", "串口 输出 底色 终端 背景 通透度 serial terminal opacity background"],
     ["ts-bg-enable", "背景图片与壁纸", "Background wallpaper", "自定义 图片 开启"],
     ["ts-bg-src-seg", "背景来源", "Wallpaper source", "单张图片 文件夹 file folder"],
     ["ts-bg-file", "选择背景图片文件", "Wallpaper file"],

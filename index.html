@@ -1166,8 +1166,14 @@
               <div id="ag-cmd-hint" class="agcmdpop" role="listbox" hidden></div>
             </div>
             <div class="trow agcomposer">
-              <button id="ag-attach" class="btn small agattach" title="附上本机文件：复制进会话工作区，agent 就能读它">📎 文件</button>
-              <button id="ag-artifacts" class="btn small" data-en="Files &amp; reports">成果</button>
+              <button id="ag-attach" class="btn small agattach" title="附上本机文件：复制进会话工作区，agent 就能读它">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m20 11-8.6 8.6a5.7 5.7 0 0 1-8-8l9.3-9.3a4 4 0 0 1 5.6 5.6L9 17.2a2 2 0 0 1-2.8-2.8L15 5.6"/></svg>
+                <span>文件</span>
+              </button>
+              <button id="ag-artifacts" class="btn small agattach" title="会话成果">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#ni-files"></use></svg>
+                <span data-en="Files &amp; reports">成果</span>
+              </button>
               <label id="ag-perm-wrap" class="agctl">
                 <select id="ag-perm" class="tight" title="agent 的权限：只读 / 危险动作先问 / 全自动">
                   <option value="read">只读</option>
