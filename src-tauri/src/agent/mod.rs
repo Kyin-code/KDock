@@ -18,6 +18,7 @@ pub mod llm;
 pub mod mcp;
 pub mod pricing;
 pub mod materials;
+pub mod inspector;
 pub mod sandbox;
 pub mod schedule;
 pub mod search;

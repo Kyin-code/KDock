@@ -2223,8 +2223,14 @@ function showPane(tab, markRead = true) {
   document.querySelectorAll("[data-param]").forEach((p) => { p.hidden = p.dataset.param !== tab; });
   document.documentElement.dataset.tab = tab;      // 窄窗样式要按"当前这一页"决定收不收那条参数带（如计算器）
   syncUpgradeSummary();
-  syncAgentParamsAuto(tab);
   syncBrowserParamsAuto(tab);
+  syncAgentParamsAuto(tab);
+  const surface = $("kb-surface");
+  const slot = tab === "agent" ? $("ag-browser-slot") : document.querySelector('[data-work="kb"]');
+  if (surface && slot && surface.parentElement !== slot) {
+    slot.appendChild(surface);
+    kbLastPlace = "";
+  }
   if (tab === "runtime") void initRuntimePage();
   if (window.kdockSyncDataLang) window.kdockSyncDataLang();
   syncParamStrip();
@@ -2435,6 +2441,7 @@ function kbRenderTabs() {
 async function kbSelectPage(id, edit = false) {
   if (!kbPages.has(id)) return;
   kbActivePage = id;
+  agDock?.pageChanged(id, kbPageOf(id).url || "");
   kbLastPlace = "";
   const page = kbPageOf(id);
   kbUrl = page.url || "";
@@ -2443,7 +2450,8 @@ async function kbSelectPage(id, edit = false) {
   kbSetAddress(kbUrl, true);
   kbRenderTabs();
   kbEmptyText();
-  if (edit) kbShowAddressEditor(true);
+  kbShowAddressEditor(edit);
+  $("kb-tabs")?.querySelector(".active")?.scrollIntoView({block:"nearest",inline:"nearest"});
   kbSyncSoon();
 }
 
@@ -2547,8 +2555,7 @@ async function kbOpenUrl(url, page = kbActivePage) {
 /** 浏览器页现在露着吗（还得不是在弹窗或菜单浮层后面 —— 子视图是原生层，会盖住浮层） */
 function kbVisible() {
   if (document.querySelector("#search-modal:not([hidden])")) return false;
-  const pane = document.querySelector('[data-work="kb"]');
-  if (!pane || pane.hidden) return false;
+  if (!$("kb-host")?.getClientRects().length) return false;
   const modal = document.getElementById("settings-modal");
   if (modal && !modal.hidden) return false;
   const help = document.getElementById("help-modal");
@@ -2604,8 +2611,10 @@ async function kbPlace(hostId, url, emptyId, force) {
     return;
   }
   if (empty) empty.hidden = true;
-  const live = await invoke("kb_current_url", { kind: kbActivePage }).catch(() => "");
-  const key = `${r.x},${r.y},${r.w},${r.h}|${live || url}`;
+  const id = kbActivePage;
+  const live = await invoke("kb_current_url", { kind: id }).catch(() => "");
+  if (id !== kbActivePage || !kbVisible()) return;
+  const key = `${kbActivePage}|${r.x},${r.y},${r.w},${r.h}|${live || url}`;
   if (!force && kbLastPlace === key) return;
   if (!force && kbLastPlaceError === key) return;
   try {
@@ -2644,6 +2653,9 @@ function kbSetLoading(on) {
 function kbEmptyText() {
   const el = $("kb-empty");
   if (!el) return;
+  el.hidden = !!kbUrl && kbWasCreated;
+  if (el.dataset.lang === LANG && el.querySelector(".kbmanual")) return;
+  el.dataset.lang = LANG;
   el.innerHTML = "";
   const icon = document.createElement("div");
   icon.className = "kbemptyicon";
@@ -2663,7 +2675,6 @@ function kbEmptyText() {
     kbShowAddressEditor(true);
   };
   el.append(icon, title, sub, manual);
-  el.hidden = !!kbUrl && kbWasCreated;
   el.onclick = () => kbShowAddressEditor(true);
 }
 
@@ -2689,7 +2700,9 @@ async function kbSync(force) {
     // Agent 可能在浏览器页不可见时创建 / 导航过共享页面。事件监听虽然平时
     // 都在，但冷启动计划任务等时序下可能错过；进入浏览器页时以后端当前 URL
     // 为准，避免明明有页面却显示空态。
-    const live = await invoke("kb_current_url", { kind: kbActivePage }).catch(() => "");
+    const id = kbActivePage;
+    const live = await invoke("kb_current_url", { kind: id }).catch(() => "");
+    if (id !== kbActivePage || !kbVisible()) return;
     if (live) {
       kbUrl = live;
       kbWasCreated = true;
@@ -2809,7 +2822,7 @@ function bindKb() {
   // 参数区里的折叠卡展开/收起后，条带高度跟着变（toggle 不冒泡，用捕获接）
   document.addEventListener("toggle", (e) => { if (e.target && e.target.closest && e.target.closest(".params")) syncParamStrip(); }, true);
   if (window.ResizeObserver) {
-    const ro = new ResizeObserver(() => { if (kbVisible()) kbSyncSoon(); });
+    const ro = new ResizeObserver(() => { if (kbVisible() || kbLastPlace) kbSyncSoon(); });
     const el = document.getElementById("kb-host");
     if (el) ro.observe(el);
   }
@@ -9587,7 +9600,7 @@ function bindShortcuts() {
         return tab === "batch" && !!$("bt-diff") && !$("bt-diff").hidden;
       }
       if (id === "capture.fullscreen") return tab === "capture";
-      if (id === "browser.reload") return tab === "kb";
+      if (id === "browser.reload") return tab === "kb" || (tab === "agent" && kbVisible());
       return true;
     },
   });
@@ -10062,6 +10075,7 @@ function agEnsureUx() {
           (await agMaterials()).forget(sess.id).catch(e=>toast(String(e)));
         } catch (e) { toast(String(e)); return; }
         agStatus.forget(sess.id);
+        agDock?.forget(sess.id);
         agClearSessionApprovals(sess.id, en("已删除"));
         if (agMeta && agMeta.id === sess.id) { agResetStreamState(); agSetMeta(null, "deleted"); agEvents = []; agRender(); }
         agLoadTree();
@@ -10218,7 +10232,15 @@ function agDecorateCodeBlocks(root) {
   if (!root?.querySelector("pre:not([data-copy-ready])")) return;
   agRailImport ||= import("./agent-rail.js");
   agRailImport
-    .then(({ decorateCodeBlocks }) => decorateCodeBlocks(root))
+    .then(({ decorateCodeBlocks }) => decorateCodeBlocks(root, async (text, lang) => {
+      const dock = await bindAgentPanes();
+      if (document.documentElement.classList.contains("noparam")) {
+        agParamsManualOpen = true;
+        agAutoParamsCollapsed = false;
+        setNoParam(false);
+      }
+      dock.openSnippet(text,lang);
+    }))
     .catch(() => {});
 }
 
@@ -10308,6 +10330,7 @@ function agPaintSessionStatus(markRead = false) {
     const id = row.dataset.session;
     const active = visible && id === current;
     const state = agStatus.indicator(id, {
+      manualTerminal: agDock?.running(id),
       active, running: agRunSessions.has(id),
       stopping: agStoppingSessions.has(id), approval: agHasPendingApproval(id),
     });
@@ -11203,6 +11226,7 @@ function agSetMeta(m, why) {
   window.__agMeta = (window.__agMeta || []).concat([why + ":" + (m && m.id ? String(m.id).slice(-6) : "null")]);
   if (window.__agMeta.length > 50) window.__agMeta.shift();
   agMeta = m;
+  agDock?.session();
   agMaterials().then(mod => mod.setSession(agMeta?.id));
   agRunning = !!(m && agRunSessions.has(m.id));
   agClearIdleStopping();
@@ -11568,14 +11592,16 @@ let agPricingStatus = null; // 峰谷状态 + 节假日表（后端统一按北�
 let agPricingAt = 0;
 async function agRefreshGit() {
   const ws = (agMeta && agMeta.workspace) || (agCfg && agCfg.workspace) || "";
-  if (!ws) return;
+  if (!ws) { agGit = { repo:false }; agGitFor = ""; agRenderInfo(); return; }
+  let info;
   try {
-    agGit = await invoke("workspace_git", { path: ws });
-    agGitFor = ws;
+    info = await invoke("workspace_git", { path: ws });
   } catch (e) {
-    agGit = { repo: false, error: String(e) };
-    agGitFor = ws;
+    info = { repo: false, error: String(e) };
   }
+  if (ws !== (agMeta?.workspace || agCfg?.workspace)) return;
+  agGit = info;
+  agGitFor = ws;
   agRenderInfo();
 }
 
@@ -11697,7 +11723,7 @@ function agRenderInfo() {
   const wsShort = ws ? ws.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : en("（默认）");
 
   const row = (k, v, cls) => `<div class="row"><span class="k">${en(k)}</span><span class="v ${cls || ""}">${v}</span></div>`;
-  const git = agGit;
+  const git = agGitFor === ws ? agGit : null;
   let gitLine;
   if (!git) gitLine = `<span class="sub">${en("读取中…")}</span>`;
   else if (!git.repo) gitLine = `<span class="sub">${en("不是 git 仓库")}</span>`;
@@ -11716,7 +11742,7 @@ function agRenderInfo() {
       ? `<div class="aginfo-compact-row"><button type="button" id="ag-info-compact" class="btn tiny aginfo-compact">${en("压缩上下文")}</button></div>`
       : "") +
     row("工作区", `<span title="${agEscape(ws)}">${agEscape(wsShort)}</span>`) +
-    `<div class="row"><span class="k">Git</span>${gitLine}</div>` +
+    `<button type="button" class="row dock-git-link"><span class="k">Git</span>${gitLine}</button>` +
     `<div class="sep"></div>` +
     row("Token", `${en("输入")} ${agK(inTok)} / ${en("输出")} ${agK(outTok)}`) +
     row("思考强度", reasonText) +
@@ -12419,7 +12445,7 @@ async function bindAgent() {
     }
   }).catch(() => {});
   agLoadMcps();
-  bindAgentPanes();
+  void bindAgentPanes().catch(e => toast(String(e)));
   bindQuickModels();
   // 事件可能丢/可能晚到，这里做兜底：agent 页可见且窗口未隐藏时每 1.5 秒跟后端对一次"在不在跑"
   setInterval(() => {
@@ -12535,6 +12561,7 @@ async function bindAgent() {
         return;
       }
       agStatus.forget(delId);
+      agDock?.forget(delId);
       agClearSessionApprovals(delId, en("已删除"));
       agResetStreamState();
       agSetMeta(null, "deleted");
@@ -14007,15 +14034,21 @@ async function agLoadTools() {
   }
 }
 
-// ---------- 右侧三页：浏览器 / 技能与 MCP / 文本 ----------
+// Agent 工具面板与独立浏览器复用同一个原生视图和标签栏。
 let agMcps = [];
-let agBrPage = null;        // 浏览器当前页
-let agBrSource = false;     // 是否显示源码
-
-function agShowPane(name) {
-  document.querySelectorAll(".agptab").forEach((b) => b.classList.toggle("active", b.dataset.agp === name));
-  document.querySelectorAll(".agppane").forEach((p) => { p.hidden = p.dataset.agpane !== name; });
-  if (LANG === "en") langWalk();
+let agDock;
+let agDockPromise;
+function bindAgentPanes() {
+  return agDockPromise ??= import("./agent-inspector.js").then(({ bindInspector }) => {
+    agDock = bindInspector({
+      invoke, dlgOpen, dlgSave, readFile, writeTextFile, toast, confirm: agConfirm,
+      english: () => LANG === "en", meta: () => agMeta,
+      browser: () => ({ id: kbActivePage, url: kbUrl }), sync: kbSyncSoon,
+      fullBrowser: () => showPane("kb"), refreshInfo: agRefreshGit, paintStatus: agPaintSessionStatus,
+    });
+    window.kdockOnLang?.(agDock.labels);
+    return agDock;
+  });
 }
 
 /** 只改下拉里每条文案（速度），不重建整个 select —— 免得把当前选中项弄丢 */
@@ -14025,60 +14058,6 @@ function agRefreshModelLabels() {
   for (const o of Array.from(sel.options)) {
     const p = agCfg.providers.find((x) => x.id === o.value);
     if (p) o.textContent = agModelOptionText(p);
-  }
-}
-
-function agRenderPage(page) {
-  if (!page) return;
-  agBrPage = page;
-  if (agEl("ag-br-title")) agEl("ag-br-title").textContent = (page.title || "(无标题)") + "  ·  " + page.url;
-  if (agEl("ag-br-body")) {
-    agEl("ag-br-body").textContent = agBrSource ? (page.html || "") : (page.text || "(正文是空的)");
-    agEl("ag-br-body").scrollTop = 0;
-  }
-  if (agEl("ag-br-state")) agEl("ag-br-state").textContent = `${(page.text || "").length} 字 · ${(page.links || []).length} 链接`;
-  agBrowserSetAddress(page.url || "");
-}
-
-function agBrowserSetAddress(url) {
-  const value = String(url || "").trim();
-  if (agEl("ag-br-url")) agEl("ag-br-url").value = value;
-  const text = agEl("ag-br-location-text");
-  if (text) text.textContent = kbAddressLabel(value) || en("由 Agent 打开页面");
-  const location = agEl("ag-br-location");
-  if (location) location.title = value || en("点击编辑网址");
-  kbPaintIcon(agEl("ag-br-location-icon"), kbPageOf().icon);
-}
-
-function agBrowserShowEditor(show) {
-  const editor = agEl("ag-br-editor");
-  const chrome = document.querySelector(".agbrchrome");
-  const input = agEl("ag-br-url");
-  if (!editor || !chrome || !input) return;
-  editor.hidden = !show;
-  chrome.hidden = show;
-  if (show) {
-    input.value = kbUrl || (agBrPage && agBrPage.url) || "";
-    requestAnimationFrame(() => {
-      input.focus();
-      input.select();
-    });
-  }
-}
-
-function kbRenderAgentBrowser(page, loading) {
-  if (!page) return;
-  agBrPage = page;
-  if (page.icon) kbSetPageIcon(kbActivePage, page.icon);
-  agBrowserSetAddress(page.url || "");
-  if (agEl("ag-br-title")) agEl("ag-br-title").textContent = page.title || page.url || "";
-  if (agEl("ag-br-state")) {
-    agEl("ag-br-state").textContent = loading
-      ? en("页面载入中…")
-      : (page.text ? `${page.text.length} 字 · ${(page.links || []).length} 链接` : en("共享页面已同步"));
-  }
-  if (agEl("ag-br-body") && page.text) {
-    agEl("ag-br-body").textContent = agBrSource ? (page.html || page.text) : page.text;
   }
 }
 
@@ -14094,16 +14073,8 @@ function kbApplyPageEvent(raw) {
   const pageId = String(raw.page || kbActivePage);
   const isNewPage = !kbPages.has(pageId);
   const tab = kbPageOf(pageId);
-  const changed = loading || !agBrPage || agBrPage.url !== url;
-  const page = {
-    url,
-    title: String(raw.title || tab.title || (changed ? url : agBrPage?.title || url)),
-    text: pageId === kbActivePage && !changed ? (agBrPage?.text || "") : "",
-    html: pageId === kbActivePage && !changed ? (agBrPage?.html || "") : "",
-    links: pageId === kbActivePage && !changed ? (agBrPage?.links || []) : [],
-  };
   tab.url = url;
-  tab.title = page.title;
+  tab.title = String(raw.title || tab.title || url);
   tab.loading = loading;
   tab.created = true;
   if (isNewPage) {
@@ -14119,36 +14090,9 @@ function kbApplyPageEvent(raw) {
   kbSetAddress(url, false);
   kbSetLoading(loading);
   kbStateText("");
-  kbRenderAgentBrowser(page, loading);
-  if (changed && agEl("ag-br-body")) agEl("ag-br-body").textContent = "";
+  agDock?.pageChanged(pageId, url);
   kbEmptyText();
   if (isNewPage) kbSyncSoon();
-}
-
-async function agBrowserOpen(url) {
-  const u = (url || (agEl("ag-br-url") ? agEl("ag-br-url").value : "")).trim();
-  if (!u) return toast(en("先填个网址"));
-  const bad = kbWebUrlError(u);
-  if (bad) return toast(bad);
-  const st = agEl("ag-br-state");
-  if (st) st.textContent = en("打开中…");
-  const normalized = kbNorm(u);
-  const previous = kbUrl;
-  kbSetAddress(normalized, true);
-  kbAddressDirty = false;
-  try {
-    // 实际视图留在浏览器页；Agent 右栏只同步 URL/标题，不再渲染第二份网页。
-    await kbOpenUrl(normalized);
-    agBrowserShowEditor(false);
-    if (!agBrPage || agBrPage.url !== normalized) {
-      agBrPage = { url: normalized, title: normalized, text: "", html: "", links: [] };
-      kbRenderAgentBrowser(agBrPage, true);
-    }
-  } catch (e) {
-    kbSetAddress(previous, true);
-    if (st) st.textContent = "";
-    toast(String(e));
-  }
 }
 
 async function agLoadMcps() {
@@ -14163,120 +14107,6 @@ async function agLoadMcps() {
   agRenderMcpTable();    // Agent 信息页：只展示 + 开关
   renderMcpPage();       // 设置 → MCP：全部管理
 }
-
-function bindAgentPanes() {
-  document.querySelectorAll(".agptab").forEach((b) => { b.onclick = () => agShowPane(b.dataset.agp); });
-  if (agEl("ag-br-go")) agEl("ag-br-go").onclick = () => agBrowserOpen();
-  if (agEl("ag-br-location")) agEl("ag-br-location").onclick = () => agBrowserShowEditor(true);
-  if (agEl("ag-br-edit")) agEl("ag-br-edit").onclick = () => agBrowserShowEditor(true);
-  if (agEl("ag-br-url")) {
-    agEl("ag-br-url").addEventListener("keydown", (e) => {
-      if (e.isComposing || e.keyCode === 229) return;
-      if (e.key === "Enter") { e.preventDefault(); agBrowserOpen(); }
-      if (e.key === "Escape") agBrowserShowEditor(false);
-    });
-  }
-  if (agEl("ag-br-back")) {
-    agEl("ag-br-back").onclick = async () => {
-      try {
-        await invoke("kb_back", { kind: kbActivePage });
-        const url = await invoke("kb_current_url", { kind: kbActivePage }).catch(() => "");
-        if (url) kbRenderAgentBrowser({ url, title: agBrPage?.title || "", text: "", html: "", links: [] });
-      } catch (e) { toast(String(e)); }
-    };
-  }
-  if (agEl("ag-br-show")) {
-    agEl("ag-br-show").onclick = () => {
-      showPane("kb");
-      kbSetAddress(kbUrl || agBrPage?.url || "");
-    };
-  }
-  if (agEl("ag-br-ext")) {
-    agEl("ag-br-ext").onclick = async () => {
-      const live = await invoke("kb_current_url", { kind: kbActivePage }).catch(() => "");
-      const url = live || (agBrPage ? agBrPage.url : (agEl("ag-br-url") ? agEl("ag-br-url").value.trim() : ""));
-      if (!url) return toast(en("没有网址"));
-      await invoke("browser_open_external", { path: url }).catch((e) => toast(String(e)));
-    };
-  }
-  if (agEl("ag-br-src")) {
-    agEl("ag-br-src").onclick = async () => {
-      if (!agBrPage) return;
-      agBrSource = !agBrSource;
-      agEl("ag-br-src").classList.toggle("primary", agBrSource);
-      try {
-        // 关掉“源码”时立刻回到正文，不能把上一次的源码继续留在框里。
-        await invoke(agBrSource ? "kb_source" : "kb_read_dom", { kind: kbActivePage });
-      } catch (e) { toast(String(e)); }
-    };
-  }
-  if (agEl("ag-br-body")) {
-    agEl("ag-br-body").addEventListener("click", async () => {
-      try { await invoke("kb_read_dom", { kind: kbActivePage }); }
-      catch (e) { toast(String(e)); }
-    });
-  }
-  if (agEl("ag-tx-open")) {
-    agEl("ag-tx-open").onclick = async () => {
-      const p = await dlgOpen({ title: "打开文本文件", multiple: false, directory: false });
-      const path0 = typeof p === "string" ? p : (p && p.path);
-      if (!path0) return;
-      try {
-        const buf = await readFile(path0);
-        agEl("ag-tx-body").value = new TextDecoder().decode(buf);
-        agEl("ag-tx-name").value = path0.replace(/.*[\\/]/, "");
-        agEl("ag-tx-hint").textContent = "已打开：" + path0;
-      } catch (e) { toast(String(e)); }
-    };
-  }
-  if (agEl("ag-tx-save")) {
-    agEl("ag-tx-save").onclick = async () => {
-      const p = await dlgSave({ title: "另存为", defaultPath: agEl("ag-tx-name").value || "note.txt" });
-      if (!p) return;
-      try {
-        await writeTextFile(p, agEl("ag-tx-body").value);
-        toast("已保存到 " + p);
-      } catch (e) { toast(String(e)); }
-    };
-  }
-  if (agEl("ag-tx-ws")) {
-    agEl("ag-tx-ws").onclick = async () => {
-      if (!agMeta) return toast("先建一个会话");
-      const name = (agEl("ag-tx-name").value || "note.txt").replace(/[\\/]/g, "_");
-      try {
-        const r = await agWriteWorkspace(name, agEl("ag-tx-body").value);
-        toast(r);
-      } catch (e) { toast(String(e)); }
-    };
-  }
-  if (agEl("ag-tx-clear")) {
-    agEl("ag-tx-clear").onclick = () => {
-      agEl("ag-tx-body").value = "";
-      agEl("ag-tx-name").value = "";
-      agEl("ag-tx-hint").textContent = "「存到工作区」会写进当前会话的工作区。";
-    };
-  }
-}
-
-/** 把文本推到"文本"页（agent 的 ui_show_text 和本地按钮都用它） */
-function agShowText(title, text) {
-  if (agEl("ag-tx-name")) agEl("ag-tx-name").value = title || "";
-  if (agEl("ag-tx-body")) agEl("ag-tx-body").value = text || "";
-  if (agEl("ag-tx-hint")) agEl("ag-tx-hint").textContent = title ? ("来自 agent：" + title) : "";
-  if (document.documentElement.classList.contains("noparam")) {
-    setNoParam(false, false);
-    if (document.documentElement.dataset.tab === "agent") {
-      agParamsManualOpen = true;
-      agAutoParamsCollapsed = false;
-    }
-  }
-  agShowPane("text");
-}
-
-/** 把"文本"页的内容写进当前会话的工作区 */
-const agWriteWorkspace = (path0, text) =>
-  invoke("agent_workspace_write", { sessionId: agMeta ? agMeta.id : "", path: path0, content: text })
-    .then((p) => "已存到工作区：" + p);
 
 /** 切到 agent 页时把该刷的刷一遍 */
 /** 后端才是"在不在跑"的唯一事实来源：切页/重连后同步一次 */
@@ -14309,19 +14139,7 @@ function agOnShow() {
   agRefreshGit();
   agRefreshBreakdown();
   agRefreshBalance();
-  invoke("kb_current_url", { kind: kbActivePage }).then((url) => {
-    if (!url) return;
-    const changed = !agBrPage || agBrPage.url !== url;
-    const title = changed ? url : (agBrPage?.title || url);
-    kbRenderAgentBrowser({
-      ...(agBrPage || { text: "", html: "", links: [] }),
-      url,
-      title,
-      text: changed ? "" : (agBrPage?.text || ""),
-      html: changed ? "" : (agBrPage?.html || ""),
-      links: changed ? [] : (agBrPage?.links || []),
-    }, false);
-  }).catch(() => {});
+  agDock?.session();
 }
 
 /** 左栏点了「会话 / 新建会话」时先把中间切到 Agent 页。
@@ -14521,9 +14339,10 @@ const AG_HOST = {
     const st = sqRunning ? "运行中" : sqLastRunResult;
     return "状态：" + st + "\n" + lines;
   },
-  async ui_show_text(a) {
-    agShowText(a.title || "（agent 推来的文本）", a.text || "");
-    return "已显示到右侧「文本」页";
+  async ui_show_text(a, ctx) {
+    const dock = await bindAgentPanes();
+    dock.receive(ctx?.session || agMeta?.id, a.title, a.text);
+    return "已发送到会话编辑器";
   },
   async flow_stop() {
     sqRequestStop();
@@ -14695,17 +14514,20 @@ async function bindAgentEvents() {
     }
     agStreamText = "";
     agEvents.push({ type: "tool_call", id: p.id, name: p.name, args: p.args, ts: Date.now() });
+    agDock?.tool(p);
     agRender();
   });
   await agOn("agent://terminal", ({ payload }) => {
     if (!payload?.session) return;
     agStatus.terminal.add(payload.session);
+    agDock?.terminal(payload.session, agEvents);
     agPaintSessionStatus();
   });
   await agOn("agent://tool_result", (ev) => {
     const p = ev.payload || {};
     // The backend dispatches tools serially inside each session.
     agStatus.terminal.delete(p.session);
+    agDock?.result(p);
     if (agHasPendingApproval(p.session)) agClearSessionApprovals(p.session, en("已结束"));
     agPaintSessionStatus();
     if (!agMeta || p.session !== agMeta.id) return;
@@ -14821,26 +14643,9 @@ async function bindAgentEvents() {
   await agOn("kb://page", async (ev) => {
     kbApplyPageEvent(ev.payload);
   });
-  await agOn("kb://source", (ev) => {
-    // A slow source callback may arrive after the user already switched back to
-    // rendered text; it must not replace the fresh DOM snapshot.
-    if (!agEl("ag-br-body") || !agBrSource) return;
-    agEl("ag-br-body").textContent = String(ev.payload || "");
-  });
-  await agOn("kb://dom", (ev) => {
-    try {
-      const raw = ev.payload;
-      let text = raw;
-      if (typeof text === "string") {
-        try { text = JSON.parse(text); } catch (_) {}
-        if (typeof text === "string") text = JSON.parse(text);
-      }
-      const page = text;
-      if (page && page.url) agRenderPage(page);
-    } catch (_) {}
-  });
   await agOn("agent://done", async (ev) => {
     const sid = ev.payload && ev.payload.session;
+    agDock?.done(sid);
     const wasStopped = ev.payload?.stopped ?? agStoppingSessions.has(sid);
     const mine = !!(agMeta && sid === agMeta.id);
     if (sid) {

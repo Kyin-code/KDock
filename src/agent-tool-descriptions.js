@@ -41,7 +41,7 @@ export const TOOL_DESC_EN = {
   web_fetch: "GET a URL directly and return status, Content-Type and a bounded response body. Use browser_read for JS-rendered pages.",
   web_download: "Stream a URL into the workspace, enforce a size limit, compute SHA-256 and optionally verify an expected hash.",
   history_search: "Search this session's raw log by keyword (including parts already compacted away).",
-  ui_show_text: "Show a block of text in the Text pane on the right.",
+  ui_show_text: "Send text to the current session’s editor for viewing or editing.",
   ui_goto: "Switch the UI to a page (transfer/upgrade/flash/files/runtime/chart/flow/capture/scope).",
   runtime_graph_analyze: "Analyze a local ELF/PE/AXF/OUT/BIN firmware and cache its function/call graph for the Agent. BIN requires a load base and architecture; files are not uploaded.",
   runtime_graph_query: "Query the last analyzed runtime graph by function name or address. Returns calls, callers, call sites, block counts and interrupt metadata.",

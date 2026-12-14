@@ -11,6 +11,7 @@
       <symbol id="ni-transfer" viewBox="0 0 24 24">
         <path d="M4 8h13m-4-4 4 4-4 4M20 16H7m4 4-4-4 4-4"/>
       </symbol>
+      <symbol id="ni-git" viewBox="0 0 24 24"><circle cx="6" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 8v8m12-7c0 5-5 6-10 7"/></symbol>
       <symbol id="ni-terminal" viewBox="0 0 24 24">
         <rect x="3" y="4" width="18" height="16" rx="2"/>
         <path d="m7 9 3 3-3 3M13 15h4"/>
@@ -1688,6 +1689,7 @@
 
         <!-- 共享内部浏览器：一块 WebView2，Agent 浏览器和本页同步。 -->
         <div class="workpane kbpane" data-work="kb" hidden>
+          <div id="kb-surface">
           <div id="kb-tabs" class="kbtabs">
             <button type="button" class="kbtabnew" title="新页面">＋</button>
             <div class="kbtab active">
@@ -1717,6 +1719,7 @@
               <div class="kbemptysub" data-en="Pages opened by the Agent appear here. Enter a URL only when you need manual navigation.">Agent 打开的页面会显示在这里；需要手动访问时再输入网址</div>
               <button type="button" class="btn small kbmanual" data-en="Enter URL">输入网址</button>
             </div>
+          </div>
           </div>
         </div>
 
@@ -2194,41 +2197,25 @@
       <aside class="params">
         <!-- Agent 参数：右侧三页（浏览器 / 技能与 MCP / 文本） -->
         <div class="parampane agentpane" data-param="agent" hidden>
-          <div class="agptabs">
-            <button class="agptab active" data-agp="skills">Agent 信息</button>
-            <button class="agptab" data-agp="text">文本</button>
-            <button class="agptab" data-agp="browser">浏览器</button>
+          <div class="agptabs" role="group" aria-label="Agent">
+            <button type="button" class="agptab active" data-agp="skills" title="Agent 信息" aria-pressed="true"><svg aria-hidden="true"><use href="#ni-info"></use></svg><span data-en="Agent info">Agent 信息</span></button>
+            <button type="button" class="agptab" data-agp="terminal" title="终端" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-terminal"></use></svg><span data-en="Terminal">终端</span></button>
+            <button type="button" class="agptab" data-agp="browser" title="浏览器" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-globe"></use></svg><span data-en="Browser">浏览器</span></button>
+            <button type="button" class="agptab" data-agp="editor" title="编辑器" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-edit"></use></svg><span data-en="Editor">编辑器</span></button>
+            <button type="button" class="agptab" data-agp="git" title="Git 比对" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-git"></use></svg><span data-en="Git diff">Git 比对</span></button>
+            <button type="button" id="ag-pin" aria-pressed="false" title="固定当前视图"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 3l6 6-2 2-2-1-4 5v3l-1 1-7-7 1-1h3l5-4-1-2zM8.5 15.5 3 21"/></svg></button>
           </div>
-
-          <!-- ① 共享浏览器：与浏览器页同一 WebView2，URL / 登录态 / 历史同步 -->
           <div class="agppane" data-agpane="browser" hidden>
-            <div class="agbrchrome">
-              <button id="ag-br-back" class="kbicon" title="上一个页面"><svg aria-hidden="true"><use href="#ni-arrow-left"></use></svg></button>
-              <button id="ag-br-location" class="agbrlocation" type="button" title="点击编辑网址">
-                <span id="ag-br-location-icon" class="agbrlocationicon"><svg aria-hidden="true"><use href="#ni-globe"></use></svg></span>
-                <span id="ag-br-location-text" data-en="Opened by the Agent">由 Agent 打开页面</span>
-              </button>
-              <button id="ag-br-edit" class="kbicon" title="输入网址"><svg aria-hidden="true"><use href="#ni-edit"></use></svg></button>
-              <button id="ag-br-ext" class="kbicon" title="用系统浏览器打开"><svg aria-hidden="true"><use href="#ni-external"></use></svg></button>
+            <div class="dock-actions">
+              <button class="btn small" data-browser-mode="web" data-en="Page">网页</button>
+              <button class="btn small" data-browser-mode="text" data-en="Content">正文</button>
+              <button class="btn small" data-browser-mode="source" data-en="Source">源码</button>
+              <span class="grow"></span>
+              <button class="btn small" id="ag-br-show" title="在浏览器页打开"><svg aria-hidden="true"><use href="#ni-fit"></use></svg></button>
             </div>
-            <div id="ag-br-editor" class="agbreditor" hidden>
-              <input id="ag-br-url" autocomplete="off" spellcheck="false" placeholder="example.com" />
-              <button id="ag-br-go" class="btn small primary">打开</button>
-            </div>
-            <div class="agbrpagehead">
-              <div class="agbrmeta">
-                <div class="agbrtitle" id="ag-br-title" data-en="Waiting for the Agent to open a page">等待 Agent 打开页面</div>
-                <div id="ag-br-state" class="agbrstatus" data-en="Pages open through browser_* tools or the address button">页面由 browser_* 工具或地址按钮打开</div>
-              </div>
-              <div class="agbractions">
-                <button id="ag-br-show" class="btn small" title="在浏览器页查看共享页面"><svg aria-hidden="true"><use href="#ni-globe"></use></svg></button>
-                <button id="ag-br-src" class="btn small" title="查看当前页 HTML 源码">&lt;/&gt;</button>
-              </div>
-            </div>
-            <pre id="ag-br-body" class="agbrbody">（读取当前页后可在这里查看正文 / 源码）</pre>
+            <div id="ag-browser-slot"></div>
+            <pre id="ag-br-body" class="agbrbody" hidden></pre>
           </div>
-
-          <!-- ② Agent 信息（上）+ 折叠的上下文成分 / 技能 / MCP（下） -->
           <div class="agppane" data-agpane="skills">
             <div class="cardtitle">运行概览</div>
             <div id="ag-info" class="aginfo"></div>
@@ -2255,18 +2242,41 @@
           </div>
 
 
-          <!-- ③ 文本 -->
-          <div class="agppane" data-agpane="text" hidden>
-            <div class="trow">
-              <button id="ag-tx-open" class="btn small">打开文件</button>
-              <button id="ag-tx-save" class="btn small">另存为</button>
-              <button id="ag-tx-ws" class="btn small">存到工作区</button>
-              <span class="grow"></span>
-              <button id="ag-tx-clear" class="btn small danger">清空</button>
+          <div class="agppane" data-agpane="editor" hidden>
+            <div class="dock-actions">
+              <button id="ag-tx-open" class="btn small" data-en="Open">打开</button>
+              <button id="ag-tx-save" class="btn small" data-en="Save as">另存为</button>
+              <button id="ag-tx-ws" class="btn small" data-en="To workspace">存到工作区</button>
+              <button id="ag-tx-clear" class="btn small" data-en="New">新建</button>
             </div>
-            <div class="field"><label for="ag-tx-name">标题</label><input id="ag-tx-name" placeholder="（来自文件名 / agent）" /></div>
-            <textarea id="ag-tx-body" class="agtext" spellcheck="false" placeholder="这里可以查看或编辑文本：打开本地文件，或接收 Agent 推送的文本内容。"></textarea>
-            <p class="hint" id="ag-tx-hint">只读展示 + 编辑；「存到工作区」会写进当前会话的工作区。</p>
+            <button id="ag-tx-pending" class="btn small" hidden data-en="View incoming document">查看 Agent 发来的文档</button>
+            <input id="ag-tx-name" aria-label="File name" placeholder="note.txt" />
+            <textarea id="ag-tx-body" class="agtext" aria-label="Editor" spellcheck="false" wrap="off"></textarea>
+            <div class="dock-foot"><span id="ag-tx-hint"></span><span id="ag-tx-pos"></span></div>
+          </div>
+          <div class="agppane" data-agpane="terminal" hidden>
+            <div class="dock-actions">
+              <span class="dock-caption" id="ag-term-title"></span>
+              <button id="ag-term-clear" class="btn small" data-en="Clear">清屏</button>
+              <button id="ag-term-stop" class="btn small danger" data-en="Stop" disabled>停止</button>
+            </div>
+            <pre id="ag-term-log" class="dock-output" role="log" tabindex="0"></pre>
+            <form id="ag-term-form" class="dock-actions">
+              <input id="ag-term-cmd" autocomplete="off" spellcheck="false" aria-label="Command" />
+              <button class="btn small primary" type="submit" data-en="Run">执行</button>
+            </form>
+            <div class="dock-note" data-en="Each command starts in the workspace with the session’s sandbox settings.">每条命令从工作区启动，沿用当前会话的沙箱设置。</div>
+          </div>
+          <div class="agppane" data-agpane="git" hidden>
+            <div class="dock-actions">
+              <select id="ag-git-mode" aria-label="Git diff">
+                <option value="work" data-en="Unstaged">未暂存</option>
+                <option value="index" data-en="Staged">已暂存</option>
+              </select>
+              <button id="ag-git-refresh" class="btn small" data-en="Refresh">刷新</button>
+            </div>
+            <div id="ag-git-stat" class="dock-note" role="status"></div>
+            <div id="ag-git-files" class="dock-diff"></div>
           </div>
         </div>
 

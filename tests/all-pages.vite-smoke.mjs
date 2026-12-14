@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { testInspector } from "./agent-inspector.mjs";
 import { mockDesktop } from "./mock-desktop.mjs";
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -25,6 +26,7 @@ try {
   const address = server.httpServer.address();
   const port = typeof address === "object" && address ? address.port : 1436;
   browser = await chromium.launch({ headless: true, executablePath });
+  await testInspector(browser, "http://127.0.0.1:" + port + "/");
   const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
   await page.goto(`http://127.0.0.1:${port}/tests/all-pages.vite.html`);
   await page.waitForFunction(() => document.documentElement.dataset.allPagesReady === "1");
@@ -183,7 +185,7 @@ try {
     const toolbarRect = rect(".kbtoolbar");
     const hostRect = rect("#kb-host");
     const tabLayoutUi = {
-      singleTabFillsRow: !!tabsBox && singleTabWidth >= tabsBox.clientWidth - 40,
+      singleTabFillsRow: !!tabsBox && Math.abs(singleTabWidth - location.width) <= 1 && Math.abs(firstTabRect.left - location.left) <= 1,
       equalTabWidths,
       tabsTouchToolbar: !!tabsRect && !!firstTabRect && !!toolbarRect
         && toolbarRect.top - firstTabRect.bottom <= 3,
@@ -235,8 +237,10 @@ try {
     window.__showAllPagesPage("agent");
     const agentPane = document.querySelector('[data-agpane="browser"]');
     if (agentPane) agentPane.hidden = false;
-    const agentLocation = rect("#ag-br-location");
-    const agentAddress = rect("#ag-br-url");
+    document.querySelector('[data-agpane="skills"]').hidden = true;
+    document.getElementById("ag-browser-slot").appendChild(document.getElementById("kb-surface"));
+    const agentLocation = rect("#kb-location");
+    const agentAddress = rect("#kb-url");
     return {
       toolbarHeight: toolbar ? Math.round(toolbar.height) : 0,
       locationVisible: !!location && location.width > 100 && location.height <= 34,
@@ -249,7 +253,7 @@ try {
       ...progressUi,
       agentLocationVisible: !!agentLocation && agentLocation.width > 50 && agentLocation.height <= 34,
       agentAddressHidden: !agentAddress || agentAddress.width === 0 || agentAddress.height === 0,
-      agentEditorHidden: document.getElementById("ag-br-editor")?.hidden === true,
+      agentEditorHidden: document.getElementById("kb-address-editor")?.hidden === true,
       bodyOverflow: document.documentElement.scrollWidth - window.innerWidth,
     };
   });
@@ -273,6 +277,8 @@ try {
   await page.evaluate(() => {
     const pane = document.querySelector('[data-agpane="browser"]');
     if (pane) pane.hidden = true;
+    document.querySelector('[data-agpane="skills"]').hidden = false;
+    document.querySelector('[data-work="kb"]').appendChild(document.getElementById("kb-surface"));
   });
 
   const pages = await page.evaluate(() => window.__allPages);

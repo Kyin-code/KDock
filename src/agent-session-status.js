@@ -61,10 +61,10 @@ export function createSessionStatus() {
       terminal.delete(id);
       result.delete(id);
     },
-    indicator(id, { active, running, stopping, approval }) {
+    indicator(id, { active, running, stopping, approval, manualTerminal }) {
       if (stopping) return "stopping";
       if (approval) return "approval";
-      if (terminal.has(id)) return "terminal";
+      if (manualTerminal || terminal.has(id)) return "terminal";
       if (running) return "running";
       const outcome = result.get(id);
       if (outcome === "stopped" || outcome === "error") return outcome;

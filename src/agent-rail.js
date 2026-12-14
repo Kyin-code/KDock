@@ -18,7 +18,7 @@ async function copyPlainText(text) {
 }
 
 /** Add compact copy controls to fenced code and command blocks. */
-export function decorateCodeBlocks(root) {
+export function decorateCodeBlocks(root, openSnippet) {
   if (!root) return;
   for (const pre of root.querySelectorAll("pre:not([data-copy-ready])")) {
     pre.dataset.copyReady = "1";
@@ -69,6 +69,19 @@ export function decorateCodeBlocks(root) {
       }, 1200);
     };
     wrap.appendChild(button);
+    if (openSnippet) {
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.className = "agcode-edit";
+      edit.dataset.en = "Edit";
+      edit.textContent = english ? "Edit" : "编辑";
+      edit.onclick = e => {
+        e.preventDefault();
+        e.stopPropagation();
+        void openSnippet(pre.textContent || "",lang);
+      };
+      wrap.appendChild(edit);
+    }
   }
 }
 

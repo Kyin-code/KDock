@@ -683,7 +683,7 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
         },"required":["text"]}), false);
     push(
         "ui_show_text",
-        "把一段文本显示到右侧「文本」页（给用户看 / 自己回头看）。",
+        "把一段文本发送到当前会话的右栏编辑器，供用户查看和编辑。",
         json!({"type":"object","properties":{
             "title":{"type":"string"},
             "text":{"type":"string"}
@@ -3510,7 +3510,7 @@ fn firmware_upgrade(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
 
 /// KDock 自己装的工具（adb / scrcpy / ffmpeg / plink）在哪个目录，拼成 PATH 前缀。
 /// agent 用 local_run 时看到的只是系统 PATH，以前它只能全盘搜（实测白烧好几分钟）。
-fn env_path_prefix() -> String {
+pub(super) fn env_path_prefix() -> String {
     let d = crate::env_setup::env_dir();
     let mut parts: Vec<String> = vec![d.clone()];
     for sub in [

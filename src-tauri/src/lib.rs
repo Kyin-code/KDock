@@ -1699,6 +1699,16 @@ async fn kb_back(kind: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn kb_inspect(webview: tauri::Webview, kind: String) -> Result<String, String> {
+    if webview.label() != "main" {
+        return Err("Only the main workspace can inspect a page".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || kbview::read_dom_json(&kind))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn kb_source(app: AppHandle, kind: String) -> Result<(), String> {
     kbview::source(&app, &kind)
 }
@@ -5904,6 +5914,7 @@ pub fn run() {
                 kb_navigate,
                 kb_back,
                 kb_source,
+                kb_inspect,
                 kb_current_url,
                 kb_pages,
                 kb_page_new,
@@ -6025,6 +6036,9 @@ pub fn run() {
             agent::agent_workspace_rename,
             agent::agent_workspace_write,
             agent::agent_workspace_read,
+            agent::inspector::inspector_run,
+            agent::inspector::inspector_stop,
+            agent::inspector::inspector_diff,
             agent::browser_open_external,
             agent::mcp_list,
             agent::mcp_save,

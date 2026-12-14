@@ -1,5 +1,10 @@
 // English UI dictionary for KDock (deduplicated canonical map).
 export const EN = {
+  "终端": "Terminal",
+  "编辑器": "Editor",
+  "Git 比对": "Git diff",
+  "固定当前视图": "Pin this view",
+  "在浏览器页打开": "Open full browser",
   "搜索设置、日志和 Agent 对话": "Find settings, logs and Agent conversations",
   "未找到匹配结果": "No matching results",
   "页内查找": "Find in page",

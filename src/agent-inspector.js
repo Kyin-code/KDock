@@ -1,0 +1,365 @@
+// Session-owned tools. Only the browser is deliberately shared between sessions.
+const byId = id => document.getElementById(id);
+const shellTools = new Set(["local_run","workspace_run","workspace_test","workspace_check","ssh_run","adb_shell"]);
+const gitTools = new Set(["workspace_diff","workspace_edit","workspace_write","workspace_patch","workspace_apply_patch"]);
+
+function fresh() {
+  return {view:"skills", pinned:false, alerts:new Set(), draft:"", name:"", dirty:false,
+    pending:[], log:"", command:"", history:[], cursor:0, running:false, agent:false, staged:false};
+}
+
+export function bindInspector(api) {
+  const {invoke, toast} = api;
+  const tr = (zh,en) => api.english() ? en : zh;
+  const panel = document.querySelector(".agentpane");
+  const tabs = [...panel.querySelectorAll("[data-agp]")];
+  const sessions = new Map();
+  const get = id => {
+    if (!sessions.has(id)) sessions.set(id,fresh());
+    return sessions.get(id);
+  };
+  let sid = "", current = get(""), gitRev = 0;
+  const editor = byId("ag-tx-body"), filename = byId("ag-tx-name");
+  const cmd = byId("ag-term-cmd"), output = byId("ag-term-log"), pin = byId("ag-pin");
+  const shown = () => document.documentElement.dataset.tab === "agent";
+  const safe = fn => (...args) => Promise.resolve(fn(...args)).catch(e => toast(String(e)));
+
+  function labels() {
+    for (const tab of tabs) {
+      const txt = tab.querySelector("span");
+      if (!txt.dataset.zh) txt.dataset.zh = ({skills:"Agent 信息",browser:"浏览器",editor:"编辑器",terminal:"终端",git:"Git 比对"})[tab.dataset.agp];
+      tab.title = tr(txt.dataset.zh,txt.dataset.en);
+      tab.setAttribute("aria-label",tab.title);
+      tab.classList.toggle("has-update",current.alerts.has(tab.dataset.agp));
+      tab.classList.toggle("has-draft",tab.dataset.agp === "editor" && current.dirty);
+    }
+    pin.setAttribute("aria-pressed",String(current.pinned));
+    pin.title = current.pinned ? tr("取消固定，跟随 Agent","Unpin and follow Agent") : tr("固定当前视图","Pin this view");
+    pin.setAttribute("aria-label",pin.title);
+    byId("ag-br-show").title = tr("在浏览器页打开","Open full browser");
+    cmd.placeholder = tr("输入命令，按 Enter 执行","Command · Enter to run");
+    editor.placeholder = tr("打开文件或在此编辑","Open a file or start typing");
+    paintEditor();
+    paintTerm();
+  }
+  function select(view) {
+    current.view = view;
+    current.alerts.delete(view);
+    for (const b of tabs) {
+      const on = b.dataset.agp === view;
+      b.classList.toggle("active",on);
+      b.setAttribute("aria-pressed",String(on));
+    }
+    for (const p of panel.querySelectorAll(".agppane")) p.hidden = p.dataset.agpane !== view;
+    if (view === "git") void refreshDiff();
+    if (view === "terminal") output.scrollTop = output.scrollHeight;
+    labels();
+    api.sync();
+  }
+  function follow(state, view) {
+    if (state !== current || !shown() || (state.view !== view &&
+        (state.pinned || (state.view === "editor" && state.dirty) ||
+          (state.view === "terminal" && (state.command || state.running)) ||
+          document.activeElement === byId("kb-url")))) {
+      state.alerts.add(view);
+      if (state === current) labels();
+      return;
+    }
+    if (view !== state.view || view === "git") select(view);
+  }
+  tabs.forEach(b => { b.onclick = () => select(b.dataset.agp); });
+  pin.onclick = () => { current.pinned = !current.pinned; labels(); };
+  byId("ag-info").addEventListener("click",e => {
+    if (e.target.closest(".dock-git-link")) select("git");
+  });
+
+  // Render the real native page by default. Snapshots are plain text, never injected markup.
+  let browseRev = 0, inspected = null;
+  const modeButtons = [...panel.querySelectorAll("[data-browser-mode]")];
+  async function browse(mode = "web") {
+    const rev = ++browseRev;
+    const body = byId("ag-br-body");
+    const live = mode === "web";
+    for (const b of modeButtons) b.setAttribute("aria-pressed",String(b.dataset.browserMode === mode));
+    byId("ag-browser-slot").hidden = !live;
+    body.hidden = live;
+    body.textContent = "";
+    api.sync();
+    inspected = live ? null : api.browser();
+    if (live) return;
+    if (!inspected.url) { body.textContent = tr("请先打开网页","Open a page first"); return; }
+    body.textContent = tr("正在读取…","Reading…");
+    try {
+      const data = await invoke("kb_inspect",{kind:inspected.id});
+      if (rev !== browseRev) return;
+      const doc = typeof data === "string" ? JSON.parse(data) : data;
+      body.textContent = (mode === "text" ? doc.text : doc.html) || tr("页面为空","Empty page");
+      body.scrollTop = 0;
+    } catch(e) { if (rev === browseRev) body.textContent = String(e); }
+  }
+  modeButtons.forEach(b => { b.onclick = () => browse(b.dataset.browserMode); });
+  byId("ag-br-show").onclick = api.fullBrowser;
+
+  // Unsaved documents and incoming Agent content never overwrite one another.
+  function paintEditor() {
+    const pos = editor.value.slice(0,editor.selectionStart);
+    byId("ag-tx-pos").textContent = (pos.split("\n").length) + " : " + (pos.length-pos.lastIndexOf("\n"));
+    byId("ag-tx-hint").textContent = current.dirty ? tr("未保存","Unsaved") : (current.origin || "UTF-8");
+    byId("ag-tx-pending").hidden = !current.pending.length;
+  }
+  function loadDoc(state, name, text, origin, dirty=false) {
+    Object.assign(state,{name,draft:text,origin,dirty});
+    if (state !== current) return;
+    editor.value = state.draft;
+    filename.value = state.name;
+    editor.scrollTop = editor.scrollLeft = 0;
+    labels();
+  }
+  const replaceDraft = async state => !state.dirty || await api.confirm(
+    tr("当前修改尚未保存，放弃修改吗？","Discard unsaved changes?"),tr("编辑器","Editor"),true,tr("放弃修改","Discard"));
+  for (const el of [editor,filename]) el.oninput = () => {
+    current.name = filename.value;
+    current.draft = editor.value;
+    current.dirty = true;
+    labels();
+  };
+  for (const type of ["click","keyup","select"]) editor.addEventListener(type,paintEditor);
+  byId("ag-tx-pending").onclick = safe(async () => {
+    const state = current;
+    if (!await replaceDraft(state) || state !== current) return;
+    const doc = state.pending.shift();
+    if (doc) loadDoc(state,doc.name,doc.text,"Agent",true);
+  });
+  byId("ag-tx-clear").onclick = safe(async () => {
+    const state = current;
+    if (await replaceDraft(state) && state === current) loadDoc(state,"","","");
+  });
+  byId("ag-tx-open").onclick = safe(async () => {
+    const state = current;
+    const picked = await api.dlgOpen({multiple:false,directory:false});
+    const path = typeof picked === "string" ? picked : picked?.path;
+    if (!path || state !== current) return;
+    const bytes = await api.readFile(path);
+    if (bytes.length > 4*1024*1024 || bytes.includes(0)) throw Error(tr("请选择 4 MB 内的 UTF-8 文本文件","Choose a UTF-8 text file up to 4 MB"));
+    const text = new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+    if (await replaceDraft(state) && state === current) loadDoc(state,path.split(/[\\/]/).pop(),text,path);
+  });
+  async function save(workspace) {
+    const state = current, sessionId = sid;
+    const {name,draft} = state;
+    const file = (name.trim().split(/[\\/]/).pop() || "note.txt");
+    let path;
+    if (workspace) {
+      if (!sessionId) throw Error(tr("请先打开会话","Open a session first"));
+      if (!await api.confirm(tr("写入工作区并覆盖同名文件？","Write to workspace and replace any existing file?")+"\n"+file,
+          tr("存到工作区","Save to workspace"),true,tr("写入","Write")) || state !== current) return;
+      path = await invoke("agent_workspace_write",{sessionId,path:file,content:draft});
+      api.refreshInfo();
+    } else {
+      path = await api.dlgSave({defaultPath:file});
+      if (!path || state !== current) return;
+      await api.writeTextFile(path,draft);
+    }
+    if (state.draft === draft && state.name === name) {
+      state.dirty = false;
+      state.origin = path;
+      if (state === current) labels();
+    }
+    toast(tr("已保存 ","Saved ")+path);
+  }
+  byId("ag-tx-save").onclick = safe(() => save(false));
+  byId("ag-tx-ws").onclick = safe(() => save(true));
+  editor.onkeydown = e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+      e.preventDefault(); e.stopPropagation(); byId("ag-tx-save").click();
+    }
+  };
+
+  function paintTerm() {
+    const busy = current.running || current.agent;
+    const title = byId("ag-term-title");
+    title.textContent = busy ? tr("运行中…","Running…") : api.meta()?.workspace || tr("会话工作区","Workspace");
+    title.title = title.textContent;
+    byId("ag-term-stop").disabled = !busy;
+    byId("ag-term-form").querySelector("button").disabled = busy || !sid;
+    if (output.textContent !== current.log) {
+      output.textContent = current.log;
+      output.scrollTop = output.scrollHeight;
+    }
+  }
+  function append(state,text) {
+    state.log = (state.log + String(text).replace(/\s+$/,"") + "\n").slice(-120000);
+    if (state === current) paintTerm();
+  }
+  cmd.oninput = () => { current.command = cmd.value; current.cursor = current.history.length; };
+  cmd.onkeydown = e => {
+    if (!["ArrowUp","ArrowDown"].includes(e.key) || e.isComposing) return;
+    e.preventDefault();
+    current.cursor = Math.max(0,Math.min(current.history.length,current.cursor + (e.key==="ArrowUp"?-1:1)));
+    cmd.value = current.command = current.history[current.cursor] || "";
+  };
+  byId("ag-term-form").onsubmit = async e => {
+    e.preventDefault();
+    const state = current, sessionId = sid, command = cmd.value.trim();
+    if (!sessionId || !command || state.running || state.agent) return;
+    state.running = true;
+    api.paintStatus();
+    state.history = [...state.history,command].slice(-50);
+    state.cursor = state.history.length;
+    cmd.value = state.command = "";
+    append(state,"› "+command);
+    try {
+      const res = await invoke("inspector_run",{sessionId,command});
+      if (res.stdout) append(state,res.stdout);
+      if (res.stderr) append(state,res.stderr);
+      append(state,"[exit "+res.code+"]");
+    } catch(err) { append(state,err); }
+    finally {
+      state.running = false;
+      api.paintStatus();
+      if (current === state) { paintTerm(); api.refreshInfo(); if (state.view==="git") void refreshDiff(); }
+    }
+  };
+  byId("ag-term-stop").onclick = safe(async () => {
+    if (current.running) await invoke("inspector_stop",{sessionId:sid});
+    else if (current.agent) byId("ag-stop").click();
+  });
+  byId("ag-term-clear").onclick = () => { current.log = ""; paintTerm(); };
+
+  const gitMode = byId("ag-git-mode");
+  gitMode.onchange = () => { current.staged = gitMode.value === "index"; void refreshDiff(); };
+  byId("ag-git-refresh").onclick = () => { api.refreshInfo(); void refreshDiff(); };
+  async function refreshDiff() {
+    const rev = ++gitRev;
+    const files = byId("ag-git-files"), stat = byId("ag-git-stat");
+    files.replaceChildren();
+    if (!sid) { stat.textContent = tr("请先打开会话","Open a session first"); return; }
+    stat.textContent = tr("读取中…","Loading…");
+    try {
+      const data = await invoke("inspector_diff",{sessionId:sid,staged:current.staged});
+      if (rev !== gitRev) return;
+      if (!data?.repo) { stat.textContent = tr("当前工作区不是 Git 仓库","No Git repository in this workspace"); return; }
+      let plus = 0, minus = 0, count = 0;
+      const fragment = document.createDocumentFragment();
+      for (const patch of data.patch.split(/^diff --git /m).filter(Boolean)) {
+        if (count >= 500) { data.truncated = true; break; }
+        const rows = patch.split("\n");
+        const title = rows[0].split(" b/").pop();
+        const item = document.createElement("details"), head = document.createElement("summary");
+        head.textContent = title;
+        head.title = title;
+        const changes = rows.filter(line => /^[+-]/.test(line)).slice(2);
+        const added = changes.filter(line => line.startsWith("+")).length;
+        plus += added;
+        minus += changes.length - added;
+        const code = document.createElement("pre");
+        const draw = () => {
+          if (!item.open || code.hasChildNodes()) return;
+          const lines = document.createDocumentFragment();
+          for (const line of rows.slice(1,5001)) {
+            const div = document.createElement("span");
+            div.textContent = line+"\n";
+            div.className = line.startsWith("@@") ? "hunk" : line[0]==="+" ? "add" : line[0]==="-" ? "del" : "";
+            lines.append(div);
+          }
+          if (rows.length > 5001) lines.append(tr("…仅显示前 5000 行","…First 5000 lines shown"));
+          code.append(lines);
+        };
+        item.append(head,code);
+        item.ontoggle = draw;
+        item.open = count++ === 0;
+        draw();
+        fragment.append(item);
+      }
+      for (const file of data.untracked || []) {
+        const row = document.createElement("div");
+        row.className = "untracked";
+        row.textContent = "?  "+file;
+        fragment.append(row);
+        count++;
+      }
+      files.append(fragment);
+      stat.textContent = (count ? count+tr(" 个文件"," files")+"   +"+plus+"  −"+minus :
+        tr("没有改动","No changes")) + (data.truncated ? tr(" · 仅显示部分内容"," · Partial results") : "");
+    } catch(err) { if (rev === gitRev) stat.textContent = String(err); }
+  }
+
+  function session() {
+    const id = api.meta()?.id || "";
+    if (id === sid) { paintTerm(); return; }
+    gitRev++;
+    sid = id;
+    current = get(id);
+    editor.value = current.draft;
+    filename.value = current.name;
+    cmd.value = current.command;
+    gitMode.value = current.staged ? "index" : "work";
+    select(current.view);
+  }
+  session();
+  labels();
+  void browse();
+  return {
+    labels, session,
+    running: id => !!sessions.get(id)?.running,
+    forget(id) {
+      if (sessions.get(id)?.running) invoke("inspector_stop",{sessionId:id}).catch(()=>{});
+      sessions.delete(id);
+    },
+    openSnippet(text, lang) {
+      const ext = /^[a-z0-9]{1,12}$/i.test(lang) ? lang : "txt";
+      const name = "snippet." + ext;
+      if (current.dirty) current.pending.unshift({name,text});
+      else loadDoc(current,name,text,"Agent",true);
+      select("editor");
+    },
+    receive(id, title, text) {
+      const state = get(id || "");
+      const doc = {name:String(title || "note.txt"),text:String(text || "")};
+      if (state.dirty) state.pending.push(doc);
+      else loadDoc(state,doc.name,doc.text,"Agent",true);
+      follow(state,"editor");
+      if (state === current) paintEditor();
+    },
+    pageChanged(id,url) {
+      if (inspected && (inspected.id !== id || inspected.url !== url)) void browse();
+    },
+    tool(p) {
+      if (p.name?.startsWith("browser_")) {
+        if (!current.pinned && current.view !== "browser") void browse();
+        follow(current,"browser");
+      }
+    },
+    terminal(id,events) {
+      const state = get(id);
+      state.agent = true;
+      if (state !== current) return;
+      const call = events.findLast(e=>e.type==="tool_call" && shellTools.has(e.name));
+      let args = call?.args;
+      if (typeof args === "string") { try { args = JSON.parse(args); } catch { args = null; } }
+      append(state,"Agent › "+(args?.cmd || args?.command || call?.name || "…"));
+      follow(state,"terminal");
+    },
+    result(p) {
+      if (!p.session || (!shellTools.has(p.name) && !gitTools.has(p.name))) return;
+      const state = get(p.session);
+      if (shellTools.has(p.name)) {
+        state.agent = false;
+        append(state,p.text || (p.ok ? "OK" : tr("执行失败","Command failed")));
+      }
+      if (p.ok && gitTools.has(p.name)) {
+        follow(state,"git");
+        if (state === current) api.refreshInfo();
+      }
+    },
+    done(id) {
+      const state = sessions.get(id);
+      if (!state) return;
+      state.agent = false;
+      if (state === current) {
+        paintTerm();
+        if (state.view === "git") void refreshDiff();
+      }
+    },
+  };
+}
