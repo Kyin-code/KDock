@@ -1,3 +1,4 @@
+import { testContextHelp } from "./context-help.mjs";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
@@ -33,6 +34,7 @@ try {
   const address = server.httpServer.address();
   const port = typeof address === "object" && address ? address.port : 1451;
   browser = await chromium.launch({ headless: true, executablePath });
+  await testContextHelp(browser, `http://127.0.0.1:${port}/`);
   const page = await browser.newPage({ viewport: { width: 1366, height: 768 } });
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));

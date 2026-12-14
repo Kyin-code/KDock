@@ -724,18 +724,34 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 .cardtitle.scopemeashead { flex-wrap: wrap; min-height: 20px; row-gap: 4px; }
 .cardtitle.scopemeashead > .grow { min-width: 8px; }
 .cardtitle:first-child, .card .cardtitle { margin-top: 0; }
-.help-f1 {
-  flex: 0 0 auto; width: 17px; height: 17px; padding: 0;
-  display: inline-flex; align-items: center; justify-content: center;
-  border: 1px solid hsl(var(--border) / 0.75); border-radius: 50%;
-  background: transparent; color: hsl(var(--muted-foreground));
-  font: 600 10.5px/1 var(--ui-font, var(--font-ui)); letter-spacing: 0; text-transform: none;
-  cursor: pointer;
+.help-label.help-active {
+  color: hsl(var(--primary)); text-decoration: underline;
+  text-decoration-color: hsl(var(--primary) / .65); text-underline-offset: 3px;
 }
-.help-f1:hover {
-  color: hsl(var(--primary)); border-color: hsl(var(--primary) / 0.65);
-  background: hsl(var(--primary) / 0.10);
+.context-help {
+  position: fixed; z-index: 1550; width: min(294px, calc(100 * var(--app-vw) - 16px));
+  max-height: calc(100 * var(--app-vh) - 16px); overflow: auto; overscroll-behavior: contain;
+  padding: 13px 15px 8px; border: 1px solid var(--surface-line); border-radius: 12px;
+  color: hsl(var(--foreground)); background: var(--surface-1); box-shadow: var(--shadow-2);
+  font-size: 13px; line-height: 1.6; overflow-wrap: anywhere;
 }
+.context-help strong { font-size: 14px; font-weight: 600; }
+.context-help p { margin: 5px 0 10px; }
+.context-help button {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  background: transparent; color: hsl(var(--primary)); font: inherit; font-weight: 600;
+  padding: 8px 0 2px; border: 0; border-top: 1px solid var(--surface-line);
+  width: 100%; cursor: pointer;
+}
+.context-help button:hover span { text-decoration: underline; }
+.context-help kbd {
+  font: 12px/1.6 var(--font-ui); padding-inline: 6px;
+  border: 1px solid var(--surface-line); border-radius: 5px;
+}
+.tb-menu-item[data-topic] .tb-lbl-wrap {
+  display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.tb-menu-root:not(.tb-menu-more) .tb-menu-pop:has([data-topic]) { min-width: min(234px, calc(100 * var(--app-vw) - 24px)); }
 
 /* ── 参数区（宽窗在右栏，窄窗整行挪到下面）统一对齐 ────────────────────────────
    目标：一整栏只留两个左边缘 —— 标签统一右对齐到一处，控件（输入框 / 下拉 / 按钮 / 复选框）
@@ -5708,14 +5724,18 @@ input.calcout {
   padding: 6px 9px 2px; font-size: 10.5px; letter-spacing: .8px;
   color: hsl(var(--muted-foreground) / 0.85); text-transform: uppercase;
 }
-/* ☰ 那个把五个菜单合起来的弹层：竖着排会超出窗口高度，分两栏 + 限高滚动 */
+/* Keep the long View list in its own column. CSS multi-column overflow
+   creates extra off-screen columns when the popup reaches its height limit. */
 .tb-menu-more .tb-menu-pop {
-  min-width: min(23rem, calc(calc(var(--app-vw) * 100) - 24px));
-  max-width: min(45rem, calc(calc(var(--app-vw) * 100) - 24px));
-  max-height: min(calc(var(--app-vh) * 72), 620px); overflow: auto; columns: 2; column-gap: 8px;
+  width: min(45rem, calc(100 * var(--app-vw) - 56px));
+  max-height: min(calc(var(--app-vh) * 85), 720px);
 }
-.tb-menu-group { break-inside: avoid; }
-@container app (max-width: 560px) { .tb-menu-more .tb-menu-pop { columns: 1; } }
+@container app (min-width: 561px) {
+  .tb-menu-more .tb-menu-pop {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px;
+  }
+  .tb-menu-group-view { grid-column: 2; grid-row: 1 / span 4; }
+}
 /* 参数区折叠（标题栏那个按钮切 html.noparam）：列数要跟着从 5 条变 3 条，否则空轨道还在占宽度 */
 html.noparam .split { grid-template-columns: var(--nav-track) 0px minmax(0, 1fr); }
 html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; }
@@ -8142,11 +8162,14 @@ html[data-tab="usb"] .params {
   background: rgba(8, 12, 22, .30);
 }
 :root[data-glass="1"] :is(.modalbox, .dlgbox, .kdbox, .panelbox, .xfer-ctxmenu,
-    .tb-menu-pop, .wsctxmenu, .agselect-menu, .agpop, .agcmdpop, .search-popup, .kdtip) {
+    .tb-menu-pop, .wsctxmenu, .agselect-menu, .agpop, .agcmdpop, .search-popup, .kdtip, .context-help) {
   background: var(--dialog-surface);
   -webkit-backdrop-filter: var(--dialog-filter);
   backdrop-filter: var(--dialog-filter);
   box-shadow: var(--shadow-2), inset 0 1px 0 hsl(0 0% 100% / var(--glass-edge-a, .16));
+}
+:root[data-glass="1"] .tb-menu-pop {
+  background: color-mix(in srgb, var(--surface-1) 68%, var(--dialog-surface));
 }
 :root[data-glass="1"] .kdn-card {
   background: color-mix(in srgb, hsl(var(--kdn-accent)) 7%, var(--dialog-surface));

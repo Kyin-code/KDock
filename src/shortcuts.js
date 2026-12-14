@@ -37,8 +37,8 @@ export const SHORTCUT_DEFS = [
   },
   {
     id: "app.help", group: "app", defaultBinding: "F1",
-    titleZh: "当前页帮助", titleEn: "Context help",
-    descZh: "打开当前页面或当前设置分类的说明。", descEn: "Open help for the current page or settings section.",
+    titleZh: "上下文帮助", titleEn: "Context help",
+    descZh: "打开所选分区、当前设置分类或页面的说明。", descEn: "Open help for the focused section, settings category or page.",
   },
   {
     id: "nav.next", group: "nav", defaultBinding: "Ctrl+PageDown",

@@ -1,5 +1,8 @@
 // English UI dictionary for KDock (deduplicated canonical map).
 export const EN = {
+  "本页帮助": "Page help",
+  "本页主题": "Topics on this page",
+  "上下文帮助": "Context help",
   "默认": "Default",
   "参数区高度": "Inspector height",
   "输入区高度": "Input area height",

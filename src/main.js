@@ -10,6 +10,7 @@ import { createShortcutManager, eventToShortcut } from "./shortcuts.js";
 import { bindPageFind } from "./page-find.js";
 import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
 import { createSessionStatus, paintSessionRow } from "./agent-session-status.js";
+import { bindContextHelp, pageHelpTopics } from "./context-help.js";
 import { bindDialogFocus } from "./dialog-focus.js";
 import { effectiveTheme, logTransparency, normalizeLogTransparency, normalizeScene } from "./theme-scenes.js";
 import {
@@ -153,7 +154,8 @@ function bindTooltips() {
     const el = e.target instanceof Element ? e.target.closest("[data-tip],[title]") : null;
     if (el === tipOwner) return;              // 在同一个元素内部挪动：别闪
     tipHide();
-    if (!el || !tipOf(el)) return;
+    if (!el || !tipOf(el) || e.target.closest(".help-label")) return;
+    contextHelp?.dismiss();
     tipOwner = el;
     tipTimer = setTimeout(() => { tipTimer = null; tipShow(); }, TIP_DELAY);
   });
@@ -2201,6 +2203,7 @@ function syncBrowserParamsAuto(tab) {
 }
 
 function closeTransientPopovers() {
+  contextHelp?.dismiss();
   tbCloseMenus();
   document.querySelectorAll("details[data-popover][open]").forEach((d) => { d.open = false; });
   document.querySelectorAll(".agselect-menu").forEach((el) => { el.hidden = true; });
@@ -6465,18 +6468,7 @@ function cmdOpenEditor() {
 function bindCmdTable() {
   cmdTableLoad();                  // 后端那份为准（没有就写默认）
   $("cmd-filter").oninput = buildCmdTable;
-  if ($("cmd-help")) $("cmd-help").onclick = cmdHelp;
   if ($("cmd-edit")) $("cmd-edit").onclick = () => cmdOpenEditor();
-}
-
-/** 指令表帮助 */
-function cmdHelp() {
-  toast([
-    en("点名字=填进发送框；▶=直接发（带参数的会先填进去让你补）"),
-    en("要加 / 改 / 删就点「✎ 编辑指令表」：组和指令都在那个弹窗里管，组名可以随便起"),
-    en("改完立刻存进 agent/commands.json，下次开机还在（「设置 → 本地数据与缓存」里能看到、也能删）"),
-    en("弹窗里的「恢复默认」= 回到内置的标准 Linux 指令集"),
-  ].join("\n"));
 }
 
 // ---------------- 快捷发送：常用命令一键发 ----------------
@@ -9118,7 +9110,7 @@ function syncDataLang() {
 }
 window.kdockSyncDataLang = syncDataLang;
 
-// ---------------- 上下文帮助（F1 / 标题栏 / 设置 / 各分区的 ?） ----------------
+// ---------------- 上下文帮助（分区 / 标题栏 / 设置） ----------------
 const HELP_PAGE_LABEL = {
   link: "传输", cmds: "命令表", agent: "Agent", kb: "浏览器",
   upgrade: "固件升级", runtime: "运行结构", flash: "烧录", files: "文件管理", adb: "安卓 ADB",
@@ -9176,46 +9168,8 @@ async function ensureHelpContent() {
   helpContentReady = true;
 }
 
-const HELP_HEADING_MAP = {
-  link: {
-    "从这里开始": "help-transfer-start",
-    "统计": "help-transfer-stats",
-    "快捷发送": "help-transfer-quick",
-    "显示": "help-transfer-receive",
-    "发送": "help-transfer-receive",
-    "交互": "help-transfer-ascii",
-    "会话日志": "help-transfer-session",
-    "回放": "help-transfer-session",
-  },
-  agent: { "运行概览": "help-agent-info", "Agent 信息": "help-agent-info", "上下文成分": "help-agent-context", "技能": "help-agent-skills", "MCP 服务": "help-agent-mcp" },
-  kb: { "共享浏览器": "help-kb-shared" },
-  upgrade: { "从这里开始": "help-upgrade-start", "固件": "help-upgrade-firmware" },
-  flash: { "烧录器": "help-flash-programmer", "固件": "help-flash-firmware", "命令预览": "help-flash-preview" },
-  files: { "从这里开始": "help-files-start", "目录": "help-files-dir", "取回本机": "help-files-pull", "发到设备": "help-files-push" },
-  adb: { "当前设备": "help-adb-device", "设备": "help-adb-device", "无线调试": "help-adb-wireless", "连接地址": "help-adb-wireless", "传文件": "help-adb-transfer", "APK": "help-adb-apk", "常用命令": "help-adb-commands" },
-  env: { "首次运行检查": "help-env-first", "安装位置": "help-env-location", "安装进度": "help-env-progress" },
-  chart: { "图表": "help-chart-main", "通道": "help-chart-channels" },
-  seq: { "中控连接": "help-seq-links", "选中节点": "help-seq-node", "编排文件": "help-seq-file" },
-  scope: { "连接": "help-scope-connect", "机器状态": "help-scope-status", "通道": "help-scope-channels", "自动测量": "help-scope-measure", "时基 / 触发": "help-scope-timebase", "SCPI": "help-scope-scpi" },
-  capture: { "来源": "help-capture-source", "画面": "help-capture-view" },
-  logic: { "数据来源": "help-logic-source", "解码器": "help-logic-decoder", "解码结果": "help-logic-decoder", "测量": "help-logic-measure" },
-  usb: { "设备管理器": "help-usb-manager" },
-  batch: { "输入": "help-batch-main", "结果": "help-batch-main" },
-  calc: { "历史记录": "help-calc-history", "各进制一览": "help-calc-bases" },
-  datacalc: { "串口常用换算": "help-datacalc-main", "说明": "help-datacalc-main" },
-  debug: { "GDB Server": "help-debug-server", "固件 / 运行控制": "help-debug-firmware", "GDB": "help-debug-gdb" },
-};
-
-const HELP_SUMMARY_MAP = {
-  agent: { "上下文成分": "help-agent-context", "技能": "help-agent-skills", "MCP 服务": "help-agent-mcp" },
-  env: { "安装位置与内置驱动": "help-env-location" },
-  flash: { "烧录工具路径": "help-flash-tools", "探针参数": "help-flash-programmer", "命令预览": "help-flash-preview" },
-  files: { "内置 TFTP 服务端": "help-files-tftp" },
-  adb: { "首次配对": "help-adb-wireless", "画面参数": "help-adb-mirror", "scrcpy 参数": "help-adb-mirror" },
-  scope: { "机器状态": "help-scope-status", "自动测量": "help-scope-measure", "时基 / 触发": "help-scope-timebase", "SCPI": "help-scope-scpi" },
-  capture: { "画面参数": "help-capture-view" },
-  logic: { "真机采集": "help-logic-source", "数据来源与采样率": "help-logic-source", "DSView 解码": "help-logic-decoder", "测量": "help-logic-measure" },
-};
+let contextHelp;
+const helpShortcut = () => shortcutManager?.bindingFor("app.help") || "";
 
 let helpCurrent = "help-work";
 let helpCurrentGroup = "概览";
@@ -9223,53 +9177,6 @@ let helpCurrentGroup = "概览";
 function helpLang() { return LANG === "en" ? "en" : "zh"; }
 function helpTitle(it) { return helpLang() === "en" ? (it.enTitle || HELP_TITLE_EN[it.title] || en(it.title)) : it.title; }
 function helpText(it) { return helpLang() === "en" ? it.en : it.zh; }
-
-function helpPageOf(el) {
-  const pane = el.closest("[data-param]");
-  if (pane) return pane.dataset.param;
-  const work = el.closest("[data-work]");
-  const page = work ? work.dataset.work : "";
-  return page === "shell" ? "link" : page;
-}
-
-function helpHeadingText(el) {
-  const c = el.cloneNode(true);
-  c.querySelectorAll(".help-f1, .btn, .grow, label.chk, input, select").forEach((n) => n.remove());
-  return (c.textContent || "").replace(/\s+/g, " ").trim();
-}
-
-function helpAnchorFor(page, label, map) {
-  const m = map[page] || {};
-  for (const [key, anchor] of Object.entries(m)) {
-    if (label === key || label.startsWith(key)) return anchor;
-  }
-  return "";
-}
-
-function decorateHelpHeadings() {
-  for (const el of document.querySelectorAll(".cardtitle, .adv > summary, .msec-h")) {
-    if (el.querySelector(":scope > .help-f1")) continue;
-    const page = helpPageOf(el);
-    const label = helpHeadingText(el);
-    const anchor = el.matches("summary")
-      ? helpAnchorFor(page, label, HELP_SUMMARY_MAP)
-      : helpAnchorFor(page, label, HELP_HEADING_MAP);
-    if (!anchor) continue;
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "help-f1";
-    b.dataset.help = anchor;
-    b.textContent = "?";
-    b.title = en("帮助（F1）");
-    b.setAttribute("aria-label", en("帮助（F1）"));
-    b.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      openHelp(anchor);
-    });
-    el.appendChild(b);
-  }
-}
 
 function helpCurrentPage() {
   return document.documentElement.dataset.tab || "link";
@@ -9347,7 +9254,7 @@ async function openHelp(anchor) {
   if (search) search.value = "";
   m.hidden = false;
   if (!await buildHelpNav()) return;
-  await showHelpItem(id, !!anchor);
+  await showHelpItem(id);
   kbSyncSoon();
 }
 
@@ -9384,7 +9291,7 @@ function bindHelp() {
       }
     });
   }
-  if ($("set-help-open")) $("set-help-open").onclick = () => openHelp();
+  if ($("set-help-open")) $("set-help-open").onclick = () => openHelp(HELP_PAGE_ROOT[helpCurrentPage()]);
   document.addEventListener("keydown", (e) => {
     if (!m.hidden && e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       const index = HELP_GROUPS.findIndex((group) => group.title === helpCurrentGroup);
@@ -9395,8 +9302,8 @@ function bindHelp() {
       }
     }
   });
-  decorateHelpHeadings();
   window.kdockOnLang(() => {
+    contextHelp.dismiss();
     if (!helpContentReady) return;
     void buildHelpIndex();
     if (!m.hidden) {
@@ -9486,7 +9393,7 @@ function syncShortcutHints() {
   };
   const setTip = (id, text) => setElementTip($(id), text);
   const settingsKey = shortcutManager.labelFor("app.settings");
-  const helpKey = shortcutManager.labelFor("app.help");
+  const helpKey = helpShortcut();
   const nextDiff = shortcutManager.labelFor("batch.nextDiff");
   const prevDiff = shortcutManager.labelFor("batch.prevDiff");
   const fullscreen = shortcutManager.labelFor("capture.fullscreen");
@@ -9497,7 +9404,9 @@ function syncShortcutHints() {
   setTip("bt-diff-prev", `${en("上一处")} (${prevDiff})`);
   setTip("bt-diff-next", `${en("下一处")} (${nextDiff})`);
   setTip("cap-fs", en("全屏") + ` (${fullscreen})`);
-  document.querySelectorAll(".help-f1").forEach((el) => setElementTip(el, `${en("帮助")} (${helpKey})`));
+  const hint = document.querySelector(".help-keyhint");
+  hint.hidden = !helpKey;
+  hint.querySelector("kbd").textContent = helpKey;
   document.documentElement.dataset.shortcutHelp = helpKey;
 }
 
@@ -9509,7 +9418,7 @@ function bindShortcuts() {
       "app.search": openGlobalSearch,
       "app.settings": () => openSettings("general"),
       "app.shortcuts": () => openSettings("shortcuts"),
-      "app.help": () => openHelp(),
+      "app.help": () => openHelp(contextHelp.topic()),
       "nav.next": () => shortcutCyclePage(1),
       "nav.prev": () => shortcutCyclePage(-1),
       "nav.link": () => showPane("link"),
@@ -9541,6 +9450,10 @@ function bindShortcuts() {
     },
     canRun: (id) => {
       if (id === "app.find" && findDialogInput()) return true;
+      if (id === "app.help" && asciiMode && document.activeElement === $("rx")) return false;
+      if (id === "app.help" && !$("settings-modal").hidden) {
+        return !document.querySelector(".kdmodal, .modal:not([hidden]):not(#settings-modal)");
+      }
       // 任何模态弹窗打开时禁止背后触发全局快捷键（避免在设置/退出确认下误清日志或切页）
       if (document.querySelector(".modal:not([hidden]), .kdmodal")) return false;
       const tab = shortcutCurrentTab();
@@ -9555,6 +9468,7 @@ function bindShortcuts() {
   });
   shortcutManager.install();
   shortcutManager.subscribe(uiPrefsSave);
+  shortcutManager.subscribe(syncShortcutHints);
   syncShortcutHints();
   window.kdockOnLang(() => {
     shortcutSettingsUi?.refresh();
@@ -14808,7 +14722,7 @@ function tbMenuDefs() {
       { t: "自动滚动", chk: () => $("autoscroll") && $("autoscroll").checked, run: () => tbToggle("autoscroll") },
       { t: "ASCII 交互", chk: () => $("ascii-mode") && $("ascii-mode").checked, run: () => tbToggle("ascii-mode") },
     ]},
-    { label: "视图", items: [
+    { label: "视图", viewList: true, items: [
       ...TB_CORE_PAGES.map((p) => ({ t: p[1], run: () => tbShow(p[0]) })),
       { sep: 1 },
       ...TB_ADV_PAGES.map((p) => ({ t: p[1], run: () => tbShow(p[0]) })),
@@ -14833,11 +14747,17 @@ function tbMenuDefs() {
       { t: "开机自启", chk: () => $("opt-autostart").checked, run: () => tbToggle("opt-autostart") },
       { t: "断线自动重连", chk: () => $("opt-reconnect").checked, run: () => tbToggle("opt-reconnect") },
     ]},
-    { label: "帮助", items: [
-      { t: "功能帮助…", k: "F1", run: () => openHelp(HELP_PAGE_ROOT[helpCurrentPage()]) },
-      { t: "快捷键", k: "Ctrl+Alt+K", run: () => openSettings("shortcuts") },
-      { t: "关于 KDock", run: () => openSettings("about") },
-    ]},
+    { label: "帮助", get items() {
+      const topics = pageHelpTopics();
+      return [
+        { t: "本页帮助", pageHelp: true, k: helpShortcut(), run: () => openHelp(HELP_PAGE_ROOT[helpCurrentPage()]) },
+        ...(topics.length ? [{ section: "本页主题" }] : []),
+        ...topics.map(([id, title]) => ({ t: title, topic: id, run: () => openHelp(id) })),
+        { sep: 1 },
+        { t: "快捷键", k: shortcutManager?.bindingFor("app.shortcuts"), run: () => openSettings("shortcuts") },
+        { t: "关于 KDock", run: () => openSettings("about") },
+      ];
+    } },
   ];
 }
 function bindTitleBar() {
@@ -14907,9 +14827,20 @@ function bindTitleBar() {
   const fillItems = (pop, items) => {
     const hasChk = items.some((x) => x.chk);
     for (const it of items) {
+      if (it.section) {
+        const section = document.createElement("div");
+        section.className = "tb-menu-sec";
+        section.textContent = en(it.section);
+        pop.appendChild(section);
+        continue;
+      }
       if (it.sep) { const sp = document.createElement("div"); sp.className = "tb-menu-sep"; pop.appendChild(sp); continue; }
       const b = document.createElement("button");
       b.className = "tb-menu-item";
+      if (it.topic) {
+        b.dataset.topic = it.topic;
+        b.title = it.t;
+      }
       const left = document.createElement("span");
       left.className = "tb-lbl-wrap";
       if (hasChk) {
@@ -14919,11 +14850,18 @@ function bindTitleBar() {
         left.appendChild(ck);
       }
       const tx = document.createElement("span");
-      tx.textContent = en(it.t);
+      tx.textContent = it.topic ? it.t : en(it.t);
       left.appendChild(tx);
       b.appendChild(left);
       if (it.k) { const k = document.createElement("span"); k.className = "kbd"; k.textContent = it.k; b.appendChild(k); }
-      b.onclick = (ev) => { ev.stopPropagation(); tbCloseMenus(); openIdx = -1; try { it.run(); } catch (e) { toast(String(e)); } };
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        const opener = b.closest(".tb-menu-root")?.querySelector(".tb-menu-btn");
+        tbCloseMenus();
+        openIdx = -1;
+        if (it.topic || it.pageHelp) opener?.focus({ preventScroll: true });
+        try { it.run(); } catch (e) { toast(String(e)); }
+      };
       pop.appendChild(b);
     }
   };
@@ -14972,7 +14910,7 @@ function bindTitleBar() {
       pop.className = "tb-menu-pop";
       menu.forEach((sec) => {
         const g = document.createElement("div");
-        g.className = "tb-menu-group";
+        g.className = sec.viewList ? "tb-menu-group tb-menu-group-view" : "tb-menu-group";
         const h = document.createElement("div");
         h.className = "tb-menu-sec";
         h.textContent = en(sec.label);
@@ -15035,9 +14973,12 @@ async function main() {
   invoke("splash_show").catch(() => {});
   initControls();
   bindTooltips();               // 悬停提示改自绘（原生 title 的气泡又慢又丑）
+  contextHelp = bindContextHelp({
+    open: openHelp, shortcut: helpShortcut, english: () => LANG === "en",
+    scale: uiScaleValue, hideTooltip: tipHide,
+  });
   bindPopoverDismissal(document, "details[data-popover][open]");
   bindDialogFocus(kbSyncSoon);
-  decorateHelpHeadings();       // 先把中文标题与帮助锚点对上，再切语言
   switchMode("serial");
 
   applyLang(LANG);
@@ -15066,7 +15007,6 @@ async function main() {
       btn.closest(".params").scrollTop = 0;
     };
   }
-  $("rt-help").onclick = () => openHelp("help-runtime-start");
   bindLogResize("sq-log-grip", "sq-logbox", "kdock_seq_log_h");
   bindLogResize("fl-log-grip", "fl-logbox", "kdock_flash_log_h");
   bindTheme();

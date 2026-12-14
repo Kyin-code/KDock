@@ -10,7 +10,25 @@ export function bindDialogFocus(syncBrowser) {
   const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== "hidden";
   const controls = box => [...box.querySelectorAll("button, input, textarea, select, a[href], summary, [tabindex], [contenteditable=true]")]
     .filter(el => !el.matches(":disabled, [tabindex='-1']") && visible(el));
-  const focus = el => el?.focus({ preventScroll: true });
+  const focus = el => {
+    if (!visible(el) || el.matches(":disabled")) return false;
+    el.focus({ preventScroll: true });
+    return document.activeElement === el;
+  };
+  function focusDefault(box) {
+    const [dismiss, start] = targets[box.id] || [null, "[data-cancel]"];
+    if (focus(box.querySelector(start))) return;
+    if (dismiss && focus(box.querySelector(dismiss))) return;
+    focus(controls(box)[0]);
+  }
+
+  // A pending action can disable its button, or a child editor can take focus
+  // synchronously, before the observer sees the new dialog.
+  document.addEventListener("focusin", e => {
+    const top = stack.at(-1);
+    if (top?.box.contains(e.target)) top.lastFocused = e.target;
+  });
+
   function update(box) {
     const index = stack.findIndex(entry => entry.box === box);
     if (!box.isConnected || box.hidden) {
@@ -19,17 +37,17 @@ export function bindDialogFocus(syncBrowser) {
       box.style.removeProperty("z-index");
       const next = stack.at(-1)?.box;
       if (index === stack.length) {
-        if (visible(entry.trigger) && (!next || next.contains(entry.trigger))) focus(entry.trigger);
-        else if (next) focus(controls(next)[0]);
+        const restored = (!next || next.contains(entry.trigger)) && focus(entry.trigger);
+        if (next && !restored) focusDefault(next);
       } else if (box.contains(stack[index].trigger)) stack[index].trigger = entry.trigger;
     } else {
       if (index >= 0) return;
-      const [dismiss, start] = targets[box.id] || [null, "[data-cancel]"];
-      stack.push({ box, trigger: document.activeElement, dismiss });
+      const trigger = stack.at(-1)?.lastFocused ?? document.activeElement;
+      const lastFocused = box.contains(document.activeElement) ? document.activeElement : null;
+      stack.push({ box, trigger, lastFocused, dismiss: targets[box.id]?.[0] });
       // Keep native dialogs over existing editors even if their DOM order differs.
       if (stack.length > 1) box.style.zIndex = String(2100 + stack.length);
-      const preferred = box.querySelector(start);
-      if (!box.contains(document.activeElement)) focus(visible(preferred) ? preferred : controls(box)[0]);
+      if (!lastFocused) focusDefault(box);
     }
     syncBrowser();
   }

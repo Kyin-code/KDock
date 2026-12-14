@@ -991,7 +991,7 @@ export function createLiveChart(ctx) {
     `;
 
     paramEl.innerHTML = `
-      <div class="cardtitle" id="ch-p-title-src"></div>
+      <div class="cardtitle" data-help-topic="help-chart-main"><span class="help-label" id="ch-p-title-src"></span></div>
       <div class="field">
         <label for="ch-source" id="ch-l-source"></label>
         <select id="ch-source"></select>
@@ -1040,11 +1040,11 @@ export function createLiveChart(ctx) {
         <label id="ch-l-status"></label>
         <span id="ch-src" class="lb"></span>
       </div>
-      <div class="ch-ch-head">
-        <span class="cardtitle" id="ch-p-title-ch"></span>
+      <div class="ch-ch-head" data-help-context="help-chart-channels">
+        <span class="cardtitle" data-help-topic="help-chart-channels"><span class="help-label" id="ch-p-title-ch"></span></span>
         <button id="ch-show-all" class="btn small" type="button"></button>
       </div>
-      <div id="ch-ch-list" class="ch-ch-list grow"></div>
+      <div id="ch-ch-list" data-help-context="help-chart-channels" class="ch-ch-list grow"></div>
     `;
   }
 

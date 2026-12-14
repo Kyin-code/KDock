@@ -650,7 +650,7 @@
             </div>
 
             <div class="setpane" data-setpane="help" hidden>
-              <p class="hint" data-en="Press F1 anytime for context help.">按 F1 可随时打开当前页帮助。</p>
+              <p class="hint" data-en="Hover over a section title for a quick tip. Use the Help menu for all topics on this page.">在分区标题上停留片刻可查看简短说明。顶部「帮助」菜单列出本页主题。</p>
               <div class="trow">
                 <button id="set-help-open" class="btn small primary">打开当前页帮助</button>
                 <span class="grow"></span>
@@ -748,7 +748,7 @@
       </div>
     </div>
 
-    <!-- 上下文帮助：所有页面的标题栏 ?、F1、设置里的帮助入口都落到这里 -->
+    <!-- 上下文帮助与帮助中心共享主题 ID。 -->
     <div id="help-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="help-title" hidden>
       <div class="modalbox helpbox">
         <div class="modalhead helphead">
@@ -760,7 +760,7 @@
             <span id="help-page-label" class="modal-subtitle" data-en="Browse help by page">按页面浏览功能说明</span>
           </div>
           <span class="grow"></span>
-          <span class="help-keyhint"><kbd>F1</kbd><span data-en="Current page">当前页面</span></span>
+          <span class="help-keyhint"><kbd></kbd><span data-en="Context help">上下文帮助</span></span>
           <button id="help-close" class="tb-wbtn" aria-label="关闭">×</button>
         </div>
         <div class="modalbody helpbody">
@@ -920,7 +920,7 @@
             <span class="outclock" id="out-clock" title="当前时间">--:--:--</span>
           </div>
           <div class="outpane">
-            <pre id="rx" class="rx lognum" tabindex="0" spellcheck="false"></pre>
+            <pre id="rx" data-help-context="help-transfer-receive" class="rx lognum" tabindex="0" spellcheck="false"></pre>
             <button id="rx-jump" class="jump" hidden title="跳到最新">↓ 最新</button>
             <!-- 拖这个小角手手改下面输入区的高度（放在**输出框**的右下角，
                  不要放输入框里，否则跟文本框自带的 resize 一样误导） -->
@@ -943,7 +943,7 @@
                 <summary class="btn small" title="传输设置">更多 ⋯</summary>
                 <div class="morebox panelbox">
                   <section class="msec">
-                    <div class="msec-h">显示</div>
+                    <div class="msec-h" data-help-topic="help-transfer-receive"><span class="help-label">显示</span></div>
                     <div class="mline">
                       <label class="chk" title="显示时间戳"><input type="checkbox" id="show-ts" checked /> 时间戳</label>
                       <label class="chk" title="显示行号"><input type="checkbox" id="show-no" /> 序号</label>
@@ -976,7 +976,7 @@
                     </div>
                   </section>
                   <section class="msec">
-                    <div class="msec-h">发送</div>
+                    <div class="msec-h" data-help-topic="help-transfer-receive"><span class="help-label">发送</span></div>
                     <div class="mline">
                       <label class="lb">行尾</label><select id="line-ending" class="tight"></select>
                       <label class="chk"><input type="checkbox" id="loop" /> 循环</label>
@@ -984,7 +984,7 @@
                     </div>
                   </section>
                   <section class="msec">
-                    <div class="msec-h">交互</div>
+                    <div class="msec-h" data-help-topic="help-transfer-ascii"><span class="help-label">交互</span></div>
                     <div class="mline">
                       <label class="lb" for="ascii-scope" data-en="Scope">生效范围</label>
                       <select id="ascii-scope" class="tight" title="选择此连接跟随全局默认或独立设置">
@@ -1000,7 +1000,7 @@
                     </div>
                   </section>
                   <section class="msec">
-                    <div class="msec-h">会话日志</div>
+                    <div class="msec-h" data-help-topic="help-transfer-session"><span class="help-label">会话日志</span></div>
                     <div class="mline">
                       <label class="lb" for="sess-dir">目录</label>
                       <input id="sess-dir" class="dirinput" placeholder="默认目录（可选）" />
@@ -1018,7 +1018,7 @@
                     </div>
                   </section>
                   <section class="msec">
-                    <div class="msec-h">回放</div>
+                    <div class="msec-h" data-help-topic="help-transfer-session"><span class="help-label">回放</span></div>
                     <div class="mline">
                       <label class="lb" for="speed">速度</label>
                       <input id="speed" type="number" min="0.1" step="0.1" value="1" class="num" /> x
@@ -1032,7 +1032,7 @@
 
           <div class="inpane txpane">
             <div class="xfer-edge" id="tx-edge" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="rx tx"></div>
-            <textarea id="tx" rows="3" placeholder="输入文本；HEX 示例：41 54 0D 0A"></textarea>
+            <textarea id="tx" data-help-context="help-transfer-receive" rows="3" placeholder="输入文本；HEX 示例：41 54 0D 0A"></textarea>
             <button id="send" class="btn send-inline" title="发送输入框内容">发送</button>
           </div>
           <div class="outfoot"></div>
@@ -1195,7 +1195,7 @@
 
         <!-- 文件：大列表当操作区 -->
         <div class="workpane filespane" data-work="files" hidden>
-          <div class="trow"><span class="lb">设备文件</span><span class="grow"></span>
+          <div class="trow" data-help-topic="help-files-dir"><span class="lb help-label">设备文件</span><span class="grow"></span>
             <label class="chk" title="列表左边显示行号（跟传输页的「序号」是同一个开关）"><input type="checkbox" id="fl-no" /> 序号</label>
             <span id="fl-state" class="dot"></span></div>
           <div class="trow filespathbar">
@@ -1229,7 +1229,7 @@
           <!-- 左右两个编辑器都带"行号栏 + 底部状态栏"（跟 IDE、跟参考站一样） -->
           <div class="btgrid grow">
             <div class="btcol" id="bt-in-col">
-              <div class="cardtitle"><span class="btbadge input">输入</span><span class="btcoltitle" data-en="Input (one per line)">输入（一行一条）</span><span class="grow"></span>
+              <div class="cardtitle" data-help-topic="help-batch-main"><span class="btbadge input">输入</span><span class="btcoltitle help-label" data-en="Input (one per line)">输入（一行一条）</span><span class="grow"></span>
                 <span class="btcolacts">
                   <button id="bt-import" class="btn small" title="从文件读进来；也可以把文件直接拖到下面这个框上">导入…</button>
                   <button id="bt-sample" class="btn small">示例</button>
@@ -1244,7 +1244,7 @@
             </div>
             <div class="btarrow"><span>→</span></div>
             <div class="btcol">
-              <div class="cardtitle"><span class="btbadge output">结果</span><span class="btcoltitle" data-en="Processing result">处理结果</span><span class="grow"></span>
+              <div class="cardtitle" data-help-topic="help-batch-main"><span class="btbadge output">结果</span><span class="btcoltitle help-label" data-en="Processing result">处理结果</span><span class="grow"></span>
                 <span class="btcolacts">
                   <button id="bt-copy" class="btn small">复制</button>
                   <button id="bt-download" class="btn small">另存为</button>
@@ -1941,7 +1941,7 @@
             <section class="adbpage adbconnectpage" data-adbpage="connect">
               <div class="adbconnectgrid">
                 <section class="adbsection">
-                  <div class="cardtitle">当前设备
+                  <div class="cardtitle" data-help-topic="help-adb-device"><span class="help-label">当前设备</span>
                     <span class="grow"></span>
                     <button id="adb-refresh" class="btn small" title="重新枚举 USB 与已连接的无线设备">刷新设备</button>
                   </div>
@@ -1953,7 +1953,7 @@
                 </section>
 
                 <section class="adbsection">
-                  <div class="cardtitle">无线调试
+                  <div class="cardtitle" data-help-topic="help-adb-wireless"><span class="help-label">无线调试</span>
                     <span class="grow"></span>
                     <button id="adb-mdns" class="btn small" title="扫描局域网内的无线调试广播">扫描设备</button>
                   </div>
@@ -1963,7 +1963,7 @@
               </div>
 
               <details class="adv">
-                <summary>首次配对</summary>
+                <summary data-help-topic="help-adb-wireless"><span class="help-label">首次配对</span></summary>
                 <div class="adbformrow">
                   <label for="adb-pair-addr">配对地址</label>
                   <input id="adb-pair-addr" class="grow" placeholder="手机配对弹窗中的 192.168.1.33:41053" />
@@ -1974,7 +1974,7 @@
               </details>
 
               <section class="adbsection">
-                <div class="cardtitle">连接地址
+                <div class="cardtitle" data-help-topic="help-adb-wireless"><span class="help-label">连接地址</span>
                   <span class="grow"></span>
                   <span class="hint">来自无线调试广播，不是配对端口</span>
                 </div>
@@ -2010,7 +2010,7 @@
                 <button id="adb-text-send" class="btn small">输入</button>
               </div>
               <details class="adv">
-                <summary>画面参数</summary>
+                <summary data-help-topic="help-adb-mirror"><span class="help-label">画面参数</span></summary>
                 <div class="adbmirrorctl">
                   <div class="field"><label for="adb-fps">帧率</label><input id="adb-fps" type="number" min="1" max="30" value="6" class="num" /><span class="lb">fps</span></div>
                   <div class="field"><label for="adb-q">画质</label><input id="adb-q" type="number" min="20" max="95" value="75" class="num" /></div>
@@ -2025,7 +2025,7 @@
                 </div>
               </details>
               <details class="adv">
-                <summary>scrcpy 参数</summary>
+                <summary data-help-topic="help-adb-mirror"><span class="help-label">scrcpy 参数</span></summary>
                 <div class="field"><label for="adb-scrcpy-args">附加参数</label><input id="adb-scrcpy-args" placeholder="--max-size 1280 --max-fps 30" /></div>
               </details>
             </section>
@@ -2033,7 +2033,7 @@
             <section class="adbpage adbtoolspage adbpagedscroll" data-adbpage="tools" hidden>
               <div class="adbtoolgrid">
                 <section class="adbsection">
-                  <div class="cardtitle">传文件</div>
+                  <div class="cardtitle" data-help-topic="help-adb-transfer"><span class="help-label">传文件</span></div>
                   <div class="field">
                     <label>本机 → 设备</label>
                     <div class="inline">
@@ -2051,7 +2051,7 @@
                 </section>
 
                 <section class="adbsection">
-                  <div class="cardtitle">APK</div>
+                  <div class="cardtitle" data-help-topic="help-adb-apk"><span class="help-label">APK</span></div>
                   <div class="field">
                     <label>安装包</label>
                     <div class="inline">
@@ -2072,7 +2072,7 @@
               </div>
 
               <section class="adbsection">
-                <div class="cardtitle">常用命令</div>
+                <div class="cardtitle" data-help-topic="help-adb-commands"><span class="help-label">常用命令</span></div>
                 <div class="chips" id="adb-quick"></div>
               </section>
             </section>
@@ -2130,7 +2130,7 @@
             <button id="la-bin" class="btn small">原始二进制…</button>
           </div>
           <details class="adv ladevdetails">
-            <summary>真机采集（sigrok）</summary>
+            <summary data-help-topic="help-logic-source"><span class="help-label">真机采集（sigrok）</span></summary>
             <div class="trow ladevbar">
               <span class="lb">真机</span>
               <select id="la-dev" class="tight" title="sigrok 看到的设备（fx2lafw / Saleae / DSLogic…）"></select>
@@ -2245,14 +2245,14 @@
             <pre id="ag-br-body" class="agbrbody" hidden></pre>
           </div>
           <div class="agppane" data-agpane="skills">
-            <div class="cardtitle">运行概览</div>
+            <div class="cardtitle" data-help-topic="help-agent-info"><span class="help-label">运行概览</span></div>
             <div id="ag-info" class="aginfo"></div>
             <details class="adv">
-              <summary>上下文成分</summary>
+              <summary data-help-topic="help-agent-context"><span class="help-label">上下文成分</span></summary>
               <div id="ag-ctx" class="aginfo"></div>
             </details>
             <details class="adv">
-              <summary>技能</summary>
+              <summary data-help-topic="help-agent-skills"><span class="help-label">技能</span></summary>
               <div class="cardacts">
                 <button id="ag-skill-refresh" class="btn small">↻</button>
                 <button id="ag-skill-add" class="btn small" title="去设置里导入 / 新建技能">＋</button>
@@ -2260,7 +2260,7 @@
               <div id="ag-skill-table" class="agtable"></div>
             </details>
             <details class="adv">
-              <summary>MCP 服务</summary>
+              <summary data-help-topic="help-agent-mcp"><span class="help-label">MCP 服务</span></summary>
               <div class="cardacts">
                 <button id="ag-mcp-refresh" class="btn small">↻</button>
                 <button id="ag-mcp-add" class="btn small" title="去设置里新增 MCP 服务">＋</button>
@@ -2326,7 +2326,7 @@
 
           <!-- 调试参数 -->
           <div class="parampane" data-param="debug" hidden>
-            <div class="cardtitle">GDB</div>
+            <div class="cardtitle" data-help-topic="help-debug-gdb"><span class="help-label">GDB</span></div>
             <div class="field"><label for="dbg-gdb-path">gdb 路径</label>
               <input id="dbg-gdb-path" placeholder="arm-none-eabi-gdb（留空=用 PATH 里的 gdb）" /></div>
             <div class="field"><label for="dbg-gdb-args">附加参数</label>
@@ -2335,7 +2335,7 @@
               <button id="dbg-gdb-start" class="btn primary">启动 gdb</button>
               <button id="dbg-gdb-stop" class="btn">关闭 gdb</button>
             </div>
-            <div class="cardtitle">GDB Server（openocd / J-Link）</div>
+            <div class="cardtitle" data-help-topic="help-debug-server"><span class="help-label">GDB Server（openocd / J-Link）</span></div>
             <div class="field"><label for="dbg-server-prog">可执行文件</label>
               <input id="dbg-server-prog" placeholder="openocd（也可以 JLinkGDBServerCL / pyocd）" /></div>
             <div class="field"><label for="dbg-server-args">参数</label>
@@ -2344,7 +2344,7 @@
               <button id="dbg-server-start" class="btn primary">启动 Server</button>
               <button id="dbg-server-stop" class="btn">停 Server</button>
             </div>
-            <div class="cardtitle">固件 / 运行控制</div>
+            <div class="cardtitle" data-help-topic="help-debug-firmware"><span class="help-label">固件 / 运行控制</span></div>
             <div class="field"><label for="dbg-elf">ELF / axf</label>
               <div class="inline">
                 <input id="dbg-elf" placeholder="选一个 .elf（file + load）" />
@@ -2369,7 +2369,7 @@
         <!-- USB 设备管理器：只保留设备树，占满右栏给抓包分析留出中间空间 -->
         <div class="parampane usbmanpane" data-param="usb" hidden>
           <div class="usbmanhead">
-            <span class="cardtitle">设备管理器</span>
+            <span class="cardtitle" data-help-topic="help-usb-manager"><span class="help-label">设备管理器</span></span>
             <span class="grow"></span>
             <button id="usb-rescan2" class="btn tiny" title="重新扫描设备">重新扫描</button>
             <button id="usb-elev2" class="btn tiny primary" title="需要管理员权限才能读取 Hub 端口和描述符">管理员读取</button>
@@ -2380,7 +2380,7 @@
 
         <!-- 环境配置参数 -->
         <div class="parampane" data-param="env" hidden>
-          <div class="cardtitle">首次运行检查</div>
+          <div class="cardtitle" data-help-topic="help-env-first"><span class="help-label">首次运行检查</span></div>
           <div id="env-first" class="aginfo dcinfo"></div>
           <div class="btnrow">
             <button id="env-fix-required" class="btn primary" data-en="Install required">安装必需项</button>
@@ -2388,7 +2388,7 @@
           <p class="hint" data-en="Required items are core connection drivers (such as CH340). Missing items trigger a startup notice.">必需项为基础连接驱动（如 CH340 串口驱动），缺失时会在启动后提示。</p>
 
           <details class="adv">
-            <summary>安装位置与内置驱动</summary>
+            <summary data-help-topic="help-env-location"><span class="help-label">安装位置与内置驱动</span></summary>
             <div class="field"><label for="env-dir2">目录</label>
               <div class="inline">
                 <input id="env-dir2" placeholder="例如 F:\ENV" />
@@ -2399,14 +2399,14 @@
             <p class="hint">小驱动可放入 <code id="env-bundled-path">drivers\&lt;组件id&gt;\</code>（支持 exe / msi / inf），安装时优先使用本地包。</p>
           </details>
 
-          <div class="cardtitle">安装进度<span class="grow"></span><span id="env-prog-name" class="lb"></span></div>
+          <div class="cardtitle" data-help-topic="help-env-progress"><span class="help-label">安装进度</span><span class="grow"></span><span id="env-prog-name" class="lb"></span></div>
           <div class="envbar"><div id="env-bar"></div></div>
           <pre id="env-log" class="envlog"></pre>
         </div>
 
         <!-- 传输参数 -->
         <div class="parampane" data-param="link" hidden>
-          <div class="cardtitle">从这里开始</div>
+          <div class="cardtitle" data-help-topic="help-transfer-start"><span class="help-label">从这里开始</span></div>
           <div class="field">
             <label for="mode">方式</label>
             <select id="mode" title="连接方式">
@@ -2491,11 +2491,11 @@
             <button id="close" class="btn">断开</button>
             <button type="button" class="btn small narrow-only" data-expand="link" aria-expanded="false">更多参数</button>
           </div>
-          <div class="cardtitle">统计</div>
+          <div class="cardtitle" data-help-topic="help-transfer-stats"><span class="help-label">统计</span></div>
           <div id="stats" class="stats">—</div>
 
           <!-- 快捷发送：常用命令一张表（增 / 删 / 改 / 查），点行直接发 -->
-          <div class="cardtitle">快捷发送
+          <div class="cardtitle" data-help-topic="help-transfer-quick"><span class="help-label">快捷发送</span>
             <span class="grow"></span>
             <input id="qs-filter" class="num qsfilter" placeholder="搜索…" />
             <span id="qs-count" class="lb"></span>
@@ -2513,7 +2513,7 @@
 
         <!-- 升级参数 -->
         <div class="parampane" data-param="upgrade" hidden>
-          <div class="cardtitle">从这里开始</div>
+          <div class="cardtitle" data-help-topic="help-upgrade-start"><span class="help-label">从这里开始</span></div>
           <div class="protocol-note">
             <span class="protocol-badge">KDock OTA</span>
             <div>
@@ -2550,7 +2550,7 @@
           </div>
           <div class="state"><span class="dot" id="upg-link">未连接</span></div>
 
-          <div class="cardtitle">固件</div>
+          <div class="cardtitle" data-help-topic="help-upgrade-firmware"><span class="help-label">固件</span></div>
           <div class="field">
             <label for="upg-source">来源</label>
             <select id="upg-source">
@@ -2584,7 +2584,7 @@
 
         <!-- 文件参数 -->
         <div class="parampane" data-param="files" hidden>
-          <div class="cardtitle">从这里开始</div>
+          <div class="cardtitle" data-help-topic="help-files-start"><span class="help-label">从这里开始</span></div>
           <div class="field">
             <label for="fl-mode">方式</label>
             <select id="fl-mode">
@@ -2625,10 +2625,10 @@
             <button id="fl-close" class="btn">断开</button>
           </div>
           <div class="state"><span class="dot" id="fl-link">未连接</span></div>
-          <div class="cardtitle">取回本机</div>
+          <div class="cardtitle" data-help-topic="help-files-pull"><span class="help-label">取回本机</span></div>
           <div class="field"><label for="fl-save-dir" data-en="Save to">下载到</label><input id="fl-save-dir" placeholder="本机目录" data-en-ph="Local folder" /></div>
           <div class="btnrow"><button id="fl-pull" class="btn" data-en="Download to PC">下载到本机</button></div>
-          <div class="cardtitle">发到设备</div>
+          <div class="cardtitle" data-help-topic="help-files-push"><span class="help-label">发到设备</span></div>
           <div class="field">
             <label>文件</label>
             <div class="inline">
@@ -2641,7 +2641,7 @@
 
           <!-- 内置 TFTP 服务端：给下位机/设备来取固件用（不依赖任何外部程序） -->
           <details class="adv" id="fl-tftp-srv-box">
-            <summary>内置 TFTP 服务端</summary>
+            <summary data-help-topic="help-files-tftp"><span class="help-label">内置 TFTP 服务端</span></summary>
             <div class="field">
               <label for="fl-tftp-root">根目录</label>
               <div class="inline">
@@ -2663,8 +2663,7 @@
 
         <!-- 命令表：整张表放右栏，中栏留给输入/输出，点了就能直接看反馈 -->
         <div class="parampane cmdpane" data-param="cmds" hidden>
-          <div class="trow cmdhead"><span class="lb" title="常用命令（Linux）">常用命令（Linux）</span><span class="grow"></span>
-            <button id="cmd-help" class="btn small" title="怎么用 / 怎么自定义">?</button>
+          <div class="trow cmdhead" data-help-topic="help-cmds"><span class="lb help-label">常用命令（Linux）</span><span class="grow"></span>
             <button id="cmd-edit" class="btn small" title="打开指令表编辑器：加组 / 加指令 / 改名 / 删除 / 恢复默认">✎ 编辑指令表</button></div>
           <input id="cmd-filter" class="dirinput" placeholder="搜索命令 / 说明" />
           <div id="cmd-table" class="cmdtable scrollable grow"></div>
@@ -2849,42 +2848,42 @@
 
         <!-- 计算器参数：这里只放历史记录（标记过的才会留下），值本身在中间显示区 -->
         <div class="parampane" id="calc-history-pane" data-param="calc" hidden>
-          <div class="cardtitle">历史记录
+          <div class="cardtitle" data-help-topic="help-calc-history"><span class="help-label">历史记录</span>
             <span class="grow"></span>
             <span id="calc-hist-count" class="lb"></span>
             <button id="calc-hist-clear" class="btn small" title="只清没标记的（★ 的留下）">清未标记</button>
             <button id="calc-hist-clear-all" class="btn small danger" title="连标记的一起清掉">清空</button>
           </div>
           <div id="calc-hist" class="calchist"></div>
-          <div class="cardtitle">各进制一览</div>
+          <div class="cardtitle" data-help-topic="help-calc-bases"><span class="help-label">各进制一览</span></div>
           <div id="calc-radix2" class="aginfo"></div>
         </div>
 
         <!-- 数据计算参数：串口常用换算（原来在计算器右栏） -->
         <div class="parampane" data-param="datacalc" hidden>
-          <div class="cardtitle">串口常用换算</div>
+          <div class="cardtitle" data-help-topic="help-datacalc-main"><span class="help-label">串口常用换算</span></div>
           <div id="calc-baud" class="aginfo"></div>
           <p class="hint">位时间 = 1 / 波特率。开 8N1 时一个字节 10 位，所以 115200 下发一个字节约 86.8 µs。</p>
-          <div class="cardtitle">说明</div>
+          <div class="cardtitle" data-help-topic="help-datacalc-main"><span class="help-label">说明</span></div>
           <p class="hint">左边是「文件校验 / 浮点 / 进制字节序 / AES / RSA」。AES 与 RSA 走系统的 WebCrypto（浏览器内实现，不发到网上）；密钥只在你本机的框里，不写盘。</p>
         </div>
 
         <!-- 浏览器页使用整块工作区；右栏只保留共享浏览器入口。 -->
         <div class="parampane kbpane" data-param="kb" hidden>
-          <div class="cardtitle">共享浏览器</div>
+          <div class="cardtitle" data-help-topic="help-kb-shared"><span class="help-label">共享浏览器</span></div>
           <p class="hint">完整页面显示在中间工作区。地址、登录状态、Cookie 和后退历史由这一块共享浏览器维护。</p>
           <button class="btn small" data-kb-focus-main>在中间打开</button>
         </div>
 
         <!-- 图表参数：由 src/live-chart.js 懒加载挂载 -->
         <div class="parampane ch-parampane" data-param="chart" hidden>
-          <div class="cardtitle">图表</div>
+          <div class="cardtitle" data-help-topic="help-chart-main"><span class="help-label">图表</span></div>
           <div class="field"><label>数据源</label><span id="ch-src" class="lb">等待数据…</span></div>
         </div>
 
         <!-- 中控参数 -->
         <div class="parampane" data-param="seq" hidden>
-          <div class="cardtitle">中控连接</div>
+          <div class="cardtitle" data-help-topic="help-seq-links"><span class="help-label">中控连接</span></div>
           <div class="field">
             <label for="sq-mode">方式</label>
             <select id="sq-mode">
@@ -2902,9 +2901,9 @@
           </div>
           <div class="btnrow"><button id="sq-add-conn" class="btn primary">添加连接</button></div>
           <div id="sq-conns" class="connlist"></div>
-          <div class="cardtitle">选中节点</div>
+          <div class="cardtitle" data-help-topic="help-seq-node"><span class="help-label">选中节点</span></div>
           <div id="sq-node-cfg" class="nodecfg"><p class="hint">在中间点一下节点，这里改它的参数。</p></div>
-          <div class="cardtitle">编排文件</div>
+          <div class="cardtitle" data-help-topic="help-seq-file"><span class="help-label">编排文件</span></div>
           <div class="btnrow">
             <button id="sq-load" class="btn small">导入 JSON</button>
             <button id="sq-save" class="btn small">导出 JSON</button>
@@ -2918,16 +2917,15 @@
         <div class="parampane rt-inspector" data-param="runtime" hidden>
           <div class="rt-status-row">
             <span id="rt-side-analyzer" class="rtbadge off">检测中…</span>
-            <button id="rt-help" type="button" class="btn small" data-en="Help · F1">帮助 · F1</button>
           </div>
           <details class="rt-section" id="rt-target" open>
-            <summary data-en="Analysis target">分析目标</summary>
+            <summary data-help-topic="help-runtime-start"><span class="help-label" data-en="Analysis target">分析目标</span></summary>
             <div id="rt-file-card" class="rtfilecard" hidden>
               <b id="rt-side-name"></b>
               <span id="rt-side-path"></span>
             </div>
             <details class="rt-sub" id="rt-bin-box" hidden>
-              <summary data-en="BIN parameters">BIN 参数</summary>
+              <summary data-help-topic="help-runtime-bin"><span class="help-label" data-en="BIN parameters">BIN 参数</span></summary>
               <div class="field"><label>基址</label><input id="rt-bin-base" placeholder="0x08000000" /></div>
               <div class="field"><label>架构</label><select id="rt-bin-arch"><option value="ARMCortexM">ARM Cortex-M</option><option value="ARMEL">ARM little-endian</option><option value="ARMCortexA">ARM Cortex-A</option><option value="MIPS32">MIPS32</option></select></div>
               <div class="field"><label>入口</label><input id="rt-bin-entry" placeholder="0x08000101（可留空）" data-en-ph="0x08000101 (optional)" /></div>
@@ -2940,11 +2938,11 @@
             </div>
           </details>
           <details class="rt-section" id="rt-selected" hidden>
-            <summary><span data-en="Selected function">选中函数</span><b id="rt-selected-label"></b></summary>
+            <summary data-help-topic="help-runtime-chain"><span class="help-label" data-en="Selected function">选中函数</span><b id="rt-selected-label"></b></summary>
             <div id="rt-fn-card"></div>
           </details>
           <details class="rt-section" id="rt-display" open>
-            <summary data-en="Display strategy">显示策略</summary>
+            <summary data-help-topic="help-runtime-mode"><span class="help-label" data-en="Display strategy">显示策略</span></summary>
             <div class="field"><label>分析范围</label><select id="rt-scope-side"><option value="all">全固件函数</option><option value="runtime">main 运行链</option><option value="chain">函数调用链路</option></select></div>
             <div class="field"><label>布局</label><select id="rt-layout"><option value="layered">按调用分层</option><option value="compact">紧凑网格</option></select></div>
             <div class="field"><label>函数筛选</label><select id="rt-filter-kind"><option value="all">全部函数</option><option value="business">仅业务函数</option><option value="library">仅库函数</option><option value="irq">仅中断</option><option value="isolated">仅孤立函数</option></select></div>
@@ -2952,7 +2950,7 @@
             <label class="chk"><input type="checkbox" id="rt-color-scope" checked /> <span data-en="Color by scope">按作用域着色</span></label>
           </details>
           <details class="rt-section" id="rt-chain-section" open hidden>
-            <summary data-en="Chain analysis">链路分析</summary>
+            <summary data-help-topic="help-runtime-chain"><span class="help-label" data-en="Chain analysis">链路分析</span></summary>
             <div class="rtchaincard">
               <div class="rtdet-row" id="rt-chain-current" hidden><span data-en="Root:">根：</span><b id="rt-chain-root-side"></b></div>
               <button id="rt-chain-pick-side" class="btn small" data-en="Draw selected chain"><svg class="btn-ico" aria-hidden="true"><use href="#ni-flow"></use></svg>拉选中链路</button>
@@ -2960,9 +2958,9 @@
             </div>
           </details>
           <details class="rt-section" id="rt-advanced">
-            <summary data-en="Advanced">高级参数</summary>
+            <summary data-help-topic="help-runtime-layout"><span class="help-label" data-en="Advanced">高级参数</span></summary>
             <details class="rt-sub">
-              <summary>折叠分组</summary>
+              <summary data-help-topic="help-runtime-libcfg"><span class="help-label">折叠分组</span></summary>
               <div class="cardacts">
                 <button id="rt-group-add" class="btn small">＋ 新建</button>
               </div>
@@ -2980,7 +2978,7 @@
               </div>
             </details>
             <details class="rt-sub rtelfhelp">
-              <summary>如何生成 ELF（MDK / CMake）</summary>
+              <summary data-help-topic="help-runtime-elf"><span class="help-label">如何生成 ELF（MDK / CMake）</span></summary>
               <div class="rtelfsteps">
                 <b>Keil MDK</b>
                 <span id="rt-elf-mdk">Options for Target → Output 勾选 Create Executable，并保留 Debug Information。构建后的 <code>Objects\&lt;target&gt;.axf</code> 本身就是 ELF，可直接选择；若必须命名为 <code>.elf</code>，执行：</span>
@@ -2997,7 +2995,7 @@
         <div class="parampane" data-param="flash" hidden>
           <button type="button" class="btn small narrow-only" data-expand="flash" aria-expanded="false">完整配置</button>
           <details class="adv" id="fl-tools-box">
-            <summary>烧录工具路径</summary>
+            <summary data-help-topic="help-flash-tools"><span class="help-label">烧录工具路径</span></summary>
             <div class="field">
               <label for="fl-tool-openocd">OpenOCD</label>
               <div class="inline">
@@ -3064,7 +3062,7 @@
             </div>
             <p class="hint" id="fl-tool-state">—</p>
           </details>
-          <div class="cardtitle">烧录器</div>
+          <div class="cardtitle" data-help-topic="help-flash-programmer"><span class="help-label">烧录器</span></div>
           <div class="field">
             <label for="fl-tool">工具</label>
             <select id="fl-tool">
@@ -3116,7 +3114,7 @@
             </div>
           </div>
           <details class="adv fl-probe-only">
-            <summary>探针参数</summary>
+            <summary data-help-topic="help-flash-programmer"><span class="help-label">探针参数</span></summary>
             <div class="field">
               <label for="fl-adapter">适配器</label>
               <select id="fl-adapter">
@@ -3138,7 +3136,7 @@
               <input id="fl-probe" placeholder="多探针时填 pyOCD 的唯一 ID（可空）" data-en-ph="pyOCD unique ID when using multiple probes (optional)" />
             </div>
           </details>
-          <div class="cardtitle">固件</div>
+          <div class="cardtitle" data-help-topic="help-flash-firmware"><span class="help-label">固件</span></div>
           <div class="field">
             <label>文件</label>
             <div class="inline">
@@ -3160,14 +3158,14 @@
             <button id="fl-erase" class="btn danger">擦除</button>
           </div>
           <details class="adv">
-            <summary>命令预览</summary>
+            <summary data-help-topic="help-flash-preview"><span class="help-label">命令预览</span></summary>
             <div id="fl-cmd" class="stats">—</div>
           </details>
         </div>
 
         <!-- 示波器参数 -->
         <div class="parampane" data-param="scope" hidden>
-          <div class="cardtitle">连接</div>
+          <div class="cardtitle" data-help-topic="help-scope-connect"><span class="help-label">连接</span></div>
           <div class="field"><label for="sc-host">IP</label><input id="sc-host" placeholder="示波器 IP，例如 192.168.1.100" /></div>
           <div class="field"><label for="sc-port">端口</label><input id="sc-port" type="number" value="5555" /></div>
           <div class="btnrow">
@@ -3177,16 +3175,16 @@
           <div class="state"><span class="dot" id="sc-state">未连接</span></div>
           <p class="hint">RIGOL DS1000Z 系标配的网口口子（TCP 5555，SCPI 文本）。连上之后 agent 也能用同一套 scope_* 工具干同样的事。</p>
 
-          <div class="cardtitle">通道</div>
+          <div class="cardtitle" data-help-topic="help-scope-channels"><span class="help-label">通道</span></div>
           <div id="sc-channels" class="scchans"></div>
 
           <details class="adv">
-            <summary>机器状态</summary>
+            <summary data-help-topic="help-scope-status"><span class="help-label">机器状态</span></summary>
             <div id="sc-info" class="aginfo"></div>
           </details>
 
           <details class="adv">
-            <summary data-en="Auto measure">自动测量</summary>
+            <summary data-help-topic="help-scope-measure"><span class="help-label" data-en="Auto measure">自动测量</span></summary>
             <div class="cardacts">
               <label class="chk" title="每 2 秒重测一次"><input type="checkbox" id="sc-meas-auto" /> <span data-en="Continuous">连续</span></label>
               <button id="sc-meas" class="btn small" data-en="Measure once">测一次</button>
@@ -3197,7 +3195,7 @@
           </details>
 
           <details class="adv">
-            <summary data-en="Timebase / trigger">时基 / 触发</summary>
+            <summary data-help-topic="help-scope-timebase"><span class="help-label" data-en="Timebase / trigger">时基 / 触发</span></summary>
             <div class="trow">
               <span class="lb" data-en="Timebase">时基</span>
               <select id="sc-tb" class="tight grow"></select>
@@ -3225,7 +3223,7 @@
           </details>
 
           <details class="adv">
-            <summary>SCPI 控制台</summary>
+            <summary data-help-topic="help-scope-scpi"><span class="help-label">SCPI 控制台</span></summary>
             <textarea id="sc-cmd" rows="3" placeholder=":MEAS:VPP? CHAN2"></textarea>
             <div class="btnrow"><button id="sc-send" class="btn primary">发送</button></div>
             <div id="sc-log"></div>
@@ -3234,7 +3232,7 @@
 
         <!-- 屏幕共享参数：桌面 / VNC / RTSP / RTMP / H.264 -->
         <div class="parampane" data-param="capture" hidden>
-          <div class="cardtitle">来源</div>
+          <div class="cardtitle" data-help-topic="help-capture-source"><span class="help-label">来源</span></div>
           <div class="field">
             <label for="cap-src">来源</label>
             <select id="cap-src" title="本机桌面走 DXGI；VNC 能控制键鼠；RTSP / RTMP / H.264 交给 FFmpeg 解码">
@@ -3286,7 +3284,7 @@
           <div class="state"><span class="dot" id="cap-state">未开始</span></div>
 
           <details class="adv">
-            <summary>画面参数</summary>
+            <summary data-help-topic="help-capture-view"><span class="help-label">画面参数</span></summary>
             <div class="field"><label for="cap-fps">帧率</label><div class="inline"><input id="cap-fps" type="number" min="1" max="60" value="8" class="num" /><span class="lb">fps</span></div></div>
             <div class="field"><label for="cap-q">画质</label><input id="cap-q" type="number" min="20" max="95" value="70" class="num" /></div>
             <div class="field">
@@ -3355,7 +3353,7 @@
             <button class="btn small" data-decode="results" aria-pressed="false">解码结果</button>
           </div>
           <div class="la-setup">
-          <div class="cardtitle">解码器</div>
+          <div class="cardtitle" data-help-topic="help-logic-decoder"><span class="help-label">解码器</span></div>
           <div class="btnrow">
             <select id="la-proto" class="tight" title="协议"></select>
             <button id="la-add-dec" class="btn small primary">＋</button>
@@ -3364,20 +3362,20 @@
 
           </div>
           <div class="la-results">
-          <div class="cardtitle">解码结果<span class="grow"></span><span id="la-dec-count" class="lb"></span></div>
+          <div class="cardtitle" data-help-topic="help-logic-decoder"><span class="help-label">解码结果</span><span class="grow"></span><span id="la-dec-count" class="lb"></span></div>
           <div id="la-dec-results" class="ladecresults"></div>
           <p class="hint">缩小时波形上的标签会自动避让；完整结果始终在这里。</p>
           </div>
 
           <details class="adv">
-            <summary>数据来源与采样率</summary>
+            <summary data-help-topic="help-logic-source"><span class="help-label">数据来源与采样率</span></summary>
             <div class="field"><label for="la-rate">采样率</label>
               <div class="inline"><input id="la-rate" type="number" value="1000000" /><span class="lb">Hz</span></div></div>
             <p class="hint">支持内置示例场景、sigrok 真机采集（fx2lafw / DSLogic / Saleae）、VCD、CSV 与原始二进制（1 字节 = 8 通道）。</p>
           </details>
 
           <details class="adv">
-            <summary data-en="DSView decoding">DSView 解码</summary>
+            <summary data-help-topic="help-logic-decoder"><span class="help-label" data-en="DSView decoding">DSView 解码</span></summary>
             <div class="btnrow">
               <select id="la-dsv-dec" class="tight" title="DSView 自带解码器"></select>
               <input id="la-dsv-params" placeholder="rxtx=D0,baudrate=115200" />
@@ -3387,7 +3385,7 @@
           </details>
 
           <details class="adv">
-            <summary>测量（选中通道）</summary>
+            <summary data-help-topic="help-logic-measure"><span class="help-label">测量（选中通道）</span></summary>
             <div class="aginfo dcinfo">
               <div class="row"><span class="k">通道</span><span class="v" id="la-msel">—</span></div>
               <div class="row"><span class="k">频率</span><span class="v" id="la-mfreq">—</span></div>

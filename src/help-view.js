@@ -255,8 +255,10 @@ export function createHelpRenderer({
       if (!id || !scrollHost) return;
       const target = body.querySelector(`[data-help-item="${escSel(id)}"]`);
       if (!target) return;
+      // DOM rectangles include UI zoom, scrollTop is in logical pixels.
+      const scale = scrollHost.getBoundingClientRect().height / scrollHost.offsetHeight || 1;
       scrollHost.scrollTop +=
-        target.getBoundingClientRect().top - scrollHost.getBoundingClientRect().top - 18;
+        (target.getBoundingClientRect().top - scrollHost.getBoundingClientRect().top) / scale - 18;
       target.classList.add("target");
       setTimeout(() => target.classList.remove("target"), 900);
     };

@@ -85,7 +85,7 @@ export async function testRuntimeLayout(browser, url) {
     const right=await size(".params","offsetWidth");
     await drag("#gutter-r",-42,0);
     assert.equal(await size(".params","offsetWidth"),right+42);
-    await page.click("#rt-help");
+    await page.keyboard.press("F1");
     await page.waitForSelector("#help-modal:not([hidden])");
     await page.keyboard.press("Escape");
     await page.evaluate(()=>{window.file="C:/Demo/board.bin";});

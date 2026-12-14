@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { mockDesktop } from "./mock-desktop.mjs";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -269,6 +271,66 @@ try {
       || result.staleRecovery.stored?.identity !== "0.3.52|fresh52") {
     throw new Error(`Stale 404 auto-recovery failed: ${JSON.stringify(result.staleRecovery)}`);
   }
+
+  // Run the real settings + updater + dialog stack together. The controller
+  // disables the clicked button while waiting for the manifest.
+  const app = await browser.newPage({ viewport: { width: 1280, height: 800 }, reducedMotion: "reduce" });
+  app.setDefaultTimeout(8000);
+  await mockDesktop(app);
+  await app.addInitScript(() => {
+    const backend = window.__TAURI_INTERNALS__, invoke = backend.invoke;
+    window.searchFocusCount = 0;
+    document.addEventListener("focusin", e => {
+      if (e.target.id === "settings-search") window.searchFocusCount++;
+    });
+    backend.invoke = async (command, args) => {
+      if (command === "app_update_check") {
+        // An immediate mock would re-enable the button before Chromium blurs it.
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { available: true, currentVersion: "1.0.0", latestVersion: "1.0.1", latestBuild: "newbuild" };
+      }
+      return invoke.call(backend, command, args);
+    };
+  });
+  await app.goto(`http://127.0.0.1:${port}/`);
+  await app.waitForFunction(() => window.__xferTabs);
+  await app.click("#tb-settings");
+  await app.click('[data-set="about"]');
+  await app.waitForSelector("#settings-search:enabled");
+  const active = () => app.evaluate(() => document.activeElement.id);
+  for (const dismiss of ["close", "Escape", "later", "skip"]) {
+    await app.click("#set-check-update");
+    await app.waitForSelector("#app-update-dlg:not([hidden])");
+    if (dismiss === "Escape") {
+      await app.keyboard.press("F1");
+      assert.ok(await app.locator("#help-modal").isHidden());
+      await app.keyboard.press("Escape");
+    } else await app.click("#app-update-" + dismiss);
+    await app.waitForSelector("#app-update-dlg", { state: "hidden" });
+    assert.equal(await active(), "set-check-update", "Focus after " + dismiss);
+  }
+  // An editor may focus its own field before the dialog observer runs.
+  for (const disabled of [false, true]) {
+    await app.evaluate(disabled => {
+      const opener = document.getElementById("set-check-update");
+      opener.focus();
+      const editor = document.createElement("div");
+      editor.className = "kdmodal";
+      editor.innerHTML = '<input><button data-cancel>Cancel</button>';
+      editor.querySelector("button").onclick = () => editor.remove();
+      document.body.append(editor);
+      editor.querySelector("input").focus();
+      opener.disabled = disabled;
+    }, disabled);
+    await app.keyboard.press("Escape");
+    await app.waitForSelector(".kdmodal", { state: "detached" });
+    if (disabled) assert.ok(await app.locator('.modaltab[data-set="about"]:focus').count());
+    else assert.equal(await active(), "set-check-update");
+  }
+  assert.equal(await app.evaluate(() => window.searchFocusCount), 0);
+  await app.keyboard.press("Control+f");
+  await app.waitForSelector('#settings-search:focus[aria-expanded="true"]');
+  await app.close();
 
   console.log(JSON.stringify({ ok: true, ...result }, null, 2));
 } finally {

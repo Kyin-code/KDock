@@ -54,7 +54,6 @@
   min-width: 0; font-size: 12px; padding: 3px 8px; border-radius: 6px;
   line-height: 1.5; overflow-wrap: anywhere;
 }
-#rt-help { flex: none; color: hsl(var(--muted-foreground)); background: transparent; border: 0; box-shadow: none; padding-inline: 5px; }
 .rt-section {
   padding: 0 10px; border: 1px solid var(--surface-line-soft);
   border-radius: 10px; background: var(--surface-2);
@@ -62,7 +61,7 @@
 .rt-section[open] { padding-bottom: 10px; }
 .rt-section summary { min-height: 36px; list-style: none; user-select: none; }
 .rt-section summary::-webkit-details-marker { display: none; }
-.rt-section summary:hover, #rt-log-toggle:hover, #rt-help:hover { color: hsl(var(--primary)); }
+.rt-section summary:hover, #rt-log-toggle:hover { color: hsl(var(--primary)); }
 .rt-section .rt-sub > summary { min-height: 30px; font-size: 12px; font-weight: 500; }
 .rt-section > .rt-sub { border-top: 1px solid var(--surface-line-soft); }
 .rt-section .field { margin-bottom: 6px; }
