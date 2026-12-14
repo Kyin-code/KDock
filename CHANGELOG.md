@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.79 -->
+## v0.3.79
+
+### 新增
+
+- feat(ui): replace help badges with context help and restore dialog focus
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.78 -->
 ## v0.3.78
 
