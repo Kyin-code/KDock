@@ -1538,10 +1538,11 @@ try {
   const ring = await output.evaluate(el => {
     const style = getComputedStyle(el,"::after");
     const r = el.getBoundingClientRect();
-    return [style.animationIterationCount, style.pointerEvents,
+    const colors = new Set([style.borderTopColor, style.borderRightColor, style.borderBottomColor, style.borderLeftColor]);
+    return [style.animationDuration, style.animationIterationCount, colors.size, style.pointerEvents,
       document.elementFromPoint(r.x + r.width/2, r.y + r.height/2) === el];
   });
-  assert.deepEqual(ring, ["infinite","none",true]);
+  assert.deepEqual(ring, ["10.8s","infinite",1,"none",true]);
   await app.mouse.down();
   const input = await hoverPort(".seqnode.k-step .seqport.in");
   assert.notEqual(await input.evaluate(el => getComputedStyle(el,"::after").animationName), "none");

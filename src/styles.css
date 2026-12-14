@@ -1724,12 +1724,9 @@ html.noparam[data-tab="agent"] .split {
   content: ""; position: absolute; inset: -8px; border-radius: 50%;
   pointer-events: none;
   border: 2px dashed hsl(var(--primary));
-  border-right-color: hsl(var(--primary) / .48);
-  border-bottom-color: hsl(var(--primary) / .68);
-  border-left-color: hsl(var(--primary) / .86);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .seqport.snap::after { animation: spin 3.6s linear infinite; }
+  .seqport.snap::after { animation: spin 10.8s linear infinite; }
 }
 .seqport.out.snap + .seqport-lb { bottom: -32px; color: hsl(var(--primary)); }
 .seqport.in { top: -9px; left: calc(50% - 7.5px); }
