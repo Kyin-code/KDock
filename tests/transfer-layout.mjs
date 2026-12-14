@@ -57,7 +57,15 @@ export async function testTransferLayout(browser, url) {
     assert.equal(await size(".txpane"), initial);
     await page.locator("#rx-edge").press("ArrowUp");
     assert.equal(await size(".txpane"), initial + 10);
+    // Check the synchronous reset value before ResizeObserver gets a chance to run.
+    const announced = await page.locator("#tx-edge").evaluate(el => {
+      el.dispatchEvent(new MouseEvent("dblclick"));
+      return Number(document.getElementById("rx-edge").getAttribute("aria-valuenow"));
+    });
+    assert.equal(announced, initial);
+    await page.locator("#rx-edge").press("ArrowUp");
     await page.locator("#rx-grip").dblclick();
+    assert.equal(await size(".txpane"), initial);
     const right = await size(".params", "offsetWidth");
     await drag("#gutter-r", -50, 0);
     assert.equal(await size(".params", "offsetWidth"), right + 40);

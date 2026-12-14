@@ -17,6 +17,7 @@ export function bindTransferLayout(en) {
     return { min, max, initial: input.offsetHeight };
   }, (height, changed) => {
     input.style.height = changed ? height + "px" : "";
+    if (!changed) return input.offsetHeight;
   }, "kdock_inpane_h", [inputEdge, $("rx-grip")]);
   for (const el of [...fixed, input]) resize.observer.observe(el);
 
@@ -31,6 +32,7 @@ export function bindTransferLayout(en) {
     return { min, max, initial: params.offsetHeight };
   }, (height, changed) => {
     split.style.setProperty("--xfer-params-height", changed ? height + "px" : "");
+    if (!changed) return params.offsetHeight;
   }, "kdock_xfer_params_h");
   for (const el of [params, host, ...fixed]) strip.observer.observe(el);
 

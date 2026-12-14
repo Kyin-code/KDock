@@ -10,7 +10,10 @@ export function verticalGrip(grip, parent, bounds, render, key, extra = []) {
     const {min,max,initial,snap} = bounds();
     let height = clamp(preferred || initial, min, max);
     if (snap && height<snap) height = height<(min+snap)/2 ? min : snap;
-    render(height, !!preferred);
+    // Resetting to CSS auto can change the height immediately. Keyboard input
+    // can arrive before ResizeObserver reports the new layout.
+    const measured = render(height, !!preferred);
+    if (measured != null) height = clamp(measured, min, max);
     for (const handle of handles) {
       handle.setAttribute("aria-valuemin",min);
       handle.setAttribute("aria-valuemax",max);
