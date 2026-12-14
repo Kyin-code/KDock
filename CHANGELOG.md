@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.78 -->
+## v0.3.78
+
+### 修复
+
+- fix(agent): align conversation blocks, expand composer and unify session search
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.77 -->
 ## v0.3.77
 
