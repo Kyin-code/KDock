@@ -9249,7 +9249,6 @@ const HELP_HEADING_MAP = {
   capture: { "来源": "help-capture-source", "画面": "help-capture-view" },
   logic: { "数据来源": "help-logic-source", "解码器": "help-logic-decoder", "解码结果": "help-logic-decoder", "测量": "help-logic-measure" },
   usb: { "设备管理器": "help-usb-manager" },
-  runtime: { "分析目标": "help-runtime-start", "BIN 参数": "help-runtime-bin", "显示策略": "help-runtime-mode", "链路分析": "help-runtime-chain", "选中函数": "help-runtime-mode" },
   batch: { "输入": "help-batch-main", "结果": "help-batch-main" },
   calc: { "历史记录": "help-calc-history", "各进制一览": "help-calc-bases" },
   datacalc: { "串口常用换算": "help-datacalc-main", "说明": "help-datacalc-main" },
@@ -9262,7 +9261,6 @@ const HELP_SUMMARY_MAP = {
   flash: { "烧录工具路径": "help-flash-tools", "探针参数": "help-flash-programmer", "命令预览": "help-flash-preview" },
   files: { "内置 TFTP 服务端": "help-files-tftp" },
   adb: { "首次配对": "help-adb-wireless", "画面参数": "help-adb-mirror", "scrcpy 参数": "help-adb-mirror" },
-  runtime: { "如何生成 ELF": "help-runtime-elf", "折叠分组": "help-runtime-libcfg" },
   scope: { "机器状态": "help-scope-status", "自动测量": "help-scope-measure", "时基 / 触发": "help-scope-timebase", "SCPI": "help-scope-scpi" },
   capture: { "画面参数": "help-capture-view" },
   logic: { "真机采集": "help-logic-source", "数据来源与采样率": "help-logic-source", "DSView 解码": "help-logic-decoder", "测量": "help-logic-measure" },
@@ -15143,6 +15141,7 @@ async function main() {
       btn.closest(".params").scrollTop = 0;
     };
   }
+  $("rt-help").onclick = () => openHelp("help-runtime-start");
   bindLogResize("sq-log-grip", "sq-logbox", "kdock_seq_log_h");
   bindLogResize("fl-log-grip", "fl-logbox", "kdock_flash_log_h");
   bindTheme();

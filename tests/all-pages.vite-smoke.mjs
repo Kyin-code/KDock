@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { testRuntimeLayout } from "./runtime-layout.mjs";
 import { testInspector } from "./agent-inspector.mjs";
 import { mockDesktop } from "./mock-desktop.mjs";
 import { existsSync, mkdirSync } from "node:fs";
@@ -26,6 +27,7 @@ try {
   const address = server.httpServer.address();
   const port = typeof address === "object" && address ? address.port : 1436;
   browser = await chromium.launch({ headless: true, executablePath });
+  await testRuntimeLayout(browser, "http://127.0.0.1:" + port + "/");
   await testInspector(browser, "http://127.0.0.1:" + port + "/");
   const page = await browser.newPage({ viewport: { width: 1500, height: 950 } });
   await page.goto(`http://127.0.0.1:${port}/tests/all-pages.vite.html`);

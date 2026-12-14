@@ -1838,13 +1838,14 @@
               <div class="seqhint lb">滚轮缩放 · 拖动画布 · 点击空白或按 Esc 取消高亮 · 点击函数看详情</div>
             </div>
           </div>
-          <div class="vsplit" id="rt-log-grip" title="拖动调整日志高度"></div>
+          <div class="vsplit rt-grip" id="rt-log-grip" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="rt-logbox" aria-label="分析日志高度"></div>
           <div class="framebox logbox" id="rt-logbox">
-            <div class="trow logbar">
-              <span class="lb" data-en="Analysis log">分析日志</span><span class="grow"></span>
+            <div class="rt-logbar">
+              <button type="button" id="rt-log-toggle" aria-expanded="true" aria-controls="rt-log"><span data-en="Analysis log">分析日志</span></button>
+              <span id="rt-log-count"></span><span class="grow"></span>
               <button id="rt-log-clear" class="btn small" data-en="Clear">清空</button>
             </div>
-            <div id="rt-log" class="seqlog scrollable lognum"></div>
+            <div id="rt-log" class="seqlog scrollable" role="log" tabindex="0"></div>
           </div>
         </div>
         <!-- 烧录：器件库在中间，方便搜型号 -->
@@ -2922,71 +2923,83 @@
         </div>
 
         <!-- 运行结构参数 -->
-        <div class="parampane" data-param="runtime" hidden>
-          <div class="cardtitle" data-en="Analysis target">分析目标</div>
-          <div id="rt-file-card" class="rtfilecard">
-            <b id="rt-side-name">未选择固件</b>
-            <span id="rt-side-path">选择 ELF 后可按 main 生成运行结构；BIN 需要基址与架构。</span>
+        <div class="parampane rt-inspector" data-param="runtime" hidden>
+          <div class="rt-status-row">
+            <span id="rt-side-analyzer" class="rtbadge off">检测中…</span>
+            <button id="rt-help" type="button" class="btn small" data-en="Help · F1">帮助 · F1</button>
           </div>
-          <div class="field"><label>分析器</label><span id="rt-side-analyzer" class="rtbadge off">检测中…</span></div>
-          <div class="btnrow">
-            <button id="rt-run" class="btn primary" data-en="Analyze runtime"><svg class="btn-ico" aria-hidden="true"><use href="#ni-play"></use></svg>分析运行结构</button>
-            <button id="rt-pick-side" class="btn small" data-en="Select firmware"><svg class="btn-ico" aria-hidden="true"><use href="#ni-file-binary"></use></svg>选择固件</button>
-          </div>
-          <details class="adv rtelfhelp">
-            <summary>如何生成 ELF（MDK / CMake）</summary>
-            <div class="rtelfsteps">
-              <b>Keil MDK</b>
-              <span id="rt-elf-mdk">Options for Target → Output 勾选 Create Executable，并保留 Debug Information。构建后的 <code>Objects\&lt;target&gt;.axf</code> 本身就是 ELF，可直接选择；若必须命名为 <code>.elf</code>，执行：</span>
-              <code>fromelf --elf --output=Objects\app.elf Objects\app.axf</code>
-              <b>CMake</b>
-              <span id="rt-elf-cmake">构建链接器和 <code>.elf</code> 目标，不要只构建 <code>.bin</code>。保留 <code>-g</code> 调试符号；可在 CMake 中设置：</span>
-              <code>set_target_properties(app PROPERTIES SUFFIX ".elf")</code>
-              <span id="rt-elf-note">生成的 <code>app.elf</code> 需与当前烧录固件来自同一次构建。</span>
+          <details class="rt-section" id="rt-target" open>
+            <summary data-en="Analysis target">分析目标</summary>
+            <div id="rt-file-card" class="rtfilecard" hidden>
+              <b id="rt-side-name"></b>
+              <span id="rt-side-path"></span>
+            </div>
+            <details class="rt-sub" id="rt-bin-box" hidden>
+              <summary data-en="BIN parameters">BIN 参数</summary>
+              <div class="field"><label>基址</label><input id="rt-bin-base" placeholder="0x08000000" /></div>
+              <div class="field"><label>架构</label><select id="rt-bin-arch"><option value="ARMCortexM">ARM Cortex-M</option><option value="ARMEL">ARM little-endian</option><option value="ARMCortexA">ARM Cortex-A</option><option value="MIPS32">MIPS32</option></select></div>
+              <div class="field"><label>入口</label><input id="rt-bin-entry" placeholder="0x08000101（可留空）" data-en-ph="0x08000101 (optional)" /></div>
+              <div class="field"><label data-en="Vector table">向量表</label><input id="rt-vector-base" placeholder="自动发现，可覆盖" data-en-ph="Auto-detected; can override" /></div>
+              <p class="hint">BIN 没有符号表时无法可靠找到 main。优先使用 ELF；只有 BIN 时请在符号表中按地址查看 CFG。</p>
+            </details>
+            <div class="rt-actions">
+              <button id="rt-pick-side" class="btn small" data-en="Select firmware">选择固件</button>
+              <button id="rt-run" class="btn primary" data-en="Analyze runtime" disabled>分析运行结构</button>
             </div>
           </details>
-          <div class="cardtitle">BIN 参数</div>
-          <details class="adv" id="rt-bin-box">
-            <summary>裸机 BIN 必须填写</summary>
-            <div class="field"><label>基址</label><input id="rt-bin-base" placeholder="0x08000000" /></div>
-            <div class="field"><label>架构</label><select id="rt-bin-arch"><option value="ARMCortexM">ARM Cortex-M</option><option value="ARMEL">ARM little-endian</option><option value="ARMCortexA">ARM Cortex-A</option><option value="MIPS32">MIPS32</option></select></div>
-            <div class="field"><label>入口</label><input id="rt-bin-entry" placeholder="0x08000101（可留空）" data-en-ph="0x08000101 (optional)" /></div>
-            <div class="field"><label data-en="Vector table">向量表</label><input id="rt-vector-base" placeholder="自动发现，可覆盖" data-en-ph="Auto-detected; can override" /></div>
-            <p class="hint">BIN 没有符号表时无法可靠找到 main。优先使用 ELF；只有 BIN 时请在符号表中按地址查看 CFG。</p>
+          <details class="rt-section" id="rt-selected" hidden>
+            <summary><span data-en="Selected function">选中函数</span><b id="rt-selected-label"></b></summary>
+            <div id="rt-fn-card"></div>
           </details>
-          <div class="cardtitle" data-en="Display strategy">显示策略</div>
-          <div class="field"><label>分析范围</label><select id="rt-scope-side"><option value="all">全固件函数</option><option value="runtime">main 运行链</option><option value="chain">函数调用链路</option></select></div>
-          <div class="field"><label>布局</label><select id="rt-layout"><option value="layered">按调用分层</option><option value="compact">紧凑网格</option></select></div>
-          <div class="field"><label>函数筛选</label><select id="rt-filter-kind"><option value="all">全部函数</option><option value="business">仅业务函数</option><option value="library">仅库函数</option><option value="irq">仅中断</option><option value="isolated">仅孤立函数</option></select></div>
-          <div class="field"><label>连线</label><select id="rt-edge-mode" title="大图建议只突出选中节点的上下游链路"><option value="all">全部调用线</option><option value="selected" selected>选中上下游</option><option value="none">不画线</option></select></div>
-          <label class="chk"><input type="checkbox" id="rt-color-scope" checked /> <span data-en="Color by scope">按作用域着色</span></label>
-          <details class="adv">
-            <summary>折叠分组</summary>
-            <div class="cardacts">
-              <button id="rt-group-add" class="btn small">＋ 新建</button>
+          <details class="rt-section" id="rt-display" open>
+            <summary data-en="Display strategy">显示策略</summary>
+            <div class="field"><label>分析范围</label><select id="rt-scope-side"><option value="all">全固件函数</option><option value="runtime">main 运行链</option><option value="chain">函数调用链路</option></select></div>
+            <div class="field"><label>布局</label><select id="rt-layout"><option value="layered">按调用分层</option><option value="compact">紧凑网格</option></select></div>
+            <div class="field"><label>函数筛选</label><select id="rt-filter-kind"><option value="all">全部函数</option><option value="business">仅业务函数</option><option value="library">仅库函数</option><option value="irq">仅中断</option><option value="isolated">仅孤立函数</option></select></div>
+            <div class="field"><label>连线</label><select id="rt-edge-mode" title="大图建议只突出选中节点的上下游链路"><option value="all">全部调用线</option><option value="selected" selected>选中上下游</option><option value="none">不画线</option></select></div>
+            <label class="chk"><input type="checkbox" id="rt-color-scope" checked /> <span data-en="Color by scope">按作用域着色</span></label>
+          </details>
+          <details class="rt-section" id="rt-chain-section" open hidden>
+            <summary data-en="Chain analysis">链路分析</summary>
+            <div class="rtchaincard">
+              <div class="rtdet-row" id="rt-chain-current" hidden><span data-en="Root:">根：</span><b id="rt-chain-root-side"></b></div>
+              <button id="rt-chain-pick-side" class="btn small" data-en="Draw selected chain"><svg class="btn-ico" aria-hidden="true"><use href="#ni-flow"></use></svg>拉选中链路</button>
+              <button id="rt-chain-back-side" class="btn small" data-en="Back to full firmware"><svg class="btn-ico" aria-hidden="true"><use href="#ni-arrow-left"></use></svg>返回全固件</button>
             </div>
-            <p class="hint">启用的分组会按名称或地址识别函数，并默认收起其下游分支；设置保存在本机。</p>
-            <div id="rt-groups" class="rtgroups"></div>
-            <div id="rt-group-editor" class="rtgroupeditor" hidden>
-              <div class="field"><label>名称</label><input id="rt-group-name" placeholder="例如：日志模块" /></div>
-              <div class="field"><label>匹配</label><select id="rt-group-mode"><option value="prefix">名称前缀</option><option value="contains">名称包含</option><option value="regex">正则表达式</option><option value="manual">精确名称（逗号分隔）</option><option value="addr">地址范围（十六进制）</option></select></div>
-              <div class="field"><label>规则</label><input id="rt-group-pattern" placeholder="例如：LOG_ 或 0x08010000-0x0801ffff" /></div>
-              <div class="btnrow">
-                <button id="rt-group-save" class="btn small primary">保存</button>
-                <button id="rt-group-cancel" class="btn small">取消</button>
-                <button id="rt-group-delete" class="btn small danger">删除</button>
+          </details>
+          <details class="rt-section" id="rt-advanced">
+            <summary data-en="Advanced">高级参数</summary>
+            <details class="rt-sub">
+              <summary>折叠分组</summary>
+              <div class="cardacts">
+                <button id="rt-group-add" class="btn small">＋ 新建</button>
               </div>
-            </div>
+              <p class="hint">启用的分组会按名称或地址识别函数，并默认收起其下游分支；设置保存在本机。</p>
+              <div id="rt-groups" class="rtgroups"></div>
+              <div id="rt-group-editor" class="rtgroupeditor" hidden>
+                <div class="field"><label>名称</label><input id="rt-group-name" placeholder="例如：日志模块" /></div>
+                <div class="field"><label>匹配</label><select id="rt-group-mode"><option value="prefix">名称前缀</option><option value="contains">名称包含</option><option value="regex">正则表达式</option><option value="manual">精确名称（逗号分隔）</option><option value="addr">地址范围（十六进制）</option></select></div>
+                <div class="field"><label>规则</label><input id="rt-group-pattern" placeholder="例如：LOG_ 或 0x08010000-0x0801ffff" /></div>
+                <div class="btnrow">
+                  <button id="rt-group-save" class="btn small primary">保存</button>
+                  <button id="rt-group-cancel" class="btn small">取消</button>
+                  <button id="rt-group-delete" class="btn small danger">删除</button>
+                </div>
+              </div>
+            </details>
+            <details class="rt-sub rtelfhelp">
+              <summary>如何生成 ELF（MDK / CMake）</summary>
+              <div class="rtelfsteps">
+                <b>Keil MDK</b>
+                <span id="rt-elf-mdk">Options for Target → Output 勾选 Create Executable，并保留 Debug Information。构建后的 <code>Objects\&lt;target&gt;.axf</code> 本身就是 ELF，可直接选择；若必须命名为 <code>.elf</code>，执行：</span>
+                <code>fromelf --elf --output=Objects\app.elf Objects\app.axf</code>
+                <b>CMake</b>
+                <span id="rt-elf-cmake">构建链接器和 <code>.elf</code> 目标，不要只构建 <code>.bin</code>。保留 <code>-g</code> 调试符号；可在 CMake 中设置：</span>
+                <code>set_target_properties(app PROPERTIES SUFFIX ".elf")</code>
+                <span id="rt-elf-note">生成的 <code>app.elf</code> 需与当前烧录固件来自同一次构建。</span>
+              </div>
+            </details>
           </details>
-          <div class="cardtitle" data-en="Chain analysis">链路分析</div>
-          <div class="rtchaincard">
-            <div class="rtdet-row"><span data-en="Root:">根：</span><b id="rt-chain-root-side">main</b></div>
-            <p class="hint">在全固件或运行链里点击函数；Ctrl / Shift 点击可多选。链路内点其他节点只查看详情，不会改变根。</p>
-            <button id="rt-chain-pick-side" class="btn small primary" data-en="Draw selected chain"><svg class="btn-ico" aria-hidden="true"><use href="#ni-flow"></use></svg>拉选中链路</button>
-            <button id="rt-chain-back-side" class="btn small" data-en="Back to full firmware"><svg class="btn-ico" aria-hidden="true"><use href="#ni-arrow-left"></use></svg>返回全固件</button>
-          </div>
-          <div class="cardtitle" data-en="Selected function">选中函数</div>
-          <div id="rt-fn-card"><p class="hint">在中间点一个函数，这里显示地址、大小和调用点。</p></div>
         </div>
         <!-- 烧录参数 -->
         <div class="parampane" data-param="flash" hidden>
@@ -3393,6 +3406,7 @@
           </details>
         </div>
       </aside>
+      <div class="vsplit rt-grip" id="rt-params-grip" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="rt-target rt-display rt-chain-section rt-selected rt-advanced" aria-label="参数区高度"></div>
     </main>
 
     <footer class="bottombar">

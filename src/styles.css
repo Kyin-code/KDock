@@ -1106,7 +1106,7 @@ input.qsinput, .qsinput { flex: 1 1 auto; width: auto; min-width: 0; height: 26p
      免得所有页都固定 calc(var(--app-vh) * 30)、内容多的那几页非得在小窗口里滚。 */
   .split > .params { grid-column: 1 / -1; grid-row: 2; max-height: min(45cqh, var(--param-max, 30cqh)); }
   /* 这条横向很宽、只有 calc(var(--app-vh) * 30) 高：表单类面板折成两栏，一屏能看全；表格 / 列表 / 对话类保持单栏 */
-  .params .parampane:not([data-param="cmds"]):not([data-param="agent"]):not([data-param="kb"]):not([data-param="batch"]):not([data-param="usb"]):where(:not([data-param="calc"],[data-param="logic"],.expanded)) {
+  .params .parampane:not([data-param="cmds"]):not([data-param="agent"]):not([data-param="kb"]):not([data-param="batch"]):not([data-param="usb"]):where(:not([data-param="runtime"],[data-param="calc"],[data-param="logic"],.expanded)) {
     display: block; column-width: 20rem; column-gap: 18px;   /* 按宽度自动 2~3 栏，一屏能看全 */
     column-fill: balance;
   }
@@ -6228,9 +6228,10 @@ html[data-tab="usb"] .params {
 /* ==========================================================================
    运行结构：复用编排画布的语言，但节点是函数，不是流程步骤
    ========================================================================== */
-.rtwork { padding: 10px 12px; gap: 8px; }
-.rtwork .framebox.grow { min-height: 220px; }
-.rtcanvas { min-height: 280px; }
+#rt-params-grip { display:none; }
+.rtwork { padding: 10px 12px; gap: 6px; }
+.rtwork .framebox.grow { flex:1 1 0; min-height:120px; }
+.rtwork .rtcanvas { min-height:0; }
 .rtfile { max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; }
 .rtfilter { gap: 10px; flex-wrap: wrap; }
 .rtsep { width: 1px; height: 16px; background: var(--surface-line); }
@@ -6331,8 +6332,6 @@ html[data-tab="usb"] .params {
 .rtfn .rtfold-meta { color: hsl(var(--primary)); font-weight: 600; }
 .rtchain-tools { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .rtchain-tools[hidden] { display: none; }
-.rtchaincard { padding: 8px 9px; border: 1px solid var(--surface-line); border-radius: 7px; background: hsl(var(--muted) / .3); }
-.rtchaincard .btn { margin-top: 6px; width: 100%; }
 .rtlink.focus { stroke: hsl(var(--primary) / .9); stroke-width: 2.5; }
 .rtlink.route-up { stroke: hsl(var(--warning) / .95); stroke-width: 2.6; }
 .rtlink.route-down { stroke: hsl(var(--success) / .95); stroke-width: 2.6; }

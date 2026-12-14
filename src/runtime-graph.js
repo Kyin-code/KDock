@@ -1,3 +1,4 @@
+import { bindRuntimeLayout } from "./runtime-layout.js";
 import { invoke } from "@tauri-apps/api/core";
 import { open as dlgOpen } from "@tauri-apps/plugin-dialog";
 
@@ -25,7 +26,11 @@ let rtSkeletonOpen = new Set();
 let rtSkeletonClosed = new Set();
 let rtRunning = false;
 let rtDrag = null;
-let rtLogNo = 0;
+function rtLogCount() {
+  const count = $("rt-log").childElementCount;
+  $("rt-log-count").textContent = count || "";
+  $("rt-log-clear").disabled = !count;
+}
 let rtReady = false;
 let rtLastReadySecs = "";
 let rtCacheKeyValue = "";
@@ -137,6 +142,7 @@ function rtLog(text, kind) {
   line.textContent = raw;
   box.appendChild(line);
   while (box.children.length > 500) box.firstChild.remove();
+  rtLogCount();
   box.scrollTop = box.scrollHeight;
   if (document.documentElement.dataset.lang === "en") rtRelocalizeLogs();
 }
@@ -213,6 +219,9 @@ async function rtPickFile() {
 function rtSyncButtons() {
   if ($("rt-run")) $("rt-run").disabled = rtRunning || !rtFile;
   const hasGraph = !!(rtData && rtNodes.length);
+  $("rt-chain-section").hidden = !rtData;
+  $("rt-display").hidden = !rtFile;
+  if (!rtSel) $("rt-selected").hidden = true;
   for (const id of ["rt-tidy", "rt-fit", "rt-expand", "rt-collapse"]) {
     if ($(id)) $(id).disabled = !hasGraph;
   }
@@ -222,12 +231,14 @@ function rtSetFileName() {
   const base = rtFile ? rtFile.replace(/^.*[\\/]/, "") : "";
   if ($("rt-file-name")) $("rt-file-name").textContent = base || rtZh("还没有选择固件", "No firmware selected");
   if ($("rt-side-name")) $("rt-side-name").textContent = base || rtZh("未选择固件", "No firmware selected");
-  if ($("rt-side-path")) $("rt-side-path").textContent = rtFile || rtZh(
-    "选择 ELF 后可按 main 生成运行结构；BIN 需要基址与架构。",
-    "Choose an ELF to expand runtime structure from main; BIN requires base and architecture.",
-  );
   const isBin = /\.bin$/i.test(base);
-  if ($("rt-bin-box")) $("rt-bin-box").open = isBin;
+  $("rt-file-card").hidden = !base;
+  $("rt-file-card").title = rtFile || "";
+  $("rt-side-path").textContent = rtRoot || "";
+  $("rt-bin-box").hidden = !isBin;
+  $("rt-bin-box").open = isBin;
+  if (isBin) $("rt-target").open = true;
+  document.querySelector(".rtelfhelp").hidden = isBin;
   rtSyncButtons();
 }
 
@@ -265,6 +276,7 @@ function rtCurrentCacheKey() {
 function rtResetDataCache() {
   rtCacheKeyValue = rtCurrentCacheKey();
   rtDataCache = { all: null, runtime: null };
+  $("rt-selected").open = false;
   rtPosCache.clear();
   rtData = null;
   rtNodes = [];
@@ -475,7 +487,9 @@ function rtSyncScope() {
   if ($("rt-show-interrupts")) $("rt-show-interrupts").disabled = !main;
   if ($("rt-scope-side")) $("rt-scope-side").value = rtScope();
   if ($("rt-chain-tools")) $("rt-chain-tools").hidden = !chain;
-  if ($("rt-chain-root-side")) $("rt-chain-root-side").textContent = chain ? rtChainRootLabel() : "main";
+  $("rt-chain-current").hidden = !chain;
+  $("rt-chain-back-side").hidden = rtScope() === "all";
+  $("rt-chain-root-side").textContent = chain ? rtChainRootLabel() : "";
   if ($("rt-color-scope")) $("rt-color-scope").disabled = chain;
 }
 
@@ -609,7 +623,7 @@ function rtToggleBranch(addr, force) {
   rtBuildGraph();
   rtRender();
   const selected = rtNodes.find((n) => n.addr === addr) || rtAddrNode(addr);
-  if (selected) rtRefreshSelection(selected);
+  if (selected) { rtRefreshSelection(selected); $("rt-selected").open = true; }
   rtRenderEdges();
 }
 
@@ -1570,7 +1584,10 @@ function rtNodeEl(n) {
     e.preventDefault();
   });
   el.addEventListener("click", () => {
-    if (rtSelection.has(n.addr)) rtRefreshSelection(n);
+    if (rtSelection.has(n.addr)) {
+      rtRefreshSelection(n);
+      $("rt-selected").open = true;
+    }
     rtSyncScope();
   });
   el.addEventListener("dblclick", (e) => {
@@ -1632,7 +1649,11 @@ function rtRefreshSelection(n) {
   const box = $("rt-fn-card");
   if (!box) return;
   box.textContent = "";
-  if (!n) { box.appendChild(rtEl("p", "hint", rtZh("在中间点一个函数，这里显示地址、大小和调用点。", "Select a function on the canvas to inspect address, size and call sites."))); return; }
+  $("rt-selected").hidden = !n;
+  if (!n) return;
+  const label = $("rt-selected-label");
+  label.textContent = rtSelection.size > 1 ? rtZh("已选 " + rtSelection.size, rtSelection.size + " selected") : n.name || "0x" + n.addr;
+  label.title = label.textContent;
   if (rtSelection.size > 1) {
     box.appendChild(rtEl("div", "cardtitle", rtZh(`已选 ${rtSelection.size} 个函数`, `${rtSelection.size} functions selected`)));
     const list = rtEl("div", "rtcalls");
@@ -1709,7 +1730,7 @@ function rtRefreshSelection(n) {
     }
     box.appendChild(list);
   }
-  const btns = rtEl("div", "btnrow");
+  const btns = rtEl("div", "rt-actions");
   const b = rtEl("button", "btn small", rtZh("定位画布", "Center on canvas"));
   b.onclick = () => rtCenter(n.addr);
   btns.appendChild(b);
@@ -2025,6 +2046,8 @@ async function rtInit() {
   if (rtReady) { rtRelocalizeLogs(); rtRefreshAnalyzer(); return; }
   rtRelocalizeLogs();
   rtReady = true;
+  bindRuntimeLayout(rtZh);
+  rtLogCount();
   const last = localStorage.getItem("kdock_rt_last_file") || "";
   if (last) { rtFile = last; rtRoot = last.replace(/[\\/][^\\/]*$/, ""); rtSetFileName(); }
   const st = await rtRefreshAnalyzer();
@@ -2104,7 +2127,7 @@ async function rtInit() {
     const el = $(id);
     if (el) el.oninput = () => { rtResetDataCache(); rtRender(); };
   }
-  if ($("rt-log-clear")) $("rt-log-clear").onclick = () => { $("rt-log").textContent = ""; rtLogNo = 0; };
+  if ($("rt-log-clear")) $("rt-log-clear").onclick = () => { $("rt-log").textContent = ""; rtLogCount(); };
   if ($("rt-hide-lib")) $("rt-hide-lib").onchange = () => {
     rtSetLibraryCollapse($("rt-hide-lib").checked);
     if (rtData) { rtBuildGraph(); rtRender(); rtFocusRoot(); }
