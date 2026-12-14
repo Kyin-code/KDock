@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.77 -->
+## v0.3.77
+
+### 修复
+
+- fix(ui): share glass surfaces across dialogs and connection panels
+
+### Dependencies
+
+- Update kdock-core to 0.3.77.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.76 -->
 ## v0.3.76
 
