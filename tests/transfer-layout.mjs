@@ -26,21 +26,37 @@ export async function testTransferLayout(browser, url) {
     await page.evaluate(() => document.fonts.ready);
     await page.waitForTimeout(150);
   }
+  const settledBackground = locator => locator.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(el).backgroundColor;
+  });
   async function checkSsh(populated) {
     await page.locator("#mode").selectOption("ssh");
     await page.waitForSelector(populated ? ".ssh-recent-connect" : "#ssh-recent-empty");
-    const surface = await page.locator(".ssh-recent").evaluate(el => {
-      const style = getComputedStyle(el);
-      return [style.backgroundColor, style.opacity, el.offsetWidth];
-    });
-    assert.match(surface[0], /^rgb\(/, "SSH history needs an opaque background");
-    assert.equal(surface[1], "1");
-    assert.ok(surface[2] >= 165, "SSH history collapsed to " + surface[2]);
+    await page.locator("#mode").blur();
+    const field = await settledBackground(page.locator("#mode"));
+    const surface = await page.locator(".ssh-recent").evaluate(el => ({
+      background: getComputedStyle(el).backgroundColor, opacity: getComputedStyle(el).opacity, width: el.offsetWidth,
+    }));
+    assert.equal(surface.background, field, "SSH history should follow the connection field");
+    assert.equal(surface.opacity, "1", "keep the history text opaque");
+    assert.ok(surface.width >= 165, "SSH history collapsed to " + surface.width);
     assert.ok(await size(".ssh-remember") < 55, "remember-password text should not wrap vertically");
   }
   try {
     await page.goto(url);
     await ready();
+    const create = page.locator("#ag-ws-new");
+    const background = () => create.evaluate(el => getComputedStyle(el).backgroundColor);
+    const clear = "rgba(0, 0, 0, 0)";
+    assert.equal(await background(), clear);
+    await create.hover();
+    assert.notEqual(await background(), clear);
+    await page.mouse.move(0, 0);
+    await page.locator('.navitem[data-tab="agent"]').focus();
+    await page.keyboard.press("Tab");
+    assert.ok(await create.evaluate(el => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none"));
+    assert.equal(await background(), clear);
     const initial = await size(".txpane");
     for (const [tab, edge, at] of [["link", "#rx-edge", .12], ["cmds", "#tx-edge", .8], ["upgrade", "#rx-edge", .5]]) {
       await page.locator('.navitem[data-tab="' + tab + '"]').evaluate(el => el.click());
@@ -89,6 +105,11 @@ export async function testTransferLayout(browser, url) {
     await checkSsh(true);
     const entry = page.locator(".ssh-recent-connect").first();
     const color = () => entry.evaluate(el => getComputedStyle(el).backgroundColor);
+    await page.locator("#mode").focus();
+    const focused = await settledBackground(page.locator("#mode"));
+    await entry.focus();
+    assert.equal(await settledBackground(page.locator(".ssh-recent")), focused);
+    await entry.blur();
     const normal = await color();
     await entry.hover();
     await page.waitForTimeout(200);

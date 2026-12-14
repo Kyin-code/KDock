@@ -777,7 +777,7 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 .ssh-recent {
   margin: 2px 0 10px; border: 1px solid hsl(var(--border) / .55);
   border-radius: 10px; overflow: hidden;
-  background: var(--surface-overlay); color: hsl(var(--card-foreground));
+  background: var(--surface-1); color: hsl(var(--foreground));
 }
 .ssh-recent-head {
   display: flex; align-items: center; gap: 6px; padding: 7px 9px;
@@ -3662,15 +3662,6 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .navrow:has(.navitem.active) .navitem,
 .navrow:has(.navitem.active) .navitem:hover { background: transparent; color: hsl(var(--foreground)); box-shadow: none; }
 .navrow:has(.navitem.active) .navitem > .navico { opacity: 1; }
-.navrow:has(.navitem.active) .navmini {
-  /* 和 Agent 当成**同一块**：不再画成行里的小胶囊（原来的 18% 白底 + 圆角看着像另一个控件），
-     整行同色，只在悬停时给一点点反馈 */
-  background: transparent; border-color: transparent; color: hsl(var(--foreground));
-  align-self: stretch; height: auto; margin-right: 0;
-}
-.navrow:has(.navitem.active) .navmini:hover {
-  background: hsl(var(--foreground) / 0.16); border-color: transparent;
-}
 
 /* 斜杠命令提示 */
 #ag-cmd-hint { margin: 2px 0 4px; line-height: 1.8; }
@@ -4313,12 +4304,14 @@ input.num.ag-token-input,
   /* 图标要真的居中：块级按钮靠 line-height 摆字，emoji 一宽就歪。
      改成 inline-flex 居中 + 字号收一点，命中区也从 26x24 放大到 32x30（原来横着太小不好点） */
   flex: 0 0 auto; width: 32px; height: 30px; margin-right: 4px; cursor: pointer;
-  border: 1px solid hsl(var(--border) / 0.7); border-radius: 7px;
-  background: var(--surface-2); color: hsl(var(--foreground)); font-size: 11.5px;
+  border: 0; border-radius: 7px;
+  background: transparent; color: hsl(var(--foreground)); font-size: 11.5px;
   display: inline-flex; align-items: center; justify-content: center; line-height: 1; padding: 0;
   letter-spacing: -0.5px;
 }
-.navmini:hover { border-color: hsl(var(--primary)); background: var(--surface-3); }
+.navmini:hover { background: hsl(var(--foreground) / .10); }
+.navmini:active { background: hsl(var(--foreground) / .16); }
+.navmini:focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: -2px; }
 .navmini .navico { width: 16px; height: 16px; }
 
 /* 工作区树 */
@@ -8101,6 +8094,7 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] input[type="password"],
 :root[data-glass="1"] input:not([type]),
 :root[data-glass="1"] select,
+:root[data-glass="1"] .ssh-recent,
 :root[data-glass="1"] textarea,
 :root[data-glass="1"] #ag-input,
 :root[data-glass="1"] .helpsearch,
@@ -8114,6 +8108,7 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] input[type="password"]:focus,
 :root[data-glass="1"] input:not([type]):focus,
 :root[data-glass="1"] select:focus,
+:root[data-glass="1"] .ssh-recent:focus-within,
 :root[data-glass="1"] textarea:focus,
 :root[data-glass="1"] #ag-input:focus,
 :root[data-glass="1"] .helpsearch:focus-within {
@@ -9394,6 +9389,7 @@ input[type="number"],
 input[type="password"],
 input:not([type]),
 select,
+.ssh-recent,
 textarea {
   box-shadow: var(--ctl-inp-shadow);
   transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
