@@ -8118,7 +8118,8 @@ function applyThemeStudioFast(st, persistLocal = false) {
   r.setProperty("--glass-content", `${Math.round(96 - g * 90)}%`);
   r.setProperty("--glass-input", `${Math.round(96 - g * 60)}%`);
   r.setProperty("--glass-input-focus", `${Math.round(98 - g * 46)}%`);
-  r.setProperty("--glass-modal", `${Math.round(96 - g * 44)}%`);
+  // Keep raised surfaces legible over text, even at maximum transparency.
+  r.setProperty("--glass-modal", `${Math.round(100 - g * 34)}%`);
   r.setProperty("--glass-blur", `${glassVal > 0 ? blurVal : 0}px`);
   r.setProperty("--glass-sat", (1 + g * 0.75).toFixed(2));
   r.setProperty("--glass-edge-a", (0.06 + g * 0.16).toFixed(2));

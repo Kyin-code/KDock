@@ -99,6 +99,33 @@ try {
     assert.equal(await splash.evaluate(() => performance.getEntriesByType("resource").some(r => r.name.includes(".webp"))), false);
     assert.equal((await page.locator("#rx").boundingBox()).height, originalHeight);
     await shot(id);
+    // Check the actual connection menu and dynamically created rename form,
+    // as well as the persistent dialogs. Only the backdrop may be blurred.
+    if (id === "autumn" || id === "whale") {
+      await page.locator(".xfer-tab.active").click({button: "right"});
+      const menu = await page.locator(".xfer-ctxmenu").evaluate(el => getComputedStyle(el).backgroundColor);
+      await page.locator(".xfer-ctxmenu button").first().click();
+      await page.fill("#xfer-rename-input", "Demo");
+      const surfaces = await page.evaluate(() => {
+        const css = sel => getComputedStyle(document.querySelector(sel));
+        const boxes = ["#xfer-rename-modal .kdbox", "#ag-dlg .dlgbox", "#app-update-dlg .dlgbox",
+          "#settings-modal .modalbox", "#help-modal .modalbox", "#more-panel .panelbox"];
+        return boxes.map(sel => {
+          const style = css(sel);
+          return {sel, color:style.backgroundColor, opacity:style.opacity, filter:style.filter, backdrop:style.backdropFilter};
+        });
+      });
+      for (const surface of surfaces) {
+        assert.equal(surface.color, menu, surface.sel);
+        assert.match(surface.color, / \/ 0\.\d+\)$/, surface.sel + " must follow scene transparency");
+        assert.equal(surface.opacity, "1");
+        assert.equal(surface.filter, "none");
+        assert.match(surface.backdrop, /blur\(/);
+      }
+      await shot(id + "-dialog");
+      await page.keyboard.press("Escape");
+      await page.waitForSelector("#xfer-rename-modal", {state: "detached"});
+    }
     if (id === "autumn") {
       await page.evaluate(() => {
         for (const text of ["[INFO] System ready", "Vref = 3.28 V", "Temp = 25.6 °C"]) {

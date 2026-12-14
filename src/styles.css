@@ -8032,7 +8032,6 @@ html[data-tab="usb"] .params {
   -webkit-backdrop-filter: none;
 }
 :root[data-glass="1"] .navsec,
-:root[data-glass="1"] .panelbox,
 :root[data-glass="1"] .xfer-tabbar,
 :root[data-glass="1"] .outhead,
 :root[data-glass="1"] .qstable,
@@ -8058,6 +8057,10 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"] #settings-modal .setpane > .setcard,
 :root[data-glass="1"] #settings-modal .setpane > .aginfo,
 :root[data-glass="1"] #settings-modal .setpane > .helpindex,
+:root[data-glass="1"] #settings-modal .setpane > .agentlist:not(:empty),
+:root[data-glass="1"] #settings-modal :is(.settings-switches, .provempty, .sms-empty),
+:root[data-glass="1"] #settings-modal .helpindex button:not(:hover),
+:root[data-glass="1"] #help-modal :is(.helppager, .helpitem:not(.target)),
 :root[data-glass="1"] .fontstudio {
   background: color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent);
 }
@@ -8168,22 +8171,40 @@ html[data-tab="usb"] .params {
 :root[data-glass="1"][data-term-theme]:not([data-term-theme="follow"]) .shellcard .outpane > .rx {
   background: color-mix(in srgb, var(--term-bg) var(--glass-content, 62%), transparent);
 }
-:root[data-glass="1"] .modal {
-  background: rgba(8, 12, 22, 0.30);
+/* Dialogs and floating panels share one raised layer. Blur the backdrop only,
+   so text, controls and connection indicators stay sharp. */
+:root[data-glass="1"] {
+  --dialog-surface: color-mix(in srgb, var(--surface-1) var(--glass-modal, 84%), transparent);
+  --dialog-filter: blur(max(14px, var(--glass-blur, 12px) + 6px)) saturate(min(1.25, var(--glass-sat, 1)));
 }
-:root[data-glass="1"] .modalbox {
-  background: color-mix(in srgb, var(--surface-1) var(--glass-modal, 78%), transparent);
-  backdrop-filter: blur(calc(var(--glass-blur, 12px) + 6px)) saturate(var(--glass-sat, 1.55));
-  -webkit-backdrop-filter: blur(calc(var(--glass-blur, 12px) + 6px)) saturate(var(--glass-sat, 1.55));
-  box-shadow: var(--shadow-2), inset 0 1px 0 hsl(0 0% 100% / var(--glass-edge-a, 0.16));
+:root[data-glass="1"] :is(.modal, .kdmodal) {
+  background: rgba(8, 12, 22, .30);
 }
-:root[data-glass="1"] #settings-modal .modalnav,
-:root[data-glass="1"] #help-modal .helphead,
-:root[data-glass="1"] #help-modal .helppane {
+:root[data-glass="1"] :is(.modalbox, .dlgbox, .kdbox, .panelbox, .xfer-ctxmenu,
+    .tb-menu-pop, .wsctxmenu, .agselect-menu, .agpop, .agcmdpop, .search-popup, .kdtip) {
+  background: var(--dialog-surface);
+  -webkit-backdrop-filter: var(--dialog-filter);
+  backdrop-filter: var(--dialog-filter);
+  box-shadow: var(--shadow-2), inset 0 1px 0 hsl(0 0% 100% / var(--glass-edge-a, .16));
+}
+:root[data-glass="1"] .kdn-card {
+  background: color-mix(in srgb, hsl(var(--kdn-accent)) 7%, var(--dialog-surface));
+}
+:root[data-glass="1"] :is(#settings-modal, #help-modal) :is(.modalhead, .modalnav, .helppane),
+:root[data-glass="1"] :is(.kdbox, .dlgbox) :is(.cmdeditgrp, .kditem, .upg-cleanup-list) {
   background: color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent);
 }
-:root[data-glass="1"] #settings-modal .modalcontent {
+:root[data-glass="1"] :is(#settings-modal, #help-modal) .modalcontent {
   background: transparent;
+}
+:root[data-glass="1"] :is(.dlgtext, .kdfield label, .kdbox .hint, .xfer-ctxmenu-head) {
+  color: color-mix(in srgb, hsl(var(--foreground)) 45%, hsl(var(--muted-foreground)));
+}
+:root[data-glass="1"] .chip {
+  --toolbar-chip-bg: color-mix(in srgb, var(--surface-2) var(--glass-input, 66%), transparent);
+}
+:root[data-glass="1"] .xfer-tab.active {
+  background: color-mix(in srgb, var(--surface-1) var(--glass-input, 66%), transparent);
 }
 /* 背景图作用域选「仅工作区」且关闭动态氛围时，仅工作区面板保持玻璃通透，外框/侧栏回归实心 */
 :root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .titlebar {
@@ -8203,7 +8224,6 @@ html[data-tab="usb"] .params {
   -webkit-backdrop-filter: none;
 }
 :root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .navsec,
-:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .panelbox,
 :root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .qstable,
 :root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .agentpane #ag-info,
 :root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .agentpane #ag-ctx,
@@ -9847,7 +9867,7 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
 :root[data-scene] .workpane:not(.shell):not(.kbpane) {
   background: color-mix(in srgb, var(--surface-2) max(68%, var(--glass-work)), transparent);
 }
-:root[data-scene] :is(.lawrap, .ch-stage, .seqcanvas, .modalbox, .panelbox) {
+:root[data-scene] :is(.lawrap, .ch-stage, .seqcanvas) {
   background-color: color-mix(in srgb, var(--surface-1) 92%, transparent);
 }
 #ts-scenes {
