@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.73 -->
+## v0.3.73
+
+### 修复
+
+- fix(ui): join workspace panes and round exposed corners
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.72 -->
 ## v0.3.72
 
