@@ -9,11 +9,12 @@
 bingraph/
 ├─ python/
 │  └─ python.exe              Python 3.13.13 embeddable
-├─ site-packages/             锁定的 78 个 Python distributions（含 pybingraph）
+├─ site-packages/             锁定的 77 个 Python distributions（含 pybingraph）
 ├─ launcher/                  KDock 的兼容启动器与 JSON 路由
 ├─ run.py                     稳定入口
 ├─ VERSION.json               构建版本
 ├─ THIRD_PARTY_NOTICES.md     完整第三方许可清单
+├─ EXTRA_LICENSES.txt        补充署名、许可原文及原生组件源码下载
 ├─ licenses/                  Python 与各依赖的许可证副本
 └─ README.md                  本文件
 ```

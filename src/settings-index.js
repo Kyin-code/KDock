@@ -125,6 +125,7 @@ const fields = {
     ["set-open-changelog", "更新日志", "Changelog", "版本记录"],
     ["set-open-github", "项目仓库", "Repository", "GitHub 开源"],
     ["set-open-author", "作者主页", "Author profile"],
+    ["set-licenses", "开源声明与许可", "Open-source notices and licenses", "第三方 版权 依赖 致谢 third party copyright dependencies"],
     ["set-about", "许可证和构建信息", "License and build", "Apache Tauri"],
     ["set-versioning", "版本信息", "Version info", "更新渠道"],
     ["set-datadir-open", "数据目录", "Data directory", "路径 文件夹"],

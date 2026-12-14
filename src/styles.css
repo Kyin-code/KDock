@@ -6393,6 +6393,10 @@ html[data-tab="usb"] .params {
 }
 /* 设置 → 关于与数据：紧凑分层卡片 */
 #settings-modal .setpane.about-pane { gap: 12px; }
+#set-license-text {
+  white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto;
+  max-height: 38cqh; font: 12px/1.6 var(--font-mono); user-select: text;
+}
 .about-card {
   display: flex; flex-direction: column; gap: 10px;
   padding: 15px 18px;

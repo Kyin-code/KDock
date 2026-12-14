@@ -58,6 +58,9 @@
     "resources": [
       "../resources/bingraph/**/*",
       "../tools/bingraph/build-portable.ps1",
+      "../tools/bingraph/README.md",
+      "../tools/bingraph/THIRD_PARTY_NOTICES.md",
+      "../tools/bingraph/EXTRA_LICENSES.txt",
       "../tools/bingraph/requirements.txt",
       "../tools/bingraph/src/**/*"
     ]

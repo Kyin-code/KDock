@@ -9657,6 +9657,30 @@ function bindSettings() {
   if (document.getElementById("set-check-update")) {
     document.getElementById("set-check-update").onclick = () => checkAppUpdateOnStartup(true);
   }
+  // Load license texts only on request. Tauri embeds these local Vite assets in the EXE.
+  const licenses = $("set-licenses");
+  licenses.ontoggle = async () => {
+    if (!licenses.open || licenses.dataset.loaded) return;
+    const panel = $("set-license-text");
+    panel.textContent = "…";
+    try {
+      const { default: notice } = await import("../NOTICE?raw");
+      const files = [
+        new URL("../THIRD_PARTY_LICENSES.txt", import.meta.url),
+        new URL("../tools/bingraph/THIRD_PARTY_NOTICES.md", import.meta.url),
+        new URL("../tools/bingraph/EXTRA_LICENSES.txt", import.meta.url),
+      ];
+      const texts = await Promise.all(files.map(async url => {
+        const response = await fetch(url);
+        if (!response.ok) throw new Error(url.pathname + " (" + response.status + ")");
+        return response.text();
+      }));
+      panel.textContent = [notice, ...texts].join("\n\n");
+      licenses.dataset.loaded = "1";
+    } catch (error) {
+      panel.textContent = String(error);
+    }
+  };
   if (document.getElementById("set-open-github")) {
     document.getElementById("set-open-github").onclick = () => openExternal(KDOCK_REPO);
   }

@@ -110,7 +110,7 @@ try {
 
   # Keep the package notes and dependency licence inventory next to the
   # binaries. Individual dist-info license files already live in site-packages.
-  foreach ($doc in @("README.md", "THIRD_PARTY_NOTICES.md")) {
+  foreach ($doc in @("README.md", "THIRD_PARTY_NOTICES.md", "EXTRA_LICENSES.txt")) {
     $from = Join-Path $root "tools/bingraph/$doc"
     if (Test-Path $from) { Copy-Item -LiteralPath $from -Destination (Join-Path $stage $doc) -Force }
   }

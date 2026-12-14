@@ -1,7 +1,33 @@
 KDock
 Copyright 2026 KDock contributors
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+KDock's own code is licensed under Apache-2.0 (see LICENSE).
+Third-party components retain their respective copyrights and licenses.
+
+Desktop attributions and source locations
+  THIRD_PARTY_LICENSES.txt contains grouped license texts and versioned
+  source downloads for unmodified MPL-covered crates. It includes the KDock
+  license and notices for Tauri, uPlot, i18next, PDF.js, pdf-lib, KaTeX,
+  KaTeX fonts, fflate and Rust dependencies. Build tools may also appear.
+  https://github.com/Kyin-code/KDock/tree/main/docs/open-source
+  In the app, open Settings > About & data > Open-source notices and licenses.
+
+Data attribution
+  ModelDNA, Copyright 2026 RadicalNotion (tim@radicalnotion.ai)
+  https://github.com/RadicalNotion/modeldna-cli
+  Model Provenance Kit, Cisco AI Defense
+  https://github.com/cisco-ai-defense/model-provenance-kit
+  Both are Apache-2.0 sources. KDock extracts and reorganizes public
+  model-family records into src-tauri/src/agent/model_dna_atlas.json.
+  Source paths and provenance are retained in that file. KDock also queries
+  models.dev (https://github.com/anomalyco/models.dev) for provider metadata.
+
+Separately distributed analyzer
+  Windows packages include a Python child process with its own dependencies.
+  See tools/bingraph/THIRD_PARTY_NOTICES.md and tools/bingraph/EXTRA_LICENSES.txt
+  for upstream credits, license texts and pinned source downloads, including
+  PyVEX/LibVEX and Unicorn/QEMU. Keep the analyzer's licenses/ directory and
+  the original distribution notices alongside the analyzer when redistributing.
 
 --------------------------------------------------------------------------------
 1. 第三方项目与使用边界 / Third-party projects and usage boundaries
@@ -27,7 +53,7 @@ USBPcap  (https://github.com/desowin/usbpcap)
             未安装时该功能不可用，软件其余部分不受影响。
 
 Wireshark / tshark  (https://www.wireshark.org/)
-  声明许可: GPLv2（tshark 与 Wireshark 本体）；Npcap 由 Wireshark 安装包提供（其许可见 n pcap 安装目录）
+  声明许可: GPLv2（tshark 与 Wireshark 本体）；Npcap 由 Wireshark 安装包提供（其许可见 Npcap 安装目录）
   使用方式: **可选的外部组件**。KDock 不打包、不链接其代码；仅在用户自行安装后，运行时调用
             tshark.exe 并把它的 EK JSON 输出渲染成表格。未安装时「监听 → 网络」不可用。
 
@@ -36,7 +62,11 @@ opencode  (https://github.com/anomalyco/opencode) — MIT（LICENSE）
 CC Switch  (https://github.com/farion1231/cc-switch) — MIT（LICENSE）
 OxideSerial  (https://github.com/Z1R343L-D77/OxideSerial) — MIT（LICENSE）
 Codex  (https://github.com/openai/codex) — Apache-2.0（LICENSE）
-  使用方式: 仅参考交互、布局或工程做法，未复制源代码。
+FlClash  (https://github.com/concord-net/FlClash)
+DSH AgentCompare  (https://github.com/lijiaqi-AI-Product-Manager/dsh-agent-compare)
+MICU-OmniProbe  (https://github.com/zuoliangyu/MICU-OmniProbe)
+  仅作交互、布局或工程思路参考。MICU-OmniProbe 是早期实时曲线和配色的设计参考，
+  未引入其源码，不据此声明该项目的授权范围。
 
 ModelDNA  (https://github.com/RadicalNotion/modeldna-cli) — Apache-2.0（LICENSE）
 Model Provenance Kit  (https://github.com/cisco-ai-defense/model-provenance-kit) — Apache-2.0（LICENSE）
@@ -47,7 +77,7 @@ scrcpy  (https://github.com/Genymobile/scrcpy) — Apache-2.0（LICENSE）
 Android Platform Tools / adb  (https://developer.android.com/tools/releases/platform-tools) — Apache-2.0
   使用方式: 可选外部程序，由用户安装后调用，不打包、不链接。
 
-GPL 组件均以独立文件或外部程序使用；KDock 不链接、不打包其代码，也不销售或再许可第三方代码。
+本节的外部采集工具由用户另行安装。随包分发的 Python 分析器及其原生库另见第 3 节。
 
 --------------------------------------------------------------------------------
 2. 主要第三方依赖 / Bundled third-party components
@@ -101,7 +131,9 @@ KDock 的“运行结构”页使用独立子进程 `resources\bingraph`。它�
     额外声明: 同目录 NOTICE（bingraphvis、angr-utils、angr 的适配来源）
 
   angr 10.0.4 / CLE / archinfo      BSD-2-Clause
-  PyVEX 10.0.4                      BSD-2-Clause AND GPL-2.0-or-later
+  PyVEX 10.0.4 metadata             BSD-2-Clause AND GPL-2.0-or-later
+  LibVEX (inside PyVEX)             GPL-3.0-or-later per vex/LICENSE.README
+  Unicorn 2.1.4 native engine       GPLv2, includes code from QEMU
   pypcode 4.0.1                     BSD-2-Clause AND Apache-2.0 AND Zlib
   Capstone 5.0.9                    BSD-3-Clause
     https://angr.io/  https://www.capstone-engine.org/
@@ -112,7 +144,7 @@ KDock 的“运行结构”页使用独立子进程 `resources\bingraph`。它�
     Copyright (c) 2016-2025, The Cytoscape Consortium
 
   其他锁定 Python 依赖            各自上游许可证
-    完整 78 项清单、版本、许可证表达式与项目地址见：
+    Windows 环境完整 77 项清单、版本、许可证表达式与项目地址见：
     tools\bingraph\THIRD_PARTY_NOTICES.md
     发行包内副本：
     resources\bingraph\THIRD_PARTY_NOTICES.md
@@ -125,7 +157,7 @@ KDock 的“运行结构”页使用独立子进程 `resources\bingraph`。它�
 pyvex 内含 LibVEX（GPL-3.0-or-later）。KDock 不修改 LibVEX，不将它静态链接进
 KDock.exe；它只存在于独立分析器子进程中。重新分发时须保留 pyvex 包内的
 vex/LICENSE.GPL、vex/LICENSE.README 及其他许可证文件，并遵守 GPL 对 LibVEX
-及其衍生作品的要求。KDock 自身代码不因调用独立子进程而被重新许可为 GPL。
+及其衍生作品的要求。原生库的许可与 Python 包的元数据应分别核对。
 
 便携分析器的构建脚本会把 Python、各 Python distribution 的许可证、Cytoscape
 许可证文件以及完整第三方清单放入发行目录。KDock 不销售或再许可这些第三方组件。

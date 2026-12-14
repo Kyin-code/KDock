@@ -1,139 +1,101 @@
-<div align="center">
+﻿<div align="center">
 
-<img src="assets/kdock-logo.png" width="96" alt="KDock" />
+<img src="assets/kdock-logo.png" width="76" alt="" />
 
 # KDock
 
-**把串口调试、烧录、固件分析和 AI Agent 放进同一个 Windows 工作台。**
+**A Windows workbench for embedded development**
 
-从连接设备到定位问题，再到烧录和自动化，不用在多个软件之间反复复制粘贴。
+**English** · [简体中文](README.zh-CN.md)
 
 [![CI](https://github.com/Kyin-code/KDock/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Kyin-code/KDock/actions/workflows/ci.yml)
-[![Pre-release](https://img.shields.io/badge/release-test--latest-orange)](https://github.com/Kyin-code/KDock/releases/tag/test-latest)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-![Platform](https://img.shields.io/badge/platform-Windows%20x64-lightgrey)
-![Tauri](https://img.shields.io/badge/Tauri-2-24C8DB)
+[![Windows x64](https://img.shields.io/badge/Windows-x64-1373c5)](https://github.com/Kyin-code/KDock/releases/tag/test-latest)
+[![Pre-release](https://img.shields.io/badge/download-test--latest-e68b26)](https://github.com/Kyin-code/KDock/releases/tag/test-latest)
+[![Apache 2.0](https://img.shields.io/badge/license-Apache--2.0-407a62)](LICENSE)
 
-**中文** ｜ [English](README.en.md)
+[Download](https://github.com/Kyin-code/KDock/releases/tag/test-latest) · [Changelog](CHANGELOG.md) · [Open-source credits](docs/open-source/README.md) · [Report an issue](https://github.com/Kyin-code/KDock/issues)
 
 </div>
 
-## 为什么是 KDock
+A board now takes **267 ms** to boot instead of **184 ms**. Capture both runs over UART, search for the first retry, then trace the initialization code in the firmware call graph. KDock keeps the logs, analysis tools and Agent conversation in the same window.
 
-- **一条链路贯穿调试流程**：串口、网络、SSH、设备文件、烧录、固件分析和仪器共享同一套上下文。
-- **Agent 不只写建议**：它能调用 KDock 的真实工具，读写工程、操作设备、执行命令，并按权限等待确认。
-- **面向嵌入式现场**：从 ELF/BIN 调用链到寄存器、逻辑波形和固件升级，重点解决桌面上真实发生的调试工作。
+![Transfer view comparing two serial boot logs in the Maple Lake theme](docs/images/readme-overview.png)
 
-## 2 分钟上手
+*Screenshots show the current UI with sample logs, a simulated Agent conversation and demo firmware data.*
 
-1. 打开 [test-latest](https://github.com/Kyin-code/KDock/releases/tag/test-latest)。
-2. 下载 `KDock-*-win-x64.zip`，解压后运行 `KDock.exe`。
-3. 在“传输”页连接串口或网络；其他页面按 `F1` 查看当前功能说明。
+## Try KDock
 
-也提供 `KDock_*_x64-setup.exe` 安装包。需要 Windows x64 和 WebView2 Runtime。
+1. Download the **portable ZIP** from [test-latest](https://github.com/Kyin-code/KDock/releases/tag/test-latest). Extract the whole folder and run `KDock.exe`. Choose the **x64 setup EXE** if you prefer an installer.
+2. Open **Transfer**, select your port and baud rate, then click **Connect**. Without a board, open **Advanced tools → Logic analyzer → Load demo** to explore decoded waveforms.
+3. Press **Ctrl+Shift+F** to search settings, buffered logs and saved Agent messages. Try `"I2C retry"` for an exact phrase. Select a result to jump to its source. **F1** opens help for the current page.
 
-> 当前是自动构建的 Pre-release，程序未签名，首次运行可能出现 SmartScreen。
-> 更新由应用内下载并校验 SHA-256，安装前仍需手动确认。
+> Windows x64 and WebView2 Runtime are required. The rolling test build is unsigned and may trigger SmartScreen. In-app updates verify the download's SHA-256 and ask before installation.
 
-## 能做什么
+## Investigate a slow boot
 
-| 场景 | 能力 |
+| Find the log entry | Compare both runs |
 | --- | --- |
-| 连接与传输 | 串口、TCP/UDP、SSH、USBPcap、tshark、FTP/FTPS/TFTP |
-| 设备与烧录 | `.fw` 升级、厂商 Bootloader、OpenOCD/J-Link/pyOCD/WCH-Link、ADB |
-| 固件分析 | ELF/BIN 运行结构、函数调用链、上下游高亮、CFG、中断与 RTOS 识别 |
-| 仪器与数据 | 示波器、逻辑分析仪、实时图表、批量文本、计算器、中控编排 |
-| Agent 与自动化 | 工作区、技能、MCP、共享浏览器、Windows UI 自动化、子 Agent、命令沙箱、定时任务 |
+| ![Search across settings, logs and Agent messages](docs/images/readme-search.png) | ![Agent comparing two boot logs by stage](docs/images/readme-agent.png) |
+| Search results include the source and surrounding text. | The sample comparison narrows the 83 ms regression to 82 ms in sensor initialization. |
 
-Agent 支持 OpenAI-compatible 与 Anthropic 接口，可接入自己的模型供应商。
+| Follow the call chain | Inspect the signal |
+| --- | --- |
+| ![Firmware call chain starting at main](docs/images/readme-runtime.png) | ![Logic analyzer demo with UART, PWM, I²C and SPI](docs/images/readme-logic.png) |
+| Open an ELF or BIN and follow callers or callees. | Check the retry against a capture or load a built-in demo. |
 
-[Agent 文件、图片和报告指南](docs/14-Agent文件与报告.md)涵盖多模态输入、PDF 与 Office 文档、封装绘图、LaTeX 编译和成果版本。
-常用调试步骤可以固化成工作流、技能或 `AGENTS.md`，下次直接复用。
+## What else can I do?
 
-## 从源码编译
+- **Connect and capture.** Work with serial ports, TCP, UDP, SSH and file transfers. Inspect USB and network traffic with optional capture tools.
+- **Program and measure.** Flash firmware, inspect RTOS tasks, plot live data and automate repeatable steps with workflows.
+- **Work with an Agent.** Configure an OpenAI-compatible or Anthropic provider under **Settings → Model & provider**. Read PDFs and Office documents, attach images, draw component packages and export versioned reports. Vision requires a compatible model. LaTeX compilation uses a separately installed Tectonic.
+- **Control access.** Review tool approvals and choose a workspace. Log excerpts, attachments and tool output can be sent to your configured provider. Check the contents before sharing sensitive data.
 
-需要 Windows x64、Node.js 18+、Rust 1.80+（MSVC 工具链）和 Tauri 2 依赖。
+<details>
+<summary>Appearance · eight full-window scenes, terminal palettes and UI scaling</summary>
+
+![Settings showing eight scenes and a live appearance preview](docs/images/readme-settings.png)
+
+</details>
+
+## Build on Windows
+
+Use Node.js 22.13+ (24 recommended), npm, stable Rust with the MSVC toolchain, Visual Studio C++ Build Tools, WebView2 and PowerShell 7. The analyzer preparation step downloads roughly 500 MB on first use.
 
 ```powershell
 git clone https://github.com/Kyin-code/KDock.git
 cd KDock
 npm ci
-
-# 首次构建“运行结构”分析器，约 500 MB
 pwsh -NoProfile -ExecutionPolicy Bypass -File tools/bingraph/build-portable.ps1 -NoGraphviz
-
-# 开发
 npm run tauri dev
+```
 
-# 测试
+Run the checks and build the local installer with these commands.
+
+```powershell
+npm run build
 npm run test:vite:pages
-cargo test --workspace --locked
-
-# 正式出包（自动递增版本）
+cargo test --workspace --locked -- --test-threads=1
 npm run tauri build
 ```
 
-产物位于：
+Local packaging keeps the checked-out version. The installer is written to `target/release/bundle/nsis/`. Official release CI manages version changes through Semifold.
 
-```text
-target/release/kdock.exe
-target/release/bundle/nsis/KDock_<version>_x64-setup.exe
-```
+## Guides and contributions
 
-不要直接用 `cargo build --release` 代替 Tauri 打包；前端资源不会完整进入安装包。
+The detailed guides are in Chinese. [Firmware packages](docs/01-固件包格式与打包算法.md) · [Flashing](docs/05-烧录-外部烧录器.md) · [File transfer](docs/06-设备文件传输.md) · [Logic analyzer](docs/09-逻辑分析仪-准确性与解码自测.md) · [Runtime graph](docs/10-固件运行结构分析器.md) · [Reasoning modes](docs/11-模型思考强度与测试.md) · [Agent files and reports](docs/14-Agent文件与报告.md)
 
-## 界面展示
+Include the KDock version, Windows version and redacted reproduction steps in [issues](https://github.com/Kyin-code/KDock/issues). For pull requests, include relevant tests and update the help and third-party notices when applicable.
 
-> 截图仅展示界面；实际操作以应用内 `F1` 帮助为准。
+## Open-source credits
 
-| 运行结构分析 | 逻辑分析仪 |
-| --- | --- |
-| ![运行结构](docs/images/readme-runtime.png) | ![逻辑分析仪](docs/images/readme-logic.png) |
+KDock is licensed under [Apache-2.0](LICENSE). Thank you to the projects behind the desktop, analysis and Agent tools.
 
-## 项目结构
+- **Desktop and charts** · [Tauri](https://github.com/tauri-apps/tauri) · [serialport-rs](https://github.com/serialport/serialport-rs) · [uPlot](https://github.com/leeoniya/uPlot) · [RustCrypto](https://github.com/RustCrypto)
+- **Documents** · [PDF.js](https://github.com/mozilla/pdf.js) · [pdf-lib](https://github.com/Hopding/pdf-lib) · [KaTeX](https://github.com/KaTeX/KaTeX) · [fflate](https://github.com/101arrowz/fflate)
+- **Firmware analysis** · [Python](https://github.com/python/cpython) · [pybingraph](https://github.com/manelfx/pybingraph) · [angr](https://github.com/angr/angr) · [Cytoscape.js](https://github.com/cytoscape/cytoscape.js)
+- **Design references** · [opencode](https://github.com/anomalyco/opencode) · [CC Switch](https://github.com/farion1231/cc-switch) · [OxideSerial](https://github.com/Z1R343L-D77/OxideSerial) · [Codex](https://github.com/openai/codex) · [MICU-OmniProbe](https://github.com/zuoliangyu/MICU-OmniProbe) · [Calculator](https://github.com/microsoft/calculator)
+- **Model data** · [ModelDNA](https://github.com/RadicalNotion/modeldna-cli) · [Model Provenance Kit](https://github.com/cisco-ai-defense/model-provenance-kit) · [models.dev](https://github.com/anomalyco/models.dev)
 
-```text
-src/                    Vite 前端
-src-tauri/              Tauri 2 / Rust 后端与 Agent
-crates/kdock-core/      串口、HEX、行尾、会话等核心库
-tools/bingraph/         便携固件分析器源码与构建脚本
-resources/bingraph/     构建产物，不进入 Git
-docs/                   协议、算法与功能文档
-```
+**[Full repository index and integration notes](docs/open-source/README.md)** · [Rust](docs/open-source/rust.md) · [npm](docs/open-source/npm.md) · [Python](docs/open-source/python.md)
 
-## 参与贡献
-
-- 遇到问题请提交 Issue，带上 KDock 版本、系统版本和相关日志。
-- 提交 PR 前请运行 `npm run test:vite:pages`、`npm run build` 和 `cargo test --workspace --locked`。
-- 新功能请尽量同时补充帮助文档、测试和必要的第三方许可说明。
-
-## 开源依赖与许可
-
-KDock 自身采用 [Apache-2.0](LICENSE)。主要开源依赖：
-
-| 项目 | 用途 | 许可 |
-| --- | --- | --- |
-| [Tauri](https://github.com/tauri-apps/tauri) | 桌面框架 | MIT OR Apache-2.0 |
-| [uPlot](https://github.com/leeoniya/uPlot) | 实时曲线 | MIT |
-| [pybingraph](https://github.com/manelfx/pybingraph) | 固件函数/CFG 分析 | BSD-2-Clause |
-| [angr](https://angr.io/) | 二进制分析与符号执行 | BSD-2-Clause |
-| [Python](https://www.python.org/) | 便携分析器运行时 | PSF-2.0 |
-| [Cytoscape.js](https://js.cytoscape.org/) | 分析器离线页面图形 | MIT |
-
-固件分析器运行在独立 Python 子进程中。发行包保留 78 个 Python distributions
-的许可证与第三方声明；`pyvex` 内含的 LibVEX（`GPL-2.0-or-later`）未被修改，
-仅在该独立进程中使用。完整边界见 [NOTICE](NOTICE) 与
-[第三方清单](tools/bingraph/THIRD_PARTY_NOTICES.md)。
-
-USBPcap、tshark、sigrok、ADB/scrcpy、DSView、J-Link、OpenOCD 等为可选外部工具。
-KDock 只调用用户安装的程序，不打包或再许可其代码。
-
-## 文档
-
-- [固件包与升级协议](docs/01-固件包格式与打包算法.md)
-- [烧录与外部烧录器](docs/05-烧录-外部烧录器.md)
-- [设备文件传输](docs/06-设备文件传输.md)
-- [逻辑分析仪自测](docs/09-逻辑分析仪-准确性与解码自测.md)
-- [固件运行结构分析器](docs/10-固件运行结构分析器.md)
-- [模型思考强度与测试](docs/11-模型思考强度与测试.md)
-- [更新日志](CHANGELOG.md)
+The separately running firmware analyzer includes LibVEX and the Unicorn engine. Their source downloads and terms are in the [analyzer notices](tools/bingraph/THIRD_PARTY_NOTICES.md). See [NOTICE](NOTICE) and the [desktop license texts](THIRD_PARTY_LICENSES.txt) for attributions and source locations.

@@ -185,10 +185,15 @@ jobs:
           if (-not (Test-Path resources/bingraph/THIRD_PARTY_NOTICES.md)) {
             throw "portable analyzer third-party notices are missing"
           }
+          if (-not (Test-Path resources/bingraph/EXTRA_LICENSES.txt)) {
+            throw "portable analyzer is missing supplementary licenses"
+          }
           if (Test-Path resources/bingraph/build-tools) {
             throw "portable analyzer leaked temporary build tools"
           }
           $py = "resources/bingraph/python/python.exe"
+          & $py scripts/stage-analyzer-sources.py
+          if ($LASTEXITCODE -ne 0) { throw "portable analyzer source verification failed" }
           $check = & $py -c "import sys; assert 'build-tools' not in ' '.join(sys.path); import angr, bingraph; print(sys.version.split()[0], angr.__version__, bingraph.__version__)"
           if ($LASTEXITCODE -ne 0) {
             throw "portable analyzer import self-check failed"
@@ -270,7 +275,13 @@ jobs:
           Copy-Item resources/bingraph/* "pack/$name/resources/bingraph" -Recurse -Force
           New-Item -ItemType Directory -Force "pack/$name/tools/bingraph" | Out-Null
           Copy-Item tools/bingraph/* "pack/$name/tools/bingraph" -Recurse -Force
-          Copy-Item README.md "pack/$name/README.md" -Force
+          Copy-Item README.md, README.zh-CN.md, THIRD_PARTY_LICENSES.txt, CHANGELOG.md -Destination "pack/$name/" -Force
+          New-Item -ItemType Directory -Force "pack/$name/docs/images", "pack/$name/docs/open-source" | Out-Null
+          Copy-Item docs/*.md "pack/$name/docs/" -Force
+          Copy-Item docs/images/readme-*.png "pack/$name/docs/images/" -Force
+          Copy-Item docs/open-source/*.md "pack/$name/docs/open-source/" -Force
+          New-Item -ItemType Directory -Force "pack/$name/assets" | Out-Null
+          Copy-Item assets/kdock-logo.png "pack/$name/assets/" -Force
           Copy-Item LICENSE "pack/$name/LICENSE" -Force
           Copy-Item NOTICE "pack/$name/NOTICE" -Force
           if (-not (Test-Path "pack/$name/resources/bingraph/python/python.exe")) {

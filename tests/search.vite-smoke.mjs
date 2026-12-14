@@ -90,6 +90,16 @@ try {
       await page.waitForSelector(selector + ".found-setting, .found-setting " + selector);
       await page.click("#settings-close");
     }
+    await page.click("#tb-search");
+    await input.fill("third party copyright");
+    await page.click('#global-results [data-kind="settings"]');
+    await page.locator("#set-licenses summary").click();
+    await page.waitForFunction(() => document.getElementById("set-licenses").dataset.loaded === "1");
+    const credits = await page.locator("#set-license-text").textContent();
+    for (const item of ["KDock contributors", "https://static.crates.io/crates/serialport/", "LibVEX", "Unicorn", "The Cytoscape Consortium"]) {
+      assert.ok(credits.includes(item), "missing license or attribution: " + item);
+    }
+    await page.click("#settings-close");
     assert.deepEqual(errors,[]);
     console.log(lang, "menu hit tests, all sources, literal matching, stale requests, navigation passed");
     await page.close();
