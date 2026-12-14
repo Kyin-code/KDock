@@ -1525,6 +1525,30 @@ try {
   const created = await app.locator(".seqnode.sel").boundingBox({timeout:3000});
   assert.ok(Math.abs(created.x + created.width/2 - px) < 4 && created.y <= py && py <= created.y + created.height,
     JSON.stringify({created,px,py}));
+  const hoverPort = async selector => {
+    const port = app.locator(selector);
+    const {x,y,width,height} = await port.boundingBox();
+    await app.mouse.move(x + width/2, y + height/2);
+    await app.waitForSelector(selector + ".snap");
+    return port;
+  };
+  const output = await hoverPort(".seqnode.k-start .seqport.out");
+  assert.equal(await output.evaluate(el => getComputedStyle(el,"::after").animationName), "none");
+  await app.emulateMedia({reducedMotion:"no-preference"});
+  const ring = await output.evaluate(el => {
+    const style = getComputedStyle(el,"::after");
+    const r = el.getBoundingClientRect();
+    return [style.animationIterationCount, style.pointerEvents,
+      document.elementFromPoint(r.x + r.width/2, r.y + r.height/2) === el];
+  });
+  assert.deepEqual(ring, ["infinite","none",true]);
+  await app.mouse.down();
+  const input = await hoverPort(".seqnode.k-step .seqport.in");
+  assert.notEqual(await input.evaluate(el => getComputedStyle(el,"::after").animationName), "none");
+  await app.mouse.up();
+  await app.waitForSelector(".seqedge.sel");
+  assert.equal(await app.locator(".seqport.snap").count(), 0);
+  await app.emulateMedia({reducedMotion:"reduce"});
   await setScale("1");
   await app.setViewportSize({width:900,height:600});
   await show("calc", "#calc-pad button");

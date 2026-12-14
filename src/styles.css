@@ -1716,11 +1716,22 @@ html.noparam[data-tab="agent"] .split {
 .seqport.snap {
   border-color: hsl(var(--primary));
   background: hsl(var(--primary) / 0.16);
-  outline: 2px dashed hsl(var(--primary) / 0.95);
-  outline-offset: 4px;
   box-shadow: 0 0 0 5px hsl(var(--primary) / 0.12), 0 0 12px hsl(var(--primary) / 0.55);
   transform: scale(1.18);
 }
+/* 只旋转端口外环，吸附范围和连线锚点保持不动。 */
+.seqport.snap::after {
+  content: ""; position: absolute; inset: -8px; border-radius: 50%;
+  pointer-events: none;
+  border: 2px dashed hsl(var(--primary));
+  border-right-color: hsl(var(--primary) / .48);
+  border-bottom-color: hsl(var(--primary) / .68);
+  border-left-color: hsl(var(--primary) / .86);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .seqport.snap::after { animation: spin 3.6s linear infinite; }
+}
+.seqport.out.snap + .seqport-lb { bottom: -32px; color: hsl(var(--primary)); }
 .seqport.in { top: -9px; left: calc(50% - 7.5px); }
 .seqport.out { bottom: -9px; }
 .seqport-lb { position: absolute; bottom: -24px; transform: translateX(-50%); font-size: 9.5px; color: hsl(var(--muted-foreground)); white-space: nowrap; pointer-events: none; }
