@@ -32,6 +32,9 @@
   --input: var(--border);
   --ring: var(--primary);
   --radius: 1.1rem;
+  /* 外露的面板和内部条目各用一档圆角。贴合的分栏与连续工具行保持直角。 */
+  --panel-radius: 12px;
+  --row-radius: 8px;
 
   /* 层级递进：页面 --background < 面板 surface-1 < 卡片/工作区 surface-2 < 控件 surface-3
      色相由 JS 按当前配色写入 --tint-h，7 套配色下都是"同一色系层层加亮" */
@@ -177,7 +180,7 @@ body {
   background: var(--surface-1);
   box-shadow: 0 4px 14px rgba(73, 93, 142, 0.08);
 }
-.surface-card { border-radius: 12px; box-shadow: 0 3px 12px rgba(73, 93, 142, 0.08); }
+.surface-card { border-radius: var(--panel-radius); box-shadow: 0 3px 12px rgba(73, 93, 142, 0.08); }
 .surface-popover {
   border-color: hsl(var(--border) / 0.8);
   background: var(--surface-overlay);
@@ -371,9 +374,12 @@ body {
 /* 左中右：导航 | 操作区 | 参数区（两条拖动条都能调宽） */
 .split {
   flex: 1; display: grid;
-  grid-template-columns: var(--nav-w, 176px) 5px minmax(0, 1fr) 5px var(--param-w, 330px);
+  /* 各页只改栏宽，避免折叠参数区后仍保留空列。 */
+  --nav-track: var(--nav-w, 176px);
+  --param-track: var(--param-w, 330px);
+  grid-template-columns: var(--nav-track) 0px minmax(0, 1fr) 0px var(--param-track);
   grid-template-rows: minmax(0, 1fr);      /* 内容为零高度的页(如捕获)也要撑满，否则会塌成一条 */
-  gap: 4px; min-height: 0; padding: 0 10px 10px;
+  gap: 0; min-height: 0; padding: 0;
 }
 .nav, .work, .params { min-height: 0; }
 .nav { border-radius: 12px; border: 1px solid hsl(var(--border) / 0.5); background: var(--surface-1); padding: 8px 7px; overflow: auto; }
@@ -397,7 +403,7 @@ body {
 .shot { max-width: 100%; max-height: 100%; image-rendering: pixelated; border-radius: 8px; }
 .capview {
   flex: 1; min-height: 0; overflow: hidden; position: relative;
-  border-radius: 12px; border: 1px solid hsl(var(--border) / 0.5); background: #000;
+  border-radius: var(--panel-radius); border: 1px solid hsl(var(--border) / 0.5); background: #000;
   display: flex;                       /* 让里面的空态提示能撑满整块（原来它只有一行高，虚线缩成一条窄条） */
 }
 /* 还没开始采集时那句提示：铺满整块、虚线也铺满、文字居中 */
@@ -534,12 +540,19 @@ html[data-fs="1"] .capbar { display: none; }
   .navitem > .navico { width: 14px; height: 14px; flex-basis: 14px; }
   .navitem { font-size: 12px; padding: 0 7px; gap: 7px; }
 }
+/* 分隔条占零宽网格列，8px 命中区跨在两栏上，底色始终相接。
+   左侧仅覆盖 3px，留出紧邻接缝的滚动条。 */
 .gutter {
-  align-self: stretch; cursor: col-resize; border-radius: 999px;
-  background: linear-gradient(180deg, transparent, hsl(var(--border) / 0.55), transparent);
-  transition: background .16s ease;
+  position: relative; z-index: 2; align-self: stretch; justify-self: start;
+  width: 8px; margin-inline-start: -3px; cursor: col-resize; touch-action: none;
 }
-.gutter:hover { background: hsl(var(--primary) / 0.45); }
+.gutter::before {
+  content: ""; position: absolute; inset-block: 0; inset-inline-start: 3px;
+  width: 1px; background: var(--surface-line-soft); pointer-events: none;
+}
+.gutter:is(:hover, .dragging)::before {
+  inset-inline-start: 2px; width: 2px; background: hsl(var(--primary) / .8);
+}
 .nav, .params { container-type: inline-size; }
 .left {
   display: flex; flex-direction: column; min-height: 0;
@@ -699,7 +712,7 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 .adv > summary::-webkit-details-marker, .more > summary::-webkit-details-marker { display: none; }
 .adv[open] > summary { margin-bottom: 6px; }
 
-.card { margin-top: 12px; padding: 10px 12px; border-radius: 12px; border: 1px solid hsl(var(--border) / 0.55); background: var(--surface-2); }
+.card { margin-top: 12px; padding: 10px 12px; border-radius: var(--panel-radius); border: 1px solid hsl(var(--border) / 0.55); background: var(--surface-2); }
 .cardtitle {
   display: flex; align-items: center; gap: 6px;
   color: hsl(var(--muted-foreground)); font-size: 11.5px; letter-spacing: .6px;
@@ -1059,7 +1072,10 @@ input.qsinput, .qsinput { flex: 1 1 auto; width: auto; min-width: 0; height: 26p
    这样窗口缩一点不会突然跳上去/跳下来（以前 1180 就跳，作者那套缩放下约等于物理 1480px）；
    用户自己拖过的宽度也尊重，只是在这段里加个上限，别把中间挤没。 */
 @container app (max-width: 1180px) {
-  .split { grid-template-columns: min(var(--nav-w, 176px), 15rem) 5px minmax(0, 1fr) 5px min(var(--param-w, 330px), 19rem); }
+  .split {
+    --nav-track: min(var(--nav-w, 176px), 15rem);
+    --param-track: min(var(--param-w, 330px), 19rem);
+  }
   .nav { padding: 6px 5px; }
 }
 
@@ -1071,13 +1087,16 @@ input.qsinput, .qsinput { flex: 1 1 auto; width: auto; min-width: 0; height: 26p
   .split {
     /* 这里必须用 --nav-w：JS 拖左栏写的就是它（以前写 --left-w，这个变量没人写，
        结果 ≤1180px 的窗口里拖左栏完全没反应） */
-    grid-template-columns: min(var(--nav-w, 156px), 200px) 6px minmax(0, 1fr);
+    --nav-track: min(var(--nav-w, 156px), 200px);
+    grid-template-columns: var(--nav-track) 0px minmax(0, 1fr);
     grid-template-rows: minmax(45cqh, 1fr) auto;   /* 工作区（工具主体）至少留 calc(var(--app-vh) * 45)，别被下面那条挤没 */
   }
   /* 参数区被手动或 Agent 窄窗自动折叠时，第二行也要彻底消失，
      否则显式 grid 行仍会保留一条空白，Agent 看起来像整体上移了。 */
   html.noparam .split { grid-template-rows: minmax(0, 1fr); }
   .split > #gutter-r { display: none; }
+  /* 参数面板换行后接缝横向延续。Agent 的浮动检查器有自己的完整外框。 */
+  html:not([data-tab="agent"]) .split > .params { border-block-start: 1px solid var(--surface-line-soft); }
   /* 参数区这一行的高度：原来给到 calc(var(--app-vh) * 42)（600px 高的窗口就是 252px），把工作区挤到只剩 276px ——
      传输卡自己就要 255px 打底（头 32 + 工具行 81 + 输入 132 + 收口 10），输出区直接没地方，
      最后输入框下半截被切到窗口外面（实测 card 276 / 溢出 75px）。压到 calc(var(--app-vh) * 30) 之后 900x600 实测是
@@ -1123,7 +1142,7 @@ input.qsinput, .qsinput { flex: 1 1 auto; width: auto; min-width: 0; height: 26p
     height: min(45cqh, 360px, calc(100% - var(--agent-input-height, 320px) - 80px));
     max-height: none;
     border: 1px solid var(--surface-line);
-    border-radius: 14px;
+    border-radius: var(--panel-radius);
     box-shadow: var(--shadow-2);
   }
   [data-work="agent"] .agcomposer {
@@ -1176,7 +1195,6 @@ html.noparam[data-tab="agent"] .split {
    以前写的是 1000 —— 于是 980~1000 这段里 .split 只有 3 列，而 split 有 5 个子项，
    参数区和右拖动条被挤进"隐式行"，实测工作区高度直接变 0、参数区只有 24px 宽。 */
 @container app (max-width: 980px) {
-  .split { grid-template-columns: min(var(--nav-w, 156px), 200px) 6px minmax(0, 1fr); padding: 0 8px 8px; }
   .topbar { padding: 0 10px; height: 42px; }
   #status-chip { max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .trow { gap: 6px; }
@@ -1910,7 +1928,7 @@ html.noparam[data-tab="agent"] .split {
   padding: 8px 10px;
   background: var(--surface-3);
   border: 1px solid var(--surface-line);
-  border-radius: 12px;
+  border-radius: var(--panel-radius);
 }
 .framebox.grow { flex: 1 1 auto; }
 .framebox .seqlog { background: var(--surface-1); border-radius: 8px; padding: 6px 8px; }
@@ -1921,7 +1939,7 @@ html.noparam[data-tab="agent"] .split {
   padding: 4px 5px 6px;
   background: var(--surface-2);
   border: 1px solid var(--surface-line-soft);
-  border-radius: 12px;
+  border-radius: var(--panel-radius);
 }
 .navsec .navgroup { padding: 6px 8px 4px; }
 .navsec .navitem { width: 100%; }
@@ -2068,15 +2086,9 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .cmdpane .cmdtable { flex: 1 1 auto; min-height: 0; overflow: auto; }
 .cmdpane .dirinput { width: 100%; }
 
-/* ================= 左栏靠边（去掉二级菜单的"框框"）+ 日志可拖拽 ================= */
-.split { padding: 0 10px 10px 0; }                 /* 左侧不留缝，贴住窗口左边 */
-.nav {
-  border-radius: 0 14px 14px 0;                    /* 只有右边圆角 */
-  border-left: none; padding: 6px 0; gap: 0;
-}
-.navsec { background: none; border: none; border-radius: 0; padding: 0; margin-bottom: 6px; }
-.navsec .navgroup { padding: 8px 14px 4px; }
-.navitem { border-radius: 0 10px 10px 0; padding: 0 12px 0 14px; }
+/* 侧栏分组与高级工具 */
+.navsec { background: none; border: none; border-radius: var(--row-radius); padding: 0; }
+.navsec .navgroup { padding: 8px 10px 4px; }
 .navadvanced-toggle { margin-top: 2px; }
 .navadvanced-toggle.has-active { color: hsl(var(--primary)); }
 .navcount {
@@ -2093,27 +2105,23 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 }
 #nav-advanced-toggle.open .navchev { transform: rotate(90deg); }
 .navadvanced .navgroup { padding-left: 22px; }
-.navadvanced .navitem { padding-left: 22px; }
+.navadvanced .navitem { padding-left: 18px; }
 /* 日志框：默认高度 + 拖拽把手 */
 .framebox.logbox { flex: 0 0 auto; height: 148px; min-height: 66px; }
 .framebox.logbox .seqlog { flex: 1 1 auto; min-height: 0; max-height: none; overflow: auto; }
 .vsplit {
-  flex: 0 0 auto; height: 7px; margin: 1px 0; cursor: ns-resize; border-radius: 4px;
-  background: var(--surface-line-soft);
+  flex: 0 0 auto; height: 7px; margin: 1px 0; cursor: ns-resize; position: relative;
 }
-.vsplit:hover, .vsplit.dragging { background: hsl(var(--primary) / 0.55); }
+.vsplit::after {
+  content: ""; position: absolute; inset: 0; margin: auto;
+  width: min(46px, 60%); height: 2px; border-radius: 2px;
+  background: hsl(var(--muted-foreground) / .4);
+}
+.vsplit:is(:hover, .dragging)::after { background: hsl(var(--primary)); }
 
 /* ========== 大功能区用"线条"分隔连成一体，内部控件才用圆角矩形 ========== */
-.split { gap: 0; padding: 0; }
-/* 分隔条：透明 5px（还能拖），中间画一条 1px 线 */
-.gutter {
-  background: linear-gradient(to right,
-    transparent calc(50% - 0.5px), var(--surface-line-soft) calc(50% - 0.5px),
-    var(--surface-line-soft) calc(50% + 0.5px), transparent calc(50% + 0.5px));
-}
-.gutter:hover { background: hsl(var(--primary) / 0.45); }
 .nav {
-  border: none; border-radius: 0; background: var(--surface-1); padding: 6px 0 0; gap: 0;
+  border: none; border-radius: 0; background: var(--surface-1); padding: 6px 4px 0; gap: 0;
 }
 .work { padding: 10px 12px; }
 /* 工作区不再是一张张浮起来的卡片，就是纯内容区（线条分隔） */
@@ -2124,7 +2132,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .params { background: var(--surface-1); border: none; border-radius: 0; padding: 12px 12px 18px; }
 
 /* ========== 左栏二级菜单：紧凑一点 + 底部设置齿轮 ========== */
-.navitem { height: 30px; font-size: 13px; gap: 8px; padding: 0 10px 0 12px; border-radius: 0 8px 8px 0; }
+.navitem { height: 30px; font-size: 13px; gap: 8px; padding: 0 6px 0 8px; border-radius: var(--row-radius); }
 .navitem > .navico { width: 17px; height: 17px; flex-basis: 17px; }
 .navgroup { font-size: 11px; padding: 8px 12px 3px; letter-spacing: .7px; }
 .navsec { margin-bottom: 4px; }
@@ -2133,10 +2141,6 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   border-top: 1px solid var(--surface-line-soft);
 }
 .navfoot .navitem { color: hsl(var(--muted-foreground)); }
-/*
- 说明：内部分隔线用 .gutter 的 1px 渐变实现，不再给三栏加边框/圆角，
- 这样左中右是"连在一起、用线条分开"；日志框/画布框/器件卡/按钮这些内部控件仍是圆角矩形。
-*/
 
 /* ================= 自绘窗口缩放把手（无边框窗口） ================= */
 .rsz { position: fixed; z-index: 900; }
@@ -3627,7 +3631,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .navsub .sess.more { color: hsl(var(--muted-foreground)); font-style: italic; }
 
 /* 「Agent」那一行：菜单项 + 便签按钮共用一条整行高亮（原来蓝色只铺 Half 行，很难看） */
-.navrow { border-radius: 0 10px 10px 0; }
+.navrow { border-radius: var(--row-radius); }
 .navrow:has(.navitem.active) .navitem,
 .navrow:has(.navitem.active) .navitem:hover { background: transparent; color: hsl(var(--foreground)); box-shadow: none; }
 .navrow:has(.navitem.active) .navitem > .navico { opacity: 1; }
@@ -3937,7 +3941,7 @@ input.num.ag-token-input,
    第三轮：composer 底栏、左栏会话列表、设置入口点得着
    ========================================================================== */
 /* 左栏底部"设置"整行可点（原来宽度是内容宽，只有文字那一小块能点） */
-.navfoot .navitem { width: 100%; height: 34px; border-radius: 0 10px 10px 0; }
+.navfoot .navitem { width: 100%; height: 34px; border-radius: var(--row-radius); }
 .navfoot { padding: 8px 0 10px; }
 
 /* 输入框下面那一行（附件 / 权限 / 模型 / 发送） */
@@ -4121,11 +4125,11 @@ input.num.ag-token-input,
 .reasonrow.bad b, .reasonrow.bad span { color: hsl(var(--destructive)); }
 
 /* 左栏会话列表（像 codex） */
-.navsub { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 12px; }
+.navsub { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 8px; }
 .navsub .sess {
   display: flex; align-items: center; gap: 6px;
   height: 26px; padding: 0 10px 0 12px; font-size: 12px; cursor: pointer;
-  border: 1px solid transparent; border-radius: 0 8px 8px 0; color: hsl(var(--muted-foreground));
+  border: 1px solid transparent; border-radius: var(--row-radius); color: hsl(var(--muted-foreground));
   background: none; text-align: left; width: 100%;
 }
 .navsub .sess:hover { background: var(--surface-2); color: hsl(var(--foreground)); }
@@ -4212,7 +4216,7 @@ input.num.ag-token-input,
 .navsub .wsrow {
   display: flex; align-items: center; gap: 5px; width: 100%;
   height: 28px; padding: 0 8px 0 10px; font-size: 12px; cursor: pointer;
-  border: 1px solid transparent; border-radius: 0 8px 8px 0; background: none;
+  border: 1px solid transparent; border-radius: var(--row-radius); background: none;
   color: hsl(var(--muted-foreground)); text-align: left;
 }
 .navsub .wsrow:hover { background: var(--surface-2); color: hsl(var(--foreground)); }
@@ -4220,6 +4224,19 @@ input.num.ag-token-input,
 /* 当前会话所在的工作区：跟 Agent 那一行同色系，明确"这是同一个东西" */
 .navsub .wsrow.current { background: hsl(var(--primary) / 0.16); color: hsl(var(--foreground)); }
 .navsub .wsrow.current .t { font-weight: 650; }
+/* 相邻高亮行共用一条边。中间隔有普通行时，各自恢复完整圆角。 */
+.navsub .wsrow.current:has(+ .sess.active),
+.navsec .navitem.active:has(+ .navitem:hover),
+.navsec .navitem:hover:has(+ .navitem.active) {
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+.navsub .wsrow.current + .sess.active,
+.navsec .navitem.active + .navitem:hover,
+.navsec .navitem:hover + .navitem.active {
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
 .navsub .wsrow .caret {
   flex: 0 0 auto; width: 14px; height: 14px; font-size: 9px; opacity: .7;
   display: inline-flex; align-items: center; justify-content: center; line-height: 1;
@@ -5287,13 +5304,6 @@ input.num.ag-token-input,
 }
 .calcexprin:focus { outline: 2px solid hsl(var(--ring) / 0.35); outline-offset: 0; }
 
-/* 上下拖动条：只改计算器这条（#calc-split），别动 agent / 日志那几条 .vsplit 的样子 */
-#calc-split { background: none; border-radius: 0; position: relative; }
-#calc-split::after {
-  content: ""; position: absolute; left: 50%; top: 3px; width: 46px; height: 2px;
-  transform: translateX(-50%); border-radius: 2px; background: hsl(var(--muted-foreground) / 0.35);
-}
-#calc-split:hover::after { background: hsl(var(--primary)); }
 
 /* min-height:auto（不是 0）：窗口矮的时候键区不能一直被压 —— 压不住就让计算器整页滚 */
 .calcops { flex: 1 1 0; min-height: auto; display: flex; flex-direction: column; gap: 4px; }
@@ -5623,7 +5633,7 @@ input.calcout {
 .tb-menu-group { break-inside: avoid; }
 @container app (max-width: 560px) { .tb-menu-more .tb-menu-pop { columns: 1; } }
 /* 参数区折叠（标题栏那个按钮切 html.noparam）：列数要跟着从 5 条变 3 条，否则空轨道还在占宽度 */
-html.noparam .split { grid-template-columns: var(--nav-w, 176px) 5px minmax(0, 1fr); }
+html.noparam .split { grid-template-columns: var(--nav-track) 0px minmax(0, 1fr); }
 html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; }
 #tb-params.on { color: hsl(var(--primary)); border-color: hsl(var(--primary) / 0.5); background: hsl(var(--primary) / 0.12); }
 
@@ -5635,22 +5645,21 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
 @container app (max-width: 980px) {
   .tb-page { display: none; }
   #status-chip { flex: 0 1 auto; min-width: 0; max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  html.noparam .split { grid-template-columns: min(var(--nav-w, 156px), 200px) 6px minmax(0, 1fr); }
 }
 @container app (max-width: 860px) {
   /* 左导航：纯图标条 */
-  .split { --nav-w: 54px; grid-template-columns: var(--nav-w) 6px minmax(0, 1fr); }
-  html.noparam .split { grid-template-columns: var(--nav-w, 54px) 6px minmax(0, 1fr); }
+  #gutter { pointer-events: none; } /* 图标栏宽度固定，通过 ☰ 展开。 */
+  .split { --nav-w: 54px; --nav-track: var(--nav-w); }
   .nav { padding: 8px 4px; gap: 4px; }
-  .navgroup { height: 1px; padding: 0; margin: 8px 6px 4px; background: hsl(var(--border) / 0.45); font-size: 0; letter-spacing: 0; overflow: hidden; }
-  .navitem { justify-content: center; padding: 0 4px; gap: 0; }
+  .navsec .navgroup { height: 1px; padding: 0; margin: 8px 6px 4px; background: hsl(var(--border) / 0.45); font-size: 0; letter-spacing: 0; overflow: hidden; }
+  .nav .navitem { justify-content: center; padding: 0 4px; gap: 0; }
   .navitem > span { display: none; }
   .navsub, .navrow .navmini { display: none; }
   #nav-expand { display: flex; }
   /* 点 ☰ 展开：只在这一档里临时恢复成完整导航条 */
-  html.railopen .split { grid-template-columns: 152px 6px minmax(0, 1fr); }
-  html.railopen .navgroup { height: auto; padding: 10px 11px 4px; margin: 0; background: none; font-size: 11px; letter-spacing: .7px; }
-  html.railopen .navitem { justify-content: flex-start; padding: 0 11px; gap: 9px; }
+  html.railopen .split { --nav-track: 152px; }
+  html.railopen .navgroup { height: auto; padding: 10px 8px 4px; margin: 0; background: none; font-size: 11px; letter-spacing: .7px; }
+  html.railopen .navitem { justify-content: flex-start; padding: 0 6px; gap: 6px; }
   html.railopen .navitem > span { display: inline; }
   html.railopen .navcount { display: inline-flex; }
   html.railopen .navsub { display: flex; }
@@ -5664,7 +5673,6 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
     font-size: 0; overflow: hidden; background: hsl(var(--muted-foreground) / 0.5);
   }
   #status-chip.ok { background: hsl(var(--success) / 0.95); }
-  .split { padding: 0 6px 6px; }
 }
 .navbtn {
   display: none; align-items: center; justify-content: center;
@@ -5945,9 +5953,7 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
 .usbpane > .usbtrace { flex: 1 1 auto; min-height: 0; }
 
 /* 右栏专门给设备管理器：默认更宽，但保留用户拖动；只设最小宽度，不设最大宽度 */
-html[data-tab="usb"] .split {
-  grid-template-columns: var(--nav-w, 176px) 5px minmax(0, 1fr) 5px max(var(--param-w, 420px), 380px);
-}
+html[data-tab="usb"] .split { --param-track: max(var(--param-w, 420px), 380px); }
 html[data-tab="usb"] .params {
   display: flex; flex-direction: column; overflow: hidden;
 }
@@ -5997,9 +6003,7 @@ html[data-tab="usb"] .params {
 .usbrow.problem .nm { color: hsl(var(--destructive)); }
 
 @container app (max-width: 1180px) and (min-width: 981px) {
-  html[data-tab="usb"] .split {
-    grid-template-columns: min(var(--nav-w, 176px), 15rem) 5px minmax(0, 1fr) 5px max(var(--param-w, 420px), 360px);
-  }
+  html[data-tab="usb"] .split { --param-track: max(var(--param-w, 420px), 360px); }
 }
 @container app (max-width: 980px) {
   /* 窄窗：工具栏各压成一行（需要时横向滚动），把高度留给原始数据 */
@@ -6009,11 +6013,6 @@ html[data-tab="usb"] .params {
   .usbpane #usb-local-bar > .lb:nth-child(2),
   .usbpane #usb-local-bar > label.chk,
   .usbpane #usb-cap-open { display: none; }
-  html[data-tab="usb"] .split {
-    grid-template-columns: min(var(--nav-w, 156px), 200px) 6px minmax(0, 1fr);
-    grid-template-rows: minmax(45cqh, 1fr) auto;
-  }
-  html[data-tab="usb"] .split > #gutter-r { display: none; }
   html[data-tab="usb"] .split > .params { max-height: min(48cqh, var(--param-max, 36cqh)); }
   html[data-tab="usb"] .params .parampane[data-param="usb"] {
     display: flex; flex-direction: column; column-width: auto; flex: 1; min-height: 0;

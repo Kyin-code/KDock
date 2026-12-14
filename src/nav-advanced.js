@@ -10,6 +10,7 @@ let panelEl = null;
 function refreshCount() {
   const count = document.getElementById("nav-advanced-count");
   if (!count || !panelEl) return;
+  count.hidden = !panelEl.hidden;
   count.textContent = String(
     [...panelEl.querySelectorAll(".navitem[data-tab]")].filter((el) => !el.hidden).length,
   );

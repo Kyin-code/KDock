@@ -1699,10 +1699,20 @@ try {
   await page.evaluate(() => localStorage.removeItem("kdock_nav_advanced_open"));
   await page.reload();
   await page.waitForFunction(() => document.documentElement.dataset.allPagesReady === "1");
+  const badge = page.locator("#nav-advanced-count");
   const advancedClosed = await page.locator("#nav-advanced").isHidden();
+  if (!await badge.isVisible()) throw new Error("Collapsed tools need their count");
   await page.locator("#nav-advanced-toggle").click();
   const advancedOpened = await page.locator("#nav-advanced").isVisible();
-  const advancedCount = await page.locator("#nav-advanced-count").textContent();
+  if (await badge.isVisible()) throw new Error("Expanded tools should hide their count");
+  await page.reload();
+  await page.waitForFunction(() => document.documentElement.dataset.allPagesReady === "1");
+  if (!await page.locator("#nav-advanced").isVisible() || await badge.isVisible()) {
+    throw new Error("Reload lost the expanded tool state");
+  }
+  await page.locator("#nav-advanced-toggle").click();
+  if (!await badge.isVisible()) throw new Error("Collapsing tools should restore their count");
+  const advancedCount = await badge.textContent();
   if (!advancedClosed || !advancedOpened) throw new Error("Advanced navigation did not toggle correctly");
   if (Number(advancedCount) !== 11) throw new Error(`Advanced count should be 11, got ${advancedCount}`);
 

@@ -24,6 +24,8 @@ export async function mockDesktop(page, initial = {}, lang = "zh") {
         ];
         if (cmd === "cache_delete" || cmd === "app_restart") window.destructiveCall = cmd;
         if (cmd === "list_ports") return [{ port_name: "COM7" }];
+        if (cmd === "usb_diag") return { devices: [], hubs: [], serial: [] };
+        if (cmd === "usbpcap_info") return { devices: [], installed: false };
         if (cmd === "adb_status") return { ok: false, path: "", version: "" };
         if (cmd === "agent_config_get") return { providers: [] };
         if (cmd === "agent_speed_get") return {};

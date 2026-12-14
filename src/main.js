@@ -7982,54 +7982,47 @@ function bindErrorBanner() {
 // ---------------- 左右分栏可拖动 ----------------
 /** 只保留**最小**限制：左中右各自不能被拖到 min 以下；除此之外不封顶（能一直拉大），
  *  上限只由"另外两栏还得留出自己的最小宽度"算出来 —— 不再有写死的 max。 */
-function bindOneGutter(id, cssVar, storeKey, min, otherVar, otherMin, centerMin, fromLeft) {
-  const root = document.documentElement;
-  /** 窄窗（≤1180px）里参数区被挪到第二行、不再占横向空间 —— 网格轨道从 5 条变 3 条。
-   *  判错了会怎样：继续减掉参数区的 min，左栏能拉的上限就被算小一大截（900px 窗口只剩 220px，
-   *  而窄窗的默认宽度就是 260px，一拖反而变窄），而且媒体查询里写的是 --left-w，JS 写的是
-   *  --nav-w，两边对不上 —— 干脆拖了没反应。 */
-  const stacked = () => {
-    const sp = document.querySelector(".split");
-    if (!sp) return false;
-    return getComputedStyle(sp).gridTemplateColumns.trim().split(/\s+/).length <= 3;
-  };
-  const maxFor = () => {
-    const sp = document.querySelector(".split");
-    const cs = sp ? getComputedStyle(sp) : null;
-    const total = sp
-      ? sp.clientWidth - (parseFloat(cs.paddingLeft) || 0) - (parseFloat(cs.paddingRight) || 0)
-      : window.innerWidth;
-    const other = parseInt(cs ? cs.getPropertyValue(otherVar) : "") || otherMin;
-    const reserve = stacked() ? 0 : Math.max(other, otherMin);   // 并排时才需要给另一栏留位置
-    // 别忘了中间那条分隔条自己也有宽度，漏掉它中间栏就会差几个像素被压到 min 以下
-    const gutter = el ? el.getBoundingClientRect().width : 0;
-    return Math.max(min, Math.floor(total - reserve - gutter - centerMin));
-  };
+function bindOneGutter(id, cssVar, storeKey, min, fromLeft) {
   const el = $(id);
+  if (!el) return;
+  const root = document.documentElement;
+  const split = el.parentElement;
+  const panel = fromLeft ? el.previousElementSibling : el.nextElementSibling;
+  const other = fromLeft ? split.querySelector(".params") : split.querySelector(".nav");
+  const maxFor = () => {
+    // 分隔条覆盖在接缝上，不占列宽。参数区下移、浮动或隐藏时也不占横向空间。
+    const stacked = !split.querySelector("#gutter-r").offsetWidth;
+    const reserve = fromLeft && stacked ? 0 : other.offsetWidth;
+    return Math.max(min, split.clientWidth - reserve - 420);
+  };
   const saved = Number(localStorage.getItem(storeKey) || 0);
   if (saved >= min) root.style.setProperty(cssVar, Math.min(saved, maxFor()) + "px");
-  if (!el) return;
-  let dragging = false;
-  const onMove = (e) => {
-    if (!dragging) return;
-    const raw = fromLeft ? e.clientX - 10 : window.innerWidth - e.clientX - 10;
-    const w = Math.max(min, Math.min(maxFor(), raw));
-    root.style.setProperty(cssVar, Math.round(w) + "px");
-  };
-  const stop = () => {
-    if (!dragging) return;
-    dragging = false;
-    const v = parseInt(getComputedStyle(root).getPropertyValue(cssVar)) || min;
-    localStorage.setItem(storeKey, String(v));
-    document.body.style.cursor = "";
-  };
-  el.addEventListener("pointerdown", (e) => {
-    dragging = true;
+
+  let drag = null;
+  el.addEventListener("pointerdown", e => {
+    if (e.button !== 0 || drag) return;
+    // 以按下时的栏宽为基准。点击热区任一侧均不跳动，缩放时按布局像素拖动。
+    const scale = split.getBoundingClientRect().width / split.offsetWidth || 1;
+    drag = { id: e.pointerId, x: e.clientX, width: panel.offsetWidth, max: maxFor(), scale };
+    el.setPointerCapture(e.pointerId);
+    el.classList.add("dragging");
     document.body.style.cursor = "col-resize";
     e.preventDefault();
   });
-  window.addEventListener("pointermove", onMove);
-  window.addEventListener("pointerup", stop);
+  el.addEventListener("pointermove", e => {
+    if (drag?.id !== e.pointerId) return;
+    const delta = (e.clientX - drag.x) / drag.scale * (fromLeft ? 1 : -1);
+    const width = Math.max(min, Math.min(drag.max, Math.round(drag.width + delta)));
+    root.style.setProperty(cssVar, width + "px");
+  });
+  el.addEventListener("lostpointercapture", e => {
+    if (drag?.id !== e.pointerId) return;
+    drag = null;
+    el.classList.remove("dragging");
+    document.body.style.cursor = "";
+    const width = parseInt(root.style.getPropertyValue(cssVar));
+    if (width >= min) localStorage.setItem(storeKey, String(width));
+  });
   el.addEventListener("dblclick", () => {
     root.style.removeProperty(cssVar);
     localStorage.removeItem(storeKey);
@@ -8037,9 +8030,8 @@ function bindOneGutter(id, cssVar, storeKey, min, otherVar, otherMin, centerMin,
 }
 
 function bindGutter() {
-  // (id, cssVar, storeKey, min, 另一侧的 cssVar, 另一侧 min, 中间栏 min, 从左边拖)
-  bindOneGutter("gutter", "--nav-w", "kdock_nav_w", 96, "--param-w", 260, 420, true);
-  bindOneGutter("gutter-r", "--param-w", "kdock_param_w", 260, "--nav-w", 96, 420, false);
+  bindOneGutter("gutter", "--nav-w", "kdock_nav_w", 96, true);
+  bindOneGutter("gutter-r", "--param-w", "kdock_param_w", 260, false);
 }
 
 // ---------------- 工具选项：关闭到托盘 / 开机自启 ----------------

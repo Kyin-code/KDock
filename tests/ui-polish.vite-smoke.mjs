@@ -1,3 +1,5 @@
+import assert from "node:assert/strict";
+import { mockDesktop } from "./mock-desktop.mjs";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -166,6 +168,79 @@ try {
   if (process.env.KDOCK_UI_BATCH_SHOT) {
     await page.screenshot({ path: resolve(root, process.env.KDOCK_UI_BATCH_SHOT) });
   }
+
+  // #16 — use the full app here so the real pointer handlers are installed.
+  const app = await browser.newPage({ viewport: { width: 1700, height: 960 } });
+  await mockDesktop(app);
+  await app.goto("http://127.0.0.1:" + port + "/");
+  await app.waitForFunction(() => window.__xferTabs && window.__agMeta?.length);
+  const box = sel => app.locator(sel).boundingBox();
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1, a + " should align with " + b);
+  async function checkEdges() {
+    const [split, nav, work, params] = await Promise.all([".split",".nav",".work",".params"].map(box));
+    near(nav.x, split.x);
+    near(nav.x + nav.width, work.x);
+    if (params && params.y > work.y) {
+      near(params.y, work.y + work.height);
+      near(params.width, split.width);
+      near(params.x, split.x);
+    }
+    near(work.x + work.width, params && params.y === work.y ? params.x : split.x + split.width);
+  }
+  for (const scale of [1, 1.25]) {
+    await app.evaluate(value => document.documentElement.style.setProperty("--ui-scale", String(value)), scale);
+    await checkEdges();
+    for (const [id, panel, dx] of [["#gutter",".nav",40],["#gutter-r",".params",-40]]) {
+      const handle = await box(id);
+      const before = await box(panel);
+      const x = Math.round(handle.x + 2), y = Math.round(handle.y + handle.height / 2);
+      await app.mouse.move(x, y);
+      await app.mouse.down();
+      await app.mouse.move(x + dx, y, { steps: 3 });
+      await app.mouse.up();
+      near((await box(panel)).width, before.width + Math.abs(dx));
+      await checkEdges();
+      await app.locator(id).dblclick();
+      near((await box(panel)).width, before.width);
+    }
+  }
+  await app.evaluate(() => document.documentElement.style.setProperty("--ui-scale", "1"));
+  for (const selector of [".nav",".workpane.shell",".params",".shellcard .toolbar"]) {
+    assert.equal(await app.locator(selector).evaluate(el => getComputedStyle(el).borderRadius), "0px", selector);
+  }
+  for (const selector of [".navsec",".navitem.active",".navsub .sess"]) {
+    assert.equal(await app.locator(selector).first().evaluate(el => getComputedStyle(el).borderRadius), "8px", selector);
+  }
+  for (const width of [1180, 981, 980, 860, 700]) {
+    await app.setViewportSize({ width, height: 740 });
+    await checkEdges();
+    await app.click("#tb-params");
+    await checkEdges();
+    await app.click("#tb-params");
+  }
+  assert.equal((await box(".navsec:first-of-type > .navgroup")).height, 1);
+  await app.click("#nav-expand");
+  await checkEdges();
+  assert.ok((await box(".navsec:first-of-type > .navgroup")).height > 1);
+  await app.click("#nav-expand");
+  await app.setViewportSize({ width: 1366, height: 850 });
+  await app.click('.navitem[data-tab="agent"]');
+  await app.waitForSelector(".wsrow.current + .sess.active");
+  const corners = selector => app.locator(selector).evaluate(el => {
+    const c = getComputedStyle(el);
+    return [c.borderTopLeftRadius, c.borderTopRightRadius, c.borderBottomRightRadius, c.borderBottomLeftRadius];
+  });
+  assert.deepEqual(await corners(".wsrow.current"), ["8px","8px","0px","0px"]);
+  assert.deepEqual(await corners(".sess.active"), ["0px","0px","8px","8px"]);
+  await app.click('.navitem[data-tab="usb"]');
+  await app.setViewportSize({ width: 900, height: 700 });
+  await checkEdges();
+  await app.setViewportSize({ width: 1366, height: 850 });
+  await checkEdges();
+  await app.click("#tb-params");
+  assert.equal(await box(".params"), null);
+  await checkEdges();
+  await app.close();
 
   console.log(JSON.stringify({ ok: true, progressAnimation, toolHeader, ipChipTheme, scope, batch }, null, 2));
 } finally {
