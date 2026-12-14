@@ -1,5 +1,19 @@
 # Changelog
 
+<!-- semifold:release version=0.3.76 -->
+## v0.3.76
+
+### 修复
+
+- fix(ui): match SSH history to glass fields and remove the workspace button fill
+
+### Dependencies
+
+- Update kdock-core to 0.3.76.
+<!-- semifold:release:end -->
+
+
+
 <!-- semifold:release version=0.3.75 -->
 ## v0.3.75
 
