@@ -718,7 +718,7 @@ fn sessions_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(agent_dir(app)?.join("sessions"))
 }
 
-fn session_jsonl(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+pub(super) fn session_jsonl(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     Ok(sessions_dir(app)?.join(format!("{}.jsonl", safe_id(id))))
 }
 fn session_meta(app: &AppHandle, id: &str) -> Result<PathBuf, String> {

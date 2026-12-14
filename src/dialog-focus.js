@@ -2,6 +2,7 @@
 export function bindDialogFocus(syncBrowser) {
   const stack = [];
   const targets = {
+    "search-modal": ["#search-close", "#global-search"],
     "settings-modal": ["#settings-close", ".modaltab.active"],
     "help-modal": ["#help-close", "#help-search"],
     "app-update-dlg": ["#app-update-close", "#app-update-download"],
@@ -50,7 +51,7 @@ export function bindDialogFocus(syncBrowser) {
     if (!top || e.isComposing || e.defaultPrevented) return;
     const { box, dismiss } = top;
     if (e.key === "Escape") {
-      if (box.querySelector("details[data-popover][open]")) return;
+      if (box.querySelector('details[data-popover][open], #settings-search[aria-expanded="true"]')) return;
       const btn = box.querySelector(dismiss || "[data-cancel]");
       if (!btn) return; // Standalone editor owns its dismissal.
       e.preventDefault();

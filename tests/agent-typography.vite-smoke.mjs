@@ -149,6 +149,47 @@ try {
   if (process.env.KDOCK_AGENT_SCREENSHOT) {
     await page.screenshot({ path: resolve(root, process.env.KDOCK_AGENT_SCREENSHOT), fullPage: true });
   }
+
+  // Compare live messages with the same messages grouped into a saved turn.
+  await page.evaluate(() => {
+    const chat = document.querySelector("#ag-chat");
+    const turn = document.createElement("div");
+    turn.className = "agturnblock";
+    for (const role of ["user", "assistant"]) {
+      const message = chat.querySelector(".agmsg." + role);
+      turn.append(message.cloneNode(true));
+      if (role === "assistant") message.classList.add("streaming");
+    }
+    turn.querySelector(".user .bubble").textContent = "长消息".repeat(80);
+    chat.append(turn);
+  });
+  for (const [width, height] of [[900, 600], [1280, 720], [1440, 900], [1920, 1080], [2560, 1440], [3840, 2160]]) {
+    await page.setViewportSize({ width, height });
+    const positions = await page.evaluate(() => {
+      const chat = document.querySelector("#ag-chat");
+      const rail = document.querySelector("#ag-rail").getBoundingClientRect();
+      const area = chat.getBoundingClientRect();
+      return [chat, chat.querySelector(".agturnblock")].map(parent => {
+        const rect = selector => parent.querySelector(":scope > " + selector).getBoundingClientRect();
+        const user = rect(".user .bubble");
+        const reply = rect(".assistant .bubble");
+        return {
+          left: rect(".assistant").left - reply.left,
+          right: user.right - rect(".user").right,
+          expected: area.width * 0.05,
+          railGap: rail.left - user.right,
+          headerDelta: Math.abs(rect(".assistant .head").left - reply.left),
+          overflow: chat.scrollWidth - chat.clientWidth,
+        };
+      });
+    });
+    for (const p of positions) {
+      if (Math.abs(p.left - p.right) > 1 || p.left < p.expected * 0.78 || p.left > p.expected + 1 ||
+          p.headerDelta > 1 || p.railGap < 2 || p.overflow > 1) {
+        throw new Error(`Agent message alignment at ${width}×${height}: ${JSON.stringify(p)}`);
+      }
+    }
+  }
   console.log(JSON.stringify({
     ok: true,
     selectedFont: body.family,

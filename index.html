@@ -186,6 +186,7 @@
       <div class="tb-left">
         <span class="tb-brand"><span class="tb-logo">K</span><span class="tb-name">KDock</span></span>
         <nav class="tb-menu" id="tb-menu" aria-label="应用菜单"></nav>
+        <button class="tb-icon" id="tb-search" title="全局搜索" aria-label="全局搜索"><svg class="tbs-svg" aria-hidden="true"><use href="#ni-search"></use></svg></button>
       </div>
       <div class="tb-center">
         <span class="tb-page" id="tb-page">传输</span>
@@ -256,11 +257,30 @@
     </div>
 
     <!-- 设置（原来的"配色与设置"弹层搬进来了；供应商/模型也在这里） -->
+    <div id="search-modal" class="modal" role="dialog" aria-modal="true" aria-label="全局搜索" hidden>
+      <div class="search-box">
+        <div class="search-head">
+          <svg class="modalnavico" aria-hidden="true"><use href="#ni-search"></use></svg>
+          <input id="global-search" type="search" autocomplete="off" spellcheck="false" maxlength="240" aria-label="全局搜索" placeholder="搜索设置、日志和 Agent 对话" data-en-ph="Find settings, logs and Agent conversations" role="combobox" aria-controls="global-results" aria-expanded="false" aria-autocomplete="list" />
+          <button class="tb-wbtn" id="search-close" aria-label="关闭">×</button>
+        </div>
+        <div id="global-results" role="listbox" aria-label="搜索结果"></div>
+      </div>
+    </div>
     <div id="settings-modal" class="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title" hidden>
       <div class="modalbox">
         <div class="modalhead">
-          <span class="modaltitle" id="settings-title">设置</span>
+          <div class="settings-brand"><svg class="modalnavico" aria-hidden="true"><use href="#ni-settings"></use></svg><span class="modaltitle" id="settings-title">设置</span></div>
+          <header class="settings-section-head">
+            <h2 id="set-section-title">通用</h2>
+            <span id="set-section-detail" class="modal-subtitle"></span>
+          </header>
           <span class="grow"></span>
+          <div class="settings-finder">
+            <svg class="tbs-svg" aria-hidden="true"><use href="#ni-search"></use></svg>
+            <input id="settings-search" disabled type="search" autocomplete="off" placeholder="查找设置" data-en-ph="Find settings" aria-label="查找设置" role="combobox" aria-controls="settings-results" aria-expanded="false" aria-autocomplete="list" />
+            <div class="search-popup"><div id="settings-results" role="listbox" aria-labelledby="settings-title" hidden></div></div>
+          </div>
           <button id="settings-close" class="tb-wbtn" aria-label="关闭">×</button>
         </div>
         <div class="modalbody">
@@ -270,17 +290,14 @@
               <button class="modaltab active" data-set="general">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-settings"></use></svg>
                 <span class="modaltab-copy"><b>通用</b><small>界面与运行习惯</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="theme">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-palette"></use></svg>
                 <span class="modaltab-copy"><b>主题与配色</b><small>外观与显示比例</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="shortcuts">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-keyboard"></use></svg>
                 <span class="modaltab-copy"><b>快捷键</b><small>录制与冲突检查</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
             </div>
             <div class="modalnav-group">
@@ -288,22 +305,18 @@
               <button class="modaltab" data-set="model">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-sparkles"></use></svg>
                 <span class="modaltab-copy"><b>模型与供应商</b><small>模型、密钥与能力</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="skills">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-layers"></use></svg>
                 <span class="modaltab-copy"><b>技能</b><small>流程、指导与归档</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="tools">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-sliders"></use></svg>
                 <span class="modaltab-copy"><b>工具</b><small>能力开关与检索</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="mcp">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-server"></use></svg>
                 <span class="modaltab-copy"><b>MCP</b><small>服务、请求头与测试</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
             </div>
             <div class="modalnav-group">
@@ -311,34 +324,26 @@
               <button class="modaltab" data-set="kb">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-globe"></use></svg>
                 <span class="modaltab-copy"><b>浏览器</b><small>共享首页与登录态</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="netip">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-network"></use></svg>
                 <span class="modaltab-copy"><b>网络与归属地</b><small>归属、配额与重试</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="cache">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-database"></use></svg>
                 <span class="modaltab-copy"><b>本地数据与缓存</b><small>数据目录与清理</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="help">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-help"></use></svg>
                 <span class="modaltab-copy"><b>帮助</b><small>流程与故障排查</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
               <button class="modaltab" data-set="about">
                 <svg class="modalnavico" aria-hidden="true"><use href="#ni-info"></use></svg>
                 <span class="modaltab-copy"><b>关于与数据</b><small>版本、许可与更新</small></span>
-                <span class="modaltab-arrow">›</span>
               </button>
             </div>
           </div>
           <div class="modalcontent">
-            <header class="settings-section-head">
-              <h2 id="set-section-title">通用</h2>
-            </header>
             <div class="settings-panes">
             <div class="setpane" data-setpane="general">
               <div class="cardtitle">界面</div>
@@ -348,16 +353,18 @@
               </div></div>
               <div class="cardtitle">输出与日志</div>
               <div class="trow">
-                <input id="set-output-dir" class="dirinput grow" placeholder="留空 = 默认目录（下载 / 临时目录）" />
+                <input id="set-output-dir" aria-label="输出与日志" class="dirinput grow" placeholder="留空 = 默认目录（下载 / 临时目录）" />
                 <button id="set-output-dir-pick" class="btn small">选择目录</button>
                 <button id="set-output-dir-open" class="btn small">打开</button>
               </div>
               <p class="hint" data-en="Stores logs, tool output, captures, and downloads. Created automatically if missing.">保存日志、工具输出、采集与下载文件，不存在时自动创建。</p>
               <div class="cardtitle">行为</div>
-              <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-tray" /><span class="ts-switch-track"></span><span>关闭到托盘</span></label></div>
-              <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-autostart" /><span class="ts-switch-track"></span><span>开机自启</span></label></div>
-              <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-reconnect" checked /><span class="ts-switch-track"></span><span>断线自动重连</span></label></div>
-              <div class="trow"><label class="ts-switch"><input type="checkbox" id="opt-ascii-default" /><span class="ts-switch-track"></span><span data-en="Default to ASCII mode (global)">默认开启 ASCII 交互（全局）</span></label></div>
+              <div class="settings-switches">
+                <label class="ts-switch"><input type="checkbox" id="opt-tray" /><span class="ts-switch-track"></span><span>关闭到托盘</span></label>
+                <label class="ts-switch"><input type="checkbox" id="opt-autostart" /><span class="ts-switch-track"></span><span>开机自启</span></label>
+                <label class="ts-switch"><input type="checkbox" id="opt-reconnect" checked /><span class="ts-switch-track"></span><span>断线自动重连</span></label>
+                <label class="ts-switch"><input type="checkbox" id="opt-ascii-default" /><span class="ts-switch-track"></span><span data-en="Default to ASCII mode (global)">默认开启 ASCII 交互（全局）</span></label>
+              </div>
               <p class="hint" data-en="Can be overridden per connection under Transfer → More → Interaction.">可在「传输 → 更多 → 交互」按连接单独覆盖。</p>
             </div>
             <div class="setpane" data-setpane="theme" hidden>
@@ -616,7 +623,7 @@
               <div class="cardtitle" data-en="Request budget">请求预算</div>
               <div id="netip-budget" class="aginfo"></div>
               <div class="cardtitle" data-en="Triggers and retries">触发与重试</div>
-              <div class="trow">
+              <div class="trow netip-controls">
                 <label class="lb" for="netip-retry" data-en="Retries after network loss">断网重试次数</label>
                 <input id="netip-retry" class="tight" type="number" min="0" max="10" step="1" />
                 <label class="lb" for="netip-debounce" data-en="Debounce (ms)">防抖（毫秒）</label>
@@ -717,7 +724,7 @@
             <div class="setpane" data-setpane="tools" hidden>
               <div class="cardtitle" data-en="Available tools">可用工具<span class="grow"></span><span id="set-tool-sum" class="lb"></span></div>
               <p class="hint" data-en="Disable unused tools to reduce mis-calls; changes apply to new sessions.">关闭不需要的工具可减少误调；开关对新会话生效。</p>
-              <input id="set-tool-filter" class="dirinput" placeholder="搜索工具名 / 说明" />
+              <input id="set-tool-filter" aria-label="搜索工具名 / 说明" class="dirinput" placeholder="搜索工具名 / 说明" />
               <div id="set-tool-list" class="agentlist scrollable"></div>
             </div>
 
@@ -818,7 +825,7 @@
         <div class="navsec">
           <div class="navgroup">AI</div>
           <div class="navrow">
-            <button class="navitem" data-tab="agent" title="和 KDock 一起工作"><svg class="navico" aria-hidden="true"><use href="#ni-sparkles"></use></svg><span>Agent</span></button>
+            <button class="navitem" data-tab="agent" title="和 KDock 一起工作"><svg class="navico" aria-hidden="true"><use href="#ni-sparkles"></use></svg><span>Agent</span><span id="ag-nav-unread" hidden></span></button>
             <button id="ag-ws-new" class="navmini" title="新建工作区（选一个目录）"><svg class="navico" aria-hidden="true"><use href="#ni-folder-plus"></use></svg></button>
           </div>
           <div id="ag-nav-tree" class="navsub"></div>

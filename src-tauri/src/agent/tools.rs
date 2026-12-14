@@ -2692,6 +2692,14 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             }
         }
     }
+    // tool_call announces the entire batch before approval. Only announce a
+    // terminal operation when this command has actually reached dispatch.
+    if matches!(
+        name,
+        "local_run" | "workspace_run" | "workspace_test" | "workspace_check" | "ssh_run" | "adb_shell"
+    ) {
+        let _ = ctx.app.emit("agent://terminal", json!({ "session": ctx.session }));
+    }
     if is_host(name) {
         let timeout_ms = match name {
             "env_install" | "flow_run" => 300_000,

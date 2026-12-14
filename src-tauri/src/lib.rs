@@ -5967,6 +5967,7 @@ pub fn run() {
             agent::agent_sessions,
             agent::agent_session_new,
             agent::agent_session_load,
+            agent::search::agent_search_messages,
             agent::agent_session_delete,
             agent::agent_session_rename,
             agent::agent_session_set_workspace,

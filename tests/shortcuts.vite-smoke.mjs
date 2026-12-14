@@ -37,7 +37,7 @@ try {
     customCountText: document.querySelector(".sc-custom-count")?.textContent || "",
     overflow: document.documentElement.scrollWidth - window.innerWidth,
   }));
-  if (initial.definitions !== 22 || initial.rows !== 22) {
+  if (initial.definitions !== 23 || initial.rows !== initial.definitions) {
     throw new Error(`Shortcut action list is incomplete: ${JSON.stringify(initial)}`);
   }
   if (initial.defaultLabels !== 0 || initial.customCountText !== "") {

@@ -20,6 +20,7 @@ pub mod pricing;
 pub mod materials;
 pub mod sandbox;
 pub mod schedule;
+pub mod search;
 pub mod store;
 pub mod tools;
 
@@ -3318,7 +3319,11 @@ fn run_turn(
         "agent://state",
         json!({ "running": false, "session": session_id }),
     );
-    emit(&app, "agent://done", json!({ "session": session_id }));
+    emit(
+        &app,
+        "agent://done",
+        json!({ "session": session_id, "stopped": stop.load(Ordering::Relaxed) }),
+    );
 }
 
 /// 发一条消息给 agent（后台跑，立刻返回）

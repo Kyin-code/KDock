@@ -210,6 +210,17 @@ export function createSkillsMcpStudio({
   const pick = (zh, enText) => (isEn() ? enText : zh);
   const $ = (id) => document.getElementById(id);
 
+  // Opening a short editor should keep its heading and templates visible.
+  function focusEditor(field) {
+    if (!field?.getClientRects().length) return;
+    const pane = field.closest(".settings-panes");
+    if (pane) pane.scrollTop = 0;
+    field.focus({ preventScroll: true });
+    if (pane && field.getBoundingClientRect().bottom > pane.getBoundingClientRect().bottom) {
+      field.scrollIntoView({ block: "nearest" });
+    }
+  }
+
   // ==========================================================================
   // 1. SKILLS STUDIO
   // ==========================================================================
@@ -298,7 +309,7 @@ export function createSkillsMcpStudio({
         rawText: "",
       };
       renderSkillsStudio();
-      setTimeout(() => $("sk-ed-name")?.focus(), 0);
+      focusEditor($("sk-ed-name"));
       return;
     }
     try {
@@ -319,6 +330,7 @@ export function createSkillsMcpStudio({
         rawText: String(raw || ""),
       };
       renderSkillsStudio();
+      focusEditor($("sk-ed-desc"));
     } catch (e) {
       toast(String(e), true);
     }
@@ -885,7 +897,7 @@ export function createSkillsMcpStudio({
     $("sl-btn-new").onclick = () => {
       sk.editingSlash = { isNew: true, origName: "", name: "", description: "", body: "" };
       renderSkillsStudio();
-      setTimeout(() => $("sl-ed-name")?.focus(), 0);
+      focusEditor($("sl-ed-name"));
     };
     $("sl-btn-dir").onclick = async () => {
       try {
@@ -1025,10 +1037,8 @@ export function createSkillsMcpStudio({
       }, null, 2);
     }
     renderMcpStudio();
-    setTimeout(() => {
-      if (mp.editTab === "json") $("mp-json-input")?.focus();
-      else ($("mp-f-id")?.readOnly ? ($("mp-f-url") || $("mp-f-cmd")) : $("mp-f-id"))?.focus();
-    }, 0);
+    if (mp.editTab === "json") focusEditor($("mp-json-input"));
+    else focusEditor(mp.isNew ? $("mp-f-id") : ($("mp-f-url") || $("mp-f-cmd")));
   }
 
   async function testMcpServer(id) {
@@ -1403,11 +1413,11 @@ export function createSkillsMcpStudio({
   return {
     mountSkills() {
       renderSkillsStudio();
-      void refreshSkillData();
+      return refreshSkillData();
     },
     mountMcp() {
       renderMcpStudio();
-      void refreshMcpData();
+      return refreshMcpData();
     },
     refreshAll() {
       if (sk.mounted) renderSkillsStudio();

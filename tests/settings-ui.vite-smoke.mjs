@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
+import { mockDesktop } from "./mock-desktop.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const server = await createServer({
@@ -89,7 +90,13 @@ try {
         navGroups: document.querySelectorAll(".modalnav-group").length,
         tabs: document.querySelectorAll(".modaltab").length,
         navFlex: getComputedStyle(nav).flexDirection,
-        tabMinHeight: tabStyle.minHeight,
+        tabMinHeight: parseFloat(tabStyle.minHeight),
+        navOverflow: nav.scrollHeight - nav.clientHeight,
+        visibleTabs: [...nav.querySelectorAll(".modaltab")].filter(tab => {
+          const rect = tab.getBoundingClientRect();
+          const bounds = nav.getBoundingClientRect();
+          return rect.right <= bounds.right + 1 && rect.bottom <= bounds.bottom + 1;
+        }).length,
         navIconWidth: parseFloat(getComputedStyle(document.querySelector(".modalnavico")).width),
         appNavIconWidth: parseFloat(getComputedStyle(document.querySelector(".navitem .navico")).width),
         topbarIconWidth: parseFloat(getComputedStyle(document.querySelector(".tbs-svg")).width),
@@ -107,9 +114,9 @@ try {
     const outside = state.box.left < -2 || state.box.top < -2
       || state.box.right > state.viewport.width + 2 || state.box.bottom > state.viewport.height + 2;
     const shouldStack = profile.width / profile.scale <= 760;
-    const expectedTabMinHeight = shouldStack ? "48px" : "54px";
     if (outside || state.navGroups !== 3 || state.tabs !== 12
-        || state.tabMinHeight !== expectedTabMinHeight
+        || state.tabMinHeight < (shouldStack ? 34 : 31) || state.tabMinHeight > 44
+        || state.navOverflow > 1 || state.visibleTabs < (shouldStack ? 5 : 12)
         || Math.abs(state.navIconWidth - 18) > .1
         || Math.abs(state.appNavIconWidth - 20) > .1
         || Math.abs(state.topbarIconWidth - 15) > .1 || Math.abs(state.updateIconWidth - 15) > .1
@@ -361,6 +368,61 @@ try {
       throw new Error(`Theme scale layout failed at ${profile.name}: ${JSON.stringify(check)}`);
     }
     themeScaleResults.push({ profile: profile.name, ...check });
+  }
+  // Exercise the real event handlers as well as the static layout fixture.
+  for (const lang of ["zh", "en"]) {
+    const app = await browser.newPage({ viewport: { width: lang === "zh" ? 900 : 720, height: 600 } });
+    app.setDefaultTimeout(8000);
+    app.on("pageerror", error => errors.push(String(error)));
+    await mockDesktop(app, { mode: lang === "zh" ? "dark" : "light" }, lang);
+    await app.goto(`http://127.0.0.1:${port}/`);
+    await app.waitForFunction(() => window.__xferTabs);
+    if (lang === "en") await app.keyboard.press("Control+Comma");
+    else await app.click("#tb-settings");
+    const finder = app.locator("#settings-search");
+    const results = app.locator("#settings-results");
+    await finder.fill("API Key");
+    await finder.press("Enter");
+    await app.waitForSelector('.modaltab[data-set="model"][aria-pressed="true"]');
+    await finder.click();
+    await app.waitForSelector("#settings-result-general");
+    if (await results.locator('[role="option"]').count() !== 12) throw new Error("Missing settings categories");
+    await finder.press("ArrowDown");
+    await finder.press("Enter");
+    await app.waitForSelector("#ts-scenes .ts-scene");
+    const scroller = app.locator("#settings-modal .settings-panes");
+    await scroller.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    if (!await scroller.evaluate(el => el.scrollTop > 0)) throw new Error("Expected a long theme page");
+    await finder.fill(lang === "zh" ? "快捷键" : "hotkey");
+    await results.locator("#settings-result-shortcuts").click();
+    await app.waitForSelector(".sc-toolbar");
+    if (await scroller.evaluate(el => el.scrollTop > 1)) throw new Error("Scroll carried over from theme");
+    await finder.fill("zzzzzz");
+    await app.waitForFunction(() => /未找到匹配结果|No matching results/.test(document.querySelector("#settings-results").textContent));
+    if (await results.textContent() !== (lang === "zh" ? "未找到匹配结果" : "No matching results")) {
+      throw new Error("Missing localized empty search result");
+    }
+    await finder.press("Escape");
+    if (await results.isVisible() || !await app.locator("#settings-modal").isVisible()) throw new Error("Escape did not dismiss only search");
+    await finder.fill(lang === "zh" ? "归属地" : "quota");
+    await finder.press("Enter");
+    await app.waitForSelector("#netip-retry");
+    const selected = await app.locator('.modaltab[aria-pressed="true"]').evaluate(tab => {
+      const nav = tab.closest(".modalnav").getBoundingClientRect();
+      const rect = tab.getBoundingClientRect();
+      return tab.dataset.set === "netip" && rect.left >= nav.left - 1 && rect.right <= nav.right + 1
+        && tab.querySelector("b").textContent === document.querySelector("#set-section-title").textContent;
+    });
+    if (!selected) throw new Error("Selected settings page is outside the navigation or mislabeled");
+    await finder.fill(lang === "zh" ? "字体" : "font");
+    await finder.press("Enter");
+    await app.waitForSelector("#ui-font:focus");
+    if (!await app.locator("#ui-font").evaluate(el => {
+      const bounds = el.closest(".settings-panes").getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      return rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+    })) throw new Error("Font search did not reveal the control");
+    await app.close();
   }
   if (errors.length) throw new Error(`Settings page errors: ${errors.join("; ")}`);
   console.log(JSON.stringify({ ok: true, profiles: results, settingsPages, themeScaleResults }, null, 2));

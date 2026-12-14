@@ -1,5 +1,14 @@
 // English UI dictionary for KDock (deduplicated canonical map).
 export const EN = {
+  "搜索设置、日志和 Agent 对话": "Find settings, logs and Agent conversations",
+  "未找到匹配结果": "No matching results",
+  "全局搜索": "Search everywhere",
+  "搜索结果": "Search results",
+  "终端命令执行中": "Terminal command running",
+  "已完成 · 上次查看": "Completed · Last viewed",
+  "上次查看": "Last viewed",
+  "查找设置": "Find settings",
+  "未找到匹配的设置": "No matching settings",
   "本地数据与缓存": "Local data & cache",
   "可重建缓存": "Rebuildable cache",
   "用户配置与会话数据": "User settings and sessions",

@@ -16,6 +16,11 @@ export const SHORTCUT_GROUPS = [
 
 export const SHORTCUT_DEFS = [
   {
+    id: "app.search", group: "app", defaultBinding: "Ctrl+Shift+F",
+    titleZh: "全局搜索", titleEn: "Search everywhere",
+    descZh: "搜索设置、日志和 Agent 对话。", descEn: "Search settings, logs and Agent conversations.",
+  },
+  {
     id: "app.settings", group: "app", defaultBinding: "Ctrl+,",
     titleZh: "打开设置", titleEn: "Open Settings",
     descZh: "打开设置窗口，并保留上次所在分类。", descEn: "Open Settings and keep the current section.",

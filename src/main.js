@@ -8,6 +8,7 @@ import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from ".
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
 import { createShortcutManager } from "./shortcuts.js";
 import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
+import { createSessionStatus, paintSessionRow } from "./agent-session-status.js";
 import { bindDialogFocus } from "./dialog-focus.js";
 import { effectiveTheme, normalizeScene } from "./theme-scenes.js";
 import {
@@ -2191,7 +2192,7 @@ function closeTransientPopovers() {
   if (morePop) morePop.hidden = true;
 }
 
-function showPane(tab) {
+function showPane(tab, markRead = true) {
   closeTransientPopovers();
   const btn = document.querySelector(`.navitem[data-tab="${tab}"]`);
   if (btn) document.querySelectorAll(".navitem").forEach((b) => b.classList.toggle("active", b === btn));
@@ -2200,7 +2201,7 @@ function showPane(tab) {
   if (ADVANCED_TABS.has(tab)) openAdvancedNavFor(tab, true);
   const work = WORK_OF[tab] || tab;
   document.querySelectorAll("[data-work]").forEach((p) => { p.hidden = p.dataset.work !== work; });
-  if (work === "agent") agUnreadClear();      // 切过来就算看过了，清掉未读角标
+  agPaintSessionStatus(markRead);
   document.querySelectorAll("[data-param]").forEach((p) => { p.hidden = p.dataset.param !== tab; });
   document.documentElement.dataset.tab = tab;      // 窄窗样式要按"当前这一页"决定收不收那条参数带（如计算器）
   syncUpgradeSummary();
@@ -2527,6 +2528,7 @@ async function kbOpenUrl(url, page = kbActivePage) {
 
 /** 浏览器页现在露着吗（还得不是在弹窗或菜单浮层后面 —— 子视图是原生层，会盖住浮层） */
 function kbVisible() {
+  if (document.querySelector("#search-modal:not([hidden])")) return false;
   const pane = document.querySelector('[data-work="kb"]');
   if (!pane || pane.hidden) return false;
   const modal = document.getElementById("settings-modal");
@@ -9459,6 +9461,7 @@ function syncShortcutHints() {
   const prevDiff = shortcutManager.labelFor("batch.prevDiff");
   const fullscreen = shortcutManager.labelFor("capture.fullscreen");
   setTip("tb-settings", `${en("设置")} (${settingsKey})`);
+  setTip("tb-search", `${en("全局搜索")} (${shortcutManager.labelFor("app.search")})`);
   setTip("nav-settings", `${en("设置")} (${settingsKey})`);
   setTip("bt-diff-open", en("跟 IDE 一样把左右两份文本并排比对") + ` (${nextDiff} / ${prevDiff})`);
   setTip("bt-diff-prev", `${en("上一处")} (${prevDiff})`);
@@ -9471,6 +9474,7 @@ function syncShortcutHints() {
 function bindShortcuts() {
   shortcutManager = createShortcutManager({
     handlers: {
+      "app.search": openGlobalSearch,
       "app.settings": () => openSettings("general"),
       "app.shortcuts": () => openSettings("shortcuts"),
       "app.help": () => openHelp(),
@@ -9526,37 +9530,79 @@ function bindShortcuts() {
 }
 
 // ---------------- 设置弹窗（供应商/模型、主题配色、通用、关于） ----------------
-function syncSettingsHeader(section) {
-  const tab = [...document.querySelectorAll(".modaltab")]
-    .find((item) => item.dataset.set === section)
-    || document.querySelector(".modaltab.active");
-  const title = document.getElementById("set-section-title");
-  const label = tab?.querySelector("b")?.textContent?.trim() || tab?.textContent?.trim() || "";
-  if (title) title.textContent = en(label);
+function syncSettingsHeader() {
+  const tab = document.querySelector(".modaltab.active");
+  $("set-section-title").textContent = en(tab.querySelector("b").textContent);
+  $("set-section-detail").textContent = en(tab.querySelector("small").textContent);
 }
-function openSettings(section) {
+let settingsFinderReady;
+function ensureFinder() {
+  return settingsFinderReady ??= import("./settings-finder.js").then(({ bindFinder }) => bindFinder({
+    en, invoke, openSettings, closeSettings, openHelp, showPane, toast,
+    english: () => LANG === "en",
+    shortcuts: id => shortcutManager?.labelFor(id),
+    sources: () => ({
+      providers: agCfg?.providers || [], skills: agSkills, servers: agMcps, workspaces: agWorkspaces,
+      sessions: agSessions, session: agMeta, events: agEvents, stream: agStreamText,
+    }),
+    editProvider(provider) {
+      if (provider) { agFillProvider(provider.id); agProvToEdit(provider); }
+      else agBeginProviderAdd();
+    },
+    logs: () => (xferTabs?.manager.linkTabs() || []).map(tab => ({
+      key: tab.key, name: xferTabs.formatSlotDisplay(tab.id),
+      entries: tab.id === activeMainSlotId() ? [...rxBuffer, ...rxPending] : [...tab.rxBuffer, ...tab.rxPending],
+    })),
+    logText: entry => ansiBackspaceText(displayEntryText(entry)),
+    async showLog(key) {
+      showPane("link");
+      if (xferTabs?.manager.activeKey !== key) await xferTabs?.switchTo(key);
+    },
+    async showMessage(id) {
+      agFocus();
+      if (agMeta?.id !== id) await agOpenSession(id);
+      else agPaintSessionStatus(true);
+      return agMeta?.id === id;
+    },
+  })).catch(error => { settingsFinderReady = null; toast(String(error)); });
+}
+async function openGlobalSearch() {
+  closeTransientPopovers();
+  (await ensureFinder())?.open();
+}
+function openSettings(section = "general") {
   const m = document.getElementById("settings-modal");
   if (!m) return;
+  void ensureFinder();
   closeTransientPopovers();
   m.hidden = false;
-  if (section) {
-    document.querySelectorAll(".modaltab").forEach((b) => b.classList.toggle("active", b.dataset.set === section));
-    document.querySelectorAll(".setpane").forEach((p) => { p.hidden = p.dataset.setpane !== section; });
+  if (section !== "shortcuts") shortcutSettingsUi?.stopRecording?.();
+  for (const tab of m.querySelectorAll(".modaltab")) {
+    const selected = tab.dataset.set === section;
+    tab.classList.toggle("active", selected);
+    tab.setAttribute("aria-pressed", String(selected));
   }
-  syncSettingsHeader(section || document.querySelector(".modaltab.active")?.dataset.set || "general");
-  if (section === "model" && !agNewProfile) agLoadConfig();
+  for (const pane of m.querySelectorAll(".setpane")) pane.hidden = pane.dataset.setpane !== section;
+  syncSettingsHeader();
+  m.querySelector(".settings-panes").scrollTop = 0;
+  m.querySelector(".modaltab.active").scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (section === "theme") tbSyncTheme();
+  let ready;
+  if (section === "model" && !agNewProfile) ready = agLoadConfig();
   // 打开模型页先落在「已配置」列表；新增流程由“添加模型”单独进入。
   if (section === "model") agProvTab("use");
-  if (section === "shortcuts") void ensureShortcutSettings().then((ui) => ui?.refresh());
-  if (section === "theme") void ensureThemeStudio().then((api) => api.mountUi());
-  if (section === "skills") { void agLoadSkills(); void ensureSkillsMcpStudio().then((api) => api.mountSkills()); }
-  if (section === "mcp") { void agLoadMcps(); void ensureSkillsMcpStudio().then((api) => api.mountMcp()); }
-  if (section === "tools") void renderToolsPage(true);
-  if (section === "cache") void showLocalData();
-  if (section === "about") agLoadTools();
-  if (section === "help") void buildHelpIndex();
+  if (section === "shortcuts") ready = ensureShortcutSettings().then((ui) => ui?.refresh());
+  if (section === "skills") ready = Promise.all([agLoadSkills(), ensureSkillsMcpStudio().then(api => api.mountSkills())]);
+  if (section === "mcp") ready = Promise.all([agLoadMcps(), ensureSkillsMcpStudio().then(api => api.mountMcp())]);
+  if (section === "tools") ready = renderToolsPage(true);
+  if (section === "cache") ready = showLocalData();
+  if (section === "about") { agLoadTools(); agRenderAbout(); }
+  if (LANG === "en") setTimeout(() => langWalk(), 0);
+  if (section === "help") ready = buildHelpIndex();
   if (section === "netip") { bindNetip(); netipLoad(); }
   kbSyncSoon();      // 浏览器页那块是原生子视图，会盖住弹窗 —— 开设置就先收起来
+  if (section === "theme") return ensureThemeStudio().then((api) => api.mountUi());
+  return ready;
 }
 
 function closeSettings() {
@@ -9570,31 +9616,13 @@ function closeSettings() {
 function bindSettings() {
   const m = document.getElementById("settings-modal");
   if (!m) return;
-  document.querySelectorAll(".modaltab").forEach((b) => {
-    b.onclick = () => {
-      if (b.dataset.set !== "shortcuts" && shortcutSettingsUi && shortcutSettingsUi.stopRecording) {
-        shortcutSettingsUi.stopRecording();
-      }
-      document.querySelectorAll(".modaltab").forEach((x) => x.classList.toggle("active", x === b));
-      document.querySelectorAll(".setpane").forEach((p) => { p.hidden = p.dataset.setpane !== b.dataset.set; });
-      syncSettingsHeader(b.dataset.set);
-      if (b.dataset.set === "model" && !agNewProfile) agLoadConfig();
-      if (b.dataset.set === "model") agProvTab("use");
-      if (b.dataset.set === "shortcuts") void ensureShortcutSettings().then((ui) => ui?.refresh());
-      if (b.dataset.set === "about") agLoadTools();
-      if (b.dataset.set === "cache") void showLocalData();
-      // 技能页：**重新扫一遍再画** —— 用户可能是"打开技能目录、往里丢了一个 SKILL.md"
-      // 才切回来的，只重画旧快照就会看不见新技能（后端的目录指纹缓存很便宜）
-      if (b.dataset.set === "skills") { void agLoadSkills(); void ensureSkillsMcpStudio().then((api) => api.mountSkills()); }
-      if (b.dataset.set === "mcp") { void agLoadMcps(); void ensureSkillsMcpStudio().then((api) => api.mountMcp()); }
-      if (b.dataset.set === "tools") void renderToolsPage(true);
-      if (b.dataset.set === "help") void buildHelpIndex();
-      if (b.dataset.set === "netip") { bindNetip(); netipLoad(); }
-      if (b.dataset.set === "theme") { tbSyncTheme(); void ensureThemeStudio().then((api) => api.mountUi()); }
-      if (b.dataset.set === "about") agRenderAbout();
-      if (LANG === "en") setTimeout(() => langWalk(), 0);   // 这一页里运行时拼出来的文字
-    };
-  });
+  for (const tab of m.querySelectorAll(".modaltab")) tab.onclick = () => openSettings(tab.dataset.set);
+  const nav = m.querySelector(".modalnav");
+  nav.addEventListener("wheel", event => {
+    if (event.ctrlKey || event.shiftKey || event.deltaX || nav.scrollWidth <= nav.clientWidth) return;
+    event.preventDefault();
+    nav.scrollLeft += event.deltaY;
+  }, { passive: false });
   const close = document.getElementById("settings-close");
   if (close) close.onclick = closeSettings;
   const outputDir = document.getElementById("set-output-dir");
@@ -9692,7 +9720,6 @@ const agDoneWaiters = new Map();
 let agSkills = [];
 let agAlways = { slugs: [], bytes: 0, limit: 16384 };   // 常驻技能：正文每轮注入系统提示的那些
 const agIsAlways = (slug) => (agAlways.slugs || []).includes(slug);
-let agTools = [];
 let agToolCards = {};             // call id -> 卡片元素
 let agToolArgs = {};              // call id -> 参数（结果事件不带参数，替换卡片时要沿用）
 
@@ -9936,6 +9963,7 @@ function agEnsureUx() {
           await invoke("agent_session_delete", { id: sess.id });
           (await agMaterials()).forget(sess.id).catch(e=>toast(String(e)));
         } catch (e) { toast(String(e)); return; }
+        agStatus.forget(sess.id);
         agClearSessionApprovals(sess.id, en("已删除"));
         if (agMeta && agMeta.id === sess.id) { agResetStreamState(); agSetMeta(null, "deleted"); agEvents = []; agRender(); }
         agLoadTree();
@@ -10131,11 +10159,13 @@ function agSetSendDisabled(on) {
 // 文字不再显示，改成 tooltip（详细信息仍然能看）；后面还能挂一个"未读回复"的灰色角标。
 let agStateText = "";
 let agStateKind = "";
-let agUnread = 0;
+const agStatus = createSessionStatus();
 function agStatePaint() {
+  const agUnread = agStatus.unread.size;
   const el = agEl("ag-state");
   if (!el) return;
   el.className = "agst" + (agStateKind ? " " + agStateKind : "");
+  el.dataset.unread = String(agUnread);
   el.title = agStateText;
   el.innerHTML = '<span class="led"></span><span class="spin"></span>' +
     (agUnread ? `<span class="badge" title="${en("有未读回复")}">${agUnread > 9 ? "9+" : agUnread}</span>` : "");
@@ -10169,8 +10199,32 @@ function agClearIdleStopping() {
 /** agent 页现在是不是可见（用户有没有可能正看着它） */
 const agAgentVisible = () => { const p = document.querySelector('.workpane[data-work="agent"]'); return !!p && !p.hidden; };
 const agWatching = () => agAgentVisible() && !document.hidden && document.hasFocus();
-function agUnreadBump() { agUnread = Math.min(99, agUnread + 1); agStatePaint(); }
-function agUnreadClear() { if (!agUnread) return; agUnread = 0; agStatePaint(); }
+function agPaintSessionStatus(markRead = false) {
+  const visible = agAgentVisible();
+  const current = agMeta?.id;
+  if (markRead && agWatching()) agStatus.viewed(current);
+  for (const row of document.querySelectorAll("#ag-nav-tree .wsrow")) {
+    row.classList.toggle("current", !!(visible && current && row.dataset.ws === (agMeta.ws || "default")));
+  }
+  for (const row of document.querySelectorAll("#ag-nav-tree [data-session]")) {
+    const id = row.dataset.session;
+    const active = visible && id === current;
+    const state = agStatus.indicator(id, {
+      active, running: agRunSessions.has(id),
+      stopping: agStoppingSessions.has(id), approval: agHasPendingApproval(id),
+    });
+    paintSessionRow(row, state, active, agStatus.unread.has(id), en);
+  }
+  const count = agStatus.unread.size;
+  const badge = agEl("ag-nav-unread");
+  if (badge) {
+    if (badge.textContent !== String(count)) badge.textContent = String(count);
+    badge.hidden = !count;
+    badge.dataset.tip = en("有未读回复");
+  }
+  if (Number(agEl("ag-state")?.dataset.unread || 0) !== count) agStatePaint();
+}
+
 
 // ---- 4a：思考过程块（像 Codex：思考时展开、正文开始后自动收起）----
 function agThinkPaint() {
@@ -10262,6 +10316,7 @@ function agMetaNode(text, title) {
 function agMsgNode(kind, text, ev, opts = {}) {
   const wrap = document.createElement("div");
   wrap.className = "agmsg " + kind;
+  if (ev?.searchIndex != null) wrap.dataset.eventIndex = ev.searchIndex;
   const head = document.createElement("div");
   head.className = "head";
   const who = document.createElement("span");
@@ -10968,7 +11023,9 @@ function agRender() {
   agChatEl = box;
   agToolCards = {};
   agToolArgs = {};
-  for (const part of partitionAgentTurns(agEvents, agRunning)) {
+  const indexed = agEvents.map((ev, searchIndex) =>
+    ev.type === "assistant" || ev.type === "user" ? { ...ev, searchIndex } : ev);
+  for (const part of partitionAgentTurns(indexed, agRunning)) {
     if (part.kind === "turn") {
       const node = agTurnNode(part);
       if (part.user && part.user.queued) node.classList.add("queued");
@@ -11060,9 +11117,12 @@ let agSessQuery = "";       // 侧边栏会话搜索关键词
 
 async function agLoadTree() {
   const ws = await invoke("agent_workspaces").catch(() => []);
-  const ss = await invoke("agent_sessions").catch(() => []);
+  const ss = await invoke("agent_sessions").catch(() => null);
   agWorkspaces = Array.isArray(ws) ? ws : [];
-  agSessions = Array.isArray(ss) ? ss : [];
+  if (Array.isArray(ss)) {
+    agSessions = ss;
+    agStatus.reconcile(ss);
+  }
   if (!agWorkspaces.length) agWorkspaces = [{ id: "default", name: "默认工作区", path: "" }];
   if (!Object.keys(agOpenWs).length) agOpenWs[agWorkspaces[0].id] = true;
   agRenderTree();
@@ -11108,10 +11168,8 @@ function agRenderTree() {
     if (q && !kids.length) continue;
     const open = !!q || !!agOpenWs[w.id] || (agMeta && (agMeta.ws || "default") === w.id);
     const row = document.createElement("div");
-    // current = 当前会话就在这个工作区里：给它一层和 Agent 行同色系的高亮，
-    // 免得看着跟 Agent 那一行"不是一套 UI"
-    const isCurrent = !!agMeta && (agMeta.ws || "default") === w.id;
-    row.className = "wsrow" + (open ? " open" : "") + (isCurrent ? " current" : "");
+    row.className = "wsrow" + (open ? " open" : "");
+    row.dataset.ws = w.id;
     row.tabIndex = 0;
     row.title = w.path || "";
     const caret = document.createElement("span");
@@ -11165,10 +11223,9 @@ function agRenderTree() {
     const shownN = agSessShown[w.id] || 40;
     const renderSession = (x, depth) => {
       const b = document.createElement("button");
-      b.className = "sess" + (agMeta && agMeta.id === x.id ? " active" : "") +
-        (depth ? " subagent" : "");
+      b.className = depth ? "sess subagent" : "sess";
+      b.dataset.session = x.id;
       b.style.paddingLeft = (24 + depth * 14) + "px";
-      if (agRunSessions.has(x.id)) b.classList.add("running");
       const role = document.createElement("span");
       role.className = "role " + (depth || x.parent_session ? "sub" : "main");
       role.textContent = (depth || x.parent_session)
@@ -11182,18 +11239,10 @@ function agRenderTree() {
         x.task_summary || "",
         new Date(x.updated).toLocaleString(),
       ].filter(Boolean).join(" · ");
-      b.append(role, tt);
-      if (agHasPendingApproval(x.id)) {
-        const wait = document.createElement("span");
-        wait.className = "run wait";
-        wait.title = en("等你批准…");
-        b.appendChild(wait);
-      } else if (agRunSessions.has(x.id)) {
-        const run = document.createElement("span");
-        run.className = "run";
-        run.title = en("运行中");
-        b.appendChild(run);
-      }
+      const mark = document.createElement("span");
+      mark.className = "session-mark";
+      mark.setAttribute("role", "img");
+      b.append(role, tt, mark);
       // 点会话：先确保中间已经切到 Agent 页再加载
       // （原来只加载、不切页 —— 在「传输」页点会话会看着没反应，必须先点一下 Agent）
       b.onclick = (e) => { e.stopPropagation(); agFocus(); agOpenSession(x.id); };
@@ -11230,6 +11279,7 @@ function agRenderTree() {
       box.appendChild(more);
     }
   }
+  agPaintSessionStatus();
 }
 
 async function agDeleteWorkspace(workspace) {
@@ -11712,6 +11762,7 @@ async function agOpenSession(id) {
     if (seq !== agLoadSeq) return;
     agResetStreamState();
     agSetMeta(data.meta, "open:" + String(id).slice(-6));
+    agPaintSessionStatus(true);
     agEvents = data.events || [];
     agToolCards = {};
     agToolArgs = {};
@@ -11836,6 +11887,7 @@ async function agStopCurrent() {
   if (!agMeta) return;
   const sid = agMeta.id;
   agStoppingSessions.add(sid);
+  agPaintSessionStatus();
   agPaintRunUi();
   agMarkPendingApprovalsStopped(sid);
   try {
@@ -11845,6 +11897,7 @@ async function agStopCurrent() {
     await agSyncRunning();
   } catch (e) {
     agStoppingSessions.delete(sid);
+    agPaintSessionStatus();
     await agSyncRunning();
     toast(en("停止失败：") + String(e));
   }
@@ -12076,7 +12129,9 @@ async function agPendingSendNow() {
       agRenderPending();
       return;
     }
+    if (!agRunSessions.has(sid)) agStatus.start(sid);
     agRunSessions.add(sid);
+    agPaintSessionStatus();
     if (sameView) {
       agRunning = true;
       agPaintRunUi();
@@ -12197,7 +12252,9 @@ async function agSend(forcedText = null) {
     toast(String(e));
     return;
   }
+  if (!agRunSessions.has(sid)) agStatus.start(sid);
   agRunSessions.add(sid);
+  agPaintSessionStatus();
   if (agMeta && agMeta.id === sid) {
     agCancelStreamRafs();
     agStreamText = "";
@@ -12264,7 +12321,6 @@ async function bindAgent() {
     }
   }).catch(() => {});
   agLoadMcps();
-  agLoadTools();
   bindAgentPanes();
   bindQuickModels();
   // 事件可能丢/可能晚到，这里做兜底：agent 页可见且窗口未隐藏时每 1.5 秒跟后端对一次"在不在跑"
@@ -12380,6 +12436,7 @@ async function bindAgent() {
         toast(String(e));
         return;
       }
+      agStatus.forget(delId);
       agClearSessionApprovals(delId, en("已删除"));
       agResetStreamState();
       agSetMeta(null, "deleted");
@@ -13453,7 +13510,8 @@ let agToolsErr = "";
 let agToolsReqSeq = 0;
 async function renderToolsPage(forceReload = false) {
   const box = agEl("set-tool-list");
-  if (!box) return;
+  if (!box || (!forceReload && box.closest(".setpane")?.hidden)) return;
+  const descriptions = await loadToolDescriptions();
   const filterInput = agEl("set-tool-filter");
   const sum = agEl("set-tool-sum");
   if (forceReload || agToolsState === "idle") {
@@ -13500,7 +13558,7 @@ async function renderToolsPage(forceReload = false) {
     return;
   }
   const kw = ((filterInput || {}).value || "").trim().toLowerCase();
-  const rows = agToolRows.filter((t) => !kw || (t.name + " " + (t.description || "")).toLowerCase().includes(kw));
+  const rows = agToolRows.filter((t) => !kw || [t.name, t.description, descriptions[t.name]].join(" ").toLowerCase().includes(kw));
   let onBytes = 0;
   for (const t of agToolRows) if (t.enabled) onBytes += t.bytes || 0;
   if (sum) sum.textContent = `${agToolRows.filter((x) => x.enabled).length}/${agToolRows.length} · ${(onBytes / 1024).toFixed(1)} KB`;
@@ -13579,7 +13637,7 @@ async function renderToolsPage(forceReload = false) {
       const tag = document.createElement("span");
       tag.className = "tag";
       tag.textContent = (t.host ? en("界面") + " · " : "") + (t.danger ? en("需批准") + " · " : "") + ((t.bytes || 0) / 1024).toFixed(1) + " KB";
-      row.title = (LANG === "en" && TOOL_DESC_EN[t.name]) || t.description || "";
+      row.title = descriptions[t.name] || t.description || "";
       const sw = document.createElement("input");
       sw.type = "checkbox"; sw.className = "sw"; sw.checked = !!t.enabled;
       sw.disabled = !!t.core;
@@ -13599,129 +13657,9 @@ async function renderToolsPage(forceReload = false) {
 
 /* ── 旧版 MCP 表单与技能绑定已迁移至懒加载模块 skills-mcp-studio.js ── */
 
-/**
- * Agent 工具说明的英文对照。后端返回的是中文说明（那份同时给模型看），
- * 界面按工具名查这张表显示英文；查不到就用原文。
- */
-const TOOL_DESC_EN = {
-  link_open: "Open the agent's own link (serial/network). Any previous link is closed first.",
-  link_close: "Close the agent's link.",
-  link_status: "Check whether the agent's link is up.",
-  link_send: "Write data to the link (text or HEX).",
-  link_read: "Read from the link (until the silence timeout or an `until` hit).",
-  device_list: "List a directory on the device (serial uses cshell ls, network uses the port 6666 service channel).",
-  device_pull: "Pull a file from the device (verified with CRC32).",
-  device_push: "Push a local file to the device.",
-  firmware_info: "Read version / size / CRC32 of a .fw package.",
-  firmware_upgrade: "Upgrade the device with a .fw package (serial or network). **Reboots the device** — verify the version afterwards.",
-  local_run: "Run a command under the current session sandbox and return the exit code/output. Workspace mode uses AppContainer with no network by default; host mode is explicitly unsandboxed.",
-  flash: "Flash the chip with an external programmer (J-Link / openocd / STM32CubeProgrammer).",
-  scope: "Send a SCPI command to the oscilloscope (Rigol) and return its reply.",
-  scope_connect: "Connect to the oscilloscope (RIGOL DS1000Z series, SCPI over TCP). Returns *IDN?.",
-  scope_info: "Read the scope state: model, channels (on/off, scale, offset, coupling, probe), timebase, sample rate, trigger.",
-  scope_measure: "Auto-measure one channel: Vpp / frequency / period / RMS / average / min / max / rise / fall / duty. Items with no signal come back null.",
-  scope_waveform: "Read a waveform: a summary (points, span, min/max, Vpp, average, estimated frequency) plus an ASCII plot.",
-  scope_screenshot: "Screenshot the scope as a PNG and report where it was saved.",
-  scope_control: "Change scope settings: channel scale/offset/display/coupling/probe, timebase, trigger source & level, sweep, RUN/STOP, autoset.",
-  workspace_list: "List a workspace-relative or absolute directory (read-only).",
-  workspace_read: "Read paginated PDF/DOCX/XLSX/PPTX or workspace-relative or absolute text files (read-only; writes stay inside the workspace).",
-  latex_report: "Compile a restricted LaTeX document and optional visualize figure into a versioned PDF.",
-  workspace_write: "Write a file into the workspace (creates directories).",
-  workspace_mkdir: "Create a directory in the workspace.",
-  skill_list: "List installed skills (name + description).",
-  skill_read: "Read the full SKILL.md of a skill.",
-  skill_create: "Create a skill (a SKILL.md with frontmatter).",
-  skill_update: "Overwrite a skill's SKILL.md.",
-  skill_delete: "Delete a skill.",
-  browser_open: "Open a page in the shared internal browser; the Browser page and Agent browser show the same page.",
-  browser_navigate: "Navigate the shared internal browser to a URL while keeping the current login state.",
-  browser_read: "Read the rendered DOM text of the shared browser's current page (omit url to use the current page).",
-  browser_find: "Find a snippet in the current page text and return the surrounding context.",
-  browser_click: "Click an element in the shared browser by CSS selector or visible text. This changes external page state and needs approval.",
-  browser_fill: "Fill an input / textarea / contenteditable element and dispatch input/change events. This changes external page state and needs approval.",
-  web_fetch: "GET a URL directly and return status, Content-Type and a bounded response body. Use browser_read for JS-rendered pages.",
-  web_download: "Stream a URL into the workspace, enforce a size limit, compute SHA-256 and optionally verify an expected hash.",
-  history_search: "Search this session's raw log by keyword (including parts already compacted away).",
-  ui_show_text: "Show a block of text in the Text pane on the right.",
-  ui_goto: "Switch the UI to a page (transfer/upgrade/flash/files/runtime/chart/flow/capture/scope).",
-  runtime_graph_analyze: "Analyze a local ELF/PE/AXF/OUT/BIN firmware and cache its function/call graph for the Agent. BIN requires a load base and architecture; files are not uploaded.",
-  runtime_graph_query: "Query the last analyzed runtime graph by function name or address. Returns calls, callers, call sites, block counts and interrupt metadata.",
-  flow_run: "Run the flow (the current canvas when no graph is given).",
-  flow_status: "Check flow progress / the tail of its log.",
-  flow_stop: "Stop the running flow.",
-  capture_save: "Grab a screenshot (saved into the workspace).",
-  // 主连接（用户在传输页开的那条）—— 2026-10 补
-  port_list: "List the serial ports on this PC (with friendly names / VID:PID). Use this instead of scanning with PowerShell.",
-  port_state: "Read the state of the **user's main link** (the one opened on the transfer page): type / parameters / connected / bytes.",
-  port_write: "Send data to the **main link** (text or HEX). What is sent shows up live on the user's transfer page (TX lines), so the user can watch it.",
-  port_read: "Read the recent TX/RX of the **main link** (the very log the user sees): direction + ms timestamp + content per line.",
-  port_open: "Open the **main link** (serial / TCP client / TCP server / UDP). The mode and parameters sync to the UI so the user sees them. Call port_close first if it is already open.",
-  port_close: "Close the **main link**.",
-  net_local_ips: "List this PC's IPv4 addresses — which local address to bind (TCP server / UDP) and which one to hand to the user (0.0.0.0 = all NICs).",
-  // 逻辑分析仪
-  la_state: "Read the logic analyzer state: source, sample rate, channels/points/duration, view window, cursors A/B and Δt, channel list (with current level), decoders, and the selected channel's measurements. Read-only.",
-  la_read: "Read the decoded results (read-only): every item each decoder produced (protocol bytes/fields + start/end time + CRC/parity/ACK verdicts) plus per-channel frequency/duty/pulses in the current view window.",
-  la_decoders: "List which protocols are supported, what parameters each takes (channel / baud / mode / bit order …) and their defaults, plus the built-in demo scenario ids. Call this before la_config so you do not guess parameter names. Read-only.",
-  la_config: "Change the logic-analyzer **configuration** (never the captured samples): sample rate, replace the whole decoder list (19 protocols: uart/spi/i2c/can/1wire/ds18b20/dht/ps2/nec/i2s/jtag/swd/modbus/lin/dmx512/manchester/diff_manchester/miller/pwm — see la_decoders), channel visibility, selected channel, view window, cursors.",
-  la_capture: "Start a capture. source=demo loads a built-in demo scenario (scenario: bus = UART/PWM/I2C/SPI/DS18B20/NEC, more = CAN/JTAG/I2S/PS2, enc = Manchester/DHT/LIN/Modbus/SWD/DMX); source=device captures from a real analyzer through sigrok-cli (fx2lafw / Saleae / DSLogic…) — optional device / rate / samples / channels.",
-  la_save: "Save the current logic-analyzer data to a file (path required). format=csv (time + channels) or vcd (opens in PulseView / DSView / GTKWave); only the first 200k points are saved beyond that.",
-  // 中控编排（画布读写）
-  flow_get: "Read the flow currently on the canvas: nodes (with params and coordinates) + edges (from/port/to) + the available node kinds (and each kind's ports).",
-  flow_add_node: "Add a node to the existing canvas (leaves everything else alone). type comes from flow_get kinds; x/y default to the right of the rightmost node; params are merged onto the node.",
-  flow_connect: "Connect from.port → to on the existing canvas. Port names come from flow_get kinds[type].outs; self-loops, duplicates and unknown ports are rejected.",
-  flow_delete: "Delete a node or an edge from the canvas (pass a node id or an edge key; the start node cannot be deleted).",
-  flow_set: "Import a whole flow onto the canvas (**replaces what is there** and saves it; the user sees/edits/runs it right away). Format: {nodes:[{id,type,x,y,...}],edges:[{from,port,to}]}; unknown kinds and dangling edges are dropped and reported.",
-  workspace_edit: "Structured file edit: replace old_text with new_text and return a unified diff. Supports an edits array for batch edits across positions/files; old_text must be unique (unless replace_all=true).",
-  workspace_diff: "Review workspace changes: git status + unified diff inside a git repo (optional path to narrow it down); non-git folders return a clear error.",
-  workspace_search: "Substring search in the workspace (skips .git/target/node_modules), returns path:line: text. Safer and faster than running grep through local_run.",
-  workspace_run: "Run a local command inside the workspace under the session sandbox and return exit code/output. Workspace mode is file-isolated and network-denied by default. For multi-step probing, pass a PowerShell script in script=; cmd and script are exclusive. Needs approval.",
-  workspace_test: "Run project tests: auto-detects Cargo.toml / package.json / pytest, or takes an explicit cmd; runs in the workspace and returns the exit code plus the tail of the output.",
-  workspace_context: "One-shot context: directory listing + optional search hits + file contents. Use it to look around before editing instead of many workspace_list/search/read calls.",
-  workspace_check: "One-shot verification: git status/diff + project tests (auto-detected or explicit cmd) returned as two sections. Prefer this after edits over separate diff + test calls.",
-  plan_write: "Update the current session plan/todos. items is an array of {id?, title, status}; status is pending / in_progress / completed. List a plan first for multi-step work, then update it each step.",
-  plan_read: "Read the current session plan/todos.",
-  subagent_spawn: "Spawn a visible subsession to run an independent task in the background (inherits workspace, permissions and sandbox; returns the subsession id). Good for parallel investigations; file writes and commands are serialized across Agents.",
-  subagent_wait: "Wait for a subsession to finish (up to timeout_ms) and return its status and last reply.",
-  subagent_result: "Read a subsession's final reply and tool-call summary (does not wait).",
-  parallel_read: "Run several read-only tools in parallel (workspace_read / workspace_list / workspace_search / output_read / port_list / port_state / port_read / net_local_ips / adb_devices / adb_mdns / screen_list / skill_list / history_search) and return all results at once. Cuts model round-trips when reading many files.",
-  tool_search: "Search built-in and MCP tools, including tools not loaded in this session. refresh=true probes MCP again.",
-  tool_load: "Load selected tools into the current session and advance the tool epoch; they become callable on the next model round.",
-  tool_refresh: "Probe MCP again and rebuild the current session tool-schema epoch without starting a new session.",
-  tool_batch: "Programmatically batch multiple read-only tool calls; write tools are rejected.",
-  browser_snapshot: "Read a compact structured page state: URL, title, visible text, controls and forms.",
-  browser_wait: "Wait for selector/text/URL conditions after asynchronous rendering or navigation.",
-  browser_assert: "Assert page selectors, text, URL and input values to verify the actual UI state after an action.",
-  browser_network: "Read bounded resource/fetch/XHR status entries and front-end errors without request bodies, cookies or Authorization.",
-  desktop_windows: "List visible local Windows top-level windows with handles, process, class and bounds.",
-  desktop_ui: "Read a Windows UI Automation control tree with a Win32 fallback for legacy/MFC windows.",
-  desktop_action: "Invoke/focus/fill/click a local Windows control, send a menu command or keyboard chord. Requires approval.",
-  adb_devices: "List Android devices (USB plus already-connected wireless debugging). Start here for anything Android.",
-  adb_mdns: "List wireless-debugging advertisements (Android 11+ `adb mdns services`): see the device name and IP:port before pairing.",
-  adb_connect: "Connect to a wireless-debugging device (`adb connect`). Requires Developer options → Wireless debugging to be on and the device to be paired already.",
-  adb_pair: "Pair a new device (Android 11+ \"Pair device with pairing code\"): pass the IP:port and 6-digit code shown on the device. Afterwards use adb_connect with the port shown on the Wireless debugging screen.",
-  adb_shell: "Run a shell command on the Android device (getprop / dumpsys / pm list packages / ls /sdcard / screencap …) and return exit code and output. Get the serial from adb_devices.",
-  adb_screenshot: "Screenshot the Android device (adb exec-out screencap) and save it as a PNG, by default into this session's workspace.",
-  adb_push: "Local file → Android device.",
-  adb_pull: "Android device file → local machine (by default into this session's workspace).",
-  adb_install: "Install an APK on the Android device (reinstall=true overwrites).",
-  desktop_windows: "List visible local top-level windows with hwnd, title, process, class and bounds.",
-  desktop_ui: "Read a window's control tree (UIA first, Win32 child controls as an MFC fallback) with names, AutomationId, class, bounds and supported patterns. Avoid ad-hoc PowerShell.",
-  desktop_action: "Invoke/focus/click/set_value a control, send a deterministic WM_COMMAND menu id, or send a key chord such as alt+f3 / ctrl+s. Changes other apps and needs approval.",
-  screen_open: "Open a remote screen session and get a session id. VNC supports pointer/keyboard; RTSP/RTMP/H.264 are view-only. Use desktop_* for the local desktop.",
-  screen_list: "List live screen sessions (id / kind / label).",
-  screen_shot: "Save the current frame of a screen session as PNG (into the workspace by default); the reply includes a coarse ASCII preview: @ = bright/white, space = dark/black. The preview only shows layout (where windows are, whether the picture changed) — it cannot read text; use screen_ocr or a vision model for that.",
-  screen_ocr: "Run Windows built-in OCR on the current screen capture and return the recognized text (needs the system OCR language pack). Adds text reading on top of screen_shot's ASCII preview; it does not replace a vision model.",
-  image_ocr: "Run Windows built-in OCR on an image in the workspace (PNG/JPG) and return the text. Put a screenshot/image in the workspace first.",
-  screen_pointer: "Move the mouse on the remote screen to (x,y); click=true clicks the left button. Really operates the remote machine; only works on kind=vnc sessions.",
-  screen_key: "Press one key: enter / tab / esc / backspace / delete / space / up / down / left / right / home / end / pgup / pgdn / insert / f1…",
-  screen_type: "Type text into the remote screen character by character (VNC; case preserved, use screen_key enter for a newline). Really types on the remote machine.",
-  screen_close: "Close a screen session (omit session to close all).",
-  output_read: "Read the full text of a truncated tool output (large outputs are spilled to the tool-output folder and the result carries the path). offset/limit are in characters, default 0/1200; read the next slice if it does not fit instead of pasting everything back. Read only what you need (for logs, look at head/tail first) — this is what keeps cache hits high.",
-  ssh_run: "Run one command on a remote machine over SSH and return the exit code and output. Password login goes through PuTTY plink (Windows' built-in ssh.exe only prompts in a console); without a password it uses ssh.exe with a key (pass key). The host fingerprint is remembered on first connect and mismatches are refused. Set background=true when starting a daemon/service (the tool detaches it and returns started); redirect logs to a file in cmd. Do not set background for ordinary commands.",
-  // 环境配置（驱动 / 工具链）
-  env_scan: "Scan this PC for drivers and toolchains (read-only): CH34x/CH340, FTDI FT2232/D2XX, Infineon TriBoard/DAS JDS, SEGGER J-Link/J-Link OB, CMSIS-DAP/DAPLink, GNU Arm toolchain, OpenOCD, logic analyzer (PulseView/sigrok), RT-Thread Env, ST-Link driver, Zadig. Reports installed/version/path per item and which **required** ones are missing. Same data the Environment setup page shows.",
-  env_install: "Install / update one item (really downloads and installs, may raise one UAC prompt). id comes from env_scan. The UI switches to the Environment setup page so the user watches the progress.",
-};
+async function loadToolDescriptions() {
+  return LANG === "en" ? (await import("./agent-tool-descriptions.js")).TOOL_DESC_EN : {};
+}
 
 // ── 关于本软件：作者 / 仓库 / 版本 ────────────────────────────────
 // 开源信息集中在「设置 → 通用（简短）」和「设置 → 关于与数据（完整）」两处；
@@ -13953,7 +13891,8 @@ function bindDevHistory() {
 }
 
 async function agLoadTools() {
-  agTools = await invoke("agent_tools").catch(() => []);
+  const descriptions = await loadToolDescriptions();
+  const agTools = await invoke("agent_tools").catch(() => []);
   const box = agEl("ag-tool-list");
   if (!box) return;
   box.innerHTML = "";
@@ -13964,7 +13903,7 @@ async function agLoadTools() {
     nm.className = "nm"; nm.textContent = t.name;
     const tag = document.createElement("span");
     tag.className = "tag"; tag.textContent = en(t.host ? "界面" : "本机");
-    row.title = (LANG === "en" && TOOL_DESC_EN[t.name]) || t.description;
+    row.title = descriptions[t.name] || t.description;
     row.appendChild(nm); row.appendChild(tag);
     box.appendChild(row);
   }
@@ -14248,11 +14187,15 @@ async function agSyncRunning() {
   try {
     const c = await invoke("agent_running", { session: agMeta ? agMeta.id : null });
     if (seq !== agSyncRunningSeq) return;
+    const live = new Set(c.sessions || []);
+    for (const sid of agRunSessions) if (!live.has(sid)) agStatus.terminal.delete(sid);
+    for (const sid of live) if (!agRunSessions.has(sid)) agStatus.start(sid);
     agRunSessions.clear();
-    for (const sid of c.sessions || []) agRunSessions.add(sid);
+    for (const sid of live) agRunSessions.add(sid);
     agRunning = !!(agMeta && agRunSessions.has(agMeta.id));
     agClearIdleStopping();
     agPaintRunUi();
+    agPaintSessionStatus();
     agUpdateHeader();
     agSyncReasoningControl();
   } catch (_) {}
@@ -14264,7 +14207,6 @@ function agOnShow() {
   agLoadTree();
   agLoadSkills();
   agLoadMcps();
-  agLoadTools();
   agRenderInfo();
   agRefreshGit();
   agRefreshBreakdown();
@@ -14288,7 +14230,7 @@ function agOnShow() {
  *  页已经在了就不动（免得白白重跑一遍 agOnShow 里的那堆拉取）。 */
 function agFocus() {
   const pane = document.querySelector('[data-work="agent"]');
-  if (pane && pane.hidden) showPane("agent");
+  if (pane && pane.hidden) showPane("agent", false);
 }
 
 // ---------- host 工具（后端让前端干活） ----------
@@ -14591,8 +14533,15 @@ async function bindAgentEvents() {
   await agOn("agent://state", (ev) => {
     const p = ev.payload || {};
     if (p.session) {
-      if (p.running) agRunSessions.add(p.session);
-      else agRunSessions.delete(p.session);
+      agSyncRunningSeq++;
+      if (p.running) {
+        agStatus.start(p.session);
+        agRunSessions.add(p.session);
+      } else {
+        agStatus.terminal.delete(p.session);
+        agRunSessions.delete(p.session);
+      }
+      agPaintSessionStatus();
     }
     const mine = !!(agMeta && p.session === agMeta.id);
     if (!mine) return;
@@ -14650,8 +14599,17 @@ async function bindAgentEvents() {
     agEvents.push({ type: "tool_call", id: p.id, name: p.name, args: p.args, ts: Date.now() });
     agRender();
   });
+  await agOn("agent://terminal", ({ payload }) => {
+    if (!payload?.session) return;
+    agStatus.terminal.add(payload.session);
+    agPaintSessionStatus();
+  });
   await agOn("agent://tool_result", (ev) => {
     const p = ev.payload || {};
+    // The backend dispatches tools serially inside each session.
+    agStatus.terminal.delete(p.session);
+    if (agHasPendingApproval(p.session)) agClearSessionApprovals(p.session, en("已结束"));
+    agPaintSessionStatus();
     if (!agMeta || p.session !== agMeta.id) return;
     agEvents.push({
       type: "tool_result", id: p.id, name: p.name, ok: p.ok, text: p.text, ts: Date.now(),
@@ -14667,12 +14625,15 @@ async function bindAgentEvents() {
   });
   await agOn("agent://error", (ev) => {
     const p = ev.payload || {};
+    if (p.session && !agStoppingSessions.has(p.session)) {
+      agStatus.error(p.session, agMeta?.id === p.session && agWatching());
+      agPaintSessionStatus();
+    }
     if (!agMeta || p.session !== agMeta.id) return;
     const item = { type: "err", text: p.text, ts: Date.now() };
     agEvents.push(item);
     agAppendEvent(item);
     if (!agStoppingSessions.has(p.session)) agState("出错", "err");
-    if (!agWatching()) agUnreadBump();
   });
   await agOn("agent://usage", (ev) => {
     const p = ev.payload || {};
@@ -14747,7 +14708,6 @@ async function bindAgentEvents() {
       }
       if (!agStoppingSessions.has(sid)) agState("等你批准…", "wait");
     }
-    if (!agWatching() || !mine) agUnreadBump();
   });
   await agOn("kb://active", async (ev) => {
     const page = String((ev.payload || {}).page || "");
@@ -14783,9 +14743,11 @@ async function bindAgentEvents() {
   });
   await agOn("agent://done", async (ev) => {
     const sid = ev.payload && ev.payload.session;
-    const wasStopped = !!(sid && agStoppingSessions.has(sid));
+    const wasStopped = ev.payload?.stopped ?? agStoppingSessions.has(sid);
     const mine = !!(agMeta && sid === agMeta.id);
     if (sid) {
+      agSyncRunningSeq++;
+      agStatus.finish(sid, wasStopped, mine && agWatching());
       agResolveDone(sid);
       agRunSessions.delete(sid);
       agStoppingSessions.delete(sid);
@@ -14802,12 +14764,10 @@ async function bindAgentEvents() {
       }
       if (mine) agRenderPending();
     }
-    if (!agWatching()) agUnreadBump();         // 没在看这一页 → 挂个"有未读"角标
     if (!mine) {
       agLoadTree();
       return;
     }
-    agSyncRunningSeq += 1; // 作废停止前发出、停止后才返回的轮询
     agRunning = false;
     agPaintRunUi();
     agThinkSettle();
@@ -14839,9 +14799,14 @@ async function bindAgentEvents() {
   }, 30000);
   // 状态灯上的未读角标：点一下跳回对话；窗口重新获得焦点且正看着 agent 页时自动清掉
   if (agEl("ag-state")) {
-    agEl("ag-state").onclick = () => { agUnreadClear(); showPane("agent"); };
-    window.addEventListener("focus", () => { if (agWatching()) agUnreadClear(); });
-    document.addEventListener("visibilitychange", () => { if (agWatching()) agUnreadClear(); });
+    agEl("ag-state").onclick = () => {
+      const next = agStatus.unread.values().next().value;
+      if (!next) return showPane("agent");
+      agFocus();
+      void agOpenSession(next);
+    };
+    window.addEventListener("focus", () => { agPaintSessionStatus(true); });
+    document.addEventListener("visibilitychange", () => { agPaintSessionStatus(true); });
   }
 }
 // ---------------- 中英文切换 ----------------
@@ -14913,7 +14878,7 @@ function applyLang(lang) {
   try {
     safe(outHeadRefresh, "outHeadRefresh");
     safe(outClockTick, "outClockTick");
-    safe(() => syncSettingsHeader(document.querySelector(".modaltab.active")?.dataset.set || "general"), "syncSettingsHeader");
+    safe(syncSettingsHeader, "syncSettingsHeader");
     safe(refreshUiFontOptions, "refreshUiFontOptions");
     safe(() => themeStudioApi?.refreshUi(), "themeStudio");
     safe(() => skillsMcpApi?.refreshAll(), "skillsMcpStudio");
@@ -15097,6 +15062,7 @@ function bindTitleBar() {
   $("win-close").onclick = tbRequestClose;
   if ($("nav-settings")) $("nav-settings").addEventListener("click", (e) => { e.stopPropagation(); openSettings("general"); });
   if ($("tb-settings")) $("tb-settings").onclick = () => openSettings("general");
+  $("tb-search").onclick = openGlobalSearch;
   // 主题 / 翻译 / 帮助改由设置页和 F1 提供，右上角留给连接状态和 IP 归属地。
   tbSyncTheme();
   // 菜单栏
