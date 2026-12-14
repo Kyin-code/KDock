@@ -2554,7 +2554,6 @@ async function kbOpenUrl(url, page = kbActivePage) {
 
 /** 浏览器页现在露着吗（还得不是在弹窗或菜单浮层后面 —— 子视图是原生层，会盖住浮层） */
 function kbVisible() {
-  if (document.querySelector("#search-modal:not([hidden])")) return false;
   if (!$("kb-host")?.getClientRects().length) return false;
   const modal = document.getElementById("settings-modal");
   if (modal && !modal.hidden) return false;
@@ -9412,7 +9411,7 @@ let shortcutManager = null;
 let pageFind;
 function findDialogInput() {
   if (document.querySelector(".kdmodal, #ag-dlg:not([hidden]), #app-update-dlg:not([hidden])")) return null;
-  return document.querySelector("#help-modal:not([hidden]) #help-search, #search-modal:not([hidden]) #global-search")
+  return document.querySelector("#help-modal:not([hidden]) #help-search")
     || document.querySelector("#settings-modal:not([hidden]) #settings-search");
 }
 
@@ -9603,7 +9602,8 @@ async function openGlobalSearch() {
   const query = pageFind.query();
   pageFind.close();
   closeTransientPopovers();
-  (await ensureFinder())?.open(query);
+  try { await (await ensureFinder())?.open(query); }
+  catch (error) { toast(String(error)); }
 }
 function openSettings(section = "general") {
   pageFind?.close();

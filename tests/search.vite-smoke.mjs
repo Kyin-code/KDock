@@ -24,12 +24,54 @@ try {
     page.on("pageerror", e => { errors.push(e.message); console.error(e.message); });
     page.setDefaultTimeout(7500);
     await mockDesktop(page, width > 1000 ? {mode:"light"} : {scene:{id:"whale"}},lang);
+    // Use separate documents with the same targeted event interface as Tauri.
+    function mockSearchWindow() {
+      let callback;
+      window.__TAURI_INTERNALS__ = {
+        transformCallback(fn) { callback = fn; return 1; },
+        async invoke(command, args) {
+          if (command === "plugin:event|listen" && args.target.label === "search") {
+            window.deliver = payload => callback({payload});
+            return 1;
+          }
+          if (command === "plugin:event|emit_to" && args.target.label === "main") {
+            window.opener.deliver(args.event, structuredClone(args.payload));
+            return;
+          }
+          throw new Error(command);
+        },
+      };
+    }
+    await page.context().route("**/search.html", async route => {
+      const response = await route.fetch();
+      const html = await response.text();
+      await route.fulfill({response, body:html.replace("<head>", "<head><script>(" + mockSearchWindow + ")()</script>")});
+    });
     await page.addInitScript(() => {
       const b = window.__TAURI_INTERNALS__, invoke = b.invoke;
+      let child;
+      const listeners = {};
+      window.deliver = (name,payload) => b.runCallback(listeners[name], {payload});
       const sessions = [{id:"one",title:"Notes",ws:"default"},{id:"two",title:"UART debugger",ws:"default"}];
       const events = [{type:"user",text:"分析日志中的 uart 报警",ts:123456},
         {type:"assistant",text:"UART event · 日志 <img src=x> [a+b] 测试",ts:123457}];
       b.invoke = async (cmd,args) => {
+        if (cmd === "plugin:event|listen" && args.target.label === "main") listeners[args.event] = args.handler;
+        if (cmd === "plugin:event|emit_to" && args.target.label === "search") {
+          child?.deliver(structuredClone(args.payload));
+          return;
+        }
+        if (cmd === "toggle_global_search" || cmd === "close_global_search") {
+          if (child && !child.closed) {
+            const closing = child;
+            child = null;
+            setTimeout(() => closing.close(), 60);
+            window.deliver("finder:closed");
+          } else if (cmd === "toggle_global_search") {
+            child = window.open("/search.html","_blank","popup,width=740,height=540");
+          }
+          return;
+        }
         if (cmd === "agent_sessions") return sessions;
         if (cmd === "agent_session_load") return {meta:sessions.find(s=>s.id===args.id),events:args.id==="two"?events:[]};
         if (cmd === "agent_tools_list") return [{name:"workspace_test", description:"Run tests",category:"Workspace",enabled:true}];
@@ -103,14 +145,43 @@ try {
     await page.keyboard.press("Escape");
     assert.ok(await quick.isHidden());
     assert.ok(await page.evaluate(() => document.activeElement.id === "rx" && !CSS.highlights.has("page-active") && !CSS.highlights.has("page-matches")));
-    const input = page.locator("#global-search");
-    const results = page.locator("#global-results");
-    await page.keyboard.press("Control+Shift+F");
+    let search, input, results;
+    const openSearch = async (trigger = () => page.keyboard.press("Control+Shift+F")) => {
+      const popup = page.waitForEvent("popup");
+      await trigger();
+      search = await popup;
+      search.setDefaultTimeout(7500);
+      search.on("pageerror", e => { errors.push(e.message); console.error(e); });
+      input = search.locator("#global-search");
+      results = search.locator("#global-results");
+      await search.waitForSelector("#global-search:focus");
+      assert.equal(await page.locator("#search-modal, #global-search").count(),0);
+      assert.equal(await search.locator("#settings-modal").count(),0);
+    };
+    await openSearch();
+    assert.ok(await results.locator("[role=option]").count() > 5);
+    await search.setViewportSize({width:420,height:280});
+    assert.ok(await search.evaluate(() => document.body.scrollWidth <= innerWidth && document.body.scrollHeight <= innerHeight));
+    await page.locator("#tx").fill("still interactive");
+    assert.equal(await page.locator("#tx").inputValue(),"still interactive");
+    await Promise.all([search.waitForEvent("close"), search.keyboard.press("Escape")]);
+    await openSearch();
+    await Promise.all([search.waitForEvent("close"), search.keyboard.press("Control+Shift+F")]);
+    await openSearch();
+    await Promise.all([search.waitForEvent("close"), page.keyboard.press("Control+Shift+F")]);
+    await page.evaluate(() => localStorage.setItem("kdock_shortcuts", JSON.stringify({"app.search":"Ctrl+Shift+K"})));
+    await openSearch(() => page.click("#tb-search"));
+    await Promise.all([search.waitForEvent("close"), search.keyboard.press("Control+Shift+K")]);
+    await page.evaluate(() => localStorage.removeItem("kdock_shortcuts"));
+    await openSearch();
     await input.fill("日志");
-    await page.waitForSelector('#global-results [data-kind="agent"]');
+    await search.waitForSelector('#global-results [data-kind="agent"]');
     for(const kind of ["settings","logs","agent"]) assert.ok(await results.locator('[data-kind="'+kind+'"]').count()>0);
     assert.equal(await results.locator("img").count(),0);
-    if (process.env.KDOCK_SEARCH_SHOT) await page.screenshot({path:process.env.KDOCK_SEARCH_SHOT+"-"+lang+".png"});
+    assert.equal(await search.evaluate(() => document.documentElement.lang), lang === "en" ? "en" : "zh-CN");
+    await search.keyboard.press("ArrowDown");
+    assert.equal(await input.getAttribute("aria-activedescendant"), await results.locator('[role="option"]').nth(1).getAttribute("id"));
+    if (process.env.KDOCK_SEARCH_SHOT) await search.screenshot({path:process.env.KDOCK_SEARCH_SHOT+"-"+lang+".png"});
     await input.fill("stale");
     await page.waitForTimeout(200);
     await input.fill("zznotfound");
@@ -122,27 +193,26 @@ try {
     await page.keyboard.press("Control+f");
     await quick.fill("uart");
     await count("1 / 2");
-    await page.keyboard.press("Control+Shift+f");
-    await input.waitFor();
+    await openSearch();
     assert.ok(await quick.isHidden());
     assert.equal(await input.inputValue(), "uart");
     await input.fill("uart 测试");
-    await page.click('#search-modal [data-scope="logs"]');
+    await search.click('[data-scope="logs"]');
     await results.locator('[data-kind="logs"]').first().click();
     await page.waitForSelector("#rx .rxline.found-setting");
     for (const [query, selector] of [["debounce","#netip-debounce"],["font size","#ui-font-scale"],
         ["workspace_test","#set-tool-list .row"],["全局指导","#sk-guid-body"],["Ctrl+Shift+F",'[data-action="app.search"]'],
         ["stdio","#mp-f-cmd"]]) {
-      await page.click("#tb-search");
+      await openSearch(() => page.click("#tb-search"));
       await input.fill(query);
-      await page.waitForSelector('#global-results [role="option"][data-kind="settings"]');
+      await search.waitForSelector('#global-results [role="option"][data-kind="settings"] .search-copy');
       await input.press("Enter");
       await page.waitForSelector(selector + ".found-setting, .found-setting " + selector);
       await page.click("#settings-close");
     }
-    await page.click("#tb-search");
+    await openSearch(() => page.click("#tb-search"));
     await input.fill("third party copyright");
-    await page.click('#global-results [data-kind="settings"]');
+    await search.click('#global-results [data-kind="settings"] .search-copy');
     await page.locator("#set-licenses summary").click();
     await page.waitForFunction(() => document.getElementById("set-licenses").dataset.loaded === "1");
     const credits = await page.locator("#set-license-text").textContent();
@@ -181,8 +251,8 @@ try {
     await page.keyboard.press("Control+f");
     await page.waitForSelector("#bt-find:focus");
     assert.equal(await page.inputValue("#bt-find"), "Hello");
-    await page.keyboard.press("Control+Shift+f");
-    await page.waitForSelector("#global-search:focus");
+    await openSearch();
+    await Promise.all([search.waitForEvent("close"), search.keyboard.press("Escape")]);
     assert.deepEqual(errors,[]);
     console.log(lang, "page find, terminal, batch, menu hit tests, all sources, literal matching, stale requests, navigation passed");
     await page.close();

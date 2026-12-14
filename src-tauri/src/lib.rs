@@ -2047,6 +2047,46 @@ fn set_close_to_tray(v: bool) {
     CLOSE_TO_TRAY.store(v, Ordering::Relaxed);
 }
 
+// Build off the Windows event loop. A stable label lets the existing
+// window-state plugin restore the last monitor, position and dimensions.
+#[tauri::command]
+async fn toggle_global_search(app: AppHandle, english: bool) -> Result<(), String> {
+    if let Some(search) = app.get_webview_window("search") {
+        return search.close().map_err(|e| e.to_string());
+    }
+    let title = if english {
+        "Search everywhere — KDock"
+    } else {
+        "全局搜索 — KDock"
+    };
+    let search = tauri::WebviewWindowBuilder::new(
+        &app,
+        "search",
+        tauri::WebviewUrl::App("search.html".into()),
+    )
+    .title(title)
+    .inner_size(740.0, 540.0)
+    .min_inner_size(420.0, 280.0)
+    .resizable(true)
+    .decorations(true)
+    .skip_taskbar(false)
+    .center()
+    .visible(false)
+    .build()
+    .map_err(|e| e.to_string())?;
+    search.show().map_err(|e| e.to_string())?;
+    search.set_focus().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn close_global_search(app: AppHandle) -> Result<(), String> {
+    if let Some(search) = app.get_webview_window("search") {
+        search.close().map_err(|e| e.to_string())?;
+    }
+    focus_main(&app);
+    Ok(())
+}
+
 #[tauri::command]
 fn show_main_window(app: AppHandle) {
     if let Some(w) = app.get_window("main") {
@@ -5653,8 +5693,18 @@ pub fn run() {
     }
     builder = builder
         .on_window_event(|window, event| {
-            // 「关闭到托盘」开着的时候，点 X 只隐藏窗口，不退出
+            if window.label() == "search" && matches!(event, tauri::WindowEvent::Destroyed) {
+                let _ = window.app_handle().emit_to("main", "finder:closed", ());
+            }
+            if window.label() != "main" {
+                return;
+            }
+            // Never leave a secondary window holding the process open or
+            // displaying results after the main window is sent to the tray.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if let Some(search) = window.app_handle().get_webview_window("search") {
+                    let _ = search.close();
+                }
                 if CLOSE_TO_TRAY.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
@@ -5860,6 +5910,8 @@ pub fn run() {
             upgrade_state,
             set_close_to_tray,
             show_main_window,
+            toggle_global_search,
+            close_global_search,
             ui_prefs_get,
             ui_prefs_set,
             app_update::app_update_check,

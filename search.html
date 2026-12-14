@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>全局搜索 — KDock</title>
+    <link rel="stylesheet" href="/src/styles.css" />
+  </head>
+  <body>
+    <!-- search-icons -->
+    <main id="ui-root" class="search-box">
+      <div class="search-head">
+        <svg class="modalnavico" aria-hidden="true"><use href="#ni-search"></use></svg>
+        <input id="global-search" disabled type="search" autocomplete="off" spellcheck="false"
+          aria-label="全局搜索" placeholder="搜索设置、日志和 Agent 对话"
+          role="combobox" aria-controls="global-results" aria-expanded="false" aria-autocomplete="list" />
+      </div>
+      <div id="global-results" role="listbox" aria-label="搜索结果"></div>
+    </main>
+    <script type="module" src="/src/search-window.js"></script>
+  </body>
+</html>

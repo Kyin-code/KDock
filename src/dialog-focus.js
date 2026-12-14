@@ -2,7 +2,6 @@
 export function bindDialogFocus(syncBrowser) {
   const stack = [];
   const targets = {
-    "search-modal": ["#search-close", "#global-search"],
     "settings-modal": ["#settings-close", ".modaltab.active"],
     "help-modal": ["#help-close", "#help-search"],
     "app-update-dlg": ["#app-update-close", "#app-update-download"],

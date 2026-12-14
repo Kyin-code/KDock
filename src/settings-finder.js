@@ -1,5 +1,6 @@
 import { settingsIndex, extraSettings } from "./settings-index.js";
-import { splitQuery, score, markText, logMatches, conversationRows, reveal, jumpContent } from "./search-content.js";
+import { bindSearchView } from "./search-view.js";
+import { splitQuery, score, logMatches, conversationRows, reveal, jumpContent } from "./search-content.js";
 
 const $ = id => document.getElementById(id);
 const find = selector => document.querySelector("#settings-modal " + selector);
@@ -70,55 +71,34 @@ async function jumpSetting(api, row) {
   return false;
 }
 
-function makeFinder(api, tabs, global) {
-  const input = $(global ? "global-search" : "settings-search");
-  const list = $(global ? "global-results" : "settings-results");
-  const panel = global ? $("search-modal") : input.parentElement;
-  const scopes = document.createElement("div");
-  scopes.className = "search-scopes";
-  list.before(scopes);
-  input.maxLength = 240;
+function makeFinder(api, tabs, publish, leave) {
+  let query = "", nextId = 0;
+  // Keep log nodes, history pointers, provider details and navigation in main.
+  const ids = new WeakMap();
+  function idFor(row) {
+    if (!ids.has(row)) ids.set(row, ++nextId);
+    return ids.get(row);
+  }
   const pick = (zh,en) => api.english() ? en : zh;
   const kinds = {all:["全部","All"], settings:["设置","Settings"], logs:["日志","Logs"], agent:["对话","Chats"]};
   const name = kind => pick(...kinds[kind]);
-  let active = false, scope = "all", current = -1, generation = 0, timer, terms = [];
+  let active = false, scope = "all", generation = 0, timer, terms = [];
   let settings, extras, groups, rows, more, offset, pending, warning, limit;
   const close = () => {
     active = false;
     generation++;
     clearTimeout(timer);
-    input.setAttribute("aria-expanded","false");
-    input.removeAttribute("aria-activedescendant");
-    input.value = "";
-    if (global) panel.hidden = true;
-    else list.hidden = true;
-    scopes.hidden = true;
-    list.replaceChildren();
     rows = groups = settings = extras = null;
-  };
-  const highlight = index => {
-    const prev = list.children[current];
-    prev?.setAttribute("aria-selected","false");
-    current = index;
-    const option = list.children[index];
-    if (!option || index < 0) { input.removeAttribute("aria-activedescendant"); return; }
-    option.setAttribute("aria-selected","true");
-    input.setAttribute("aria-activedescendant",option.id);
-    option.scrollIntoView({block:"nearest"});
+    query = "";
+    publish(null);
   };
   const rank = entries => entries.map(row => [row,score(row,terms)]).filter(([,s])=>s>=0)
     .sort((a,b)=>b[1]-a[1]).map(([row])=>row);
-  function paint(keep = false) {
-    const prior = keep && rows?.[current];
-    const scroll = keep ? list.scrollTop : 0;
-    list.replaceChildren();
-    scopes.hidden = !terms.length;
-    for (const btn of scopes.children) {
-      const kind = btn.dataset.scope;
+  function paint(keep = false, select) {
+    const filters = Object.keys(kinds).map(kind => {
       const count = groups[kind]?.length;
-      btn.textContent = name(kind) + (count ? "  " + count + (kind === "agent" && more ? "+" : "") : "");
-      btn.setAttribute("aria-pressed",String(scope === btn.dataset.scope));
-    }
+      return {kind, label:name(kind) + (count ? "  " + count + (kind === "agent" && more ? "+" : "") : "")};
+    });
     rows = [];
     for (const [kind, group] of Object.entries(groups)) {
       if (scope !== "all" && scope !== kind) continue;
@@ -128,48 +108,19 @@ function makeFinder(api, tabs, global) {
         rows.push({kind,more:true,label:pick("更多","More") + " · " + name(kind)});
       }
     }
-    rows.forEach((row,i) => {
-      const option = document.createElement("div");
-      option.id = (global ? "global-result-" : "settings-result-") + (row.category ? row.section : i);
-      option.setAttribute("role","option");
-      option.dataset.kind = row.kind;
-      if (!terms.length) {
-        const tab = tabs.get(row.section);
-        const detail = document.createElement("small");
-        detail.textContent = row.detail;
-        option.append(tab.querySelector("svg").cloneNode(true),row.label,detail);
-      } else {
-        const category = document.createElement("span");
-        category.className = "search-kind";
-        category.textContent = name(row.kind);
-        const copy = document.createElement("span");
-        copy.className = "search-copy";
-        const label = document.createElement("b");
-        markText(label,row.label,terms);
-        copy.append(label);
-        if (!row.more) {
-          const source = document.createElement("small");
-          const path = row.kind === "settings" ? [tabs.get(row.section).querySelector("b").textContent,
-            row.category ? row.detail : row.hint].filter(Boolean).join(" › ") : row.source;
-          markText(source,path,terms);
-          copy.append(source);
-          option.title = row.label + "\n" + path;
-        }
-        option.append(category,copy);
-      }
-      list.append(option);
+    const status = warning || (pending ? pick("正在搜索…","Searching…") : (!rows.length ? api.en("未找到匹配结果") : ""));
+    const results = rows.map(row => {
+      const {label, kind, more} = row;
+      const tab = tabs.get(row.section);
+      const id = idFor(row);
+      if (!terms.length) return {id, label, kind, section:row.section, path:row.detail,
+        icon:tab.querySelector("use").getAttribute("href")};
+      const path = more ? "" : kind === "settings"
+        ? [tab.querySelector("b").textContent, row.category ? row.detail : row.hint].filter(Boolean).join(" › ")
+        : row.source;
+      return {id, label, kind, more, section:row.category ? row.section : undefined, category:name(kind), path};
     });
-    if (!rows.length || warning || pending) {
-      const status = document.createElement("div");
-      status.className = "search-note";
-      status.setAttribute("role","status");
-      status.textContent = warning || (pending ? pick("正在搜索…","Searching…") : api.en("未找到匹配结果"));
-      list.append(status);
-    }
-    const selected = prior && !prior.more ? rows.indexOf(prior) : -1;
-    current = -1;
-    highlight(rows.length ? Math.max(0,selected) : -1);
-    list.scrollTop = scroll;
+    publish({terms, filters, scope, rows:results, keep, select, status});
   }
 
   async function history(seq) {
@@ -188,7 +139,7 @@ function makeFinder(api, tabs, global) {
     if (!active) return;
     clearTimeout(timer);
     const seq = ++generation;
-    terms = splitQuery(input.value);
+    terms = splitQuery(query);
     groups = {settings:[], logs:[], agent:[]};
     offset = 0; more = false; pending = false; warning = "";
     limit = { settings:scope === "all" ? 12 : 60, logs:scope === "all" ? 8 : 60, agent:scope === "all" ? 10 : 60 };
@@ -225,8 +176,6 @@ function makeFinder(api, tabs, global) {
     active = true;
     scope = "all";
     settings = settingsIndex(api,tabs);
-    list.hidden = false;
-    input.setAttribute("aria-expanded","true");
     render();
   }
   async function choose(index) {
@@ -242,15 +191,14 @@ function makeFinder(api, tabs, global) {
         pending = false;
       }
       limit[row.kind] += 60;
-      paint(true);
-      highlight(Math.min(index,rows.length-1));
+      paint(true, index);
       return;
     }
     const selectedTerms = terms;
     close();
-    if (!global) input.blur();
     try {
-      if (row.kind !== "settings" && !global) api.closeSettings();
+      await leave();
+      if (row.kind !== "settings" && !$("settings-modal").hidden) api.closeSettings();
       const ok = row.kind === "settings" ? await jumpSetting(api,row) : await jumpContent(api,row,selectedTerms);
       if (!ok) api.toast(row.kind === "settings"
         ? pick("此项需先启用相应功能或选择配置","Enable this feature or select a configuration first")
@@ -258,49 +206,35 @@ function makeFinder(api, tabs, global) {
     } catch (error) { api.toast(String(error)); }
   }
 
-  for (const kind of Object.keys(kinds)) {
-    const btn = document.createElement("button");
-    btn.type = "button"; btn.dataset.scope = kind;
-    btn.onclick = () => { scope = kind; render(); input.focus(); };
-    scopes.append(btn);
-  }
-  scopes.hidden = true;
-  for (const el of [scopes,list]) el.addEventListener("mousedown",e=>e.preventDefault());
-  list.addEventListener("click",e=>{
-    const option = e.target.closest('[role="option"]');
-    if (option) void choose([...list.children].indexOf(option));
-  });
-  input.addEventListener("focus",begin);
-  input.addEventListener("input",render);
-  if (!global) input.addEventListener("blur",()=>{if (active) close();});
-  input.addEventListener("keydown",event=>{
-    if (event.isComposing || !active) return;
-    if (event.key === "Escape") {
-      event.preventDefault(); event.stopPropagation(); close();
-      if (!global) find(".modaltab.active").focus({preventScroll:true});
-    } else if (event.key === "Enter") {
-      event.preventDefault(); void choose(current);
-    } else if (["ArrowUp","ArrowDown"].includes(event.key) && rows.length) {
-      event.preventDefault();
-      highlight((current + rows.length + (event.key === "ArrowUp" ? -1 : 1)) % rows.length);
+  return event => {
+    if (event.type === "begin") {
+      query = event.query || "";
+      begin();
+    } else if (!active) return;
+    else if (event.type === "close") close();
+    else if (event.type === "query") {
+      query = event.query.slice(0,240);
+      render();
+    } else if (event.type === "scope" && Object.hasOwn(kinds,event.kind)) {
+      scope = event.kind;
+      render();
+    } else if (event.type === "choose") {
+      void choose(rows.findIndex(row => idFor(row) === event.id));
     }
-  });
-  if (global) {
-    $("search-close").onclick = close;
-    panel.addEventListener("click",e=>{ if (e.target === panel) close(); });
-  }
-  input.disabled = false;
-  return (query = "") => {
-    input.value = query.slice(0, input.maxLength);
-    panel.hidden = false;
-    begin();
-    input.focus();
-    input.select();
   };
 }
 
 export function bindFinder(api) {
   const tabs = new Map([...document.querySelectorAll("#settings-modal .modaltab")].map(tab=>[tab.dataset.set,tab]));
-  makeFinder(api,tabs,false);
-  return { open:makeFinder(api,tabs,true) };
+  const settings = bindSearchView("settings", event => local(event));
+  const local = makeFinder(api, tabs, settings.paint, () => settings.input.blur());
+  let host;
+  return {
+    async open(query) {
+      host ??= import("./search-host.js").then(({createSearchHost}) =>
+        createSearchHost(api, (publish, leave) => makeFinder(api, tabs, publish, leave))
+      ).catch(error => { host = null; throw error; });
+      await (await host)(query);
+    },
+  };
 }

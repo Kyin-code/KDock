@@ -10,6 +10,7 @@ export async function mockDesktop(page, initial = {}, lang = "zh") {
       metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
       transformCallback(fn) { callbacks.set(++seq, fn); return seq; },
       unregisterCallback(id) { callbacks.delete(id); },
+      runCallback(id, event) { callbacks.get(id)?.(event); },
       async invoke(cmd, args) {
         if (cmd === "plugin:event|listen" && args.event === "link://data") {
           window.receive = callbacks.get(args.handler);

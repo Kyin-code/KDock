@@ -1,8 +1,19 @@
 import { defineConfig } from "vite";
 import { resolve } from "node:path";
+import { readFileSync } from "node:fs";
 
 export default defineConfig({
   clearScreen: false,
+  plugins: [{
+    name: "search-navigation-icons",
+    transformIndexHtml(html) {
+      if (!html.includes("<!-- search-icons -->")) return;
+      const main = readFileSync(resolve(__dirname, "index.html"), "utf8");
+      const sprite = main.match(/<svg class="nav-sprite"[\s\S]*?<\/svg>/);
+      if (!sprite) throw new Error("Missing navigation icons");
+      return html.replace("<!-- search-icons -->", sprite[0]);
+    },
+  }],
   server: {
     host: "127.0.0.1",
     port: 1420,
@@ -21,6 +32,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, "index.html"),
         splash: resolve(__dirname, "splash.html"),
+        search: resolve(__dirname, "search.html"),
       },
       output: {
         manualChunks(id) {
