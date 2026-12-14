@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.75 -->
+## v0.3.75
+
+### 修复
+
+- fix(ui): separate transfer log transparency and align Agent composer controls
+
+### Dependencies
+
+- Update kdock-core to 0.3.75.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.74 -->
 ## v0.3.74
 
