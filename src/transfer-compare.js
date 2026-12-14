@@ -550,6 +550,54 @@ function appendSegments(parent, segments, fallbackText, doc) {
   }
 }
 
+// Keep header and diff rows on the same ratio across wrap toggles and refreshes.
+function bindColumnDivider(root, cols, content, st, label, syncThumb) {
+  const header = root.ownerDocument.createElement("div");
+  header.className = "cmp-divider";
+  const body = header.cloneNode();
+  header.tabIndex = 0;
+  header.setAttribute("role", "separator");
+  header.setAttribute("aria-label", label);
+  header.setAttribute("aria-orientation", "vertical");
+  header.setAttribute("aria-valuemin", "20");
+  header.setAttribute("aria-valuemax", "80");
+  cols.firstElementChild.appendChild(header);
+  content.appendChild(body);
+  function set(ratio) {
+    st.leftPercent = Math.min(80, Math.max(20, ratio));
+    root.style.setProperty("--cmp-left", st.leftPercent + "%");
+    header.setAttribute("aria-valuenow", String(Math.round(st.leftPercent)));
+    syncThumb();
+  }
+  set(st.leftPercent ?? 50);
+  header.onkeydown = e => {
+    const next = {ArrowLeft: st.leftPercent - 2, ArrowRight: st.leftPercent + 2, Home: 20, End: 80}[e.key];
+    if (next == null) return;
+    e.preventDefault();
+    set(next);
+  };
+  let drag;
+  for (const handle of [header, body]) {
+    handle.onpointerdown = e => {
+      if (e.button !== 0 || drag) return;
+      drag = {id: e.pointerId, x: e.clientX, ratio: st.leftPercent, width: content.getBoundingClientRect().width};
+      handle.setPointerCapture(e.pointerId);
+      handle.classList.add("dragging");
+      e.preventDefault();
+    };
+    handle.onpointermove = e => {
+      if (drag?.id === e.pointerId) set(drag.ratio + 100 * (e.clientX - drag.x) / drag.width);
+    };
+    handle.onlostpointercapture = handle.onpointerup = handle.onpointercancel = e => {
+      if (drag?.id !== e.pointerId) return;
+      if (e.type === "pointercancel") set(drag.ratio);
+      handle.classList.remove("dragging");
+      drag = null;
+    };
+    handle.ondblclick = () => set(50);
+  }
+}
+
 export function createTransferCompareController({
   hostEl,
   invoke,
@@ -1163,8 +1211,8 @@ export function createTransferCompareController({
     body.appendChild(ruler);
     root.appendChild(body);
     hostEl.appendChild(root);
-
     if (st.scrollTop > 0) scrollEl.scrollTop = st.scrollTop;
+    bindColumnDivider(root, cols, content, st, en("对比列宽"), syncThumb);
     requestAnimationFrame(syncThumb);
   }
 

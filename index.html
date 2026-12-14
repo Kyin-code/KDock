@@ -938,6 +938,7 @@
           </div>
 
           <div class="toolbar">
+            <div class="xfer-edge" id="rx-edge" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="rx tx"></div>
             <div class="trow">
               <span class="lb">显示</span>
               <div class="seg">
@@ -1040,6 +1041,7 @@
           </div>
 
           <div class="inpane txpane">
+            <div class="xfer-edge" id="tx-edge" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="rx tx"></div>
             <textarea id="tx" rows="3" placeholder="输入文本；HEX 示例：41 54 0D 0A"></textarea>
             <button id="send" class="btn send-inline" title="发送输入框内容">发送</button>
           </div>
@@ -2195,7 +2197,7 @@
       <div class="gutter" id="gutter-r" title="拖动调整参数区宽度（双击复位）"></div>
 
       <!-- ===================== 右：参数区 ===================== -->
-      <aside class="params">
+      <aside class="params" id="params">
         <!-- Agent 会话工作区 -->
         <div class="parampane agentpane" data-param="agent" hidden>
           <div class="agptabs" role="group" aria-label="Agent">
@@ -3406,6 +3408,7 @@
           </details>
         </div>
       </aside>
+      <div class="xfer-edge" id="xfer-params-grip" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="params"></div>
       <div class="vsplit rt-grip" id="rt-params-grip" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="rt-target rt-display rt-chain-section rt-selected rt-advanced" aria-label="参数区高度"></div>
     </main>
 

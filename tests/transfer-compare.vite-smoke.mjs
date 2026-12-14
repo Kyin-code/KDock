@@ -157,6 +157,20 @@ try {
   // 等一下确保渲染和标尺同步完成
   await page.waitForTimeout(80);
 
+  const leftWidth = () => page.locator(".cmp-row .cmp-side-l").first().evaluate(el => el.offsetWidth);
+  const beforeDrag = await leftWidth();
+  const divider = await page.locator(".cmp-content > .cmp-divider").boundingBox();
+  const row = await page.locator(".cmp-row").first().boundingBox();
+  await page.mouse.move(divider.x + 4, row.y + row.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(divider.x + 74, row.y + row.height / 2, {steps: 6});
+  await page.mouse.up();
+  assert.ok(Math.abs(await leftWidth() - beforeDrag - 70) <= 2, "drag the diff divider");
+  const headerWidth = await page.locator(".cmp-col-head.cmp-side-l").evaluate(el => el.offsetWidth);
+  assert.ok(Math.abs(await leftWidth() - headerWidth) <= 1, "keep the heading aligned to the column");
+  await page.locator(".cmp-cols .cmp-divider").dblclick();
+  assert.equal(await leftWidth(), beforeDrag, "reset from the column header");
+
   const initialCheck = await page.evaluate(() => {
     const cmpHost = document.getElementById("xfer-compare-host");
     const termHost = document.getElementById("xfer-terminal-host");

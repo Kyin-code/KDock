@@ -1,0 +1,50 @@
+.xfer-terminal-host :is(.toolbar, .txpane) { position: relative; }
+.xfer-edge {
+  position: absolute;
+  inset-inline: 0;
+  z-index: 3;
+  height: 8px;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+#rx-edge, #tx-edge { top: -5px; }
+.xfer-terminal-host .rxgrip { cursor: row-resize; touch-action: none; }
+.xfer-edge:is(:hover, :focus-visible, .dragging)::after {
+  content: "";
+  position: absolute;
+  inset: 3px 0;
+  background: hsl(var(--primary) / .85);
+}
+
+/* Let manual widths grow past the compact defaults, leaving room for the terminal. */
+@container app (min-width: 981px) {
+  .split:has(.workpane.shell:not([hidden])) {
+    --nav-track: min(var(--nav-w, 176px), 100% - 680px);
+    --param-track: min(var(--param-w, var(--xfer-default-width, 330px)), 100% - var(--nav-track) - 420px);
+  }
+}
+@container app (min-width: 981px) and (max-width: 1180px) {
+  .split { --xfer-default-width: min(330px, 19rem); }
+}
+@container app (min-width: 861px) and (max-width: 980px) {
+  .split:has(.workpane.shell:not([hidden])) {
+    --nav-track: min(var(--nav-w, 156px), 100% - 420px);
+  }
+}
+@container app (max-width: 980px) {
+  html:not(.noparam):not([data-fs="1"]) .split:has(.workpane.shell:not([hidden])) {
+    grid-template-rows: minmax(0, 1fr) var(--xfer-params-height, auto);
+  }
+  .split:has(.workpane.shell:not([hidden])) > .params {
+    max-height: var(--xfer-params-height, min(45cqh, var(--param-max, 30cqh)));
+  }
+  html:not(.noparam):not([data-fs="1"]) .split:has(.workpane.shell:not([hidden])) > #xfer-params-grip {
+    display: block;
+    position: relative;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    align-self: start;
+    margin-top: -4px;
+  }
+}

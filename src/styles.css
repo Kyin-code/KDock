@@ -776,7 +776,8 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 .ssh-remember { margin: 2px 0 8px !important; }
 .ssh-recent {
   margin: 2px 0 10px; border: 1px solid hsl(var(--border) / .55);
-  border-radius: 10px; background: var(--surface-2); overflow: hidden;
+  border-radius: 10px; overflow: hidden;
+  background: var(--surface-overlay); color: hsl(var(--card-foreground));
 }
 .ssh-recent-head {
   display: flex; align-items: center; gap: 6px; padding: 7px 9px;
@@ -794,7 +795,9 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
   min-width: 0; display: flex; flex-direction: column; align-items: flex-start;
   gap: 2px; padding: 6px 8px; text-align: left;
 }
-.ssh-recent-connect:hover, .ssh-recent-remove:hover { background: hsl(var(--primary) / .09); }
+.ssh-recent-row > button:is(:hover, :focus-visible) { background: hsl(var(--primary) / .13); }
+.ssh-recent-row > button:focus-visible { outline: 2px solid hsl(var(--primary)); outline-offset: -2px; }
+.ssh-recent-row > button:active { background: hsl(var(--primary) / .21); }
 .ssh-recent-main {
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font: 600 12px/1.3 var(--mono, "Cascadia Mono", Consolas, monospace);
@@ -2482,11 +2485,13 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .cmp-cols {
   flex: 0 0 auto;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: var(--cmp-left, 50%) minmax(0, 1fr);
   padding-right: 12px;
+  overflow: hidden;
   border-bottom: 1px solid var(--surface-line);
   background: var(--surface-2);
 }
+.cmp-cols, .cmp-scroll { scrollbar-gutter: stable; }
 .cmp-col-head {
   display: flex;
   align-items: center;
@@ -2497,6 +2502,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   font-size: 11.5px;
 }
 .cmp-col-head.cmp-side-l {
+  position: relative;
   border-right: 1px solid var(--surface-line);
 }
 .cmp-col-title {
@@ -2561,8 +2567,15 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   overflow-x: auto;
   background: var(--surface-0);
 }
-.cmp-content {
-  min-width: 100%;
+.cmp-content { position: relative; min-width: 100%; min-height: 100%; }
+.cmp-divider {
+  position: absolute; inset-block: 0; width: 8px; z-index: 2;
+  cursor: col-resize; touch-action: none; user-select: none;
+}
+.cmp-col-head .cmp-divider { right: -5px; }
+.cmp-content > .cmp-divider { left: calc(var(--cmp-left, 50%) - 4px); }
+.cmp-root:has(.cmp-divider:is(:hover, :focus-visible, .dragging)) .cmp-divider::after {
+  content: ""; position: absolute; inset: 0 3px; background: hsl(var(--primary) / .85);
 }
 .cmp-empty {
   padding: 40px 18px;
@@ -2578,6 +2591,8 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   background: hsl(var(--success) / 0.08);
   border-bottom: 1px solid var(--surface-line-soft);
 }
+/* Full-width controls interrupt the divider where there are no side-by-side cells. */
+.cmp-gap, .cmp-hunk-head { position: relative; z-index: 3; }
 .cmp-hunk-head {
   display: flex;
   align-items: center;
@@ -2630,7 +2645,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 }
 .cmp-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: var(--cmp-left, 50%) minmax(0, 1fr);
   border-bottom: 1px solid color-mix(in srgb, var(--surface-line-soft) 50%, transparent);
 }
 .cmp-row:hover {
@@ -5835,6 +5850,31 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
   .params .parampane[data-param="link"]:where(:not(.expanded)) .field > .inline { gap: 3px; }
 }
 
+/* Compact SSH has a history list and four fields. Keep their rows readable
+   instead of letting a single flex strip squeeze them to one character. */
+@container app (max-width: 980px) {
+  #ui-root .params [data-param="link"]:not(.expanded):has(> [data-mode="ssh"]:not([hidden])) {
+    display: grid; grid-template-columns: minmax(11rem, 2fr) minmax(17rem, 3fr);
+    align-items: center; gap: 6px 14px;
+  }
+  #ui-root .params [data-param="link"]:not(.expanded) {
+    &:has(> [data-mode="ssh"]:not([hidden])) > .btnrow { grid-area: 1 / 2; }
+    & .ssh-recent { grid-area: 2 / 1 / 4 / 2; min-width: 0; margin: 0; align-self: start; }
+    & .ssh-recent-list { max-height: 96px; }
+    & .ssh-fields {
+      grid-area: 2 / 2; margin: 0; min-width: 0;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+    & .ssh-fields .field {
+      grid-area: auto; min-width: 0;
+      display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px;
+    }
+    & .ssh-fields .field > label { display: block; }
+    & .ssh-fields input { width: 100%; max-width: none; }
+    & .ssh-remember { grid-area: 3 / 2; padding-left: 0; margin: 0 !important; }
+  }
+}
+
 /* On short windows reserve space for both the log and the send controls, even during Find. */
 @container app (max-height: 500px) {
   .shellcard .toolbar { padding: 3px 8px; }
@@ -6228,7 +6268,8 @@ html[data-tab="usb"] .params {
 /* ==========================================================================
    运行结构：复用编排画布的语言，但节点是函数，不是流程步骤
    ========================================================================== */
-#rt-params-grip { display:none; }
+#rt-params-grip, #xfer-params-grip { display:none; }
+:where(#rx-edge, #tx-edge) { position: absolute; }
 .rtwork { padding: 10px 12px; gap: 6px; }
 .rtwork .framebox.grow { flex:1 1 0; min-height:120px; }
 .rtwork .rtcanvas { min-height:0; }

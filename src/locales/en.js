@@ -1,5 +1,9 @@
 // English UI dictionary for KDock (deduplicated canonical map).
 export const EN = {
+  "参数区高度": "Inspector height",
+  "输入区高度": "Input area height",
+  "拖动调整高度，双击复位": "Drag to resize, double-click to reset",
+  "对比列宽": "Comparison column width",
   "终端": "Terminal",
   "编辑器": "Editor",
   "Git 比对": "Git diff",

@@ -1,75 +1,7 @@
 import "./runtime-layout.css";
+import { clamp, verticalGrip } from "./vertical-grip.js";
 
 const $ = id => document.getElementById(id);
-const clamp = (v, min, max) => Math.min(max, Math.max(min, Math.round(v)));
-
-// Height preferences are layout pixels. Only a deliberate resize changes them.
-function verticalGrip(grip, parent, bounds, render, key) {
-  let preferred = Number(localStorage.getItem(key)) || 0;
-  let drag;
-  function refresh() {
-    if (!parent.clientHeight || !grip.offsetHeight) return;
-    const {min,max,initial,snap} = bounds();
-    let height = clamp(preferred || initial, min, max);
-    if (snap && height<snap) height = height<(min+snap)/2 ? min : snap;
-    render(height);
-    grip.setAttribute("aria-valuemin",min);
-    grip.setAttribute("aria-valuemax",max);
-    grip.setAttribute("aria-valuenow",height);
-  }
-  function set(value, save=true) {
-    preferred = value;
-    if (save) {
-      if (value) localStorage.setItem(key,String(value));
-      else localStorage.removeItem(key);
-    }
-    refresh();
-  }
-  const height = () => Number(grip.getAttribute("aria-valuenow"));
-  grip.addEventListener("pointerdown", e => {
-    if (e.button !== 0 || drag) return;
-    refresh();
-    drag = {id:e.pointerId, y:e.clientY, height:height(), preferred,
-      scale:parent.getBoundingClientRect().height / parent.offsetHeight || 1};
-    grip.setPointerCapture(e.pointerId);
-    grip.classList.add("dragging");
-    e.preventDefault();
-  });
-  grip.addEventListener("pointermove", e => {
-    if (drag?.id !== e.pointerId) return;
-    const {min,max} = bounds();
-    set(clamp(drag.height + (drag.y-e.clientY)/drag.scale,min,max),false);
-  });
-  function end(e) {
-    if (drag?.id !== e.pointerId) return;
-    const last=drag;
-    drag=null;
-    grip.classList.remove("dragging");
-    if (e.type==="pointercancel") set(last.preferred,false);
-    else if (height()!==last.height) set(height());
-    else set(last.preferred,false);
-  }
-  for (const type of ["pointerup","pointercancel","lostpointercapture"]) grip.addEventListener(type,end);
-  grip.addEventListener("dblclick",()=>set(0));
-  grip.addEventListener("keydown",e=>{
-    const {min,max,snap}=bounds();
-    const step=e.shiftKey ? 40 : 10;
-    if (snap && ((e.key==="ArrowUp" && height()===min) || (e.key==="ArrowDown" && height()<=snap))) {
-      e.preventDefault();
-      set(e.key==="ArrowUp" ? snap : min);
-      return;
-    }
-    const next={ArrowUp:height()+step, ArrowDown:height()-step, Home:min, End:max}[e.key];
-    if (next==null) return;
-    e.preventDefault();
-    set(clamp(next,min,max));
-  });
-  const observer=new ResizeObserver(refresh);
-  observer.observe(parent);
-  observer.observe(grip);
-  refresh();
-  return {refresh,observer,set,height};
-}
 
 export function bindRuntimeLayout(translate) {
   const log=$("rt-log"), box=$("rt-logbox"), grip=$("rt-log-grip"), toggle=$("rt-log-toggle");

@@ -5087,58 +5087,6 @@ function bindOutHead() {
   setInterval(outClockTick, 1000);
 }
 
-/** 用布局像素计算和保存输入区高度，给日志至少预留 96px，极矮窗口由 CSS 决定下限。 */
-function clampInpaneHeight(box, height) {
-  const card = box.parentElement;
-  const min = parseFloat(getComputedStyle(box).minHeight) || 0;
-  const reserved = [".outhead", ".toolbar", ".outfoot"].reduce((sum, sel) =>
-    sum + (card.querySelector(sel)?.offsetHeight || 0), 96);
-  return Math.max(min, Math.min(Math.round(height), card.clientHeight - reserved));
-}
-
-/** 拖输出框右下角那个小角手，改下面输入区的高度（存 localStorage，下次还记得） */
-function bindInpaneResize() {
-  const grip = $("rx-grip");
-  const box = document.querySelector(".workpane.shell .inpane");
-  if (!grip || !box) return;
-  // Keep the preferred height when the window only temporarily shrinks.
-  let preferred = Number(localStorage.getItem("kdock_inpane_h") || 0);
-  const restore = () => {
-    if (preferred > 0 && box.parentElement.clientHeight && !grip.classList.contains("dragging"))
-      box.style.height = clampInpaneHeight(box, preferred) + "px";
-  };
-  restore();
-  if (window.ResizeObserver) new ResizeObserver(restore).observe(box.parentElement);
-  else window.addEventListener("resize", restore);
-  let sy = 0, h0 = 0;
-  grip.addEventListener("pointerdown", (e) => {
-    if (e.button !== 0) return;
-    sy = e.clientY; h0 = box.offsetHeight;
-    grip.classList.add("dragging");
-    try { grip.setPointerCapture(e.pointerId); } catch (_) {}
-    e.preventDefault(); e.stopPropagation();
-  });
-  grip.addEventListener("pointermove", (e) => {
-    if (!grip.classList.contains("dragging")) return;
-    const want = clampInpaneHeight(box, h0 - (e.clientY - sy) / uiScaleValue());
-    box.style.height = want + "px";
-  });
-  const done = () => {
-    if (!grip.classList.contains("dragging")) return;
-    grip.classList.remove("dragging");
-    preferred = box.offsetHeight;
-    localStorage.setItem("kdock_inpane_h", String(preferred));
-  };
-  grip.addEventListener("pointerup", done);
-  grip.addEventListener("pointercancel", done);
-  // 双击复位（跟左栏 / 日志 / agent 那几条拖动条一个手感）；角手的提示语里写了这条
-  grip.addEventListener("dblclick", () => {
-    preferred = 0;
-    box.style.height = "";
-    localStorage.removeItem("kdock_inpane_h");
-  });
-}
-
 // ---------------- 中控编排：步骤节点画布 ----------------
 // 一步 = 绑一个连接（主连接 / 中控连接 / 临时 TCP / 本机命令）+ 发什么 + (可选)发完等什么 + 发完延时，
 // 失败、超时分别走不同出口。图数据：{nodes:[{id,type,x,y,...cfg}], edges:[{from,port,to}]}
@@ -8501,7 +8449,10 @@ async function uiPrefsLoad() {
   syncThemeStudioRuntimeIfNeeded(true);
 }
 async function initTransferTabs() {
-  const { createTransferTabsBridge } = await import("./transfer-tabs.js");
+  const [{ createTransferTabsBridge }, { bindTransferLayout }] = await Promise.all([
+    import("./transfer-tabs.js"), import("./transfer-layout.js"),
+  ]);
+  bindTransferLayout(en);
   if (!prefsMod) prefsMod = await import("./transfer-prefs.js");
   xferTabs = await createTransferTabsBridge({
     invoke,
@@ -15583,7 +15534,6 @@ async function main() {
   $("fl-save-dir").value = defDir;
   $("sess-dir").value = localStorage.getItem("kdock_sess_dir") || defDir;
   bindOutHead();
-  bindInpaneResize();
 
   syncUpgCtl();
   switchUpgSource("local");

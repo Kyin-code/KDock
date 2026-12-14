@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { mockDesktop } from "./mock-desktop.mjs";
+
+export async function testTransferLayout(browser, url) {
+  const page = await browser.newPage({viewport: {width: 1375, height: 950}, reducedMotion: "reduce"});
+  page.setDefaultTimeout(12000);
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await mockDesktop(page, {scene: {id: "whale"}});
+  await page.addInitScript(() => localStorage.setItem("kdock_ui_zoom", "1.25"));
+  const size = (sel, key = "offsetHeight") => page.locator(sel).evaluate((e, k) => e[k], key);
+  async function drag(sel, dx, dy, at = .5) {
+    const rect = await page.locator(sel).boundingBox();
+    assert.ok(rect, sel);
+    const x = rect.x + rect.width * at, y = rect.y + rect.height / 2;
+    await page.mouse.move(x, y);
+    const cursor = await page.evaluate(([x,y]) => getComputedStyle(document.elementFromPoint(x,y)).cursor, [x,y]);
+    assert.equal(cursor, dx ? "col-resize" : "row-resize", sel);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y + dy, {steps: 6});
+    await page.mouse.up();
+    await page.waitForTimeout(80);
+  }
+  async function ready() {
+    await page.waitForFunction(() => window.__xferTabs);
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(150);
+  }
+  async function checkSsh(populated) {
+    await page.locator("#mode").selectOption("ssh");
+    await page.waitForSelector(populated ? ".ssh-recent-connect" : "#ssh-recent-empty");
+    const surface = await page.locator(".ssh-recent").evaluate(el => {
+      const style = getComputedStyle(el);
+      return [style.backgroundColor, style.opacity, el.offsetWidth];
+    });
+    assert.match(surface[0], /^rgb\(/, "SSH history needs an opaque background");
+    assert.equal(surface[1], "1");
+    assert.ok(surface[2] >= 165, "SSH history collapsed to " + surface[2]);
+    assert.ok(await size(".ssh-remember") < 55, "remember-password text should not wrap vertically");
+  }
+  try {
+    await page.goto(url);
+    await ready();
+    const initial = await size(".txpane");
+    for (const [tab, edge, at] of [["link", "#rx-edge", .12], ["cmds", "#tx-edge", .8], ["upgrade", "#rx-edge", .5]]) {
+      await page.locator('.navitem[data-tab="' + tab + '"]').evaluate(el => el.click());
+      const before = await size(".txpane");
+      await drag(edge, 0, -50, at);
+      assert.ok(Math.abs(await size(".txpane") - before - 40) <= 1, tab);
+    }
+    await page.locator('.navitem[data-tab="link"]').evaluate(el => el.click());
+    const saved = await size(".txpane");
+    await page.reload();
+    await ready();
+    assert.equal(await size(".txpane"), saved);
+    await page.locator("#tx-edge").dblclick();
+    assert.equal(await size(".txpane"), initial);
+    await page.locator("#rx-edge").press("ArrowUp");
+    assert.equal(await size(".txpane"), initial + 10);
+    await page.locator("#rx-grip").dblclick();
+    const right = await size(".params", "offsetWidth");
+    await drag("#gutter-r", -50, 0);
+    assert.equal(await size(".params", "offsetWidth"), right + 40);
+    await page.locator("#gutter-r").dblclick();
+    const left = await size(".nav", "offsetWidth");
+    await drag("#gutter", 50, 0);
+    assert.equal(await size(".nav", "offsetWidth"), left + 40);
+    await page.locator("#gutter").dblclick();
+    await page.setViewportSize({width: 1000, height: 750});
+    await page.waitForTimeout(160);
+    const bottom = await size(".params");
+    await drag("#xfer-params-grip", 0, -50);
+    assert.ok(Math.abs(await size(".params") - bottom - 40) <= 1);
+    await page.locator("#xfer-params-grip").dblclick();
+    assert.equal(await size(".params"), bottom);
+    await checkSsh(false);
+    await page.evaluate(() => localStorage.setItem("kdock_ssh_profiles_v1",
+      JSON.stringify([{host: "demo.example", user: "dev"}, {host: "test.example"}])));
+    await page.reload();
+    await ready();
+    await checkSsh(true);
+    const entry = page.locator(".ssh-recent-connect").first();
+    const color = () => entry.evaluate(el => getComputedStyle(el).backgroundColor);
+    const normal = await color();
+    await entry.hover();
+    await page.waitForTimeout(200);
+    assert.notEqual(await color(), normal);
+    assert.deepEqual(errors, []);
+  } finally {
+    await page.close();
+  }
+}
