@@ -1512,6 +1512,21 @@ try {
       node.y + node.height <= canvas.y + canvas.height && node.x + node.width <= canvas.x + canvas.width,
       JSON.stringify({ width, height, canvas, log, node }));
   }
+  // Double-clicking the canvas must place the new node under the pointer at non-default zoom.
+  await app.setViewportSize({width:1920, height:1080});
+  const setScale = value => app.locator("#ui-zoom").evaluate((el, v) => {
+    el.value = v;
+    el.dispatchEvent(new Event("change"));
+  }, value);
+  await setScale("1.25");
+  const area = await app.locator("#sq-canvas").boundingBox();
+  const px = area.x + area.width * .64, py = area.y + area.height * .64;
+  await app.mouse.dblclick(px,py);
+  const created = await app.locator(".seqnode.sel").boundingBox({timeout:3000});
+  assert.ok(Math.abs(created.x + created.width/2 - px) < 4 && created.y <= py && py <= created.y + created.height,
+    JSON.stringify({created,px,py}));
+  await setScale("1");
+  await app.setViewportSize({width:900,height:600});
   await show("calc", "#calc-pad button");
   const digits = await app.evaluate(() => Array.from({ length: 10 }, (_, n) => {
     const { x, y } = document.querySelector(`#calc-pad [data-act="d:${n}"]`).getBoundingClientRect();

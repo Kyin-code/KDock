@@ -5074,19 +5074,13 @@ function bindOutHead() {
   setInterval(outClockTick, 1000);
 }
 
-/** 输入区能长到多高：整张卡的高度刨掉"固定的那几块"，再给输出区留出它的最小高度。
- *  OUT_MIN 必须跟 styles.css 里 .shellcard .outpane 的 min-height 一致（96px）—— 对不上的话，
- *  窗口一矮 / 工具行一换行，输出区就会被挤到 min-height 以下、整张卡溢出、输入框被裁。 */
-const INPANE_MIN = 72;      // 跟 styles.css 里 .shellcard .inpane.txpane 的 min-height 一致
-const OUTPANE_MIN = 96;      // 跟 .shellcard .outpane 的 min-height 一致（窄窗那个 64 是更松的下限）
-function inpaneMaxH(box) {
+/** 用布局像素计算和保存输入区高度，给日志至少预留 96px，极矮窗口由 CSS 决定下限。 */
+function clampInpaneHeight(box, height) {
   const card = box.parentElement;
-  const h = (sel) => {
-    const el = card.querySelector(sel);
-    return el ? el.getBoundingClientRect().height : 0;
-  };
-  const rest = h(".outhead") + h(".toolbar") + h(".outfoot") + OUTPANE_MIN;
-  return Math.max(INPANE_MIN, Math.round(card.getBoundingClientRect().height - rest));
+  const min = parseFloat(getComputedStyle(box).minHeight) || 0;
+  const reserved = [".outhead", ".toolbar", ".outfoot"].reduce((sum, sel) =>
+    sum + (card.querySelector(sel)?.offsetHeight || 0), 96);
+  return Math.max(min, Math.min(Math.round(height), card.clientHeight - reserved));
 }
 
 /** 拖输出框右下角那个小角手，改下面输入区的高度（存 localStorage，下次还记得） */
@@ -5094,19 +5088,15 @@ function bindInpaneResize() {
   const grip = $("rx-grip");
   const box = document.querySelector(".workpane.shell .inpane");
   if (!grip || !box) return;
-  // 记下来的高度在别的窗口尺寸下可能"太高"（会把输出区挤没、把输入框顶出去），
-  // 所以每次都按当前卡片高度夹一下；窗口拉小 / 拖左右分栏 / 改缩放都会重新夹一遍。
-  const clamp = () => {
-    if (!box.style.height) return;
-    const cur = parseFloat(box.style.height) || 0;
-    const max = inpaneMaxH(box);
-    if (cur > max) box.style.height = max + "px";
+  // Keep the preferred height when the window only temporarily shrinks.
+  let preferred = Number(localStorage.getItem("kdock_inpane_h") || 0);
+  const restore = () => {
+    if (preferred > 0 && box.parentElement.clientHeight && !grip.classList.contains("dragging"))
+      box.style.height = clampInpaneHeight(box, preferred) + "px";
   };
-  const saved = Number(localStorage.getItem("kdock_inpane_h") || 0);
-  if (saved > 50) box.style.height = saved + "px";
-  clamp();
-  if (window.ResizeObserver) new ResizeObserver(clamp).observe(box.parentElement);
-  else window.addEventListener("resize", clamp);
+  restore();
+  if (window.ResizeObserver) new ResizeObserver(restore).observe(box.parentElement);
+  else window.addEventListener("resize", restore);
   let sy = 0, h0 = 0;
   grip.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
@@ -5117,18 +5107,20 @@ function bindInpaneResize() {
   });
   grip.addEventListener("pointermove", (e) => {
     if (!grip.classList.contains("dragging")) return;
-    const want = Math.max(INPANE_MIN, Math.min(h0 - (e.clientY - sy), inpaneMaxH(box)));
+    const want = clampInpaneHeight(box, h0 - (e.clientY - sy) / uiScaleValue());
     box.style.height = want + "px";
   });
   const done = () => {
     if (!grip.classList.contains("dragging")) return;
     grip.classList.remove("dragging");
-    localStorage.setItem("kdock_inpane_h", String(Math.round(box.getBoundingClientRect().height)));
+    preferred = box.offsetHeight;
+    localStorage.setItem("kdock_inpane_h", String(preferred));
   };
   grip.addEventListener("pointerup", done);
   grip.addEventListener("pointercancel", done);
   // 双击复位（跟左栏 / 日志 / agent 那几条拖动条一个手感）；角手的提示语里写了这条
   grip.addEventListener("dblclick", () => {
+    preferred = 0;
     box.style.height = "";
     localStorage.removeItem("kdock_inpane_h");
   });
@@ -5994,8 +5986,8 @@ function sqBindCanvas() {
 
   cv.addEventListener("dblclick", (e) => {
     if (e.target.closest && e.target.closest(".seqnode")) return;
-    const c0 = cv.getBoundingClientRect();
-    sqAddNode("step", (e.clientX - c0.left - sqView.x) / sqView.k - 93, (e.clientY - c0.top - sqView.y) / sqView.k - 20);
+    const point = sqScreenToWorld(e.clientX, e.clientY);
+    sqAddNode("step", point.x - 93, point.y - 20);
   });
 
   document.addEventListener("keydown", (e) => {
@@ -8272,10 +8264,27 @@ function paintUiFontPreview(stack) {
   if (!preview) return;
   preview.style.fontFamily = stack ? `${stack}, var(--font-ui)` : "var(--font-ui)";
 }
+function uiFontFactor() {
+  return (UI_FONT_STEPS.find((x) => x[0] === (localStorage.getItem("kdock_font_scale") || "normal")) || UI_FONT_STEPS[1])[2];
+}
 function uiScaleValue() {
-  const f = (UI_FONT_STEPS.find((x) => x[0] === (localStorage.getItem("kdock_font_scale") || "normal")) || UI_FONT_STEPS[1])[2];
+  const f = uiFontFactor();
   const z = Number(localStorage.getItem("kdock_ui_zoom") || "1") || 1;
   return Math.min(3, Math.max(0.5, Math.round(f * z * 1000) / 1000));
+}
+function paintScaleHint() {
+  const hint = $("ui-scale-hint");
+  if (!hint) return;
+  // WebView dimensions already account for OS scaling. Aim for a 1536 × 864 workspace.
+  const size = Math.min(window.innerWidth / 1536, window.innerHeight / 864);
+  // Let compact layouts take over on small screens before suggesting smaller text.
+  const target = Math.max(1, size) / uiFontFactor();
+  const [, best] = UI_ZOOM_STEPS.reduce((a,b) => Math.abs(b[0] - target) < Math.abs(a[0] - target) ? b : a);
+  const os = Math.round((window.devicePixelRatio || 1) * 100) + "%";
+  const app = +(uiScaleValue() * 100).toFixed(1) + "%";
+  hint.textContent = LANG === "en"
+    ? `System ${os} · App including text size ${app} · Suggested UI scale ${best}`
+    : `系统缩放 ${os} · 应用缩放（含字号）${app} · 当前窗口建议界面缩放 ${best}`;
 }
 function applyUiScale() {
   const scale = uiScaleValue();
@@ -8291,6 +8300,8 @@ function applyUiScale() {
   if (fam) root.style.setProperty("--ui-font", `${fam}, var(--font-ui)`);
   else root.style.removeProperty("--ui-font");
   paintUiFontPreview(fam);
+  paintScaleHint();
+  syncAgentParamsAuto(root.dataset.tab);
   syncParamStrip();
 }
 function refreshUiFontOptions() {
@@ -8300,6 +8311,7 @@ function refreshUiFontOptions() {
   syncUiScaleControls();
 }
 function syncUiScaleControls() {
+  paintScaleHint();
   const set = (id, v) => { const s = $(id); if (s && v != null) s.value = String(v); };
   set("ui-font-scale", localStorage.getItem("kdock_font_scale") || "normal");
   set("ui-zoom", String(Number(localStorage.getItem("kdock_ui_zoom") || "1")));
@@ -9108,7 +9120,7 @@ function bindLogResize(gripId, boxId, key) {
   if (boxId === "sq-logbox") new ResizeObserver(restore).observe(box.parentElement);
   let sy = 0, h0 = 0;
   grip.addEventListener("pointerdown", (e) => {
-    sy = e.clientY; h0 = box.getBoundingClientRect().height;
+    sy = e.clientY; h0 = box.offsetHeight;
     grip.classList.add("dragging");
     grip.setPointerCapture(e.pointerId);
     e.preventDefault();

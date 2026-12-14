@@ -187,6 +187,43 @@ try {
     console.log(lang, "page find, terminal, batch, menu hit tests, all sources, literal matching, stale requests, navigation passed");
     await page.close();
   }
+  // CSS zoom and Windows display scale must not be applied twice to drag distances.
+  const ui = await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:1.5,reducedMotion:"reduce"});
+  await mockDesktop(ui, {mode:"light"}, "en");
+  await ui.addInitScript(() => localStorage.setItem("kdock_ui_zoom","1.25"));
+  await ui.goto("http://127.0.0.1:"+server.httpServer.address().port+"/");
+  await ui.waitForFunction(() => window.__xferTabs);
+  const tx = ui.locator(".txpane");
+  const initial = await tx.evaluate(e => e.offsetHeight);
+  const grip = await ui.locator("#rx-grip").boundingBox();
+  const x = grip.x + grip.width/2, y = grip.y + grip.height/2;
+  await ui.mouse.move(x,y);
+  await ui.mouse.down();
+  await ui.mouse.move(x,y-100,{steps:4});
+  await ui.mouse.up();
+  const saved = await ui.evaluate(() => Number(localStorage.getItem("kdock_inpane_h")));
+  assert.ok(Math.abs(saved-initial-80)<=1);
+  await ui.setViewportSize({width:900,height:600});
+  await ui.evaluate(() => {
+    for (const [id,value] of [["ui-font-scale","xlarge"],["ui-zoom","1.6"]]) {
+      const control = document.getElementById(id);
+      control.value = value;
+      control.dispatchEvent(new Event("change"));
+    }
+  });
+  await ui.keyboard.press("Control+f");
+  await ui.waitForSelector("#pf-input:focus");
+  await ui.waitForFunction(() => document.querySelector("#ui-root").clientHeight === 300);
+  assert.match(await ui.locator("#ui-scale-hint").textContent(),/150%.*200%.*80%/);
+  assert.ok(await ui.evaluate(() => {
+    const rect = s => document.querySelector(s).getBoundingClientRect();
+    return rect("#send").bottom <= rect(".work").bottom+1 &&
+      rect("#baud").right <= rect("#open").left+1 && document.querySelector("#rx").clientHeight >= 44;
+  }));
+  await ui.keyboard.press("Escape");
+  await ui.setViewportSize({width:2560,height:1440});
+  await ui.waitForFunction(h => Math.abs(document.querySelector(".txpane").offsetHeight-h) <= 1, saved);
+  await ui.close();
 } finally {
   await browser?.close();
   await server.close();

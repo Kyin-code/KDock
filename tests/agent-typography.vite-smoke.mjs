@@ -193,16 +193,34 @@ try {
     }
   }
   // The real composer replaces native policy selects with menu buttons.
-  for (const [width, height, zoom, locale] of [
+  for (const [width, height, zoom, locale, dpr = 1, font = "normal"] of [
     [1440, 900, 1, "zh"], [1280, 720, 1, "en"], [900, 600, 1.25, "zh"], [900, 600, 1.75, "en"],
+    [900, 600, 1.6, "zh", 1, "xlarge"], [2560, 1440, 1, "en", 1.5], [1920, 1080, 1.25, "zh", 2],
   ]) {
-    const ui = await browser.newPage({ viewport: { width, height }, reducedMotion: "reduce" });
+    const ui = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: dpr, reducedMotion: "reduce" });
     await mockDesktop(ui, { scene: { id: "whale" } }, locale);
-    await ui.addInitScript(scale => localStorage.setItem("kdock_ui_zoom", String(scale)), zoom);
+    await ui.addInitScript(({zoom, font}) => {
+      localStorage.setItem("kdock_ui_zoom", String(zoom));
+      localStorage.setItem("kdock_font_scale", font);
+    }, {zoom, font});
     await ui.goto("http://127.0.0.1:" + port + "/");
     await ui.waitForFunction(() => window.__xferTabs);
     await ui.click('.navitem[data-tab="agent"]');
     await ui.waitForSelector("#ag-perm-trigger");
+    if (font === "xlarge") {
+      await ui.keyboard.press("Control+f");
+      await ui.waitForSelector("#pf-input:focus");
+      assert.ok(await ui.locator("#ag-chat").evaluate(el => el.clientHeight >= 48));
+    }
+    if (width === 1920) {
+      const heightOfInput = () => ui.locator("#ag-chat-grip + .inpane").evaluate(el => el.offsetHeight);
+      const initial = await heightOfInput();
+      assert.ok(initial >= 180 && initial <= 220, "Default composer should fit the logical height");
+      await ui.setViewportSize({width:900,height:600});
+      await ui.waitForFunction(() => document.querySelector("#ag-chat-grip + .inpane").offsetHeight <= 180);
+      await ui.setViewportSize({width,height});
+      await ui.waitForFunction(h => document.querySelector("#ag-chat-grip + .inpane").offsetHeight === h, initial);
+    }
     const bar = await ui.evaluate(() => {
       const row = document.querySelector(".agcomposer");
       document.getElementById("ag-reasoning-wrap").hidden = false;
@@ -211,6 +229,12 @@ try {
       const items = [...row.querySelectorAll("button, select")].filter(el => el.getClientRects().length);
       const rects = items.map(el => el.getBoundingClientRect());
       return {
+        centeredInput: (() => {
+          const input = document.querySelector("#ag-input").getBoundingClientRect();
+          const box = document.querySelector("#ag-box").getBoundingClientRect();
+          return Math.abs(input.left + input.right - box.left - box.right) <= 3 &&
+            input.width <= 910 * window.kdockUiScale() + box.width * .1 + 1;
+        })(),
         heights: items.map(el => el.offsetHeight),
         centered: items.every(el => getComputedStyle(el).textAlign === "center"),
         aligned: rects.every(r => Math.abs(r.top - rects[0].top) <= 1),
@@ -220,7 +244,7 @@ try {
         labels: [...row.querySelectorAll(".agselect-value")].every(el => el.scrollWidth <= el.clientWidth + 1),
       };
     });
-    assert.deepEqual(bar, { heights:Array(7).fill(32), centered:true, aligned:true, separated:true,
+    assert.deepEqual(bar, { centeredInput:true, heights:Array(7).fill(32), centered:true, aligned:true, separated:true,
       visible:true, labels:true }, [width, height, zoom, locale].join(" / "));
     await ui.close();
   }

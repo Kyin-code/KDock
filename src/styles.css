@@ -2841,6 +2841,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 }
 /* 卡片内聚焦环往里缩，别被 overflow:hidden 裁掉 */
 .shellcard .outpane > .rx:focus { outline-offset: -2px; }
+.shellcard #more-panel > summary { display: inline-flex; align-items: center; gap: 4px; margin-left: 0; }
 .shellcard .toolbar, .shellcard .inpane {
   flex: 0 0 auto;
   border: none; border-top: 1px solid var(--surface-line);
@@ -2871,6 +2872,10 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 /* Agent：中间把手改变输入区基线；对话区吃掉剩余高度，不能再产生空挡。 */
 .workpane[data-work="agent"] > #ag-box {
   flex: 1 1 0; min-height: 140px;
+}
+/* Keep the input near the message edges, including the 5% offset on each side. */
+.workpane[data-work="agent"] > :is(.inpane, #ag-chat-grip) {
+  width: min(100%, 910px + 10%); align-self: center;
 }
 .workpane[data-work="agent"] > .inpane {
   flex: 0 1 320px; min-height: 180px; overflow: auto;
@@ -3984,6 +3989,7 @@ input.num.ag-token-input,
   .agcomposer .agselect-trigger { max-width: 88px; }
   .agcomposer .agselect-trigger .agselect-chev { display: none; }
   .agcomposer .agselect-trigger::before { display: none; }
+  .agcomposer > .grow { display: none; }
 }
 .agselect-trigger::before {
   content: ""; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%;
@@ -5715,6 +5721,12 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
     display: flex; flex-direction: row; flex-wrap: nowrap;   /* 盖掉宽屏那条 grid（它会把两个按钮竖起来） */
     margin: 0; flex: 0 0 auto;
   }
+  #ui-root .params [data-param="link"]:not(.expanded) > .btnrow {
+    padding-left: 0; gap: 5px;
+  }
+  .params [data-param="link"]:not(.expanded) > .btnrow > .btn {
+    flex: none; width: auto; align-items: center;
+  }
   .params .parampane[data-param="link"]:where(:not(.expanded)) select { max-width: 9rem; }
   .params .parampane[data-param="link"]:where(:not(.expanded)) input[type="number"] { max-width: 7.5rem; }
   .params .parampane[data-param="link"]:where(:not(.expanded)) { min-width: 0; }
@@ -5732,6 +5744,37 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
   .params .parampane[data-param="link"]:where(:not(.expanded)) input[type="number"] { max-width: 5.4rem; }
   .params .parampane[data-param="link"]:where(:not(.expanded)) .btnrow .btn { padding: 0 7px; }
   .params .parampane[data-param="link"]:where(:not(.expanded)) .field > .inline { gap: 3px; }
+}
+
+/* On short windows reserve space for both the log and the send controls, even during Find. */
+@container app (max-height: 500px) {
+  .shellcard .toolbar { padding: 3px 8px; }
+  .shellcard .toolbar > .trow { flex-wrap: nowrap; min-width: 0; gap: 4px; }
+  .shellcard .toolbar #history { min-width: 0; }
+  .shellcard .inpane.txpane { min-height: 48px; padding: 4px 8px; height: 52px; }
+  .shellcard .inpane.txpane > :is(#tx, #send) { min-height: 0; }
+  .shellcard .outfoot { display: none; }
+  .shellcard .xfer-terminal-host { overflow-y: auto; }
+  #page-find:not([hidden]) ~ .workpane :is(#rx-jump, #ag-jump-bottom) { display: none; }
+  .split > .params:has([data-param="link"]:not([hidden],.expanded)) { padding-block: 4px; }
+  .bottombar { height: 24px; }
+}
+@container app (max-width: 600px) {
+  .shellcard .toolbar > .trow > :is(.lb, .sep) { display: none; }
+  .params [data-param="link"]:not(.expanded) #mode { max-width: 64px; padding-left: 6px; }
+  .params [data-param="link"]:not(.expanded) #ports { max-width: 68px; padding-left: 6px; }
+  .params [data-param="link"]:not(.expanded) .btnrow > #close:disabled,
+  .params [data-param="link"]:not(.expanded) .btnrow:has(#close:enabled) > #open:disabled { display: none; }
+}
+@container app (max-height: 360px) {
+  .shellcard .outpane { min-height: 46px; }
+  .shellcard .inpane.txpane { min-height: 40px; padding-block: 3px; }
+  .shellcard .toolbar { padding-block: 1px; }
+  .shellcard .outpane > #rx { padding-block: 2px; }
+  .workpane[data-work="agent"] { padding-inline: 6px; }
+  #page-find:not([hidden]) ~ .workpane[data-work="agent"] > .trow:first-child { display: none; }
+  .workpane[data-work="agent"] > #ag-box { padding-block: 2px; }
+  .workpane[data-work="agent"] > .inpane #ag-input { padding-inline: 8px; }
 }
 
 /* ============ 窄窗：升级页 / 烧录页的参数区也压平 ============
@@ -6824,6 +6867,9 @@ html[data-tab="usb"] .params {
   #settings-modal .sms-card-acts .btn { padding-inline: 9px; }
   #settings-modal .cachetoolbar { flex-wrap: wrap; }
   #settings-modal .about-hero { gap: 9px; }
+}
+@container settings (max-width: 480px) {
+  #settings-modal .theme-scale-item > .lb { flex-basis: 76px; }
 }
 @container settings (max-width: 420px) {
   #settings-modal .setpane > .trow { flex-wrap: wrap; }

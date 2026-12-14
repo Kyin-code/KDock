@@ -148,7 +148,7 @@ export function bindAgentResize(doc = document, storage = localStorage) {
   };
 
   const clampSaved = () => {
-    if (unscaledHeight(workpane) <= 0) return;
+    if (active || unscaledHeight(workpane) <= 0) return;
     const availableHeight = unscaledHeight(box) + unscaledHeight(inputPane);
     const preferred = Number(storage.getItem(AGENT_INPUT_KEY) || 0);
     let target;
@@ -157,7 +157,8 @@ export function bindAgentResize(doc = document, storage = localStorage) {
     } else if (availableHeight <= AGENT_SHORT_AVAIL) {
       target = compactTarget(availableHeight);
     } else {
-      target = unscaledHeight(inputPane);
+      // Continue smoothly from the compact height and avoid inheriting a previous window's size.
+      target = Math.min(AGENT_INPUT_DEFAULT, availableHeight * AGENT_INPUT_MIN / AGENT_SHORT_AVAIL);
     }
     const next = clampAgentInputHeight(target, availableHeight);
     apply(next);
