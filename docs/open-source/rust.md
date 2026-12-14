@@ -59,6 +59,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [cfb](https://crates.io/crates/cfb/0.14.0) | 0.14.0 | Transitive | [mdsteele/rust-cfb](https://github.com/mdsteele/rust-cfb) | MIT |
 | [cfg-expr](https://crates.io/crates/cfg-expr/0.15.8) | 0.15.8 | Other targets | [EmbarkStudios/cfg-expr](https://github.com/EmbarkStudios/cfg-expr) | MIT OR Apache-2.0 |
 | [cfg-if](https://crates.io/crates/cfg-if/1.0.5) | 1.0.5 | Transitive | [rust-lang/cfg-if](https://github.com/rust-lang/cfg-if) | MIT OR Apache-2.0 |
+| [cfg_aliases](https://crates.io/crates/cfg_aliases/0.1.1) | 0.1.1 | Transitive | [katharostech/cfg_aliases](https://github.com/katharostech/cfg_aliases) | MIT |
 | [cfg_aliases](https://crates.io/crates/cfg_aliases/0.2.2) | 0.2.2 | Other targets | [katharostech/cfg_aliases](https://github.com/katharostech/cfg_aliases) | MIT |
 | [chrono](https://crates.io/crates/chrono/0.4.45) | 0.4.45 | Direct | [chronotope/chrono](https://github.com/chronotope/chrono) | MIT OR Apache-2.0 |
 | [cipher](https://crates.io/crates/cipher/0.5.2) | 0.5.2 | Transitive | [RustCrypto/traits](https://github.com/RustCrypto/traits) | MIT OR Apache-2.0 |
@@ -129,6 +130,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [fastrand](https://crates.io/crates/fastrand/2.5.0) | 2.5.0 | Transitive | [smol-rs/fastrand](https://github.com/smol-rs/fastrand) | Apache-2.0 OR MIT |
 | [fdeflate](https://crates.io/crates/fdeflate/0.3.7) | 0.3.7 | Transitive | [image-rs/fdeflate](https://github.com/image-rs/fdeflate) | MIT OR Apache-2.0 |
 | [field-offset](https://crates.io/crates/field-offset/0.3.6) | 0.3.6 | Other targets | [Diggsey/rust-field-offset](https://github.com/Diggsey/rust-field-offset) | MIT OR Apache-2.0 |
+| [filedescriptor](https://crates.io/crates/filedescriptor/0.8.3) | 0.8.3 | Transitive | [wezterm/wezterm](https://github.com/wezterm/wezterm) | MIT |
 | [find-msvc-tools](https://crates.io/crates/find-msvc-tools/0.1.14) | 0.1.14 | Transitive | [rust-lang/cc-rs](https://github.com/rust-lang/cc-rs) | MIT OR Apache-2.0 |
 | [flate2](https://crates.io/crates/flate2/1.1.10) | 1.1.10 | Transitive | [rust-lang/flate2-rs](https://github.com/rust-lang/flate2-rs) | MIT OR Apache-2.0 |
 | [fnv](https://crates.io/crates/fnv/1.0.7) | 1.0.7 | Transitive | [servo/rust-fnv](https://github.com/servo/rust-fnv) | Apache-2.0 / MIT |
@@ -226,6 +228,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [json-patch](https://crates.io/crates/json-patch/4.2.0) | 4.2.0 | Transitive | [idubrov/json-patch](https://github.com/idubrov/json-patch) | MIT/Apache-2.0 |
 | [jsonptr](https://crates.io/crates/jsonptr/0.7.1) | 0.7.1 | Transitive | [chanced/jsonptr](https://github.com/chanced/jsonptr) | MIT OR Apache-2.0 |
 | [keyboard-types](https://crates.io/crates/keyboard-types/0.8.3) | 0.8.3 | Transitive | [rust-windowing/keyboard-types](https://github.com/rust-windowing/keyboard-types) | MIT OR Apache-2.0 |
+| [lazy_static](https://crates.io/crates/lazy_static/1.5.1) | 1.5.1 | Transitive | [rust-lang-nursery/lazy-static.rs](https://github.com/rust-lang-nursery/lazy-static.rs) | MIT OR Apache-2.0 |
 | [lebe](https://crates.io/crates/lebe/0.5.3) | 0.5.3 | Transitive | [johannesvollmer/lebe](https://github.com/johannesvollmer/lebe) | BSD-3-Clause |
 | [libappindicator](https://crates.io/crates/libappindicator/0.9.0) | 0.9.0 | Other targets | [tauri-apps/libappindicator-rs](https://github.com/tauri-apps/libappindicator-rs) | Apache-2.0 OR MIT |
 | [libappindicator-sys](https://crates.io/crates/libappindicator-sys/0.9.0) | 0.9.0 | Other targets | [tauri-apps/libappindicator-rs](https://github.com/tauri-apps/libappindicator-rs) | Apache-2.0 OR MIT |
@@ -258,6 +261,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [ndk-context](https://crates.io/crates/ndk-context/0.1.1) | 0.1.1 | Other targets | [rust-windowing/android-ndk-rs](https://github.com/rust-windowing/android-ndk-rs) | MIT OR Apache-2.0 |
 | [ndk-sys](https://crates.io/crates/ndk-sys/0.6.0+11769913) | 0.6.0+11769913 | Other targets | [rust-mobile/ndk](https://github.com/rust-mobile/ndk) | MIT OR Apache-2.0 |
 | [new_debug_unreachable](https://crates.io/crates/new_debug_unreachable/1.0.6) | 1.0.6 | Transitive | [mbrubeck/rust-debug-unreachable](https://github.com/mbrubeck/rust-debug-unreachable) | MIT |
+| [nix](https://crates.io/crates/nix/0.28.0) | 0.28.0 | Transitive | [nix-rust/nix](https://github.com/nix-rust/nix) | MIT |
 | [nix](https://crates.io/crates/nix/0.26.4) | 0.26.4 | Other targets | [nix-rust/nix](https://github.com/nix-rust/nix) | MIT |
 | [nix](https://crates.io/crates/nix/0.31.3) | 0.31.3 | Other targets | [nix-rust/nix](https://github.com/nix-rust/nix) | MIT |
 | [num-complex](https://crates.io/crates/num-complex/0.4.6) | 0.4.6 | Transitive | [rust-num/num-complex](https://github.com/rust-num/num-complex) | MIT OR Apache-2.0 |
@@ -310,6 +314,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [polling](https://crates.io/crates/polling/3.11.0) | 3.11.0 | Other targets | [smol-rs/polling](https://github.com/smol-rs/polling) | Apache-2.0 OR MIT |
 | [portable-atomic](https://crates.io/crates/portable-atomic/1.15.0) | 1.15.0 | Other targets | [taiki-e/portable-atomic](https://github.com/taiki-e/portable-atomic) | Apache-2.0 OR MIT |
 | [portable-atomic-util](https://crates.io/crates/portable-atomic-util/0.2.8) | 0.2.8 | Other targets | [taiki-e/portable-atomic-util](https://github.com/taiki-e/portable-atomic-util) | Apache-2.0 OR MIT |
+| [portable-pty](https://crates.io/crates/portable-pty/0.9.0) | 0.9.0 | Direct | [wezterm/wezterm](https://github.com/wezterm/wezterm) | MIT |
 | [potential_utf](https://crates.io/crates/potential_utf/0.1.6) | 0.1.6 | Transitive | [unicode-org/icu4x](https://github.com/unicode-org/icu4x) | Unicode-3.0 |
 | [powerfmt](https://crates.io/crates/powerfmt/0.2.1) | 0.2.1 | Transitive | [jhpratt/powerfmt](https://github.com/jhpratt/powerfmt) | MIT OR Apache-2.0 |
 | [precomputed-hash](https://crates.io/crates/precomputed-hash/0.1.1) | 0.1.1 | Transitive | [emilio/precomputed-hash](https://github.com/emilio/precomputed-hash) | MIT |
@@ -372,12 +377,15 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [serde_spanned](https://crates.io/crates/serde_spanned/1.1.2) | 1.1.2 | Transitive | [toml-rs/toml](https://github.com/toml-rs/toml) | MIT OR Apache-2.0 |
 | [serde_with](https://crates.io/crates/serde_with/3.24.0) | 3.24.0 | Transitive | [jonasbb/serde_with](https://github.com/jonasbb/serde_with) | MIT OR Apache-2.0 |
 | [serde_with_macros](https://crates.io/crates/serde_with_macros/3.24.0) | 3.24.0 | Transitive | [jonasbb/serde_with](https://github.com/jonasbb/serde_with) | MIT OR Apache-2.0 |
+| [serial2](https://crates.io/crates/serial2/0.2.40) | 0.2.40 | Transitive | [de-vri-es/serial2-rs](https://github.com/de-vri-es/serial2-rs) | BSD-2-Clause OR Apache-2.0 |
 | [serialize-to-javascript](https://crates.io/crates/serialize-to-javascript/0.1.2) | 0.1.2 | Transitive | [chippers/serialize-to-javascript](https://github.com/chippers/serialize-to-javascript) | MIT OR Apache-2.0 |
 | [serialize-to-javascript-impl](https://crates.io/crates/serialize-to-javascript-impl/0.1.2) | 0.1.2 | Transitive | [chippers/serialize-to-javascript](https://github.com/chippers/serialize-to-javascript) | MIT OR Apache-2.0 |
 | [serialport](https://crates.io/crates/serialport/4.10.1) | 4.10.1 | Direct | [serialport/serialport-rs](https://github.com/serialport/serialport-rs) | MPL-2.0 |
 | [servo_arc](https://crates.io/crates/servo_arc/0.4.3) | 0.4.3 | Transitive | [servo/stylo](https://github.com/servo/stylo) | MIT OR Apache-2.0 |
 | [sha1](https://crates.io/crates/sha1/0.10.7) | 0.10.7 | Direct | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0 |
 | [sha2](https://crates.io/crates/sha2/0.10.9) | 0.10.9 | Direct | [RustCrypto/hashes](https://github.com/RustCrypto/hashes) | MIT OR Apache-2.0 |
+| [shared_library](https://crates.io/crates/shared_library/0.1.9) | 0.1.9 | Transitive | [tomaka/shared_library](https://github.com/tomaka/shared_library) | Apache-2.0 OR MIT |
+| [shell-words](https://crates.io/crates/shell-words/1.1.1) | 1.1.1 | Transitive | [tmiasko/shell-words](https://github.com/tmiasko/shell-words) | MIT OR Apache-2.0 |
 | [shlex](https://crates.io/crates/shlex/2.0.1) | 2.0.1 | Transitive | [comex/rust-shlex](https://github.com/comex/rust-shlex) | MIT OR Apache-2.0 |
 | [signal-hook-registry](https://crates.io/crates/signal-hook-registry/1.4.8) | 1.4.8 | Other targets | [vorner/signal-hook](https://github.com/vorner/signal-hook) | MIT OR Apache-2.0 |
 | [simd-adler32](https://crates.io/crates/simd-adler32/0.3.10) | 0.3.10 | Transitive | [mcountryman/simd-adler32](https://github.com/mcountryman/simd-adler32) | MIT |
@@ -561,6 +569,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [winnow](https://crates.io/crates/winnow/0.5.40) | 0.5.40 | Other targets | [winnow-rs/winnow](https://github.com/winnow-rs/winnow) | MIT |
 | [winnow](https://crates.io/crates/winnow/0.7.15) | 0.7.15 | Other targets | [winnow-rs/winnow](https://github.com/winnow-rs/winnow) | MIT |
 | [winnow](https://crates.io/crates/winnow/1.0.4) | 1.0.4 | Transitive | [winnow-rs/winnow](https://github.com/winnow-rs/winnow) | MIT |
+| [winreg](https://crates.io/crates/winreg/0.10.1) | 0.10.1 | Transitive | [gentoo90/winreg-rs](https://github.com/gentoo90/winreg-rs) | MIT |
 | [winreg](https://crates.io/crates/winreg/0.56.0) | 0.56.0 | Direct | [gentoo90/winreg-rs](https://github.com/gentoo90/winreg-rs) | MIT |
 | [wit-bindgen](https://crates.io/crates/wit-bindgen/0.57.1) | 0.57.1 | Other targets | [bytecodealliance/wit-bindgen](https://github.com/bytecodealliance/wit-bindgen) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
 | [writeable](https://crates.io/crates/writeable/0.6.4) | 0.6.4 | Transitive | [unicode-org/icu4x](https://github.com/unicode-org/icu4x) | Unicode-3.0 |

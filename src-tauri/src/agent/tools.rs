@@ -239,12 +239,25 @@ pub fn catalog() -> Vec<ToolDef> {
             "items":{"type":"array","items":{"type":"string"},
                 "description":"要测哪几项，默认 [VPP,FREQ,VMAX,VMIN]；可选 VPP,VMAX,VMIN,VAVG,VRMS,VTOP,VBASE,FREQ,PER,RTIM,FTIM,PDUT,NDUT"}
         }}), false);
-    push("scope_waveform", "读波形：回一份摘要（点数/跨度/最大最小/峰峰/平均/按上升穿越估的频率）+ 一张字符画波形图。要看原始采样点就别用这个，用 workspace 写文件那套。",
+    push("agent_wait", "需要等待时单独调用，结束当前轮并在 1–86400 秒后唤醒同一会话。prompt 写明要检查的操作和后续步骤，不能包含秘密。每会话一个，可在终端取消。",
+        json!({"type":"object","properties":{"seconds":{"type":"integer","minimum":1,"maximum":86400},"prompt":{"type":"string","maxLength":1000}},"required":["seconds","prompt"]}),false);
+    push("wave_inspect", "只读最近一次示波器采集，不重新采集。先看摘要，再用 capture 和从 0 开始的 start、count 查看局部。min_at/max_at 是原采集的绝对索引，envelope_v 是每桶最小最大值，estimated_hz 仅估计。",
+        json!({"type":"object","properties":{"channel":{"type":"integer","minimum":1,"maximum":4},"capture":{"type":"integer"},"start":{"type":"integer","minimum":0},"count":{"type":"integer","minimum":1},"bins":{"type":"integer","minimum":1,"maximum":32}}}),false);
+    push("inspector_open", "在本会话右栏展示工作区文件预览、串口实时收发、Git 或终端。preview 传相对 path。仅供展示，读取内容用 workspace_read、image_ocr、port_read、workspace_diff。",
+        json!({"type":"object","properties":{"view":{"type":"string","enum":["preview","serial","git","terminal"]},"path":{"type":"string"},"slot_id":{"type":"integer","minimum":1},"page":{"type":"integer","minimum":1}},"required":["view"]}),true);
+    push("terminal_start","完全访问下在会话工作区启动持久 cmd 终端并执行命令，立即返回。用 terminal_read 看输出，必要时 agent_wait。不能访问用户私有终端。",
+        json!({"type":"object","properties":{"cmd":{"type":"string"}},"required":["cmd"]}),false);
+    push("terminal_input","向 Agent 自己的持久终端发送输入，包括需要的回车符 \\r。禁止传入秘密。",
+        json!({"type":"object","properties":{"data":{"type":"string"}},"required":["data"]}),false);
+    push("terminal_read","读取 Agent 自己的终端末尾最多 8 KiB 及 alive，传上次的 cursor 只读新增。alive 是 shell 状态，不代表命令完成。",
+        json!({"type":"object","properties":{"cursor":{"type":"integer"}}}),false);
+    push("terminal_close","关闭 Agent 自己的交互终端，会中断正在运行的操作。",json!({"type":"object","properties":{}}),false);
+    push("scope_waveform", "采集示波器，返回原始点统计和分桶极值。用 wave_inspect 带 capture 和峰值位置继续局部分析。",
         json!({"type":"object","properties":{
             "channel":{"type":"integer","description":"通道号，默认 1"},
             "points":{"type":"integer","description":"点数：屏幕最多 1200，RAW 最多 120000"},
             "mode":{"type":"string","description":"NORM（默认，屏幕数据快）/ RAW（深存储，慢）"},
-            "ascii_plot":{"type":"boolean","description":"true 就只回一张字符画（几十行文本，适合快速瞄一眼）"}
+            "ascii_plot":{"type":"boolean","description":"附加极值包络字符图"}
         }}), false);
     push(
         "scope_screenshot",
@@ -335,8 +348,9 @@ pub fn catalog() -> Vec<ToolDef> {
     );
     push(
         "workspace_diff",
-        "审查工作区改动：在 git 仓库里返回 git status + unified diff（可选 path 只看某个文件）；非 git 仓库会明确报错。",
+        "审查 Git 改动：返回状态和统一差异。默认未暂存，staged=true 读暂存区。",
         json!({"type":"object","properties":{
+            "staged":{"type":"boolean"},
             "path":{"type":"string","description":"可选的相对路径"}
         }}),
         false,
@@ -707,9 +721,11 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
     );
     push("la_state", "读逻辑分析仪的**当前状态**：数据来源、采样率、通道数/点数/时长、视图窗口、光标 A/B 与 Δt、通道列表（含当前电平）、已加的解码器、选中通道的测量（频率/占空比/脉冲/脉宽）。只读，不改任何东西。",
         json!({"type":"object","properties":{}}), true);
-    push("la_read", "读逻辑分析仪**解码出来的结果**（只读）：每个解码器解出来的全部项（协议字节/字段 + 起止时间 + CRC/校验/应答这类判定），以及每一路在当前视图窗口里的频率/占空比/脉冲数。",
+    push("la_read", "逻辑分析仪只读摘要：解码总数、错误数量和位置、窗口测量。默认每解码器末 12 项。用 decoder 和 start/count 读局部，或 errors_only 筛选错误。",
         json!({"type":"object","properties":{
-            "tail":{"type":"integer","description":"每个解码器只返回最后 N 项，默认 200，最多 2000"}
+            "tail":{"type":"integer","description":"每解码器最后 N 项，默认 12，合计上限 128"},
+            "decoder":{"type":"integer","minimum":0},"start":{"type":"integer","minimum":0},
+            "count":{"type":"integer","minimum":1},"errors_only":{"type":"boolean"}
         }}), true);
     push("la_decoders", "看逻辑分析仪**支持哪些协议**、每种协议能配哪些参数（通道 / 波特率 / 模式 / 位序 …）与默认值，另外列出内置的示例场景 id。配 la_config 的 decoders 之前先调它，别猜参数名。只读。",
         json!({"type":"object","properties":{}}), true);
@@ -1250,75 +1266,13 @@ fn scope_wave_text(args: &Value) -> Result<String, String> {
     let points = arg_u64(args, "points", 1200) as usize;
     let mode = arg_str(args, "mode").unwrap_or_else(|| "NORM".into());
     let v = crate::scope::wave(ch, points, &mode)?;
-    let y: Vec<f64> = v
-        .get("y")
-        .and_then(|x| x.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_f64()).collect())
-        .unwrap_or_default();
-    let acquired = v.get("acquired").and_then(|x| x.as_u64()).unwrap_or(0);
-    let stride = v.get("stride").and_then(|x| x.as_u64()).unwrap_or(1);
-    let xinc = v.get("xinc").and_then(|x| x.as_f64()).unwrap_or(0.0);
-    if y.is_empty() {
-        return Err("读到 0 个点".into());
-    }
-    let (mut lo, mut hi, mut sum) = (f64::MAX, f64::MIN, 0.0);
-    for s in &y {
-        lo = lo.min(*s);
-        hi = hi.max(*s);
-        sum += *s;
-    }
-    let avg = sum / y.len() as f64;
-    // 估算频率：以均值为界数上升穿越
-    let mut cross = 0usize;
-    let mut above = y[0] > avg;
-    for s in y.iter().skip(1) {
-        let now = *s > avg;
-        if now && !above {
-            cross += 1;
-        }
-        above = now;
-    }
-    let span = xinc * (acquired.max(1) as f64);
-    let mut out = format!(
-        "CH{ch} 波形：{} 点（mode={}），跨度约 {}，{}/点\n最大 {:+.4} V · 最小 {:+.4} V · 峰峰 {:.4} V · 平均 {:+.4} V\n",
-        acquired,
-        v.get("mode").and_then(|x| x.as_str()).unwrap_or("NORM"),
-        fmt_time(span),
-        fmt_time(xinc),
-        hi,
-        lo,
-        hi - lo,
-        avg
-    );
-    if stride > 1 {
-        out.push_str(&format!(
-            "（返回时抽稀成 {} 点，每 {} 点取 1）\n",
-            y.len(),
-            stride
-        ));
-    }
-    if cross >= 2 && span > 0.0 {
-        let f_est = cross as f64 / span;
-        // 一个周期至少要有 8 个采样点，否则这个"数穿越"的估计就是在数噪声
-        let per_period = if f_est > 0.0 && xinc > 0.0 {
-            (1.0 / f_est) / xinc
-        } else {
-            0.0
-        };
-        if per_period >= 8.0 {
-            out.push_str(&format!(
-                "按上升穿越估的频率：约 {:.4} Hz（{} 个周期）\n",
-                f_est, cross
-            ));
-        } else {
-            out.push_str(
-                "（这路信号相对采样率太快，数穿越估频率不可靠 —— 要准数就用 scope_measure）\n",
-            );
-        }
-    }
-    if arg_bool(args, "ascii_plot", true) {
-        out.push_str("\n");
-        out.push_str(&ascii_plot(&y, 60, 12));
+    let data = crate::wave::report(&json!({"channel":ch,"capture":v["capture"],"bins":30}))?;
+    let mut out = data.to_string();
+    if arg_bool(args, "ascii_plot", false) {
+        let peaks: Vec<_> = data["envelope_v"].as_array().unwrap().iter()
+            .flat_map(|pair| [pair[0].as_f64().unwrap_or(0.),pair[1].as_f64().unwrap_or(0.)]).collect();
+        out.push_str("\nMin/max envelope\n");
+        out.push_str(&ascii_plot(&peaks, 60, 12));
     }
     Ok(out)
 }
@@ -1918,6 +1872,16 @@ fn tool_refresh(ctx: &ToolCtx, _args: &Value) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspector_capabilities_follow_permissions() {
+        for name in ["terminal_start","terminal_input","terminal_close","agent_wait"] {
+            assert!(is_known(name) && is_dangerous(name) && is_mutating_for_readonly(name));
+        }
+        assert!(is_known("terminal_read") && !is_dangerous("terminal_read"));
+        assert!(is_core_tool("agent_wait") && is_core_tool("wave_inspect"));
+        assert!(is_host("inspector_open") && !is_host("agent_wait"));
+    }
 
     /// 中文纯文本**不能**被当成二进制（实测踩过：自己的 RTT_req.md 读回来是 HEX）
     #[test]
@@ -2593,6 +2557,9 @@ pub fn is_core_tool(name: &str) -> bool {
             | "tool_search"
             | "tool_load"
             | "tool_refresh"
+            | "agent_wait"
+            | "inspector_open"
+            | "wave_inspect"
             | "tool_batch"
     )
 }
@@ -2600,7 +2567,8 @@ pub fn is_core_tool(name: &str) -> bool {
 pub fn is_dangerous(name: &str) -> bool {
     matches!(
         name,
-        "latex_report" | "link_send" | "device_push" | "firmware_upgrade" | "flash" | "local_run" | "workspace_run" | "workspace_test" | "workspace_check" | "subagent_spawn" | "port_write" | "flow_set" | "flow_add_node" | "flow_connect" | "flow_delete"
+        "agent_wait" | "terminal_start" | "terminal_input" | "terminal_close"
+            | "latex_report" | "link_send" | "device_push" | "firmware_upgrade" | "flash" | "local_run" | "workspace_run" | "workspace_test" | "workspace_check" | "subagent_spawn" | "port_write" | "flow_set" | "flow_add_node" | "flow_connect" | "flow_delete"
             | "web_download" | "browser_click" | "browser_fill" | "desktop_action"
             | "port_open" | "port_close" | "link_open" | "link_close"
             | "ssh_run"
@@ -2646,7 +2614,8 @@ fn network_allowed(ctx: &ToolCtx) -> bool {
 fn is_mutating_for_readonly(name: &str) -> bool {
     matches!(
         name,
-        "workspace_write"
+        "agent_wait" | "terminal_start" | "terminal_input" | "terminal_close"
+            | "workspace_write"
             | "latex_report"
             | "workspace_edit"
             | "workspace_mkdir"
@@ -3021,6 +2990,15 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             let v = crate::scope::measure(ch, &items)?;
             Ok(scope_measure_text(&v))
         }
+        "agent_wait" => {
+            let seconds = args["seconds"].as_i64().filter(|s| (1..=86400).contains(s)).ok_or("Expected 1–86400 seconds")?;
+            let prompt = args["prompt"].as_str().ok_or("Missing prompt")?;
+            let res = super::schedule::agent_schedule_add(ctx.app.clone(),ctx.session.into(),prompt.into(),"resume".into(),Some(seconds*1000),None,None,None)?;
+            Ok(res["task"].to_string())
+        }
+        "terminal_start" | "terminal_read" | "terminal_input" | "terminal_close" =>
+            super::terminal::tool(ctx.app,ctx.session,name,args),
+        "wave_inspect" => crate::wave::report(args).map(|v|v.to_string()),
         "scope_waveform" => scope_wave_text(args),
         "scope_screenshot" => {
             // 路由经过工作区边界守门人，避免跳出工作区任意写盘
@@ -5091,7 +5069,9 @@ fn workspace_diff(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         return Err("工作区不是 git 仓库，暂时没有基线可 diff；请用 workspace_edit 的返回 diff 审查".into());
     }
     let mut diff = std::process::Command::new("git");
-    diff.args(["diff", "--no-color", "--"]);
+    diff.args(["diff", "--no-color", "--no-ext-diff", "--no-textconv"]);
+    if arg_bool(args, "staged", false) {diff.arg("--cached");}
+    diff.arg("--");
     if let Some(p) = arg_str(args, "path") {
         diff.arg(p);
     }
@@ -5102,6 +5082,7 @@ fn workspace_diff(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         diff.creation_flags(0x0800_0000);
     }
     let out = diff.output().map_err(|e| format!("git diff 失败: {e}"))?;
+    if !out.status.success() { return Err(crate::shell::decode(&out.stderr)); }
     let status_text = crate::shell::decode(&status.stdout);
     let diff_text = crate::shell::decode(&out.stdout);
     Ok(format!(

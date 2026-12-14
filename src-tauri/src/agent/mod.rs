@@ -21,6 +21,7 @@ pub mod materials;
 pub mod inspector;
 pub mod sandbox;
 pub mod schedule;
+pub mod terminal;
 pub mod search;
 pub mod store;
 pub mod tools;
@@ -773,6 +774,7 @@ pub fn agent_session_set_sandbox(
     }
     meta.updated = now_ms();
     store::session_update_meta(&app, &meta)?;
+    if parsed != sandbox::SandboxMode::Trusted { terminal::close(&id); }
     append_state_note(&app, &id);
     Ok(json!({
         "ok": true,
@@ -1089,6 +1091,7 @@ pub fn agent_session_delete(app: AppHandle, id: String) -> Result<Value, String>
         st.cache_clear(&id);
     }
     store::session_delete(&app, &id)?;
+    terminal::close(&id);
     Ok(json!({ "ok": true }))
 }
 
@@ -1172,6 +1175,7 @@ pub fn agent_session_set_workspace(
 ) -> Result<Value, String> {
     let mut meta = store::session_meta_of(&app, &id).ok_or("找不到这个会话")?;
     if meta.workspace != path {
+        terminal::close(&id);
         meta.workspace = path.clone();
         store::session_update_meta(&app, &meta)?;
     }
@@ -1622,6 +1626,7 @@ fn state_note(
         "workspace_read 支持 PDF/DOCX/XLSX/PPTX，page 从 1 起，引用附件原文写 [文件相对路径#p页码]。图像只在本轮有图片块时可见，否则使用 image_ocr 并说明限制。生成 PDF 用 tool_load 加载 latex_report，失败时提供完整的 latex 围栏代码（article + fontspec，中文用 Microsoft YaHei）。公式用 $...$ 或 $$...$$。封装必须核对型号、脚数和手册，source 写明出处页码，未知尺寸标示意。消息图表=可用（```visualize JSON``` 支持 line/area/bar/barh/scatter/pie/donut/sparkline/pinout/bitfield/timing/svg，也可直接输出 ```svg``` 矢量图）"
             .to_string(),
     );
+    parts.push("右栏工具：inspector_open 展示工作区文档、串口或 Git；wave_inspect 对最近采集分段统计，无需发送原始波形。完全访问下 terminal_start/input/read/close 使用会话专属交互终端。需要等待时单独调用 agent_wait 暂停本轮，计时结束后会在本会话继续，检查实际结果，勿盲目循环。".to_string());
     if !goal.trim().is_empty() {
         parts.push(format!("目标={}", goal.trim()));
     }
@@ -1830,9 +1835,12 @@ fn tool_result_budget(tool: &str, context_tokens: usize) -> ToolResultBudget {
         "output_read" => ToolResultBudget::new(scaled(900), 70, false),
         "skill_read" => ToolResultBudget::new(scaled(1_800), 80, false),
         "link_read" | "port_read" => ToolResultBudget::new(scaled(720), 45, true),
-        "scope_measure" | "scope_waveform" => ToolResultBudget::new(scaled(520), 80, false),
+        "scope_measure" => ToolResultBudget::new(scaled(520), 80, false),
+        // Wave reports already contain at most 32 min/max pairs. Never cut their JSON header.
+        "scope_waveform" | "wave_inspect" => ToolResultBudget::new(900, 80, false),
+        "terminal_read" | "terminal_start" => ToolResultBudget::new(scaled(1200), 35, true),
+        "la_read" => ToolResultBudget::new(scaled(1600), 80, false),
         other if other.starts_with("mcp__") => ToolResultBudget::new(scaled(480), 45, true),
-        // 逻辑分析仪本次不新增数据摘要，沿用原来的通用截断策略。
         _ => ToolResultBudget::new(scaled(260), 60, false),
     }
 }
@@ -1886,11 +1894,43 @@ fn take_signal_lines(text: &str, budget: usize) -> String {
 }
 
 /// 超长的工具结果：按工具类型保留头/尾/关键错误行，全文落盘。
+// Prefer a valid summary with the locations of protocol errors to a split JSON response.
+fn logic_report(text: &str, saved: Option<&str>, limit: usize) -> Option<String> {
+    let mut v: Value = serde_json::from_str(text).ok()?;
+    let mut decoders = v.get_mut("解码器")?.as_array_mut()?.drain(..).collect::<Vec<_>>();
+    let measures = v.get_mut("测量")?.as_array_mut()?.drain(..).collect::<Vec<_>>();
+    v["标记"] = json!([]);
+    v["提示"] = json!("仅摘要。用 la_read 指定 decoder、start、count 或 errors_only 读局部；完整结果用 output_read。");
+    v["output_read"] = json!(saved);
+    v["解码器数量"] = json!(decoders.len());
+    v["通道数量"] = json!(measures.len());
+    decoders.sort_by_key(|d|std::cmp::Reverse(d["错误"].as_u64().unwrap_or(0)));
+    for d in &mut decoders {
+        let obj=d.as_object_mut()?;
+        obj.remove("项");
+        obj.remove("配置");
+        obj.remove("本次返回");
+    }
+    let mut remaining=limit.saturating_sub(llm::estimate_tokens(&v.to_string()));
+    for (field,rows) in [("解码器",decoders),("测量",measures)] {
+        for row in rows {
+            let cost=llm::estimate_tokens(&row.to_string())+1;
+            if cost>remaining {break}
+            remaining-=cost;
+            v[field].as_array_mut()?.push(row);
+        }
+    }
+    Some(v.to_string())
+}
+
 fn cap_tool_result(app: &AppHandle, tool: &str, text: &str, context_tokens: usize) -> String {
     let cfg = tool_result_budget(tool, context_tokens);
     let total = llm::estimate_tokens(text);
     if total <= cfg.tokens { return text.to_string(); }
     let saved = store::tool_output_write(app, tool, text).ok();
+    if tool=="la_read" {
+        if let Some(summary)=logic_report(text,saved.as_deref(),cfg.tokens){return summary;}
+    }
     let mut head_budget = cfg.tokens * cfg.head_pct / 100;
     let mut tail_budget = cfg.tokens - head_budget;
     let signal_budget = if cfg.error_lines { (cfg.tokens / 5).max(80) } else { 0 };
@@ -3170,6 +3210,7 @@ fn run_turn(
                 );
             }
             // 执行工具（逐个，串行 —— 设备类操作没必要并行，还容易打架）
+            let single_call = parsed_calls.len() == 1;
             for (call, parsed) in parsed_calls {
                 if stop.load(Ordering::Relaxed) {
                     return Ok(());
@@ -3234,7 +3275,10 @@ fn run_turn(
                 // 工具里的长循环通过 thread-local 看到"本会话"的停止标志，
                 // 不会因为另一个会话点停止而提前退出。
                 CURRENT_STOP.with(|slot| *slot.borrow_mut() = Some(stop.clone()));
-                let (ok, text) = match tools::execute(&ctx, &call.name, &args) {
+                let result = if !single_call && call.name == "agent_wait" {
+                    Err("agent_wait 必须单独调用，先处理其他工具的结果".into())
+                } else { tools::execute(&ctx, &call.name, &args) };
+                let (ok, text) = match result {
                     Ok(t) => (true, t),
                     Err(e) => (false, e),
                 };
@@ -3257,6 +3301,7 @@ fn run_turn(
                     json!({ "session": session_id,
                     "id": call.id, "name": call.name, "args": args, "ok": ok, "text": text }),
                 );
+                if ok && call.name == "agent_wait" { return Ok(()); }
                 // A killed tool returns immediately. Do not append later calls from
                 // the same model response and pretend the stopped turn continued.
                 if stop.load(Ordering::Relaxed) {
@@ -3336,6 +3381,17 @@ pub fn agent_send(
     provider_id: Option<String>,
     vision: Option<materials::VisionInput>,
 ) -> Result<Value, String> {
+    send_message(app, session_id, text, provider_id, vision, false)
+}
+
+fn send_message(
+    app: AppHandle,
+    session_id: String,
+    text: String,
+    provider_id: Option<String>,
+    vision: Option<materials::VisionInput>,
+    announce: bool,
+) -> Result<Value, String> {
     let st = app.state::<Arc<AgentState>>().inner().clone();
     if text.trim().is_empty() {
         return Err("内容是空的".into());
@@ -3388,7 +3444,7 @@ pub fn agent_send(
     STOPPED.store(false, Ordering::Relaxed);
     let app2 = app.clone();
     std::thread::spawn(move || {
-        run_turn(app2, session_id, provider, key, vec![text], false, handle)
+        run_turn(app2, session_id, provider, key, vec![text], announce, handle)
     });
     Ok(json!({ "ok": true }))
 }
@@ -3896,10 +3952,21 @@ mod tests {
         let scope = tool_result_budget("scope_measure", 128_000);
         let mcp = tool_result_budget("mcp__filesystem__read_file", 128_000);
         let la = tool_result_budget("la_read", 128_000);
-        assert!(scope.tokens > la.tokens, "示波器摘要应比通用工具多留余量");
-        assert!(mcp.tokens > la.tokens, "MCP 第三方结果应有独立预算");
+        let generic = tool_result_budget("other", 128_000);
+        assert!(scope.tokens > generic.tokens);
+        assert!(mcp.tokens > generic.tokens, "MCP 第三方结果应有独立预算");
         assert!(mcp.error_lines, "MCP 长输出要保留错误行");
-        assert!(!la.error_lines, "本次不动逻辑分析仪的数据摘要策略");
+        assert!(la.tokens > generic.tokens && !la.error_lines);
+    }
+
+    #[test]
+    fn large_logic_results_keep_error_positions_and_retrieval_path() {
+        let input=json!({"解码器":[{"错误":0,"项":[1]},{"错误":3,"首个错误采样点":4200,"项":[1,2,3]}],"测量":[]});
+        let summary=logic_report(&input.to_string(),Some("result.txt"),800).unwrap();
+        let report:Value=serde_json::from_str(&summary).unwrap();
+        assert_eq!(report["解码器"][0]["首个错误采样点"],4200);
+        assert_eq!(report["output_read"],"result.txt");
+        assert!(report["解码器"][0].get("项").is_none());
     }
 
     #[test]

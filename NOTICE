@@ -8,7 +8,7 @@ Desktop attributions and source locations
   THIRD_PARTY_LICENSES.txt contains grouped license texts and versioned
   source downloads for unmodified MPL-covered crates. It includes the KDock
   license and notices for Tauri, uPlot, i18next, PDF.js, pdf-lib, KaTeX,
-  KaTeX fonts, fflate and Rust dependencies. Build tools may also appear.
+  KaTeX fonts, fflate, xterm.js, FitAddon, portable-pty and Rust dependencies. Build tools may also appear.
   https://github.com/Kyin-code/KDock/tree/main/docs/open-source
   In the app, open Settings > About & data > Open-source notices and licenses.
 

@@ -21,7 +21,7 @@ pub struct ScheduleTask {
     pub id: String,
     pub session_id: String,
     pub prompt: String,
-    /// countdown / at
+    /// countdown / at / resume (one-shot, run in the owning session)
     pub kind: String,
     pub next_at_ms: i64,
     #[serde(default)]
@@ -44,8 +44,12 @@ fn tasks_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
 }
 
 fn load(app: &AppHandle) -> Vec<ScheduleTask> {
-    let Ok(path) = tasks_path(app) else { return Vec::new() };
-    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let Ok(path) = tasks_path(app) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
     serde_json::from_str(&text).unwrap_or_default()
 }
 
@@ -77,7 +81,11 @@ fn register_external(task: &ScheduleTask) -> Result<String, String> {
         .arg("/TN")
         .arg(&task_name)
         .arg("/TR")
-        .arg(format!("\"{}\" --automation-run {}", exe.display(), task.id))
+        .arg(format!(
+            "\"{}\" --automation-run {}",
+            exe.display(),
+            task.id
+        ))
         .arg("/ST")
         .arg(dt.format("%H:%M").to_string())
         .arg("/F")
@@ -87,8 +95,9 @@ fn register_external(task: &ScheduleTask) -> Result<String, String> {
         cmd.arg("/SC").arg("DAILY");
     } else if task.repeat_ms > 0 {
         if task.repeat_ms < 60_000 {
-            return Err("Windows 外部调度最小重复间隔是 1 分钟；当前任务仍可在 KDock 打开时执行"
-                .into());
+            return Err(
+                "Windows 外部调度最小重复间隔是 1 分钟；当前任务仍可在 KDock 打开时执行".into(),
+            );
         }
         cmd.arg("/SC")
             .arg("MINUTE")
@@ -226,6 +235,11 @@ pub fn agent_schedule_add(
     }
     let now = now_ms();
     let (next, daily_flag) = match kind.as_str() {
+        "resume" => {
+            let delay = delay_ms.unwrap_or(0);
+            validate_resume(delay, &prompt, repeat_ms, daily)?;
+            (now + delay, false)
+        }
         "countdown" => {
             let d = delay_ms.unwrap_or(0);
             if d < 0 {
@@ -234,7 +248,7 @@ pub fn agent_schedule_add(
             (now + d.max(200), false)
         }
         "at" => (parse_at(&at.unwrap_or_default())?, daily.unwrap_or(false)),
-        _ => return Err("kind 只能是 countdown 或 at".into()),
+        _ => return Err("kind 只能是 countdown、at 或 resume".into()),
     };
     let mut task = ScheduleTask {
         id: format!("sch{now}-{}", SEQ.fetch_add(1, Ordering::Relaxed)),
@@ -247,16 +261,27 @@ pub fn agent_schedule_add(
         created_ms: now,
         external_task: String::new(),
     };
-    let external = match register_external(&task) {
-        Ok(name) => {
-            task.external_task = name;
-            json!({ "ok": true })
+    let external = if task.kind == "resume" {
+        Value::Null
+    } else {
+        match register_external(&task) {
+            Ok(name) => {
+                task.external_task = name;
+                json!({ "ok": true })
+            }
+            Err(error) => json!({ "ok": false, "error": error }),
         }
-        Err(error) => json!({ "ok": false, "error": error }),
     };
     {
         let _guard = IO_LOCK.lock().map_err(|_| "定时任务锁失效".to_string())?;
         let mut tasks = load(&app);
+        if task.kind == "resume"
+            && tasks
+                .iter()
+                .any(|t| t.kind == "resume" && t.session_id == task.session_id)
+        {
+            return Err("会话已有倒计时，请先取消 / Timer already active".into());
+        }
         tasks.push(task.clone());
         tasks.sort_by_key(|t| t.next_at_ms);
         save(&app, &tasks)?;
@@ -313,8 +338,13 @@ fn claim_external(app: &AppHandle, id: &str) -> Result<ScheduleTask, String> {
     let Some(mut task) = tasks.iter().find(|t| t.id == id).cloned() else {
         return Err(format!("找不到定时任务 {id}"));
     };
+    if task.kind == "resume" {
+        return Err("Resume timers run inside KDock".into());
+    }
     if task.next_at_ms > now + 2_000 {
-        return Err(format!("定时任务 {id} 还不到执行时间（可能已由应用内调度领取）"));
+        return Err(format!(
+            "定时任务 {id} 还不到执行时间（可能已由应用内调度领取）"
+        ));
     }
     if task.daily {
         while task.next_at_ms <= now {
@@ -362,7 +392,9 @@ pub fn handle_cli_argv(app: &AppHandle, argv: &[String]) -> bool {
             Ok(t) => t,
             Err(e) => {
                 let _ = app2.emit("agent://toast", json!({ "text": e }));
-                if exit_after { app2.exit(1); }
+                if exit_after {
+                    app2.exit(1);
+                }
                 return;
             }
         };
@@ -377,7 +409,9 @@ pub fn handle_cli_argv(app: &AppHandle, argv: &[String]) -> bool {
                 "agent://toast",
                 json!({ "text": format!("外部定时任务 {} 触发失败：{e}", task.id) }),
             );
-            if exit_after { app2.exit(1); }
+            if exit_after {
+                app2.exit(1);
+            }
             return;
         }
         let _ = app2.emit(
@@ -391,7 +425,10 @@ pub fn handle_cli_argv(app: &AppHandle, argv: &[String]) -> bool {
         let start_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            let st = app2.state::<std::sync::Arc<super::AgentState>>().inner().clone();
+            let st = app2
+                .state::<std::sync::Arc<super::AgentState>>()
+                .inner()
+                .clone();
             if !st.running(Some(&task.session_id)) && std::time::Instant::now() < start_deadline {
                 continue;
             }
@@ -415,19 +452,56 @@ pub fn handle_startup_cli(app: &AppHandle) {
     }
 }
 
+fn validate_resume(
+    delay: i64,
+    prompt: &str,
+    repeat: Option<i64>,
+    daily: Option<bool>,
+) -> Result<(), String> {
+    if !(1000..=86_400_000).contains(&delay)
+        || prompt.trim().is_empty()
+        || prompt.chars().count() > 1000
+        || repeat.unwrap_or(0) != 0
+        || daily.unwrap_or(false)
+    {
+        return Err("一次性计时器需 1–86400 秒，任务限 1000 字 / Invalid timer".into());
+    }
+    Ok(())
+}
+
+fn wake_prompt(task: &ScheduleTask) -> String {
+    if task.kind == "resume" {
+        format!(
+            "[KDock 计时器到期 · {}] {}\n请根据当前状态继续，先核实结果，不要重复启动原操作。",
+            task.id, task.prompt
+        )
+    } else {
+        task.prompt.clone()
+    }
+}
+
+// Keep overdue wake timers on disk until their original session has finished.
+fn take_ready(
+    tasks: Vec<ScheduleTask>,
+    now: i64,
+    busy: impl Fn(&str) -> bool,
+) -> (Vec<ScheduleTask>, Vec<ScheduleTask>) {
+    tasks.into_iter().partition(|task| {
+        task.next_at_ms > now || (task.kind == "resume" && busy(&task.session_id))
+    })
+}
+
 fn tick_once(app: &AppHandle) {
     let now = now_ms();
     let mut due = Vec::new();
     {
         let Ok(_guard) = IO_LOCK.lock() else { return };
-        let tasks = load(app);
+        let (mut keep, ready) = take_ready(load(app), now, |id| {
+            app.state::<std::sync::Arc<super::AgentState>>()
+                .running(Some(id))
+        });
         let mut changed = false;
-        let mut keep = Vec::new();
-        for mut t in tasks {
-            if t.next_at_ms > now {
-                keep.push(t);
-                continue;
-            }
+        for mut t in ready {
             if store::session_meta_of(app, &t.session_id).is_none() {
                 delete_external(&t.external_task);
                 let _ = app.emit(
@@ -460,15 +534,28 @@ fn tick_once(app: &AppHandle) {
         }
         if changed {
             if let Err(e) = save(app, &keep) {
-                let _ = app.emit("agent://toast", json!({ "text": format!("保存定时任务失败：{e}") }));
+                let _ = app.emit(
+                    "agent://toast",
+                    json!({ "text": format!("保存定时任务失败：{e}") }),
+                );
                 due.clear();
             }
         }
     }
     for t in due {
-        match super::agent_send(app.clone(), t.session_id.clone(), t.prompt.clone(), None, None) {
+        match super::send_message(
+            app.clone(),
+            t.session_id.clone(),
+            wake_prompt(&t),
+            None,
+            None,
+            true,
+        ) {
             Ok(_) => {
-                let _ = app.emit("agent://toast", json!({ "text": format!("定时任务 {} 已触发", t.id) }));
+                let _ = app.emit(
+                    "agent://toast",
+                    json!({ "text": format!("定时任务 {} 已触发", t.id) }),
+                );
             }
             Err(e) => {
                 let _ = app.emit(
@@ -492,6 +579,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn persisted_wake_waits_for_session_then_is_claimed_once() {
+        let task = ScheduleTask {
+            id: "wake".into(),
+            kind: "resume".into(),
+            prompt: "read status".into(),
+            session_id: "original".into(),
+            created_ms: 10,
+            next_at_ms: 1010,
+            daily: false,
+            repeat_ms: 0,
+            external_task: String::new(),
+        };
+        let (pending, ready) = take_ready(vec![task], 1009, |_| false);
+        assert!(ready.is_empty());
+        let saved = serde_json::to_vec(&pending).unwrap();
+        let (pending, ready) = take_ready(serde_json::from_slice(&saved).unwrap(), 3000, |id| {
+            id == "original"
+        });
+        assert!(ready.is_empty());
+        let (pending, ready) = take_ready(pending, 4000, |_| false);
+        assert_eq!(ready.len(), 1);
+        assert_eq!(ready[0].session_id, "original");
+        assert!(wake_prompt(&ready[0]).contains("read status"));
+        assert!(take_ready(pending, 5000, |_| false).1.is_empty());
+    }
+
+    #[test]
+    fn resumes_are_bounded_and_one_shot() {
+        assert!(validate_resume(1000, "read log", None, None).is_ok());
+        for ms in [0, -1, 86400001, i64::MAX] {
+            assert!(validate_resume(ms, "a", None, None).is_err())
+        }
+        assert!(validate_resume(1000, "a", Some(1000), None).is_err());
+        assert!(validate_resume(1000, "a", None, Some(true)).is_err());
+        assert!(validate_resume(1000, " ", None, None).is_err());
+    }
+
+    #[test]
     fn parses_durations() {
         assert_eq!(parse_delay("10s"), Some(10_000));
         assert_eq!(parse_delay("5m"), Some(300_000));
@@ -511,15 +636,27 @@ mod tests {
 
     #[test]
     fn parses_clock_and_daily_rollover() {
-        assert_eq!(parse_clock("9:30"), Some(NaiveTime::from_hms_opt(9, 30, 0).unwrap()));
-        assert_eq!(parse_clock("23:59"), Some(NaiveTime::from_hms_opt(23, 59, 0).unwrap()));
+        assert_eq!(
+            parse_clock("9:30"),
+            Some(NaiveTime::from_hms_opt(9, 30, 0).unwrap())
+        );
+        assert_eq!(
+            parse_clock("23:59"),
+            Some(NaiveTime::from_hms_opt(23, 59, 0).unwrap())
+        );
         assert_eq!(parse_clock("24:00"), None);
         let t = Local
             .with_ymd_and_hms(2026, 10, 12, 9, 30, 0)
             .single()
             .unwrap();
-        let n = Local.timestamp_millis_opt(next_daily(t.timestamp_millis())).single().unwrap();
-        assert_eq!(n.date_naive(), NaiveDate::from_ymd_opt(2026, 10, 13).unwrap());
+        let n = Local
+            .timestamp_millis_opt(next_daily(t.timestamp_millis()))
+            .single()
+            .unwrap();
+        assert_eq!(
+            n.date_naive(),
+            NaiveDate::from_ymd_opt(2026, 10, 13).unwrap()
+        );
         assert_eq!(n.time(), NaiveTime::from_hms_opt(9, 30, 0).unwrap());
     }
 }

@@ -19,9 +19,31 @@ export async function testInspector(browser, url) {
     window.emitInspector = (event,payload) => events[event]({event,payload});
     const sessions = ["Demo A","Demo B"].map((title,i)=>({id:"demo"+i, title, ws:"default", workspace:"C:/Demo"}));
     const urls = {};
+    let timers=[],shell=null;
     window.calls = [];
     bridge.invoke = async (cmd,args) => {
       if (cmd === "plugin:event|listen") events[args.event] = callbacks.get(args.handler);
+      if (cmd === "agent_schedule_list") return timers;
+      if (cmd === "agent_schedule_add") {
+        if(args.kind!=="resume" || args.sessionId!=="demo0" || args.delayMs!==60000) throw Error("timer args");
+        timers=[{id:"one",kind:args.kind,session:args.sessionId,prompt:args.prompt,next_at_ms:Date.now()+args.delayMs}];
+        return {task:timers[0]};
+      }
+      if (cmd === "agent_schedule_cancel") {timers=timers.filter(t=>t.id!==args.id);return {ok:true};}
+      if (cmd === "inspector_shell") {
+        if(args.op==="open") shell={id:51,alive:true,cursor:4,agent:false,data:btoa("test")};
+        if(args.op==="close")shell=null;
+        if(args.op==="input")window.calls.push([cmd,args]);
+        return shell && {...shell,data:args.args.cursor ? "" : shell.data};
+      }
+      if (cmd === "inspector_file" && args.path==="signal.svg") return new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" width="25" height="12"><rect width="25" height="12"/></svg>');
+      if (cmd === "inspector_file") return new TextEncoder().encode(args.path==="readme.md"?"# Demo title\nhello":"id,text\n1,\"a,b\"");
+      if (cmd === "inspector_serial") return "Link "+args.slotId+" RX";
+      if (cmd === "inspector_wave") {
+        const {channel,start=0,count=24000}=args.args;
+        return {capture:43,channel,start,count,total:24000,span_s:0.024,min_v:-1,min_at:160,max_v:3,max_at:7755,
+          rms_v:1.25,vpp:4,mean_v:0.42,estimated_hz:500,envelope_v:[[0,0],[-1,3],[1,1]]};
+      }
       if (cmd === "agent_sessions") return sessions;
       if (cmd === "agent_session_load") return {meta:sessions.find(s=>s.id===args.id),events:args.id === "demo1" ? [
         {type:"user",text:"Example",ts:1},
@@ -64,6 +86,45 @@ export async function testInspector(browser, url) {
     };
     await show("agent");
     assert.equal(await active(),"skills");
+    const inspect = args=>page.evaluate(a=>window.__agHost.inspector_open(a,{session:"demo0"}),args);
+    await inspect({view:"preview",path:"readme.md"});
+    await page.waitForSelector("#dock-preview .agmd-h");
+    await inspect({view:"preview",path:"values.csv"});
+    await page.waitForSelector("#dock-preview td");
+    assert.equal(await page.locator("#dock-preview td").last().textContent(),"a,b");
+    assert.equal(await page.locator("#dock-files>div").count(),2);
+    await page.click("#dock-files .active button:last-child");
+    await page.waitForSelector("#dock-preview .agmd-h");
+    await inspect({view:"preview",path:"signal.svg"});
+    await page.waitForFunction(()=>document.querySelector("#dock-preview img")?.naturalWidth===25);
+    await inspect({view:"serial",slot_id:3});
+    await page.waitForFunction(()=>document.querySelector("#dock-log").textContent==="Link 3 RX");
+    await emit("tool_result",{id:"w",name:"wave_inspect",ok:true,text:JSON.stringify({channel:2,capture:43,start:0,count:24000})});
+    await page.waitForSelector("#dock-signal canvas");
+    assert.equal(await page.inputValue("#dock-ch"),"2");
+    await page.click("#dock-signal dd button");
+    await page.waitForFunction(()=>document.querySelector("#dock-signal").textContent.includes((3000).toLocaleString()));
+    await choose("terminal");
+    await page.click("#dock-timer");
+    await page.fill("#dock-delay","60");
+    await page.fill("#dock-prompt","Check command status");
+    await page.click("#dock-wait button");
+    await page.waitForSelector("#dock-wake");
+    assert.equal(await page.textContent("#dock-task"),"Check command status");
+    await page.locator("#ag-nav-tree .sess").filter({hasText:"Demo B"}).click();
+    await page.waitForSelector('[data-agp="skills"].active');
+    assert.ok(await page.locator("#dock-wake").isHidden());
+    await page.locator("#ag-nav-tree .sess").filter({hasText:"Demo A"}).click();
+    await page.waitForSelector("#dock-wake");
+    await page.click("#dock-cancel");
+    await page.waitForSelector("#dock-wake",{state:"hidden"});
+    await page.click("#dock-shell");
+    await page.waitForSelector("#dock-pty .xterm");
+    await page.waitForTimeout(240);
+    await page.locator("#dock-pty .xterm-helper-textarea").press("a");
+    await page.waitForFunction(()=>window.calls.some(([name,p])=>name==="inspector_shell" && p.args.data==="a"));
+    await page.click("#ag-term-stop");
+    await page.waitForSelector("#ag-term-cmd");
     await choose("browser");
     await checkChrome();
     await page.fill("#kb-url","example.com");
@@ -109,6 +170,9 @@ export async function testInspector(browser, url) {
     await page.waitForSelector("#ag-git-files .add");
     assert.equal(await active(),"git");
     assert.match(await page.locator("#ag-git-files").textContent(),/\+work/);
+    await emit("tool_result",{id:"staged",name:"workspace_diff",args:{staged:true},ok:true,text:"diff"});
+    assert.equal(await page.inputValue("#ag-git-mode"),"index");
+    await page.selectOption("#ag-git-mode","work");
     await page.selectOption("#ag-git-mode","index");
     await page.waitForFunction(()=>document.querySelector("#ag-git-files").textContent.includes("+index"));
     await page.click("#ag-pin");
@@ -147,6 +211,11 @@ export async function testInspector(browser, url) {
     if (await page.locator(".agentpane").isHidden()) await page.click("#tb-params");
     await choose("browser");
     await checkChrome();
+    for (const view of ["monitor","terminal","preview","editor","git"]) {
+      await choose(view);
+      const sizes=await page.locator(".agentpane").evaluate(p=>[p,p.querySelector(".agptabs"),p.querySelector(".agppane:not([hidden])")].map(el=>el.scrollWidth-el.clientWidth));
+      assert.ok(sizes.every(n=>n<=1), view+" overflow at 900x600: "+sizes);
+    }
     assert.deepEqual(errors,[]);
   } finally {
     await page.close();

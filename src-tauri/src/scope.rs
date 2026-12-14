@@ -430,7 +430,7 @@ pub fn wave(channel: u8, points: usize, mode: &str) -> Result<Value, String> {
             .ok()
             .and_then(|t| t.trim().parse::<usize>().ok())
             .filter(|v| *v > 0)
-            .unwrap_or(ask_points);
+            .unwrap_or(ask_points).min(120_000);
 
         let mut ys: Vec<f64> = Vec::new();
         let mut pre = Preamble { xinc: 0.0, xorigin: 0.0, yinc: 0.0, yorigin: 0.0, yref: 0.0 };
@@ -475,11 +475,14 @@ pub fn wave(channel: u8, points: usize, mode: &str) -> Result<Value, String> {
         let stride = stride.max(1);
         let y: Vec<f64> = if stride == 1 { ys.clone() } else { ys.iter().step_by(stride).copied().collect() };
         let x: Vec<f64> = (0..y.len()).map(|i| pre.xorigin + (i * stride) as f64 * pre.xinc).collect();
+        let acquired = ys.len();
+        let capture = crate::wave::remember(channel, ys, pre.xinc, pre.xorigin);
         Ok(json!({
+            "capture": capture,
             "channel": channel,
             "mode": if raw_mode { "RAW" } else { "NORM" },
             "requested": ask_points,
-            "acquired": ys.len(),
+            "acquired": acquired,
             "stride": stride,
             "points": y.len(),
             "xinc": pre.xinc * stride as f64,

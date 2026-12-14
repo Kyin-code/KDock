@@ -21,6 +21,7 @@ mod process_guard;
 mod runtime_graph;
 mod remote_screen;
 mod scope;
+mod wave;
 mod shell;
 mod ssh_auth;
 mod storage;
@@ -6036,6 +6037,10 @@ pub fn run() {
             agent::agent_workspace_rename,
             agent::agent_workspace_write,
             agent::agent_workspace_read,
+            wave::inspector_wave,
+            agent::terminal::inspector_shell,
+            agent::inspector::inspector_file,
+            agent::inspector::inspector_serial,
             agent::inspector::inspector_run,
             agent::inspector::inspector_stop,
             agent::inspector::inspector_diff,
@@ -6064,6 +6069,7 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|_app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                agent::terminal::shutdown();
                 agent::mcp::shutdown_all();
                 runtime_graph::cleanup();
                 process_guard::cleanup_all();

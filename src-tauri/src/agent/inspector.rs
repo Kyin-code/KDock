@@ -180,6 +180,51 @@ pub async fn inspector_diff(
         .map_err(|e| e.to_string())?
 }
 
+#[tauri::command]
+pub async fn inspector_file(
+    webview: Webview,
+    app: AppHandle,
+    session_id: String,
+    path: String,
+) -> Result<tauri::ipc::Response, String> {
+    check_view(&webview)?;
+    store::session_meta_of(&app, &session_id).ok_or("Session not found")?;
+    let ws = workspace_of(&app, &session_id);
+    tauri::async_runtime::spawn_blocking(move || {
+        let p = store::resolve_in_workspace(&ws, &path)?;
+        if !p
+            .canonicalize()
+            .map_err(|e| e.to_string())?
+            .starts_with(ws.canonicalize().map_err(|e| e.to_string())?)
+        {
+            return Err("Outside workspace".into());
+        }
+        super::materials::bounded(&p).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn inspector_serial(webview: Webview, app: AppHandle, slot_id: u32) -> Result<String, String> {
+    check_view(&webview)?;
+    let links = app.state::<Arc<crate::MainLinks>>();
+    if !links
+        .slots
+        .lock()
+        .map_err(|_| "Slot lock")?
+        .contains_key(&slot_id)
+    {
+        return Err(format!("Link #{slot_id} · 未打开 / Not open"));
+    }
+    let text = crate::main_log_text_slot(&app, Some(slot_id), 120);
+    let mut start = text.len().saturating_sub(32768);
+    while !text.is_char_boundary(start) {
+        start += 1
+    }
+    Ok(text[start..].into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

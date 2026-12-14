@@ -146,9 +146,14 @@ try {
     const mod = window.__logicMod;
     const decJson = JSON.parse(mod.laAgentRead({ tail: 5 }));
     const cfgOut = await mod.laAgentConfig({ view: { t0: 0, span: 0.005 } });
-    return { decCount: decJson.解码器.length, cfgOut };
+    const crop=JSON.parse(mod.laAgentRead({decoder:0,start:10,count:50,tail:100000}));
+    return { decCount: decJson.解码器.length, cfgOut,window:crop.测量范围,
+      decoders:crop.解码器.length, shown:crop.解码器[0].项.length };
   });
   assert.ok(agentCheck.decCount >= 6);
+  assert.deepEqual(agentCheck.window,[10,59]);
+  assert.equal(agentCheck.decoders,1);
+  assert.ok(agentCheck.shown<=128);
   assert.match(agentCheck.cfgOut, /视图=/);
 
   assert.deepEqual(errors, [], `logic analyzer smoke errors:\n${errors.join("\n")}`);

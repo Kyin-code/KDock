@@ -194,6 +194,18 @@ impl Drop for CommandJob {
 }
 
 #[cfg(windows)]
+pub(crate) fn interactive_job(process: HANDLE) -> Result<std::os::windows::io::OwnedHandle, String> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    let job = create_command_job()?;
+    // create_command_job returns a fresh handle. OwnedHandle also closes it on assignment failure.
+    let owned = unsafe { OwnedHandle::from_raw_handle(job) };
+    if unsafe { AssignProcessToJobObject(job, process) } == 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    Ok(owned)
+}
+
+#[cfg(windows)]
 fn create_command_job() -> Result<HANDLE, String> {
     unsafe {
         let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());

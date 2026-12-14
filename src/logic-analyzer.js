@@ -1100,22 +1100,39 @@ export function laAgentState() {
   return L.join("\n");
 }
 
-/** agent：解码结果 + 每路测量（只读）。args.tail 只取最后 N 项（默认 200，最多 2000） */
+/** Query only a bounded tail. Keep error locations even when omitted from the tail. */
 export function laAgentRead(args) {
   if (!hasData()) return "逻辑分析仪还没有数据。";
-  const tail = Math.max(1, Math.min(2000, Number((args && args.tail) || 200)));
-  const out = { 来源: LA.src, 采样率_Hz: LA.rate, 点数: LA.n, 解码器: [] };
+  const tail = Math.min(128, Math.max(1, Math.floor(Number(args?.tail))||12));
+  const windowed = args?.start != null || args?.count != null;
+  const i0 = windowed ? Math.max(0, Math.floor(args.start)||0) : Math.max(0, Math.floor(LA.view.t0 * LA.rate));
+  const i1 = Math.min(LA.n-1,windowed ? i0+Math.max(1,Math.floor(args.count)||LA.n)-1 : Math.ceil((LA.view.t0 + LA.view.span) * LA.rate));
+  if (i0>i1) return JSON.stringify({error:"Sample index out of bounds"});
+  const out = { 来源: LA.src, 采样率_Hz: LA.rate, 点数: LA.n, 测量范围:[i0,i1], 解码器: [] };
+  let budget=128;
   LA.dec.forEach((dd, i) => {
-    const items = decodeOf(dd);
-    const shown = fmtItems(items, LA.rate, tail);
-    out.解码器.push({ "#": i, 类型: dd.kind, 配置: decBrief(dd), 共: items.length, 本次返回: shown.length, 项: shown });
+    if(args?.decoder!=null && Number(args.decoder)!==i) return;
+    const items=decodeOf(dd), recent=[];
+    const cap=Math.min(tail,budget);
+    let errors=0, firstError=null, matches=0;
+    for(const item of items) {
+      if(windowed && (item.i1<i0 || item.i0>i1)) continue;
+      if(item.cls==="err"){errors++;firstError??=item.i0;}
+      else if(args?.errors_only)continue;
+      if(cap) recent[matches%cap]=item;
+      matches++;
+    }
+    const start=cap ? matches%cap : 0;
+    const shown=fmtItems(recent.slice(start).concat(recent.slice(0,start)),LA.rate,cap);
+    budget-=shown.length;
+    out.解码器.push({ "#":i,类型:dd.kind,配置:decBrief(dd),共:items.length,匹配:matches,错误:errors,
+      首个错误采样点:firstError,本次返回:shown.length,项:shown });
   });
-  const i0 = Math.max(0, Math.floor(LA.view.t0 * LA.rate)), i1 = Math.min(LA.n - 1, Math.ceil((LA.view.t0 + LA.view.span) * LA.rate));
   out.测量 = LA.chans.map((c, i) => {
     const m = measure(i, i0, i1);
     return { 通道: c.name, 频率_Hz: m && m.freq ? +m.freq.toFixed(2) : 0, 占空比: m ? +(m.duty * 100).toFixed(1) : 0, 脉冲数: m ? m.pulses : 0 };
   });
-  out.标记 = LA.marks.map((m, i) => ({ "#": i + 1, 时间_s: +m.t.toFixed(12) }));
+  out.标记 = LA.marks.slice(-64).map((m, i) => ({ "#": i + 1, 时间_s: +m.t.toFixed(12) }));
   return JSON.stringify(out, null, 1);
 }
 

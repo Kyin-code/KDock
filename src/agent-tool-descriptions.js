@@ -3,6 +3,13 @@
  * 界面按工具名查这张表显示英文；查不到就用原文。
  */
 export const TOOL_DESC_EN = {
+  inspector_open: "Show a workspace file, serial monitor, Git diff or terminal in this session.",
+  wave_inspect: "Inspect a window of the last acquisition. Returns full-resolution statistics and at most 32 min/max pairs.",
+  agent_wait: "Pause this turn and resume the same session after 1–86400 seconds.",
+  terminal_start: "Start a persistent Agent shell in this workspace. Requires full access.",
+  terminal_input: "Send interactive input to the Agent shell.",
+  terminal_read: "Read up to 8 KiB from the Agent shell, optionally from a cursor.",
+  terminal_close: "Close the Agent shell.",
   link_open: "Open the agent's own link (serial/network). Any previous link is closed first.",
   link_close: "Close the agent's link.",
   link_status: "Check whether the agent's link is up.",
@@ -19,7 +26,7 @@ export const TOOL_DESC_EN = {
   scope_connect: "Connect to the oscilloscope (RIGOL DS1000Z series, SCPI over TCP). Returns *IDN?.",
   scope_info: "Read the scope state: model, channels (on/off, scale, offset, coupling, probe), timebase, sample rate, trigger.",
   scope_measure: "Auto-measure one channel: Vpp / frequency / period / RMS / average / min / max / rise / fall / duty. Items with no signal come back null.",
-  scope_waveform: "Read a waveform: a summary (points, span, min/max, Vpp, average, estimated frequency) plus an ASCII plot.",
+  scope_waveform: "Read a waveform: a summary (points, span, min/max, Vpp, average, estimated frequency) plus an optional ASCII plot.",
   scope_screenshot: "Screenshot the scope as a PNG and report where it was saved.",
   scope_control: "Change scope settings: channel scale/offset/display/coupling/probe, timebase, trigger source & level, sweep, RUN/STOP, autoset.",
   workspace_list: "List a workspace-relative or absolute directory (read-only).",
@@ -59,7 +66,7 @@ export const TOOL_DESC_EN = {
   net_local_ips: "List this PC's IPv4 addresses — which local address to bind (TCP server / UDP) and which one to hand to the user (0.0.0.0 = all NICs).",
   // 逻辑分析仪
   la_state: "Read the logic analyzer state: source, sample rate, channels/points/duration, view window, cursors A/B and Δt, channel list (with current level), decoders, and the selected channel's measurements. Read-only.",
-  la_read: "Read the decoded results (read-only): every item each decoder produced (protocol bytes/fields + start/end time + CRC/parity/ACK verdicts) plus per-channel frequency/duty/pulses in the current view window.",
+  la_read: "Read bounded decoder results, error positions and channel measurements. Filter by decoder, sample range or errors only.",
   la_decoders: "List which protocols are supported, what parameters each takes (channel / baud / mode / bit order …) and their defaults, plus the built-in demo scenario ids. Call this before la_config so you do not guess parameter names. Read-only.",
   la_config: "Change the logic-analyzer **configuration** (never the captured samples): sample rate, replace the whole decoder list (19 protocols: uart/spi/i2c/can/1wire/ds18b20/dht/ps2/nec/i2s/jtag/swd/modbus/lin/dmx512/manchester/diff_manchester/miller/pwm — see la_decoders), channel visibility, selected channel, view window, cursors.",
   la_capture: "Start a capture. source=demo loads a built-in demo scenario (scenario: bus = UART/PWM/I2C/SPI/DS18B20/NEC, more = CAN/JTAG/I2S/PS2, enc = Manchester/DHT/LIN/Modbus/SWD/DMX); source=device captures from a real analyzer through sigrok-cli (fx2lafw / Saleae / DSLogic…) — optional device / rate / samples / channels.",
@@ -71,7 +78,7 @@ export const TOOL_DESC_EN = {
   flow_delete: "Delete a node or an edge from the canvas (pass a node id or an edge key; the start node cannot be deleted).",
   flow_set: "Import a whole flow onto the canvas (**replaces what is there** and saves it; the user sees/edits/runs it right away). Format: {nodes:[{id,type,x,y,...}],edges:[{from,port,to}]}; unknown kinds and dangling edges are dropped and reported.",
   workspace_edit: "Structured file edit: replace old_text with new_text and return a unified diff. Supports an edits array for batch edits across positions/files; old_text must be unique (unless replace_all=true).",
-  workspace_diff: "Review workspace changes: git status + unified diff inside a git repo (optional path to narrow it down); non-git folders return a clear error.",
+  workspace_diff: "Review workspace changes: Git status and a unified diff, optionally restricted by path. Use staged=true for the index.",
   workspace_search: "Substring search in the workspace (skips .git/target/node_modules), returns path:line: text. Safer and faster than running grep through local_run.",
   workspace_run: "Run a local command inside the workspace under the session sandbox and return exit code/output. Workspace mode is file-isolated and network-denied by default. For multi-step probing, pass a PowerShell script in script=; cmd and script are exclusive. Needs approval.",
   workspace_test: "Run project tests: auto-detects Cargo.toml / package.json / pytest, or takes an explicit cmd; runs in the workspace and returns the exit code plus the tail of the output.",

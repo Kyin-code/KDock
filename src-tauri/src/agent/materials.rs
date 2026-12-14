@@ -151,7 +151,7 @@ pub(super) fn document_path(path: &Path) -> bool {
     )
 }
 
-fn bounded(path: &Path) -> Result<Vec<u8>, String> {
+pub(super) fn bounded(path: &Path) -> Result<Vec<u8>, String> {
     let file = fs::File::open(path).map_err(err)?;
     let meta = file.metadata().map_err(err)?;
     if !meta.is_file() || meta.len() > LIMIT as u64 {

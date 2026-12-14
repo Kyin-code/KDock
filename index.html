@@ -2195,7 +2195,7 @@
 
       <!-- ===================== 右：参数区 ===================== -->
       <aside class="params">
-        <!-- Agent 参数：右侧三页（浏览器 / 技能与 MCP / 文本） -->
+        <!-- Agent 会话工作区 -->
         <div class="parampane agentpane" data-param="agent" hidden>
           <div class="agptabs" role="group" aria-label="Agent">
             <button type="button" class="agptab active" data-agp="skills" title="Agent 信息" aria-pressed="true"><svg aria-hidden="true"><use href="#ni-info"></use></svg><span data-en="Agent info">Agent 信息</span></button>
@@ -2203,7 +2203,42 @@
             <button type="button" class="agptab" data-agp="browser" title="浏览器" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-globe"></use></svg><span data-en="Browser">浏览器</span></button>
             <button type="button" class="agptab" data-agp="editor" title="编辑器" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-edit"></use></svg><span data-en="Editor">编辑器</span></button>
             <button type="button" class="agptab" data-agp="git" title="Git 比对" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-git"></use></svg><span data-en="Git diff">Git 比对</span></button>
+            <button type="button" class="agptab" data-agp="preview" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-files"></use></svg><span data-en="Preview">预览</span></button>
+            <button type="button" class="agptab" data-agp="monitor" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-chart"></use></svg><span data-en="Signals">信号</span></button>
             <button type="button" id="ag-pin" aria-pressed="false" title="固定当前视图"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 3l6 6-2 2-2-1-4 5v3l-1 1-7-7 1-1h3l5-4-1-2zM8.5 15.5 3 21"/></svg></button>
+          </div>
+          <div class="dock-actions" id="dock-wake" hidden>
+            <button class="btn small" id="dock-remains"></button><span class="dock-caption" id="dock-task"></span>
+            <button id="dock-cancel" class="btn small" data-en="Cancel">取消</button>
+          </div>
+          <div class="agppane" data-agpane="preview" hidden>
+            <div class="dock-actions">
+              <button class="btn small" id="dock-file-open" data-en="Open file">打开文件</button>
+              <button class="btn small" id="dock-file-edit" data-en="Edit copy" hidden>编辑副本</button>
+              <button class="btn small" id="dock-file-refresh" data-en="Reload" hidden>重新加载</button>
+            </div>
+            <div id="dock-files"></div>
+            <div id="dock-pages" class="dock-actions"></div>
+            <div id="dock-preview" tabindex="0"></div>
+          </div>
+          <div class="agppane" data-agpane="monitor" hidden>
+            <div class="dock-actions">
+              <button class="btn small" id="dock-serial" data-en="Serial">串口</button>
+              <button class="btn small" id="dock-wave" data-en="Waveform">波形</button>
+              <span class="dock-caption"></span><button class="btn small" id="dock-full" data-en="Expand">展开</button>
+            </div>
+            <div class="dock-actions" id="dock-link-controls">
+              <label for="dock-slot" data-en="Link #">连接 #</label><input type="number" id="dock-slot" min="1" value="1" aria-label="Slot" />
+              <button class="btn small" id="dock-pause"></button>
+            </div>
+            <pre class="dock-output" id="dock-log" tabindex="0"></pre>
+            <div class="dock-note" id="dock-log-note" data-en="Latest 120 records · 32 KiB max">最近 120 条收发记录 · 最多 32 KiB</div>
+            <div class="dock-actions" id="dock-wave-controls" hidden>
+              <select id="dock-ch" aria-label="Channel"><option value="1">CH1</option><option value="2">CH2</option><option value="3">CH3</option><option value="4">CH4</option></select>
+              <button class="btn small" id="dock-latest" data-en="Latest">最新采集</button>
+              <button class="btn small" id="dock-reset" data-en="Full range">全段</button>
+            </div>
+            <div id="dock-signal" hidden></div>
           </div>
           <div class="agppane" data-agpane="browser" hidden>
             <div class="dock-actions">
@@ -2260,12 +2295,28 @@
               <button id="ag-term-clear" class="btn small" data-en="Clear">清屏</button>
               <button id="ag-term-stop" class="btn small danger" data-en="Stop" disabled>停止</button>
             </div>
+            <div class="dock-actions">
+              <button id="dock-cmd" class="btn small" data-en="Commands">命令</button>
+              <button id="dock-shell" class="btn small" data-en="Interactive">交互终端</button>
+              <span class="dock-caption"></span>
+              <button id="dock-timer" class="btn small" data-en="Wake timer">唤醒计时器</button>
+            </div>
+            <form id="dock-wait" hidden>
+              <div class="dock-actions">
+                <input id="dock-delay" type="number" value="30" min="1" max="86400" required aria-label="Seconds" />
+                <label for="dock-delay" data-en="seconds">秒后唤醒</label>
+                <button class="btn small primary" data-en="Start" type="submit">开始</button>
+              </div>
+              <input id="dock-prompt" type="text" maxlength="1000" aria-label="Resume instructions" />
+            </form>
+            <div id="dock-pty" hidden></div>
+            <div id="dock-pty-note" class="dock-note" hidden></div>
             <pre id="ag-term-log" class="dock-output" role="log" tabindex="0"></pre>
             <form id="ag-term-form" class="dock-actions">
               <input id="ag-term-cmd" autocomplete="off" spellcheck="false" aria-label="Command" />
               <button class="btn small primary" type="submit" data-en="Run">执行</button>
             </form>
-            <div class="dock-note" data-en="Each command starts in the workspace with the session’s sandbox settings.">每条命令从工作区启动，沿用当前会话的沙箱设置。</div>
+            <div class="dock-note" id="dock-cmd-note" data-en="Each command starts in the workspace with the session’s sandbox settings.">每条命令从工作区启动，沿用当前会话的沙箱设置。</div>
           </div>
           <div class="agppane" data-agpane="git" hidden>
             <div class="dock-actions">

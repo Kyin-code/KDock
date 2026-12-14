@@ -14043,6 +14043,7 @@ function bindAgentPanes() {
     agDock = bindInspector({
       invoke, dlgOpen, dlgSave, readFile, writeTextFile, toast, confirm: agConfirm,
       english: () => LANG === "en", meta: () => agMeta,
+      slot: activeMainSlotId, show: showPane, markdown: agMd,
       browser: () => ({ id: kbActivePage, url: kbUrl }), sync: kbSyncSoon,
       fullBrowser: () => showPane("kb"), refreshInfo: agRefreshGit, paintStatus: agPaintSessionStatus,
     });
@@ -14339,6 +14340,9 @@ const AG_HOST = {
     const st = sqRunning ? "运行中" : sqLastRunResult;
     return "状态：" + st + "\n" + lines;
   },
+  async inspector_open(a, ctx) {
+    return (await bindAgentPanes()).open(ctx?.session || agMeta?.id, a);
+  },
   async ui_show_text(a, ctx) {
     const dock = await bindAgentPanes();
     dock.receive(ctx?.session || agMeta?.id, a.title, a.text);
@@ -14453,6 +14457,7 @@ async function bindAgentEvents() {
       agSyncRunningSeq++;
       if (p.running) {
         agStatus.start(p.session);
+        if (p.session===agMeta?.id) void agDock?.refreshTimers();
         agRunSessions.add(p.session);
       } else {
         agStatus.terminal.delete(p.session);

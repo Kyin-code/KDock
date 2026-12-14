@@ -86,6 +86,8 @@ The [npm lockfile](https://github.com/Kyin-code/KDock/blob/main/package-lock.jso
 | [@tauri-apps/plugin-dialog](https://www.npmjs.com/package/@tauri-apps/plugin-dialog/v/2.8.2) | 2.8.2 | Direct | [tauri-apps/plugins-workspace](https://github.com/tauri-apps/plugins-workspace) | MIT OR Apache-2.0 |
 | [@tauri-apps/plugin-fs](https://www.npmjs.com/package/@tauri-apps/plugin-fs/v/2.7.0) | 2.7.0 | Direct | [tauri-apps/plugins-workspace](https://github.com/tauri-apps/plugins-workspace) | MIT OR Apache-2.0 |
 | [@types/estree](https://www.npmjs.com/package/@types/estree/v/1.0.9) | 1.0.9 | Dev dependency | [DefinitelyTyped/DefinitelyTyped](https://github.com/DefinitelyTyped/DefinitelyTyped) | MIT |
+| [@xterm/addon-fit](https://www.npmjs.com/package/@xterm/addon-fit/v/0.11.0) | 0.11.0 | Direct | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | MIT |
+| [@xterm/xterm](https://www.npmjs.com/package/@xterm/xterm/v/6.0.0) | 6.0.0 | Direct | [xtermjs/xterm.js](https://github.com/xtermjs/xterm.js) | MIT |
 | [commander](https://www.npmjs.com/package/commander/v/15.1.0) | 15.1.0 | Transitive | [tj/commander.js](https://github.com/tj/commander.js) | MIT |
 | [esbuild](https://www.npmjs.com/package/esbuild/v/0.21.5) | 0.21.5 | Dev dependency | [evanw/esbuild](https://github.com/evanw/esbuild) | MIT |
 | [fflate](https://www.npmjs.com/package/fflate/v/0.8.4) | 0.8.4 | Direct | [101arrowz/fflate](https://github.com/101arrowz/fflate) | MIT |

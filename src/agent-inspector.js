@@ -1,3 +1,7 @@
+import {bindMonitor} from "./agent-monitor.js";
+import {bindPreview} from "./agent-preview.js";
+import {bindConsole} from "./agent-console.js";
+
 // Session-owned tools. Only the browser is deliberately shared between sessions.
 const byId = id => document.getElementById(id);
 const shellTools = new Set(["local_run","workspace_run","workspace_test","workspace_check","ssh_run","adb_shell"]);
@@ -24,10 +28,19 @@ export function bindInspector(api) {
   const shown = () => document.documentElement.dataset.tab === "agent";
   const safe = fn => (...args) => Promise.resolve(fn(...args)).catch(e => toast(String(e)));
 
+  const hooks = {api,tr,select,safe,state:()=>current,
+    visible:view=>shown() && current.view===view && panel.getClientRects().length>0,
+    edit:(name,text)=>{
+      if (current.dirty) current.pending.unshift({name,text});
+      else loadDoc(current,name,text,"Preview",true);
+      select("editor");
+    }};
+  const monitor=bindMonitor(hooks), preview=bindPreview(hooks), consolePane=bindConsole(hooks);
+
   function labels() {
     for (const tab of tabs) {
       const txt = tab.querySelector("span");
-      if (!txt.dataset.zh) txt.dataset.zh = ({skills:"Agent 信息",browser:"浏览器",editor:"编辑器",terminal:"终端",git:"Git 比对"})[tab.dataset.agp];
+      if (!txt.dataset.zh) txt.dataset.zh = ({skills:"Agent 信息",browser:"浏览器",editor:"编辑器",terminal:"终端",git:"Git 比对",preview:"预览",monitor:"信号"})[tab.dataset.agp];
       tab.title = tr(txt.dataset.zh,txt.dataset.en);
       tab.setAttribute("aria-label",tab.title);
       tab.classList.toggle("has-update",current.alerts.has(tab.dataset.agp));
@@ -52,14 +65,17 @@ export function bindInspector(api) {
     }
     for (const p of panel.querySelectorAll(".agppane")) p.hidden = p.dataset.agpane !== view;
     if (view === "git") void refreshDiff();
-    if (view === "terminal") output.scrollTop = output.scrollHeight;
+    if (view === "terminal" && !current.interactive) output.scrollTop = output.scrollHeight;
     labels();
+    void preview.render();
+    void monitor.render();
+    consolePane.render();
     api.sync();
   }
   function follow(state, view) {
     if (state !== current || !shown() || (state.view !== view &&
         (state.pinned || (state.view === "editor" && state.dirty) ||
-          (state.view === "terminal" && (state.command || state.running)) ||
+          (state.view === "terminal" && (state.command || state.running || state.interactive || !byId("dock-wait").hidden)) ||
           document.activeElement === byId("kb-url")))) {
       state.alerts.add(view);
       if (state === current) labels();
@@ -182,6 +198,7 @@ export function bindInspector(api) {
     title.title = title.textContent;
     byId("ag-term-stop").disabled = !busy;
     byId("ag-term-form").querySelector("button").disabled = busy || !sid;
+    consolePane.paint();
     if (output.textContent !== current.log) {
       output.textContent = current.log;
       output.scrollTop = output.scrollHeight;
@@ -221,10 +238,11 @@ export function bindInspector(api) {
     }
   };
   byId("ag-term-stop").onclick = safe(async () => {
-    if (current.running) await invoke("inspector_stop",{sessionId:sid});
+    if (current.interactive) await consolePane.close();
+    else if (current.running) await invoke("inspector_stop",{sessionId:sid});
     else if (current.agent) byId("ag-stop").click();
   });
-  byId("ag-term-clear").onclick = () => { current.log = ""; paintTerm(); };
+  byId("ag-term-clear").onclick = () => { if(current.interactive) consolePane.clear(); else { current.log = ""; paintTerm(); } };
 
   const gitMode = byId("ag-git-mode");
   gitMode.onchange = () => { current.staged = gitMode.value === "index"; void refreshDiff(); };
@@ -295,13 +313,32 @@ export function bindInspector(api) {
     cmd.value = current.command;
     gitMode.value = current.staged ? "index" : "work";
     select(current.view);
+    void consolePane.refresh();
   }
   session();
   labels();
   void browse();
   return {
     labels, session,
+    open(id,a) {
+      if(!id)throw Error("Missing session");
+      const s=get(id);
+      let view=a.view;
+      if (view==="preview"){
+        if(!a.path || /(^[\\/]|:|(?:^|[\\/])\.\.(?:$|[\\/]))/.test(a.path))throw Error("Expected a workspace-relative path");
+        preview.add(s,{path:String(a.path),page:Math.max(1,Math.floor(a.page)||1),local:false});
+      } else if (view==="serial") {
+        view="monitor";
+        s.slot=Number(a.slot_id)||api.slot();
+        s.wave=null;
+        s.paused=false;
+        if(s===current && s.view===view)void monitor.render();
+      } else if(!["git","terminal"].includes(view))throw Error("Unknown view");
+      follow(s,view);
+      return "View requested: "+view;
+    },
     running: id => !!sessions.get(id)?.running,
+    refreshTimers: consolePane.refresh,
     forget(id) {
       if (sessions.get(id)?.running) invoke("inspector_stop",{sessionId:id}).catch(()=>{});
       sessions.delete(id);
@@ -341,13 +378,45 @@ export function bindInspector(api) {
       follow(state,"terminal");
     },
     result(p) {
-      if (!p.session || (!shellTools.has(p.name) && !gitTools.has(p.name))) return;
+      if (!p.session) return;
+      if (p.ok && p.name==="agent_wait") {
+        void consolePane.refresh();
+        follow(get(p.session),"terminal");
+        return;
+      }
+      if (p.ok && p.name?.startsWith("terminal_")) {
+        const s=get(p.session);
+        s.interactive=p.name!=="terminal_close";
+        if(s===current && s.view==="terminal") select("terminal");
+        else follow(s,"terminal");
+        return;
+      }
+      if (p.ok && ["scope_waveform","wave_inspect","port_read","port_open","port_write"].includes(p.name)) {
+        const s=get(p.session);
+        if (p.name.startsWith("port_")) {
+          if (s.paused && s.view==="monitor") return;
+          s.slot=Number(p.args?.slot_id)||api.slot();
+          s.wave=null;
+        } else {
+          let data;
+          try {data=JSON.parse(p.text.split("\n")[0]);}catch{return;}
+          s.wave={channel:data.channel,capture:data.capture,start:data.start,count:data.count};
+        }
+        if (s===current && s.view==="monitor") void monitor.render();
+        else follow(s,"monitor");
+        return;
+      }
+      if (!shellTools.has(p.name) && !gitTools.has(p.name)) return;
       const state = get(p.session);
       if (shellTools.has(p.name)) {
         state.agent = false;
         append(state,p.text || (p.ok ? "OK" : tr("执行失败","Command failed")));
       }
       if (p.ok && gitTools.has(p.name)) {
+        if (p.name==="workspace_diff") {
+          state.staged=!!p.args?.staged;
+          if(state===current) gitMode.value=state.staged?"index":"work";
+        }
         follow(state,"git");
         if (state === current) api.refreshInfo();
       }
