@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
+import { findMatches } from "../src/page-find-matches.js";
 import { mockDesktop } from "./mock-desktop.mjs";
 import { score, splitQuery } from "../src/search-content.js";
 
 assert.deepEqual(splitQuery('UART "Wake UP" 复位'), ["uart","wake up","复位"]);
 assert.ok(score({label:"UART"},["uart"]) > score({label:"UART device"},["uart"]));
 assert.equal(score({label:"UART"},["uart","adb"]), -1);
+assert.deepEqual(findMatches({lines:["项目 项目名"],query:"项目",word:true}).hits, [[0,0,2]]);
+assert.deepEqual(findMatches({lines:["测试"],query:"(?=测)",regex:true}).hits, []);
+assert.equal(findMatches({lines:["a".repeat(10001)],query:"a"}).truncated, true);
 const server = await createServer({server:{host:"127.0.0.1",port:0,strictPort:false},logLevel:"error"});
 const executablePath = ["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe","C:/Program Files/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
 let browser;
@@ -59,6 +63,46 @@ try {
       assert.deepEqual(blocked,[]);
       await page.keyboard.press("Escape");
     }
+    const quick = page.locator("#pf-input");
+    const count = value => page.waitForFunction(v => document.getElementById("pf-count").textContent === v, value);
+    await page.evaluate(() => {
+      const rx = document.getElementById("rx");
+      rx.focus();
+      const text = rx.querySelector(".rxtx").lastChild;
+      const start = text.data.indexOf("UART");
+      getSelection().setBaseAndExtent(text, start, text, start + 4);
+    });
+    await page.keyboard.press("Control+f");
+    assert.equal(await quick.inputValue(), "UART");
+    await count("1 / 1");
+    await page.evaluate(() => window.receive({payload:{text:"uart UART2 UART", ts_ms:Date.now()}}));
+    await count("1 / 4");
+    assert.ok(await page.locator("#page-find").evaluate(bar => bar.scrollWidth <= bar.clientWidth));
+    await page.keyboard.press("Shift+Enter");
+    await count("4 / 4");
+    await page.keyboard.press("F3");
+    await count("1 / 4");
+    await page.keyboard.press("Enter");
+    await count("2 / 4");
+    assert.equal(await page.evaluate(() => [...CSS.highlights.get("page-active")][0].toString()), "uart");
+    await page.click("#pf-case");
+    await count("1 / 3");
+    await page.click("#pf-word");
+    await count("1 / 2");
+    await page.click("#pf-case");
+    await count("1 / 3");
+    await page.click("#pf-word");
+    await quick.fill("[a+b]");
+    await count("1 / 1");
+    await page.click("#pf-regex");
+    await quick.fill("[");
+    await count(lang === "en" ? "Invalid regex" : "正则无效");
+    await quick.fill("uart[0-9]");
+    await count("1 / 1");
+    await page.click("#pf-regex");
+    await page.keyboard.press("Escape");
+    assert.ok(await quick.isHidden());
+    assert.ok(await page.evaluate(() => document.activeElement.id === "rx" && !CSS.highlights.has("page-active") && !CSS.highlights.has("page-matches")));
     const input = page.locator("#global-search");
     const results = page.locator("#global-results");
     await page.keyboard.press("Control+Shift+F");
@@ -75,7 +119,13 @@ try {
     await input.fill('"[a+b]" uart');
     await results.locator('[data-kind="agent"]').first().click();
     await page.waitForSelector('#ag-chat .agmsg.assistant[data-event-index="1"].found-setting');
-    await page.click("#tb-search");
+    await page.keyboard.press("Control+f");
+    await quick.fill("uart");
+    await count("1 / 2");
+    await page.keyboard.press("Control+Shift+f");
+    await input.waitFor();
+    assert.ok(await quick.isHidden());
+    assert.equal(await input.inputValue(), "uart");
     await input.fill("uart 测试");
     await page.click('#search-modal [data-scope="logs"]');
     await results.locator('[data-kind="logs"]').first().click();
@@ -100,8 +150,41 @@ try {
       assert.ok(credits.includes(item), "missing license or attribution: " + item);
     }
     await page.click("#settings-close");
+    // Ctrl+F must reach KDock, even when the terminal owns regular keystrokes.
+    await page.evaluate(async () => {
+      const mode = document.getElementById("ascii-mode");
+      mode.checked = true;
+      await mode.onchange({target:mode});
+      document.getElementById("rx").focus();
+    });
+    await page.keyboard.press("Control+f");
+    await page.waitForSelector("#pf-input:focus");
+    await page.keyboard.press("Control+Alt+3");
+    assert.ok(await quick.isHidden());
+    await page.evaluate(() => {
+      const p = document.createElement("p");
+      p.innerHTML = "boot <strong>sequence</strong> complete<span hidden>boot sequence</span>";
+      document.getElementById("ag-chat").append(p);
+    });
+    await page.keyboard.press("Control+f");
+    await quick.fill("boot sequence");
+    await count("1 / 1");
+    assert.equal(await page.evaluate(() => [...CSS.highlights.get("page-active")][0].toString()), "boot sequence");
+    await page.keyboard.press("Control+,");
+    await page.keyboard.press("Control+f");
+    await page.waitForSelector("#settings-search:focus");
+    await page.click("#settings-close");
+    await page.evaluate(() => document.querySelector('[data-tab="batch"]').click());
+    await page.waitForFunction(() => document.getElementById("bt-in").__bound);
+    await page.fill("#bt-in", "Hello world");
+    await page.locator("#bt-in").evaluate(el => el.setSelectionRange(0, 5));
+    await page.keyboard.press("Control+f");
+    await page.waitForSelector("#bt-find:focus");
+    assert.equal(await page.inputValue("#bt-find"), "Hello");
+    await page.keyboard.press("Control+Shift+f");
+    await page.waitForSelector("#global-search:focus");
     assert.deepEqual(errors,[]);
-    console.log(lang, "menu hit tests, all sources, literal matching, stale requests, navigation passed");
+    console.log(lang, "page find, terminal, batch, menu hit tests, all sources, literal matching, stale requests, navigation passed");
     await page.close();
   }
 } finally {

@@ -60,6 +60,12 @@ jobs:
       - name: Test responsive UI matrix
         run: npm run test:vite:pages
 
+      - name: Test search and configurable shortcuts
+        run: |
+          npm run test:vite:search
+          if ($LASTEXITCODE -ne 0) { throw "search tests failed" }
+          npm run test:vite:shortcuts
+
       - name: Test agent stop state machine
         run: npm run test:vite:agent-stop
 

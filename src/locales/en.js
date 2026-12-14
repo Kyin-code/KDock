@@ -2,6 +2,7 @@
 export const EN = {
   "搜索设置、日志和 Agent 对话": "Find settings, logs and Agent conversations",
   "未找到匹配结果": "No matching results",
+  "页内查找": "Find in page",
   "全局搜索": "Search everywhere",
   "搜索结果": "Search results",
   "终端命令执行中": "Terminal command running",

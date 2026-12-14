@@ -6,7 +6,8 @@ import { open as dlgOpen, save as dlgSave } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from "./flash-rom.js";
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
-import { createShortcutManager } from "./shortcuts.js";
+import { createShortcutManager, eventToShortcut } from "./shortcuts.js";
+import { bindPageFind } from "./page-find.js";
 import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
 import { createSessionStatus, paintSessionRow } from "./agent-session-status.js";
 import { bindDialogFocus } from "./dialog-focus.js";
@@ -255,6 +256,7 @@ let rxPending = [];
 let rxTimer = null;
 let rxRaf = null;
 let rxDirty = false;
+let rxFindPaint = null;
 let rxTrimmed = false;
 
 function flushRxPending() {
@@ -272,7 +274,13 @@ function flushRxPending() {
       if (tailEntry && !rxBuffer.includes(tailEntry)) tailEntry = null;
     }
   }
-  redrawRx();
+  // The log replaces all its text nodes on paint. Keep matches readable on
+  // busy links without delaying ingestion, buffer trimming or terminal input.
+  if (pageFind?.searchingLog() && !$("rx").matches(":focus")) {
+    rxFindPaint ??= setTimeout(redrawRx, 200);
+  } else {
+    redrawRx();
+  }
 }
 
 function scheduleRxFlush() {
@@ -873,6 +881,8 @@ function rxSelectionActive() {
 }
 
 function redrawRx(force = false) {
+  clearTimeout(rxFindPaint);
+  rxFindPaint = null;
   stopReplay();
   const box = $("rx");
   if (!box) return;
@@ -2193,6 +2203,7 @@ function closeTransientPopovers() {
 }
 
 function showPane(tab, markRead = true) {
+  if (tab !== shortcutCurrentTab()) pageFind?.close(false);
   closeTransientPopovers();
   const btn = document.querySelector(`.navitem[data-tab="${tab}"]`);
   if (btn) document.querySelectorAll(".navitem").forEach((b) => b.classList.toggle("active", b === btn));
@@ -8918,6 +8929,9 @@ function bindAsciiMode() {
   });
   $("rx").addEventListener("keydown", (ev) => {
     if (!asciiMode || ev.isComposing || ev.keyCode === 229) return;
+    // Let the shortcut manager handle find before terminal byte translation.
+    const chord = eventToShortcut(ev);
+    if (chord && (shortcutManager?.bindingFor("app.find") === chord || shortcutManager?.bindingFor("app.search") === chord)) return;
     if (!terminalKeys) { void ensureTerminalKeys(); return; }
     const key = ev.key;
     const lowerKey = key.toLowerCase();
@@ -9334,6 +9348,7 @@ async function showHelpItem(id, focusAnchor = true) {
 }
 
 async function openHelp(anchor) {
+  pageFind?.close();
   const m = $("help-modal");
   if (!m) return;
   closeTransientPopovers();
@@ -9408,6 +9423,43 @@ function bindHelp() {
 // ---------------- 可配置快捷键：动作 → 组合键 → 设置页编辑器 ----------------
 const PRIMARY_SHORTCUT_PAGES = ["link", "usb", "agent", "upgrade", "flash", "files", "runtime", "env"];
 let shortcutManager = null;
+let pageFind;
+function findDialogInput() {
+  if (document.querySelector(".kdmodal, #ag-dlg:not([hidden]), #app-update-dlg:not([hidden])")) return null;
+  return document.querySelector("#help-modal:not([hidden]) #help-search, #search-modal:not([hidden]) #global-search")
+    || document.querySelector("#settings-modal:not([hidden]) #settings-search");
+}
+
+function findInPage() {
+  const field = findDialogInput();
+  if (field) {
+    if (field.disabled && field.id === "settings-search") {
+      void ensureFinder().then(() => {
+        if (field === findDialogInput()) field.focus();
+      });
+      return;
+    }
+    field.focus();
+    field.select();
+    return;
+  }
+  closeTransientPopovers();
+  if (shortcutCurrentTab() === "batch") {
+    setNoParam(false);
+    const find = $("bt-find"), editor = $("bt-in");
+    find.closest("details").open = true;
+    const selected = editor.value.slice(editor.selectionStart, editor.selectionEnd);
+    if (selected && !/[\r\n]/.test(selected)) {
+      $("bt-find-re").checked = false;
+      find.value = selected;
+    }
+    find.dispatchEvent(new Event("input", { bubbles: true }));
+    find.focus();
+    find.select();
+    return;
+  }
+  pageFind.open();
+}
 let shortcutSettingsUi = null;
 let shortcutSettingsPromise = null;
 
@@ -9464,8 +9516,10 @@ function syncShortcutHints() {
 }
 
 function bindShortcuts() {
+  pageFind = bindPageFind(() => LANG === "en");
   shortcutManager = createShortcutManager({
     handlers: {
+      "app.find": findInPage,
       "app.search": openGlobalSearch,
       "app.settings": () => openSettings("general"),
       "app.shortcuts": () => openSettings("shortcuts"),
@@ -9500,6 +9554,7 @@ function bindShortcuts() {
       "theme.nextBg": () => void ensureThemeStudio().then((api) => api.stepBg(1, true)),
     },
     canRun: (id) => {
+      if (id === "app.find" && findDialogInput()) return true;
       // 任何模态弹窗打开时禁止背后触发全局快捷键（避免在设置/退出确认下误清日志或切页）
       if (document.querySelector(".modal:not([hidden]), .kdmodal")) return false;
       const tab = shortcutCurrentTab();
@@ -9559,10 +9614,13 @@ function ensureFinder() {
   })).catch(error => { settingsFinderReady = null; toast(String(error)); });
 }
 async function openGlobalSearch() {
+  const query = pageFind.query();
+  pageFind.close();
   closeTransientPopovers();
-  (await ensureFinder())?.open();
+  (await ensureFinder())?.open(query);
 }
 function openSettings(section = "general") {
+  pageFind?.close();
   const m = document.getElementById("settings-modal");
   if (!m) return;
   void ensureFinder();
@@ -14982,6 +15040,9 @@ function tbMenuDefs() {
       { t: "退出 KDock", k: "Alt+F4", run: () => tbRequestClose() },
     ]},
     { label: "编辑", items: [
+      { t: "页内查找", get k() { return shortcutManager?.labelFor("app.find"); }, run: findInPage },
+      { t: "全局搜索", get k() { return shortcutManager?.labelFor("app.search"); }, run: openGlobalSearch },
+      { sep: 1 },
       { t: "清空输出", run: () => $("clear").click() },
       { t: "复制全部输出", run: tbCopyRx },
       { t: "清空发送区", run: () => { $("tx").value = ""; } },

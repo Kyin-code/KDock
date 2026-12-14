@@ -805,19 +805,12 @@ export function initBatch(opts) {
     if (e.key === "Enter") { e.preventDefault(); btFindStep(e.shiftKey ? -1 : 1); }
     if (e.key === "Escape") { e.preventDefault(); box.focus(); }
   };
-  // Ctrl+F 直接跳到搜索框（F3 = 找下一个）
+  // The configurable app.find action focuses this editor's search field.
   document.addEventListener("keydown", (e) => {
-    const pane = document.querySelector('.workpane[data-work="batch"]');
-    if (!pane || pane.hidden) return;
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
-      e.preventDefault();
-      $id("bt-find").focus();
-      $id("bt-find").select();
-      btUpdateCount();
-    } else if (e.key === "F3") {
-      e.preventDefault();
-      btFindStep(e.shiftKey ? -1 : 1);
-    }
+    if (e.key !== "F3" || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (document.documentElement.dataset.tab !== "batch" || document.querySelector(".modal:not([hidden]), .kdmodal")) return;
+    e.preventDefault();
+    btFindStep(e.shiftKey ? -1 : 1);
   });
 
   btInitChips();

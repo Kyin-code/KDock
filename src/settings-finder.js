@@ -290,7 +290,13 @@ function makeFinder(api, tabs, global) {
     panel.addEventListener("click",e=>{ if (e.target === panel) close(); });
   }
   input.disabled = false;
-  return () => { panel.hidden = false; begin(); input.focus(); };
+  return (query = "") => {
+    input.value = query.slice(0, input.maxLength);
+    panel.hidden = false;
+    begin();
+    input.focus();
+    input.select();
+  };
 }
 
 export function bindFinder(api) {

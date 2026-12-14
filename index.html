@@ -887,6 +887,21 @@
           <div id="kd-wbg-b" class="kd-bg-slot"></div>
           <div id="kd-wbg-scrim" class="kd-bg-scrim"></div>
         </div>
+        <div id="page-find" role="search" aria-label="页内查找" hidden>
+          <div class="pf-row">
+            <div class="pf-field">
+              <svg class="tbs-svg" aria-hidden="true"><use href="#ni-search"></use></svg>
+              <input id="pf-input" type="text" autocomplete="off" spellcheck="false" maxlength="512" aria-label="页内查找" aria-describedby="pf-count" />
+              <span id="pf-count" role="status" aria-live="polite"></span>
+            </div>
+            <button type="button" id="pf-case" aria-pressed="false">Aa</button>
+            <button type="button" id="pf-word" aria-pressed="false"><u>W</u></button>
+            <button type="button" id="pf-regex" aria-pressed="false">.*</button>
+            <button type="button" id="pf-prev"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 10l5-5 5 5"/></svg></button>
+            <button type="button" id="pf-next"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg></button>
+            <button type="button" id="pf-close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M4 12l8-8"/></svg></button>
+          </div>
+        </div>
         <!-- 传输：输出 + 输入（其它页也可以共用这块日志/输入） -->
         <div class="workpane shell" data-work="shell">
           <div class="shellcard">

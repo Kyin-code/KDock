@@ -16,6 +16,11 @@ export const SHORTCUT_GROUPS = [
 
 export const SHORTCUT_DEFS = [
   {
+    id: "app.find", group: "app", defaultBinding: "Ctrl+F",
+    titleZh: "页内查找", titleEn: "Find in page",
+    descZh: "查找当前日志、对话或页面文本。F3 下一处，Shift+F3 上一处。", descEn: "Find text in the current log, conversation or page. F3 for next, Shift+F3 for previous.",
+  },
+  {
     id: "app.search", group: "app", defaultBinding: "Ctrl+Shift+F",
     titleZh: "全局搜索", titleEn: "Search everywhere",
     descZh: "搜索设置、日志和 Agent 对话。", descEn: "Search settings, logs and Agent conversations.",
@@ -232,6 +237,8 @@ export function createShortcutManager(options = {}) {
   const storage = options.storage || globalThis.localStorage;
   const target = options.target || globalThis.document;
   const custom = readCustomMap(storage);
+  // An upgrade must not steal an existing user assignment for Ctrl+F.
+  if (!("app.find" in custom) && Object.values(custom).includes("Ctrl+F")) custom["app.find"] = "";
   const listeners = new Set();
   let suspended = false;
   let installed = false;

@@ -6502,6 +6502,60 @@ html[data-tab="usb"] .params {
   max-height: min(540px, calc(var(--app-vh) * 72));
 }
 .search-popup:has(#settings-results[hidden]) { display: none; }
+/* Inline page search stays above the scroll area, including at high UI zoom. */
+#page-find {
+  container: page-find / inline-size;
+  position: relative; z-index: 2; flex: none; min-width: 0;
+  background: var(--surface-2); border: 1px solid var(--surface-line-soft);
+  border-radius: var(--row-radius); color: hsl(var(--foreground));
+}
+.work:has(> #page-find:not([hidden])) { gap: 4px; }
+/* At high zoom, allow reaching the composer even when the log and toolbar
+   together need more space than the middle pane has available. */
+@container app (max-height: 600px) {
+  #page-find:not([hidden]) ~ .workpane .xfer-terminal-host,
+  #page-find:not([hidden]) ~ .workpane[data-work="agent"] { overflow-y: auto; }
+  #page-find:not([hidden]) ~ .workpane .outhead { display: none; }
+}
+.pf-row { display: flex; align-items: center; gap: 3px; padding: 4px 6px; }
+.pf-field {
+  display: flex; flex: 1; min-width: 0; align-items: center; gap: 7px; padding: 0 8px;
+  background: var(--surface-1); border: 1px solid hsl(var(--border)); border-radius: 6px; margin-right: 4px;
+}
+.pf-field:focus-within { border-color: hsl(var(--primary)); }
+.pf-field:has([aria-invalid=true]) { border-color: hsl(var(--destructive)); }
+.pf-field svg { flex: none; color: hsl(var(--muted-foreground)); }
+#pf-input {
+  min-width: 0; flex: 1; height: 28px; padding: 0; outline: none; box-shadow: none;
+  border: 0; background: transparent; color: inherit; font: 13px var(--font-mono);
+}
+#pf-count { color: hsl(var(--muted-foreground)); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#pf-input[aria-invalid=true] + #pf-count { color: hsl(var(--destructive)); }
+#page-find button {
+  display: grid; place-items: center; flex: none; width: 28px; height: 28px; padding: 0;
+  font: 600 13px var(--font-mono); color: inherit; background: transparent; border-radius: 6px;
+  border: 1px solid transparent; cursor: pointer;
+}
+#page-find button svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+#page-find button:hover:enabled { background: hsl(var(--primary) / .13); }
+#page-find button[aria-pressed=true] { color: hsl(var(--primary)); background: hsl(var(--primary) / .16); border-color: hsl(var(--primary) / .4); }
+#page-find button:disabled { opacity: .38; cursor: default; }
+#pf-prev { margin-left: 5px; }
+@container page-find (max-width: 440px) {
+  .pf-row { gap: 1px; padding: 3px; }
+  .pf-field { padding: 0 5px; gap: 3px; margin-right: 1px; }
+  .pf-field svg { display: none; }
+  #page-find button { width: 24px; }
+  #pf-prev { margin-left: 1px; }
+}
+@container page-find (max-width: 315px) {
+  .pf-row { flex-wrap: wrap; justify-content: flex-end; }
+  .pf-field { flex-basis: 100%; }
+  #pf-prev { margin-left: auto; }
+}
+::highlight(page-matches) { color: #342100; background: #ffe18b; }
+::highlight(page-active) { color: white; background: #1758c8; text-decoration: underline; }
+
 #search-modal { align-items: flex-start; padding-top: min(120px, calc(var(--app-vh) * 12)); }
 .search-box { width: min(740px, calc(var(--app-vw) * 92)); max-height: calc(var(--app-vh) * 80); }
 .search-head { display:flex; align-items:center; gap:10px; padding:10px 14px 10px 18px; background:var(--surface-2); }

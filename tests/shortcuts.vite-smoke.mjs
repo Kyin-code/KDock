@@ -27,8 +27,15 @@ try {
   await page.goto(`http://127.0.0.1:${port}/tests/shortcuts.vite.html`);
   await page.waitForFunction(() => document.documentElement.dataset.shortcutsReady === "1");
 
+  const migrated = await page.evaluate(async () => {
+    const { createShortcutManager } = await import("/src/shortcuts.js");
+    const manager = createShortcutManager({storage:{ getItem: () => '{"nav.link":"Ctrl+F"}' }});
+    return [manager.bindingFor("app.find"), manager.bindingFor("nav.link"), Object.keys(manager.conflicts()).length];
+  });
+  if (migrated.join() !== ",Ctrl+F,0") throw new Error("Existing Ctrl+F assignment was lost");
   const initial = await page.evaluate(() => ({
     definitions: window.__shortcutManager.defs.length,
+    pageFind: window.__shortcutManager.bindingFor("app.find"),
     browserReload: window.__shortcutManager.bindingFor("browser.reload"),
     rows: document.querySelectorAll(".sc-action").length,
     groups: document.querySelectorAll(".sc-group").length,
@@ -37,7 +44,7 @@ try {
     customCountText: document.querySelector(".sc-custom-count")?.textContent || "",
     overflow: document.documentElement.scrollWidth - window.innerWidth,
   }));
-  if (initial.definitions !== 23 || initial.rows !== initial.definitions) {
+  if (initial.definitions !== 24 || initial.pageFind !== "Ctrl+F" || initial.rows !== initial.definitions) {
     throw new Error(`Shortcut action list is incomplete: ${JSON.stringify(initial)}`);
   }
   if (initial.defaultLabels !== 0 || initial.customCountText !== "") {
