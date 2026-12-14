@@ -6,6 +6,39 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 import { chromium } from "playwright-core";
 
+function agentFixture() {
+  const b = window.__TAURI_INTERNALS__, invoke = b.invoke;
+  const meta = {id:"test", ws:"default", title:"Agent"};
+  const fence = String.fromCharCode(96).repeat(3);
+  const events = [
+    {type:"user", text:"检查示例", ts:1000},
+    {type:"tool_call", id:"read", name:"read", args:{path:"demo.txt"}, ts:1100},
+    {type:"tool_result", id:"read", name:"read", text:"X".repeat(320), ok:true, ts:1200},
+    {type:"assistant", text:[fence+"js","x".repeat(320),fence,"| "+"Wide".repeat(80)+" | B |","| --- | --- |","| A | B |"].join("\n"), ts:2000},
+    {type:"user", text:"重试", ts:3000},
+    {type:"err", text:"请求失败", ts:4000},
+    {type:"user", text:"生成一段示例文字", ts:5000},
+    {type:"assistant", reasoning:"示例步骤", text:"秋日的湖面很安静，枫叶落在水上。", model:"Demo", ts:7000},
+  ];
+  window.agentEvents = {};
+  b.invoke = async (cmd, args) => {
+    if (cmd === "plugin:event|listen" && args.event.startsWith("agent://")) {
+      window.agentEvents[args.event.slice(8)] = data => b.runCallback(args.handler,{payload:{session:"test",...data}});
+    }
+    if (cmd === "agent_config_get") return {activeId:"demo", providers:[{
+      id:"demo", name:"Demo", model:"Demo", reasoning_effort:"high",
+      reasoning_efforts:["none","minimal","low","medium","high","xhigh","max","ultra"],
+    }]};
+    if (cmd === "agent_session_load") return {meta:{...meta}, events};
+    if (cmd === "agent_session_set_reasoning") {
+      if (args.effort === "low") throw new Error("test rejection");
+      meta.reasoning_effort = args.effort;
+      return {...meta};
+    }
+    return invoke.call(b,cmd,args);
+  };
+}
+
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const server = await createServer({
   root,
@@ -176,8 +209,8 @@ try {
         const user = rect(".user .bubble");
         const reply = rect(".assistant .bubble");
         return {
-          left: rect(".assistant").left - reply.left,
-          right: user.right - rect(".user").right,
+          left: (area.left + area.right - reply.width) / 2 - reply.left,
+          right: user.right - (area.left + area.right + reply.width) / 2,
           expected: area.width * 0.05,
           railGap: rail.left - user.right,
           headerDelta: Math.abs(rect(".assistant .head").left - reply.left),
@@ -199,6 +232,7 @@ try {
   ]) {
     const ui = await browser.newPage({ viewport: { width, height }, deviceScaleFactor: dpr, reducedMotion: "reduce" });
     await mockDesktop(ui, { scene: { id: "whale" } }, locale);
+    await ui.addInitScript(agentFixture);
     await ui.addInitScript(({zoom, font}) => {
       localStorage.setItem("kdock_ui_zoom", String(zoom));
       localStorage.setItem("kdock_font_scale", font);
@@ -206,7 +240,78 @@ try {
     await ui.goto("http://127.0.0.1:" + port + "/");
     await ui.waitForFunction(() => window.__xferTabs);
     await ui.click('.navitem[data-tab="agent"]');
-    await ui.waitForSelector("#ag-perm-trigger");
+    await ui.waitForSelector("#ag-reasoning-trigger:enabled");
+    await ui.waitForSelector(".agturnprocess");
+    const trigger = ui.locator("#ag-reasoning-trigger");
+    const menu = ui.locator("#ag-reasoning-menu");
+    const value = trigger.locator(".agselect-value");
+    const checked = menu.locator('[aria-selected="true"]');
+    await trigger.click();
+    assert.equal(await checked.count(), 1);
+    assert.equal(await checked.getAttribute("data-value"), "");
+    assert.equal(await checked.locator("b").innerText(), await value.innerText());
+    assert.match(await checked.locator("small").innerText(), locale === "en" ? /Provider default · High/ : /供应商默认 · 高/);
+    const rect = await trigger.boundingBox(), popup = await menu.boundingBox();
+    const edge = 8 * await ui.evaluate(() => window.kdockUiScale());
+    const expectedX = Math.min(rect.x, width - edge - popup.width);
+    assert.ok(Math.abs(popup.x - expectedX) <= 1 && popup.y >= 0 && popup.y + popup.height < rect.y,
+      JSON.stringify({width,height,zoom,rect,popup}));
+    await menu.locator('[data-value="high"]').click();
+    assert.equal(await value.innerText(), locale === "en" ? "High" : "高");
+    assert.equal(await checked.getAttribute("data-value"), "high");
+    assert.equal(await ui.locator("#ag-quick-model option:checked").textContent(), "Demo");
+    await trigger.click();
+    await menu.locator('[data-value="low"]').click();
+    await ui.waitForFunction(() => document.getElementById("ag-reasoning").value === "high");
+    assert.equal(await checked.getAttribute("data-value"), "high");
+    await trigger.click();
+    await menu.locator('[data-value=""]').click();
+    assert.equal(await checked.getAttribute("data-value"), "");
+
+    // Exercise the real renderer with completed turns, nested tools, a failed
+    // turn and a streaming reply, including the history redraw on completion.
+    const checkColumn = async (streaming = false) => {
+      const layout = await ui.evaluate(live => {
+        const chat = document.getElementById("ag-chat");
+        const reply = chat.querySelector(".agturnblock > .assistant > .bubble").getBoundingClientRect();
+        const edges = element => {
+          const bounds = element.getBoundingClientRect();
+          return Math.abs(bounds.left - reply.left) <= 1 && Math.abs(bounds.right - reply.right) <= 1;
+        };
+        const blocks = [...chat.querySelectorAll(".agturnblock > .agturnprocess, .agturnprocess > .ghead, .agturnblock > .err, .assistant > .bubble")];
+        const code = chat.querySelector(".agcodewrap pre");
+        const table = chat.querySelector(".ag-md-table");
+        return {
+          aligned: blocks.length >= 7 && blocks.every(edges),
+          labels: [...chat.querySelectorAll(".assistant > .head, .assistant > .agmeta, .assistant > .agmsg-actions")]
+            .every(el => Math.abs(el.getBoundingClientRect().left - reply.left) <= 1),
+          live: !live || [".agthink", ".streaming"].every(s => edges(chat.querySelector(":scope > " + s))),
+          contained: chat.scrollWidth <= chat.clientWidth + 1 && [code,table].every(el => el.scrollWidth > el.clientWidth),
+          language: chat.querySelector(".agcode-lang").getBoundingClientRect().bottom <= code.getBoundingClientRect().top,
+        };
+      }, streaming);
+      assert.deepEqual(layout,{aligned:true, labels:true, live:true, contained:true, language:true},
+        [width,height,zoom,locale,streaming].join(" / "));
+    };
+    await checkColumn();
+    await ui.locator(".agturnprocess > .ghead").first().click();
+    await ui.locator(".agactivity > .ghead").first().click();
+    await ui.locator(".agtool > .th").first().click();
+    await ui.waitForSelector(".agtool.open > .bd");
+    await checkColumn();
+    await ui.evaluate(() => {
+      window.agentEvents.state({running:true});
+      window.agentEvents.reason({text:"Test"});
+      window.agentEvents.delta({text:"Streaming"});
+    });
+    await ui.waitForSelector(".streaming .bubble:not(:empty)");
+    assert.ok(await trigger.isDisabled());
+    await checkColumn(true);
+    await ui.evaluate(() => window.agentEvents.done({}));
+    await ui.waitForSelector(".agtool.open", {state:"detached"});
+    assert.ok(await trigger.isEnabled());
+    await checkColumn();
+
     if (font === "xlarge") {
       await ui.keyboard.press("Control+f");
       await ui.waitForSelector("#pf-input:focus");
@@ -223,17 +328,17 @@ try {
     }
     const bar = await ui.evaluate(() => {
       const row = document.querySelector(".agcomposer");
-      document.getElementById("ag-reasoning-wrap").hidden = false;
-      document.getElementById("ag-reasoning").replaceChildren(new Option("Medium"));
       document.getElementById("ag-quick-model").replaceChildren(new Option("Provider / Model with a long name"));
       const items = [...row.querySelectorAll("button, select")].filter(el => el.getClientRects().length);
       const rects = items.map(el => el.getBoundingClientRect());
       return {
-        centeredInput: (() => {
-          const input = document.querySelector("#ag-input").getBoundingClientRect();
-          const box = document.querySelector("#ag-box").getBoundingClientRect();
-          return Math.abs(input.left + input.right - box.left - box.right) <= 3 &&
-            input.width <= 910 * window.kdockUiScale() + box.width * .1 + 1;
+        fullWidthInput: (() => {
+          const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+          const sameEdges = (a, b) => Math.abs(a.left - b.left) <= 1 && Math.abs(a.right - b.right) <= 1;
+          const box = bounds("#ag-box");
+          return sameEdges(bounds("#ag-chat-grip"), box) &&
+            sameEdges(bounds("#ag-chat-grip + .inpane"), box) &&
+            sameEdges(bounds("#ag-input"), row.getBoundingClientRect());
         })(),
         heights: items.map(el => el.offsetHeight),
         centered: items.every(el => getComputedStyle(el).textAlign === "center"),
@@ -244,7 +349,7 @@ try {
         labels: [...row.querySelectorAll(".agselect-value")].every(el => el.scrollWidth <= el.clientWidth + 1),
       };
     });
-    assert.deepEqual(bar, { centeredInput:true, heights:Array(7).fill(32), centered:true, aligned:true, separated:true,
+    assert.deepEqual(bar, { fullWidthInput:true, heights:Array(7).fill(32), centered:true, aligned:true, separated:true,
       visible:true, labels:true }, [width, height, zoom, locale].join(" / "));
     await ui.close();
   }

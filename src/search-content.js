@@ -96,8 +96,9 @@ export function conversationRows(api, terms, page, first) {
   };
   if (first) {
     for (const s of sessions) {
-      if (s.title && terms.every(t=>s.title.toLowerCase().includes(t))) {
-        rows.push({kind:"agent",id:s.id,label:s.title,source:source(s.id, s.ws, s.title)});
+      const match = [s.title, s.task_summary].find(text => text && terms.every(t => text.toLowerCase().includes(t)));
+      if (match) {
+        rows.push({kind:"agent",id:s.id,label:match === s.title ? match : clip(match, terms),source:source(s.id, s.ws, s.title)});
       }
     }
     if (session && stream && terms.every(t=>stream.toLowerCase().includes(t))) {

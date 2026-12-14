@@ -37,25 +37,40 @@ export function bindAgentComposer(deps) {
   let active = 0;
   const policySelects = [];
 
-  const setCustomSelectValue = (select, value) => {
-    if (!select) return;
-    select.value = value;
-    const entry = policySelects.find((item) => item.select === select);
-    if (!entry) return;
-    const selected = [...select.options].find((option) => option.value === value);
-    entry.trigger.querySelector(".agselect-value").textContent =
-      selected ? selected.textContent.trim() : value;
-    entry.trigger.dataset.level = entry.level(value);
-    const descs = typeof entry.getDescriptions === "function" ? entry.getDescriptions() : {};
-    entry.menu.querySelectorAll(".agselect-option").forEach((row) => {
-      const opt = [...select.options].find((o) => o.value === row.dataset.value);
-      const titleEl = row.querySelector(".agselect-copy b");
-      const descEl = row.querySelector(".agselect-copy small");
-      if (titleEl && opt) titleEl.textContent = opt.textContent.trim();
-      if (descEl && descs[row.dataset.value] != null) descEl.textContent = descs[row.dataset.value];
-      const on = row.dataset.value === value;
-      row.classList.toggle("selected", on);
-      row.setAttribute("aria-selected", on ? "true" : "false");
+  // Reasoning options change with the provider. Keep the native select as the
+  // source of truth for labels, selection, and disabled state.
+  const syncSelect = ({ select, trigger, menu, wrap, level, getDescriptions }) => {
+    const selected = select.selectedOptions[0];
+    trigger.disabled = select.disabled || !selected;
+    trigger.querySelector(".agselect-value").textContent = selected?.textContent.trim() || "";
+    trigger.dataset.level = level(select.value);
+    trigger.dataset.tip = [select.dataset.tip || select.title, selected?.dataset.description].filter(Boolean).join(" · ");
+    if (wrap.hidden || trigger.disabled) {
+      menu.hidden = true;
+      trigger.setAttribute("aria-expanded", "false");
+    }
+    const descriptions = getDescriptions();
+    const options = [...select.options];
+    if (menu.children.length !== options.length ||
+        options.some((o, i) => menu.children[i].dataset.value !== o.value)) {
+      menu.replaceChildren(...options.map(option => {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "agselect-option";
+        row.dataset.value = option.value;
+        row.dataset.level = level(option.value);
+        row.setAttribute("role", "option");
+        row.innerHTML = '<span class="agselect-copy"><b></b><small></small></span><span class="agselect-check" aria-hidden="true">✓</span>';
+        return row;
+      }));
+    }
+    options.forEach((opt, i) => {
+      const row = menu.children[i];
+      row.querySelector("b").textContent = opt.textContent.trim();
+      row.querySelector("small").textContent = opt.dataset.description || descriptions[opt.value] || "";
+      row.classList.toggle("selected", opt.selected);
+      row.setAttribute("aria-selected", String(opt.selected));
+      row.tabIndex = opt.selected ? 0 : -1;
     });
   };
 
@@ -67,11 +82,10 @@ export function bindAgentComposer(deps) {
     }
   };
 
-  const bindPolicySelect = (selectId, getDescriptions, level) => {
+  const bindPolicySelect = (selectId, getDescriptions = () => ({}), level = () => "default") => {
     const select = el(selectId);
     const wrap = select?.closest(".agctl");
     if (!select || !wrap || policySelects.some((item) => item.select === select)) return;
-    const descriptions = typeof getDescriptions === "function" ? getDescriptions() : (getDescriptions || {});
     const trigger = document.createElement("button");
     trigger.id = `${selectId}-trigger`;
     trigger.type = "button";
@@ -84,37 +98,34 @@ export function bindAgentComposer(deps) {
     menu.className = "agselect-menu";
     menu.setAttribute("role", "listbox");
     menu.hidden = true;
-    for (const option of [...select.options]) {
-      const row = document.createElement("button");
-      row.type = "button";
-      row.className = "agselect-option";
-      row.dataset.value = option.value;
-      row.dataset.level = level(option.value);
-      row.setAttribute("role", "option");
-      const copy = document.createElement("span");
-      copy.className = "agselect-copy";
-      const title = document.createElement("b");
-      title.textContent = option.textContent.trim();
-      const desc = document.createElement("small");
-      desc.textContent = descriptions[option.value] || "";
-      copy.append(title, desc);
-      const check = document.createElement("span");
-      check.className = "agselect-check";
-      check.textContent = "✓";
-      row.append(copy, check);
-      row.onclick = () => {
-        select.value = option.value;
-        setCustomSelectValue(select, option.value);
-        select.dispatchEvent(new Event("change", { bubbles: true }));
-        closePolicyMenus();
-      };
-      menu.appendChild(row);
-    }
+    trigger.setAttribute("aria-controls", menu.id);
+    menu.setAttribute("aria-labelledby", trigger.id);
     wrap.append(trigger);
     (el("ui-root") || document.body).append(menu);
     wrap.classList.add("agselect-ready");
     const entry = { select, wrap, trigger, menu, level, getDescriptions };
     policySelects.push(entry);
+    menu.onclick = (event) => {
+      const row = event.target.closest(".agselect-option");
+      if (!row || select.disabled) return;
+      select.value = row.dataset.value;
+      syncSelect(entry);
+      closePolicyMenus();
+      trigger.focus({preventScroll: true});
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+    menu.onkeydown = (event) => {
+      if (event.key === "Tab") {
+        closePolicyMenus();
+        trigger.focus({preventScroll:true});
+        return;
+      }
+      const delta = { ArrowUp: -1, ArrowDown: 1 }[event.key];
+      if (!delta) return;
+      event.preventDefault();
+      const rows = [...menu.children];
+      rows[(rows.indexOf(document.activeElement) + delta + rows.length) % rows.length].focus();
+    };
     trigger.onclick = (event) => {
       event.stopPropagation();
       const open = menu.hidden;
@@ -127,23 +138,22 @@ export function bindAgentComposer(deps) {
       const scale = host ? (uiScale?.() || 1) : 1;
       const hr = host ? host.getBoundingClientRect() : { left: 0, bottom: window.innerHeight, width: window.innerWidth };
       const vw = hr.width / scale;
-      const width = Math.min(270, vw - 16);
+      const width = Math.min(selectId === "ag-reasoning" ? 196 : 270, vw - 16);
       menu.style.width = width + "px";
       menu.style.left = Math.max(8, Math.min((rect.left - hr.left) / scale, vw - width - 8)) + "px";
-      menu.style.bottom = (hr.bottom - rect.top) / scale + 6 + "px";
+      const bottom = (hr.bottom - rect.top) / scale + 6;
+      menu.style.bottom = bottom + "px";
+      menu.style.maxHeight = (hr.bottom - (hr.top || 0)) / scale - bottom - 8 + "px";
+      const active = menu.querySelector(".selected");
+      active?.scrollIntoView({ block: "nearest" });
+      active?.focus({preventScroll: true});
     };
     document.addEventListener("pointerdown", (event) => {
       if (!(event.target instanceof Element)) return;
       if (event.target.closest(".agselect-menu") || trigger.contains(event.target)) return;
       closePolicyMenus();
     }, true);
-    setCustomSelectValue(select, select.value);
-  };
-
-  const syncCustomSelects = () => {
-    for (const entry of policySelects) {
-      setCustomSelectValue(entry.select, entry.select.value);
-    }
+    syncSelect(entry);
   };
 
   const syncPolicy = () => {
@@ -162,7 +172,7 @@ export function bindAgentComposer(deps) {
     const sandboxSelect = el("ag-sandbox");
     if (permSelect) permSelect.value = perm;
     if (sandboxSelect) sandboxSelect.value = trusted ? "trusted" : workspaceNet ? "workspace-net" : "workspace";
-    syncCustomSelects();
+    policySelects.forEach(syncSelect);
   };
 
   const resizeGoal = () => {
@@ -367,6 +377,7 @@ export function bindAgentComposer(deps) {
       }),
       (value) => value === "trusted" ? "caution" : value === "workspace-net" ? "warn" : "default",
     );
+    bindPolicySelect("ag-reasoning");
     el("ag-goal-text")?.addEventListener("input", () => {
       resizeGoal();
       const count = el("ag-goal-count");
@@ -412,6 +423,7 @@ export function bindAgentComposer(deps) {
     }, true);
     document.addEventListener("keydown", (event) => {
       if (event.key === "Escape" && policySelects.some((entry) => !entry.menu.hidden)) {
+        policySelects.find(entry => !entry.menu.hidden).trigger.focus({preventScroll: true});
         closePolicyMenus();
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -439,6 +451,10 @@ export function bindAgentComposer(deps) {
   shared = {
     syncGoal,
     syncPolicy,
+    syncReasoning() {
+      const entry = policySelects.find(item => item.select.id === "ag-reasoning");
+      if (entry) syncSelect(entry);
+    },
     closePolicyMenus,
     saveGoal,
     refreshSlash,

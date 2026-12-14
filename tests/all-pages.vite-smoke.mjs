@@ -612,10 +612,10 @@ try {
       attachHeight: Math.round(attach.height),
       permissionHeight: Math.round(permission.height),
       contentCenterOffset: Math.round(
-        ((userRect.left + userRect.right) / 2) - ((chatRect.left + chatRect.right) / 2)
+        ((assistantRect.left + userRect.right) / 2) - ((chatRect.left + chatRect.right) / 2)
       ),
       messageColumnWidthDelta: Math.round(Math.abs(userRect.width - assistantRect.width)),
-      messageColumnLeftDelta: Math.round(Math.abs(userRect.left - assistantRect.left)),
+      messageOffset: userRect.left - assistantRect.left,
       narrowWorkHeight: Math.round(work.height),
       narrowSplitHeight: Math.round(split.height),
       paramsVisible,
@@ -634,7 +634,7 @@ try {
   }
   if (Math.abs(agentVisual.contentCenterOffset) > 1 ||
       agentVisual.messageColumnWidthDelta > 1 ||
-      agentVisual.messageColumnLeftDelta > 1) {
+      agentVisual.messageOffset <= 0) {
     throw new Error(`Agent message column is not centered: ${JSON.stringify(agentVisual)}`);
   }
   if (agentVisual.paramsVisible || Math.abs(agentVisual.narrowWorkHeight - agentVisual.narrowSplitHeight) > 1) {
@@ -670,19 +670,20 @@ try {
     const turn = chat.querySelector(".agturnblock").getBoundingClientRect();
     const chatRect = chat.getBoundingClientRect();
     const process = chat.querySelector(".agturnprocess").getBoundingClientRect();
+    const reply = chat.querySelector(".agmsg.assistant .bubble").getBoundingClientRect();
     const body = chat.querySelector(".agturnprocess > .gbody");
     const userMeta = chat.querySelector(".agmsg.user .agmeta").getBoundingClientRect();
     const userBubble = chat.querySelector(".agmsg.user .bubble").getBoundingClientRect();
     const finalMeta = chat.querySelector(".agmsg.assistant .agmeta").textContent;
     const thinkRect = chat.querySelector(".agthink").getBoundingClientRect();
     const result = {
-      processRatio: process.width / turn.width,
+      processDelta: Math.max(Math.abs(process.left - reply.left), Math.abs(process.right - reply.right)),
       processBodyDisplay: getComputedStyle(body).display,
       centerOffset: Math.round(Math.abs(
         (turn.left + turn.right) / 2 - (chatRect.left + chatRect.right) / 2,
       )),
       hasScroll: chat.scrollHeight > chat.clientHeight,
-      thinkLeftDelta: Math.round(Math.abs(thinkRect.left - turn.left)),
+      thinkLeftDelta: Math.round(Math.abs(thinkRect.left - reply.left)),
       userMetaRightDelta: Math.round(Math.abs(userMeta.right - userBubble.right)),
       userMetaInside: userMeta.top >= userBubble.bottom - 1,
       finalMeta,
@@ -690,8 +691,8 @@ try {
     chat.innerHTML = "";
     return result;
   });
-  if (turnVisual.processRatio > 0.72 || turnVisual.processBodyDisplay !== "none") {
-    throw new Error(`Collapsed turn process is not compact: ${JSON.stringify(turnVisual)}`);
+  if (turnVisual.processDelta > 1 || turnVisual.processBodyDisplay !== "none") {
+    throw new Error(`Turn process should be collapsed and aligned with the reply: ${JSON.stringify(turnVisual)}`);
   }
   if (!turnVisual.hasScroll || turnVisual.centerOffset > 1) {
     throw new Error(`Agent conversation is not centered with a scrollbar: ${JSON.stringify(turnVisual)}`);

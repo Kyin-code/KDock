@@ -52,7 +52,9 @@ try {
       let child;
       const listeners = {};
       window.deliver = (name,payload) => b.runCallback(listeners[name], {payload});
-      const sessions = [{id:"one",title:"Notes",ws:"default"},{id:"two",title:"UART debugger",ws:"default"}];
+      const sessions = [{id:"one",title:"Notes",ws:"default",task_summary:"Inspect sensor timings"},
+        {id:"two",title:"UART debugger",ws:"default"},
+        ...[3,4,5].map(id => ({id:String(id),title:"Test " + id,ws:"default"}))];
       const events = [{type:"user",text:"分析日志中的 uart 报警",ts:123456},
         {type:"assistant",text:"UART event · 日志 <img src=x> [a+b] 测试",ts:123457}];
       b.invoke = async (cmd,args) => {
@@ -182,6 +184,11 @@ try {
     await search.keyboard.press("ArrowDown");
     assert.equal(await input.getAttribute("aria-activedescendant"), await results.locator('[role="option"]').nth(1).getAttribute("id"));
     if (process.env.KDOCK_SEARCH_SHOT) await search.screenshot({path:process.env.KDOCK_SEARCH_SHOT+"-"+lang+".png"});
+    assert.equal(await page.locator("#ag-nav-tree .sess").count(), 5);
+    assert.equal(await page.locator("#ag-nav-tree input").count(), 0);
+    await input.fill("sensor timings");
+    await results.locator('[data-kind="agent"]').filter({hasText:"Inspect sensor timings"}).waitFor();
+    assert.match(await results.innerText(), /Notes/);
     await input.fill("stale");
     await page.waitForTimeout(200);
     await input.fill("zznotfound");

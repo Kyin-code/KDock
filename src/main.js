@@ -10148,7 +10148,8 @@ function agMd(text) {
   s = agMdTable(s);
   // 块级元素（标题 / 引用 / 列表 / 分隔线）
   s = s.split("\n").map((line) => {
-    if (line.startsWith("<table>") || /^\u0000[BV]\d+\u0000$/.test(line.trim())) return line;
+    if (line.startsWith("<table>")) return '<div class="ag-md-table">' + line + "</div>";
+    if (/^\u0000[BV]\d+\u0000$/.test(line.trim())) return line;
     const hm = /^(#{1,3})[ \t]+(.+)$/.exec(line);
     if (hm) return `<div class="agmd-h agmd-h${hm[1].length}">${hm[2]}</div>`;
     if (/^\s*(?:---|___|\*\*\*)\s*$/.test(line)) return '<hr class="agmd-hr">';
@@ -10259,6 +10260,11 @@ function agPaintRunUi() {
     stop.textContent = ui.stopDisabled ? en(ui.stopLabel) : "⏹ " + en(ui.stopLabel);
   }
   agSetSendDisabled(agRunning);
+  const reasoning = agEl("ag-reasoning");
+  if (reasoning && reasoning.disabled !== agRunning) {
+    reasoning.disabled = agRunning;
+    agComposerApi?.syncReasoning();
+  }
 }
 
 function agClearIdleStopping() {
@@ -11185,7 +11191,6 @@ function agSetMeta(m, why) {
 }
 let agOpenWs = {};          // 哪些工作区是展开的
 let agSessShown = {};       // 每个工作区先渲染多少个会话（会话多了别一次铺满 DOM）
-let agSessQuery = "";       // 侧边栏会话搜索关键词
 
 async function agLoadTree() {
   const ws = await invoke("agent_workspaces").catch(() => []);
@@ -11202,43 +11207,12 @@ async function agLoadTree() {
 }
 
 function agRenderTree() {
-  const host = agEl("ag-nav-tree");
-  if (!host) return;
-  let filterWrap = host.querySelector(".agsess-filter");
-  let listBox = host.querySelector(".agsess-list");
-  if (!listBox) {
-    host.innerHTML = "";
-    filterWrap = document.createElement("div");
-    filterWrap.className = "agsess-filter";
-    const inp = document.createElement("input");
-    inp.id = "ag-sess-filter";
-    inp.type = "search";
-    inp.autocomplete = "off";
-    inp.placeholder = en("搜索会话…");
-    inp.oninput = () => {
-      agSessQuery = inp.value || "";
-      agRenderTree();
-    };
-    filterWrap.appendChild(inp);
-    listBox = document.createElement("div");
-    listBox.className = "agsess-list";
-    host.append(filterWrap, listBox);
-  }
-  const filterInp = filterWrap.querySelector("input");
-  if (filterInp) filterInp.placeholder = en("搜索会话…");
-  filterWrap.hidden = agSessions.length <= 4 && !agSessQuery;
-  const q = agSessQuery.trim().toLowerCase();
-  const box = listBox;
-  box.innerHTML = "";
+  const box = agEl("ag-nav-tree");
+  if (!box) return;
+  box.replaceChildren();
   for (const w of agWorkspaces) {
-    const allKids = agSessions.filter((x) => (x.ws || "default") === w.id);
-    const kids = q
-      ? allKids.filter((x) =>
-          String(x.title || "").toLowerCase().includes(q) ||
-          String(x.task_summary || "").toLowerCase().includes(q))
-      : allKids;
-    if (q && !kids.length) continue;
-    const open = !!q || !!agOpenWs[w.id] || (agMeta && (agMeta.ws || "default") === w.id);
+    const kids = agSessions.filter((x) => (x.ws || "default") === w.id);
+    const open = !!agOpenWs[w.id] || (agMeta && (agMeta.ws || "default") === w.id);
     const row = document.createElement("div");
     row.className = "wsrow" + (open ? " open" : "");
     row.dataset.ws = w.id;
@@ -13108,8 +13082,6 @@ function agModelOptionText(p) {
   if (p.model && !String(p.name || "").includes(p.model)) bits.push(p.model);
   const tps = fmtTps((agSpeed[p.id] || {}).last);
   if (tps) bits.push(tps);
-  const reasoning = agReasoningName(p.reasoning_effort);
-  if (reasoning) bits.push(reasoning);
   return bits.join(" · ");
 }
 
@@ -13125,26 +13097,20 @@ function agSyncReasoningControl() {
   const sel = agEl("ag-reasoning");
   const p = agActiveProvider();
   if (!wrap || !sel) return;
-  const modes = (p && p.reasoning_efforts) || [];
-  if (!modes.length) {
-    wrap.hidden = true;
-    sel.innerHTML = "";
-    return;
+  const modes = [...new Set((p?.reasoning_efforts || []).filter(Boolean))];
+  wrap.hidden = !modes.length;
+  sel.replaceChildren();
+  if (modes.length) {
+    const label = mode => en(agReasoningName(mode) || mode);
+    const fallback = new Option(en("默认"), "");
+    fallback.dataset.description = [en("供应商默认"), p.reasoning_effort && label(p.reasoning_effort)].filter(Boolean).join(" · ");
+    sel.add(fallback);
+    for (const mode of modes) sel.add(new Option(label(mode), mode));
+    const effort = agMeta?.reasoning_effort;
+    sel.value = modes.includes(effort) ? effort : "";
   }
-  wrap.hidden = false;
-  const current = agMeta ? (agMeta.reasoning_effort || "") : "";
-  const defaultText = p.reasoning_effort
-    ? `${en("供应商默认")} · ${en(agReasoningName(p.reasoning_effort) || p.reasoning_effort)}`
-    : en("供应商默认");
-  sel.innerHTML = `<option value="">${agEscape(defaultText)}</option>`;
-  for (const mode of modes) {
-    const o = document.createElement("option");
-    o.value = mode;
-    o.textContent = en(agReasoningName(mode) || mode);
-    sel.appendChild(o);
-  }
-  sel.value = modes.includes(current) ? current : "";
   sel.disabled = agRunning;
+  agComposerApi?.syncReasoning();
 }
 
 async function agLoadQuickModels() {
@@ -13152,6 +13118,7 @@ async function agLoadQuickModels() {
   if (!sel || !agCfg) return;
   sel.innerHTML = "";
   if (!agCfg.providers.length) {
+    agSyncReasoningControl();
     sel.innerHTML = '<option value="">（去设置里加一个）</option>';
     return;
   }
@@ -13181,15 +13148,21 @@ function bindQuickModels() {
   const reasoning = agEl("ag-reasoning");
   if (reasoning) {
     reasoning.onchange = async () => {
-      if (!agMeta) return toast("先建一个会话");
+      const id = agMeta?.id;
+      if (!id) {
+        agSyncReasoningControl();
+        return toast("先建一个会话");
+      }
+      const effort = reasoning.value;
       try {
-        const r = await invoke("agent_session_set_reasoning", {
-          id: agMeta.id, effort: reasoning.value,
-        });
+        const r = await invoke("agent_session_set_reasoning", { id, effort });
+        if (agMeta?.id !== id || reasoning.value !== effort) return;
         agMeta.reasoning_effort = r.reasoning_effort || "";
-        toast(`${en("本会话思考强度：")}${agReasoningName(agMeta.reasoning_effort) || en("供应商默认")}`);
+        agSyncReasoningControl();
+        toast(en("本会话思考强度：") + en(agReasoningName(agMeta.reasoning_effort) || "供应商默认"));
         agRenderInfo();
       } catch (e) {
+        if (agMeta?.id !== id || reasoning.value !== effort) return;
         toast(String(e));
         agSyncReasoningControl();
       }

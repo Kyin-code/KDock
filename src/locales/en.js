@@ -1,5 +1,6 @@
 // English UI dictionary for KDock (deduplicated canonical map).
 export const EN = {
+  "默认": "Default",
   "参数区高度": "Inspector height",
   "输入区高度": "Input area height",
   "拖动调整高度，双击复位": "Drag to resize, double-click to reset",
@@ -2833,7 +2834,6 @@ export const EN = {
   "编辑并重发": "Edit & resend",
   "重新生成": "Regenerate",
   "复制原文": "Copy markdown",
-  "搜索会话…": "Search sessions…",
   "设定长期目标": "Set session goal",
   "要执行": "Run",
   "允许吗？": "allow?",
