@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.81 -->
+## v0.3.81
+
+### 新增
+
+- feat(workflow): make the execution step limit configurable and optional
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.80 -->
 ## v0.3.80
 
