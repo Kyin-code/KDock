@@ -504,8 +504,8 @@ export const HELP_GROUPS = [
       {
         id: "help-seq-branch",
         title: "连线、条件与反馈",
-        zh: "条件节点根据响应或表达式选择出口；等待节点会占用流程直到超时或命中。反馈回路可能导致循环，务必设置超时/退出条件。连线端点吸附和选中态会同步高亮。",
-        en: "Condition nodes choose an output from a response or expression; wait nodes block until timeout or match. Feedback loops can repeat, so always set timeouts/exits. Edge snapping and selection are highlighted."
+        zh: "条件节点根据响应或表达式选择出口；等待节点会占用流程直到超时或命中。连线端点吸附和选中态会同步高亮。\n### 运行限制\n- 默认最多执行 400 步，可在右栏输入正整数。首次从「开始」出发不计步，之后每执行一个节点计一步，分支和回流合并计数。\n- 关闭「最大步数」可持续循环，点击「停止」可手动中止。日志旁显示已执行步数和上限。\n- 设置保存在本机，同样适用于 Agent 发起的编排，导入 JSON 不会改变限制。",
+        en: "Condition nodes choose an output from a response or expression; wait nodes block until timeout or match. Edge snapping and selection are highlighted.\n### Run limits\n- Max steps defaults to 400. Enter a positive integer in the sidebar. The initial Start is free. Each subsequent node counts as one step across branches and loops.\n- Turn off Max steps for continuous loops. Use Stop to interrupt a run. The log header shows the count and limit.\n- The local setting also applies to Agent runs. Importing JSON leaves it unchanged."
       },
       {
         id: "help-seq-file",

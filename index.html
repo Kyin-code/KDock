@@ -1737,6 +1737,7 @@
           <div class="framebox logbox" id="sq-logbox">
             <div class="trow logbar">
               <span class="lb">运行日志</span>
+              <span id="sq-progress" title="已执行步数 / 最大步数" hidden></span>
               <span class="grow"></span>
               <button id="sq-clear-log" class="btn small">清空日志</button>
             </div>
@@ -2868,6 +2869,18 @@
 
         <!-- 中控参数 -->
         <div class="parampane" data-param="seq" hidden>
+          <div class="cardtitle" data-help-topic="help-seq-branch"><span class="help-label">运行限制</span></div>
+          <div class="seq-limit">
+            <label class="ts-switch">
+              <input id="sq-limit-enabled" type="checkbox" role="switch" checked />
+              <span class="ts-switch-track"></span><span id="sq-limit-label">最大步数</span>
+            </label>
+            <input id="sq-max-steps" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
+              aria-labelledby="sq-limit-label" aria-describedby="sq-limit-hint sq-limit-error" />
+            <span id="sq-unlimited" hidden>不限步数</span>
+          </div>
+          <p class="hint" id="sq-limit-hint">每执行一个节点计一步，所有分支合计。</p>
+          <p class="hint" id="sq-limit-error" role="alert" hidden>最大步数必须是有效的正整数</p>
           <div class="cardtitle" data-help-topic="help-seq-links"><span class="help-label">中控连接</span></div>
           <div class="field">
             <label for="sq-mode">方式</label>

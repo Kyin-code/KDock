@@ -1,3 +1,4 @@
+import { DEFAULT_SEQ_STEPS } from "./seq-limit.js";
 /**
  * 中控编排执行引擎（按需懒加载，不占首屏包预算）：
  * - 事件驱动等待（收到串口/网络数据时立刻唤醒，消除旧版 50ms/100ms 轮询拖尾）；
@@ -206,6 +207,7 @@ export function createSeqWaiter({ isStopped }) {
 export async function runSeqGraph(ctx) {
   const {
     graph,
+    maxSteps = DEFAULT_SEQ_STEPS,
     kinds,
     rx,
     invoke,
@@ -222,6 +224,9 @@ export async function runSeqGraph(ctx) {
     now = () => (typeof performance !== "undefined" ? performance.now() : Date.now()),
   } = ctx;
 
+  if (maxSteps !== null && (!Number.isSafeInteger(maxSteps) || maxSteps <= 0)) {
+    throw new RangeError(en("最大步数必须是有效的正整数"));
+  }
   const nodeById = (id) => graph.nodes.find((n) => n.id === id);
   const edgesFrom = (id, port) => graph.edges.filter((e) => e.from === id && e.port === port);
   const matchRxConn = (itemId, connId) => {
@@ -261,7 +266,7 @@ export async function runSeqGraph(ctx) {
     .replace(/\u001b\[[0-9;?><!]*[ -/]*[@-~]/g, "");
 
   const start = graph.nodes.find((n) => n.type === "start");
-  if (!start) return { result: "无开始节点", totalMs: 0 };
+  if (!start) return { result: "无开始节点", steps: 0, totalMs: 0 };
 
   const runConns = {};
   const runT0 = now();
@@ -493,13 +498,24 @@ export async function runSeqGraph(ctx) {
 
   const queue = edgesFrom(start.id, "out").map((e) => e.to);
   if (!queue.length) log("「开始」没有连线，流程结束");
-  let guard = 0;
+  let steps = 0;
   try {
-    while (queue.length && !isStopped() && guard++ < 400) {
-      const cur = queue.shift();
-      const n = nodeById(cur);
+    while (queue.length && !isStopped()) {
+      const n = nodeById(queue.shift());
       if (!n) continue;
-      mark(n.id);
+      // Only report the limit if it actually prevented another node from running.
+      if (maxSteps !== null && steps >= maxSteps) {
+        result = en("已达到最大步数，编排已停止") + " (" + steps + ")";
+        log(result, "err");
+        break;
+      }
+      // Branches and zero-delay cycles may never await I/O. Yield a task so
+      // the Stop button and Agent cancellation can still reach the waiter.
+      if (steps && steps % 32 === 0) {
+        await waiter.sleep(1);
+        if (isStopped()) break;
+      }
+      mark(n.id, ++steps);
       if (n.type === "end" || n.type === "fail") {
         if (n.type === "fail") result = "失败结束";
         log((n.type === "end" ? "✔ 正常结束" : "✘ 失败结束") + "（总耗时 " + formatSqMs(now() - runT0) + "）", n.type === "end" ? "ok" : "err");
@@ -508,12 +524,7 @@ export async function runSeqGraph(ctx) {
           if (!queue.length) break;
           continue;
         }
-        if (guard > 200) {
-          result = "超过 200 步中止";
-          log("   已经跑了 200 步，像是死循环，先停下", "err");
-          break;
-        }
-        log("   ↻ 回流：从「" + kinds[n.type].name + "」继续（第 " + guard + " 步）");
+        log("   ↻ 回流：从「" + kinds[n.type].name + "」继续（第 " + steps + " 步）");
         queue.push(...backs.map((e) => e.to));
         continue;
       }
@@ -544,7 +555,7 @@ export async function runSeqGraph(ctx) {
         port = ok ? "true" : "false";
         log("条件判断 → " + (ok ? "是" : "否") + "（耗时 " + formatSqMs(now() - b0) + "）", "ok");
       } else if (n.type === "step") {
-        port = await runStep(n, guard);
+        port = await runStep(n, steps);
         if (port === "stopped") break;
       }
       const nx = edgesFrom(n.id, port);
@@ -569,5 +580,5 @@ export async function runSeqGraph(ctx) {
       log("临时连接已断开 " + k);
     }
   }
-  return { result, totalMs: now() - runT0 };
+  return { result, steps, totalMs: now() - runT0 };
 }

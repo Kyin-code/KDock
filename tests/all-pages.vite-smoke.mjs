@@ -1563,6 +1563,46 @@ try {
   await app.emulateMedia({reducedMotion:"reduce"});
   await setScale("1");
   await app.setViewportSize({width:900,height:600});
+  // Exercise the production workflow UI using a local zero-delay loop.
+  await app.evaluate(()=>localStorage.setItem("kdock_seq_graph",JSON.stringify({
+    nodes:[{id:"n1",type:"start",x:50,y:40},{id:"n2",type:"delay",ms:0,x:320,y:40}],
+    edges:[{from:"n1",port:"out",to:"n2"},{from:"n2",port:"out",to:"n2"}],
+  })));
+  const reloadSeq = async () => {
+    await app.reload();
+    await app.waitForFunction(()=>window.__xferTabs);
+    await show("seq",".seqnode.k-delay");
+  };
+  await reloadSeq();
+  const limit = app.locator("#sq-max-steps");
+  const toggle = app.locator("#sq-limit-enabled");
+  const track = app.locator(".seq-limit .ts-switch-track");
+  assert.ok(await toggle.isChecked());
+  assert.equal(await limit.inputValue(),"400");
+  for (const invalid of ["","0","-2","2.5","1e3"]) {
+    await limit.fill(invalid);
+    assert.ok(await app.locator("#sq-limit-error").isVisible());
+  }
+  await app.click("#sq-run");
+  assert.ok(await app.locator("#sq-progress").isHidden());
+  await limit.fill("17");
+  await app.click("#sq-run");
+  await app.waitForFunction(()=>document.querySelector("#sq-progress").textContent === "17 / 17");
+  assert.match(await app.locator("#sq-log").innerText(),/达到最大步数.*17/);
+  await track.click();
+  await reloadSeq();
+  assert.ok(!await toggle.isChecked());
+  assert.ok(await app.locator("#sq-unlimited").isVisible());
+  await app.click("#sq-run");
+  await app.waitForFunction(()=>parseInt(document.querySelector("#sq-progress").textContent,10)>400);
+  assert.ok(await toggle.isDisabled());
+  await app.click("#sq-stop");
+  await app.waitForSelector("#sq-run:enabled");
+  assert.match(await app.locator("#sq-progress").textContent(),/∞/);
+  await track.click();
+  assert.equal(await limit.inputValue(),"17");
+  assert.ok(await limit.isEnabled());
+  if (process.env.KDOCK_LIMIT_SHOT) await app.screenshot({path:process.env.KDOCK_LIMIT_SHOT});
   await show("calc", "#calc-pad button");
   const digits = await app.evaluate(() => Array.from({ length: 10 }, (_, n) => {
     const { x, y } = document.querySelector(`#calc-pad [data-act="d:${n}"]`).getBoundingClientRect();

@@ -431,4 +431,56 @@ assert.equal(sqMatch({ waitMode: "mask", expect: "A0 01", maskMask: "FF 0F" }, "
   assert.ok(closedLogs.some((t) => t.includes("主连接#9 不存在或已关闭")));
 }
 
-console.log(JSON.stringify({ ok: true, tests: 7 }));
+// 8) One shared limit for normal cycles, back edges and fan-out.
+{
+  const start = { id: "s", type: "start" };
+  const a = { id: "a", type: "delay", ms: 0 };
+  const b = { id: "b", type: "end" };
+  const edge = (from,to) => ({from,port:"out",to});
+  const loop = [edge("s","a"),edge("a","b"),edge("b","a")];
+
+  async function run(edges,maxSteps,stopAfter) {
+    let stopped = false, timedStop = false;
+    const seen = [], errors = [];
+    const isStopped = () => stopped || seen.length > 1000;
+    const waiter = createSeqWaiter({isStopped});
+    const result = await runSeqGraph({
+      graph:{nodes:[start,a,b],edges}, kinds:KINDS, maxSteps, rx:[], isStopped, waiter,
+      setState:()=>{}, log:(message,level)=>{ if (level === "err") errors.push(message); },
+      mark(id,step) {
+        if (step == null) return;
+        seen.push(id);
+        if (step === stopAfter) setTimeout(()=>{
+          timedStop = stopped = true;
+          waiter.abort();
+        },0);
+      },
+    });
+    assert.equal(result.steps,seen.length);
+    return {...result,seen,errors,timedStop};
+  }
+
+  const defaults = await run(loop);
+  assert.equal(defaults.steps,400);
+  assert.match(defaults.result,/达到最大步数.*400/);
+  assert.deepEqual(defaults.errors,[defaults.result]);
+  const custom = await run(loop,505);
+  assert.equal(custom.steps,505);
+  assert.match(custom.result,/达到最大步数.*505/);
+  const first = await run([edge("s","a"),edge("s","b")],1);
+  assert.deepEqual(first.seen,["a"]);
+  assert.match(first.result,/达到最大步数/);
+  const exact = await run([edge("s","a"),edge("a","b")],2);
+  assert.equal(exact.result,"完成");
+  assert.deepEqual(exact.errors,[]);
+  for (const invalid of [0,-1,1.5,NaN,Infinity,Number.MAX_SAFE_INTEGER+1,"10"]) {
+    await assert.rejects(run(loop,invalid),RangeError);
+  }
+  // No real I/O or non-zero delays. A timer must still be able to stop the run.
+  const continuous = await run([edge("s","a"),edge("a","a")],null,450);
+  assert.equal(continuous.timedStop,true);
+  assert.equal(continuous.result,"已停止");
+  assert.ok(continuous.steps >= 450 && continuous.steps < 1000);
+}
+
+console.log(JSON.stringify({ ok: true, tests: 8 }));

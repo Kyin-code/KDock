@@ -7506,6 +7506,28 @@ html[data-tab="usb"] .params {
   width: 100%;
   justify-content: flex-start;
 }
+.seq-limit {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px;
+  justify-content: space-between; margin: 5px 0;
+}
+.seq-limit .ts-switch { flex: none; }
+.seq-limit .ts-switch:has(:disabled) { cursor: default; opacity: .72; }
+#sq-max-steps {
+  flex: 1 1 78px; min-width: 0; max-width: 100%; width: 0;
+  text-align: right; font-variant-numeric: tabular-nums;
+}
+#sq-max-steps[aria-invalid=true] { border-color: hsl(var(--destructive)); }
+#sq-limit-hint { color: hsl(var(--muted-foreground)); font-size: 12px; }
+#sq-limit-error { color: hsl(var(--destructive)); }
+@container app (max-width: 1180px) {
+  /* The workflow's settings move below the canvas on compact windows. */
+  html[data-tab="seq"] .split > .params { max-height: min(34cqh, var(--param-max, 30cqh)); }
+  html[data-tab="seq"] .params .parampane[data-param="seq"] { column-width: 16rem; }
+}
+#sq-unlimited, #sq-progress {
+  color: hsl(var(--primary)); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+#sq-progress { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .seq-topbar {
   flex-wrap: nowrap;
   min-width: 0;

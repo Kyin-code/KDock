@@ -8,6 +8,7 @@ import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from ".
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
 import { createShortcutManager, eventToShortcut } from "./shortcuts.js";
 import { bindPageFind } from "./page-find.js";
+import { bindSeqLimit } from "./seq-limit.js";
 import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
 import { createSessionStatus, paintSessionRow } from "./agent-session-status.js";
 import { bindContextHelp, pageHelpTopics } from "./context-help.js";
@@ -5976,11 +5977,18 @@ function sqExpectLabel(n) {
   if (m === "mask") return en("位判断") + " " + (n.expect || "?") + " & " + (n.maskMask || "FF");
   return n.expect ? "“" + n.expect + "”" : en("任意数据");
 }
+let sqLimit;
 let sqLastRunResult = "空闲";
 async function sqRunGraph() {
   if (sqRunning) return;
   const start = sqGraph.nodes.find((n) => n.type === "start");
   if (!start) return toast("画布上没有「开始」节点");
+  if (!sqLimit.validate()) {
+    sqLastRunResult = en("最大步数必须是有效的正整数");
+    sqLimit.focus();
+    return toast(sqLastRunResult);
+  }
+  const maxSteps = sqLimit.start();
   sqRunning = true; sqStop = false;
   sqLastRunResult = "完成";
   $("sq-run").disabled = true;
@@ -6002,13 +6010,17 @@ async function sqRunGraph() {
     stateCtrl.set(en("运行中"), true);
     const out = await sqRunnerMod.runSeqGraph({
       graph: sqGraph,
+      maxSteps,
       kinds: SQ_KINDS,
       rx: sqRx,
       invoke,
       lineEnding: () => $("line-ending").value,
       connText: sqConnText,
       expectLabel: sqExpectLabel,
-      mark: sqMark,
+      mark(id, steps) {
+        sqMark(id);
+        if (steps != null) sqLimit.progress(steps);
+      },
       log: sqLog,
       setState: (s) => stateCtrl.set(s, false),
       en,
@@ -6025,6 +6037,7 @@ async function sqRunGraph() {
     sqActiveWaiter?.abort();
     sqActiveWaiter = null;
     sqRunning = false; sqStop = false;
+    sqLimit.finish();
     $("sq-run").disabled = false;
     applySqState(en("空闲"), false);
     sqMark(null);
@@ -6071,6 +6084,7 @@ function sqLoadExample() {
 
 // ---------- 绑定 ----------
 function bindSeq() {
+  sqLimit = bindSeqLimit();
   sqLoadCfg();
   sqEnsureStart();
   fillSelect($("sq-ports"), Array.from($("ports").options).map((o) => [o.value, o.textContent]), $("ports").value);
@@ -14142,6 +14156,7 @@ const AG_HOST = {
   },
   async flow_run(a) {
     if (sqRunning) return "编排已经在运行中；如需中止请先调用 flow_stop";
+    if (!sqLimit.validate()) return en("最大步数必须是有效的正整数");
     const wait = !(a && a.wait === false);
     const runTask = async () => {
       if (a && a.graph) {
