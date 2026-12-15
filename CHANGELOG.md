@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.80 -->
+## v0.3.80
+
+### 新增
+
+- feat(search): unify page and global search in a themed window and index Agent workspaces
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.79 -->
 ## v0.3.79
 
