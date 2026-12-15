@@ -2050,14 +2050,18 @@ fn set_close_to_tray(v: bool) {
 // Build off the Windows event loop. A stable label lets the existing
 // window-state plugin restore the last monitor, position and dimensions.
 #[tauri::command]
-async fn toggle_global_search(app: AppHandle, english: bool) -> Result<(), String> {
+async fn toggle_global_search(app: AppHandle, english: bool, focus_only: bool) -> Result<(), String> {
     if let Some(search) = app.get_webview_window("search") {
+        if focus_only {
+            let _ = search.unminimize();
+            return search.set_focus().map_err(|e| e.to_string());
+        }
         return search.close().map_err(|e| e.to_string());
     }
     let title = if english {
-        "Search everywhere — KDock"
+        "Search — KDock"
     } else {
-        "全局搜索 — KDock"
+        "搜索 — KDock"
     };
     let search = tauri::WebviewWindowBuilder::new(
         &app,
@@ -2068,7 +2072,7 @@ async fn toggle_global_search(app: AppHandle, english: bool) -> Result<(), Strin
     .inner_size(740.0, 540.0)
     .min_inner_size(420.0, 280.0)
     .resizable(true)
-    .decorations(true)
+    .decorations(false)
     .skip_taskbar(false)
     .center()
     .visible(false)

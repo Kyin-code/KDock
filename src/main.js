@@ -2213,7 +2213,7 @@ function closeTransientPopovers() {
 }
 
 function showPane(tab, markRead = true) {
-  if (tab !== shortcutCurrentTab()) pageFind?.close(false);
+  if (tab !== shortcutCurrentTab()) pageFind?.retarget();
   closeTransientPopovers();
   const btn = document.querySelector(`.navitem[data-tab="${tab}"]`);
   if (btn) document.querySelectorAll(".navitem").forEach((b) => b.classList.toggle("active", b === btn));
@@ -9241,7 +9241,6 @@ async function showHelpItem(id, focusAnchor = true) {
 }
 
 async function openHelp(anchor) {
-  pageFind?.close();
   const m = $("help-modal");
   if (!m) return;
   closeTransientPopovers();
@@ -9337,21 +9336,7 @@ function findInPage() {
     return;
   }
   closeTransientPopovers();
-  if (shortcutCurrentTab() === "batch") {
-    setNoParam(false);
-    const find = $("bt-find"), editor = $("bt-in");
-    find.closest("details").open = true;
-    const selected = editor.value.slice(editor.selectionStart, editor.selectionEnd);
-    if (selected && !/[\r\n]/.test(selected)) {
-      $("bt-find-re").checked = false;
-      find.value = selected;
-    }
-    find.dispatchEvent(new Event("input", { bubbles: true }));
-    find.focus();
-    find.select();
-    return;
-  }
-  pageFind.open();
+  void openSearch("page", pageFind.selection());
 }
 let shortcutSettingsUi = null;
 let shortcutSettingsPromise = null;
@@ -9485,7 +9470,14 @@ function syncSettingsHeader() {
 let settingsFinderReady;
 function ensureFinder() {
   return settingsFinderReady ??= import("./settings-finder.js").then(({ bindFinder }) => bindFinder({
-    en, invoke, openSettings, closeSettings, openHelp, showPane, toast,
+    en, invoke, openSettings, closeSettings, openHelp, showPane, toast, pageFind,
+    async showWorkspace(id) {
+      agFocus();
+      await agTreeRefresh;
+      agOpenWs[id] = true;
+      agRenderTree();
+      return $("ag-nav-tree").querySelector('.wsrow[data-ws="' + CSS.escape(id) + '"]');
+    },
     english: () => LANG === "en",
     shortcuts: id => shortcutManager?.labelFor(id),
     sources: () => ({
@@ -9509,19 +9501,26 @@ function ensureFinder() {
       agFocus();
       if (agMeta?.id !== id) await agOpenSession(id);
       else agPaintSessionStatus(true);
-      return agMeta?.id === id;
+      if (agMeta?.id !== id) return false;
+      const ws = agMeta.ws || "default";
+      const selector = '#ag-nav-tree [data-session="' + CSS.escape(id) + '"]';
+      if (!document.querySelector(selector)) {
+        agOpenWs[ws] = true;
+        agSessShown[ws] = agSessions.filter(s => (s.ws || "default") === ws).length;
+        agRenderTree();
+      }
+      document.querySelector(selector)?.scrollIntoView({block:"nearest"});
+      return true;
     },
   })).catch(error => { settingsFinderReady = null; toast(String(error)); });
 }
-async function openGlobalSearch() {
-  const query = pageFind.query();
-  pageFind.close();
+function openGlobalSearch() { return openSearch("global", ""); }
+async function openSearch(mode, query) {
   closeTransientPopovers();
-  try { await (await ensureFinder())?.open(query); }
+  try { await (await ensureFinder())?.open(query, mode); }
   catch (error) { toast(String(error)); }
 }
 function openSettings(section = "general") {
-  pageFind?.close();
   const m = document.getElementById("settings-modal");
   if (!m) return;
   void ensureFinder();
@@ -13967,10 +13966,11 @@ async function agSyncRunning() {
   } catch (_) {}
 }
 
+let agTreeRefresh;
 function agOnShow() {
   agSyncRunning();
   agLoadConfig();
-  agLoadTree();
+  agTreeRefresh = agLoadTree();
   agLoadSkills();
   agLoadMcps();
   agRenderInfo();

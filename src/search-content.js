@@ -87,24 +87,54 @@ export function logMatches(api, terms) {
   return rows;
 }
 
-export function conversationRows(api, terms, page, first) {
-  const { session, sessions, workspaces, stream } = api.sources();
+// Index the tree's data, including collapsed workspaces and sessions beyond the
+// first 40 rendered buttons. A project match also returns its conversations.
+export function agentTargets(api) {
+  const {sessions, workspaces} = api.sources();
+  const workspaceName = w => w.name === "默认工作区" ? api.en(w.name) : w.name || api.en("工作区");
+  const byId = new Map(workspaces.map(w => [w.id,w]));
+  const folder = path => (path || "").split(/[\\/]/).filter(Boolean).pop();
+  const projects = workspaces.map(w => ({
+    kind:"agent", project:w.id, label:workspaceName(w),folder:folder(w.path),
+    source:["Agent",api.english() ? "Workspace" : "工作区",w.path].filter(Boolean).join(" › "),
+    text:[workspaceName(w),w.name,w.path].join(" "),
+  }));
+  for (const s of sessions) {
+    const w = byId.get(s.ws || "default");
+    const name = w && workspaceName(w);
+    const dir = folder(s.workspace || w?.path);
+    const label = api.en(s.title || "（无标题）");
+    const source = [name,dir !== name && dir,s.agent_role].filter(Boolean).join(" › ") || "Agent";
+    projects.push({kind:"agent",id:s.id,label,source,summary:s.task_summary,
+      text:[label,s.title,s.task_summary,s.agent_role,name,w?.name,w?.path,s.workspace].join(" ")});
+  }
+  return projects;
+}
+
+export function conversationTitles(api, terms) {
+  const rows = agentTargets(api).map(row => [row,score(row,terms)]).filter(([,rank])=>rank>=0)
+    .sort(([a,x],[b,y])=>Number(!!b.project)-Number(!!a.project) || y-x)
+    .map(([row]) => {
+      if (row.summary && terms.some(t => row.summary.toLowerCase().includes(t) && !row.label.toLowerCase().includes(t))) {
+        row.source += " › " + row.label;
+        row.label = clip(row.summary,terms);
+      }
+      return row;
+    });
+  const {session,stream} = api.sources();
+  if (session && stream && terms.every(t=>stream.toLowerCase().includes(t))) {
+    rows.push({kind:"agent",id:session.id,label:clip(stream,terms),source:(session.title || session.id)+" · Agent",stream:true});
+  }
+  return rows;
+}
+
+export function conversationRows(api, page) {
+  const {workspaces} = api.sources();
   const rows = [];
   const source = (id, ws, title) => {
     const workspace = workspaces.find(w => w.id === (ws || "default"));
     return [workspace && api.en(workspace.name), title || id].filter(Boolean).join(" › ");
   };
-  if (first) {
-    for (const s of sessions) {
-      const match = [s.title, s.task_summary].find(text => text && terms.every(t => text.toLowerCase().includes(t)));
-      if (match) {
-        rows.push({kind:"agent",id:s.id,label:match === s.title ? match : clip(match, terms),source:source(s.id, s.ws, s.title)});
-      }
-    }
-    if (session && stream && terms.every(t=>stream.toLowerCase().includes(t))) {
-      rows.push({kind:"agent", id:session.id, label:clip(stream, terms), source:source(session.id,session.ws,session.title)+" · Agent", stream:true});
-    }
-  }
   for (const message of page.rows) {
     const {id,title,ws,index,role,ts,snippet} = message;
     const speaker = role === "user" ? (api.english() ? "You" : "用户") : "Agent";
@@ -160,6 +190,7 @@ export async function reveal(node, terms = []) {
 
 export async function jumpContent(api, match, terms) {
   if (match.kind === "agent") {
+    if (match.project) return reveal(await api.showWorkspace(match.project),terms);
     if (!await api.showMessage(match.id)) return false;
     if (match.index == null && !match.stream) return true;
     await frame();

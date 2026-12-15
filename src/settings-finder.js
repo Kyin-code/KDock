@@ -1,6 +1,6 @@
 import { settingsIndex, extraSettings } from "./settings-index.js";
 import { bindSearchView } from "./search-view.js";
-import { splitQuery, score, logMatches, conversationRows, reveal, jumpContent } from "./search-content.js";
+import { splitQuery, score, logMatches, agentTargets, conversationTitles, conversationRows, reveal, jumpContent } from "./search-content.js";
 
 const $ = id => document.getElementById(id);
 const find = selector => document.querySelector("#settings-modal " + selector);
@@ -80,7 +80,7 @@ function makeFinder(api, tabs, publish, leave) {
     return ids.get(row);
   }
   const pick = (zh,en) => api.english() ? en : zh;
-  const kinds = {all:["全部","All"], settings:["设置","Settings"], logs:["日志","Logs"], agent:["对话","Chats"]};
+  const kinds = {all:["全部","All"], settings:["设置","Settings"], logs:["日志","Logs"], agent:["Agent","Agent"]};
   const name = kind => pick(...kinds[kind]);
   let active = false, scope = "all", generation = 0, timer, terms = [];
   let settings, extras, groups, rows, more, offset, pending, warning, limit;
@@ -102,10 +102,10 @@ function makeFinder(api, tabs, publish, leave) {
     rows = [];
     for (const [kind, group] of Object.entries(groups)) {
       if (scope !== "all" && scope !== kind) continue;
-      const size = scope === "all" && terms.length && (groups.logs.length || groups.agent.length) ? (kind === "settings" ? 3 : 2) : limit[kind];
+      const size = scope === "all" && terms.length && groups.agent.length && kind !== "agent" ? 4 : limit[kind];
       rows.push(...group.slice(0,size));
       if (group.length > size || (kind === "agent" && more)) {
-        rows.push({kind,more:true,label:pick("更多","More") + " · " + name(kind)});
+        rows.push({kind,more:true,label:pick("查看更多","Show more") + " · " + name(kind) + " (" + group.length + (kind === "agent" && more ? "+" : "") + ")"});
       }
     }
     const status = warning || (pending ? pick("正在搜索…","Searching…") : (!rows.length ? api.en("未找到匹配结果") : ""));
@@ -118,7 +118,7 @@ function makeFinder(api, tabs, publish, leave) {
       const path = more ? "" : kind === "settings"
         ? [tab.querySelector("b").textContent, row.category ? row.detail : row.hint].filter(Boolean).join(" › ")
         : row.source;
-      return {id, label, kind, more, section:row.category ? row.section : undefined, category:name(kind), path};
+      return {id, label, kind, more, section:row.category ? row.section : undefined, category:row.project ? pick("工作区","Project") : kind === "agent" ? pick("对话","Chat") : name(kind), path};
     });
     publish({terms, filters, scope, rows:results, keep, select, status});
   }
@@ -127,7 +127,7 @@ function makeFinder(api, tabs, publish, leave) {
     try {
       const page = await api.invoke("agent_search_messages",{terms,offset}) || {rows:[]};
       if (seq !== generation) return;
-      groups.agent.push(...conversationRows(api,terms,page,offset === 0));
+      groups.agent.push(...conversationRows(api,page));
       more = page.more;
       offset += page.rows.length;
       if (page.skipped) warning = pick("部分会话无法读取","Some conversations could not be read");
@@ -142,7 +142,7 @@ function makeFinder(api, tabs, publish, leave) {
     terms = splitQuery(query);
     groups = {settings:[], logs:[], agent:[]};
     offset = 0; more = false; pending = false; warning = "";
-    limit = { settings:scope === "all" ? 12 : 60, logs:scope === "all" ? 8 : 60, agent:scope === "all" ? 10 : 60 };
+    limit = { settings:scope === "all" ? 12 : 60, logs:scope === "all" ? 8 : 60, agent:60 };
     if (!terms.length) {
       scope = "all";
       groups.settings = settings.filter(r=>r.category);
@@ -151,6 +151,7 @@ function makeFinder(api, tabs, publish, leave) {
     }
     if (terms.length > 32) { warning = pick("最多输入 32 个关键词","Use up to 32 terms"); paint(); return; }
     if (scope === "settings" || scope === "all") groups.settings = rank(settings);
+    if (scope === "agent" || scope === "all") groups.agent = conversationTitles(api,terms);
     pending = true;
     paint();
     timer = setTimeout(async () => {
@@ -182,7 +183,12 @@ function makeFinder(api, tabs, publish, leave) {
     const row = rows?.[index];
     if (!row) return;
     if (row.more) {
-      if (scope === "all") { scope = row.kind; render(); return; }
+      if (scope === "all") {
+        scope = row.kind;
+        if (scope !== "agent") { render(); return; }
+        // All already shows a full page of Agent hits. Expand on the first click.
+        index = Math.min(limit.agent,groups.agent.length);
+      }
       if (row.kind === "agent" && more && !pending) {
         const seq = generation;
         pending = true;
@@ -230,11 +236,11 @@ export function bindFinder(api) {
   const local = makeFinder(api, tabs, settings.paint, () => settings.input.blur());
   let host;
   return {
-    async open(query) {
+    async open(query, mode) {
       host ??= import("./search-host.js").then(({createSearchHost}) =>
-        createSearchHost(api, (publish, leave) => makeFinder(api, tabs, publish, leave))
+        createSearchHost({...api, tree:() => agentTargets(api), jump:row => jumpContent(api,row,[])}, (publish, leave) => makeFinder(api, tabs, publish, leave))
       ).catch(error => { host = null; throw error; });
-      await (await host)(query);
+      await (await host)(query, mode);
     },
   };
 }

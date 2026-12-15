@@ -3,5 +3,6 @@
   "identifier": "search",
   "description": "Exchange search requests and display results with the main window.",
   "windows": ["search"],
-  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:event:allow-emit-to"]
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:event:allow-emit-to",
+    "core:window:allow-start-dragging", "core:window:allow-minimize", "core:window:allow-toggle-maximize"]
 }

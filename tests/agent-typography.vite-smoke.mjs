@@ -313,8 +313,7 @@ try {
     await checkColumn();
 
     if (font === "xlarge") {
-      await ui.keyboard.press("Control+f");
-      await ui.waitForSelector("#pf-input:focus");
+      assert.equal(await ui.locator("#page-find").count(),0);
       assert.ok(await ui.locator("#ag-chat").evaluate(el => el.clientHeight >= 48));
     }
     if (width === 1920) {

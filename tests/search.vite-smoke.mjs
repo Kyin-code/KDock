@@ -27,7 +27,9 @@ try {
     // Use separate documents with the same targeted event interface as Tauri.
     function mockSearchWindow() {
       let callback;
+      window.windowActions = [];
       window.__TAURI_INTERNALS__ = {
+        metadata:{currentWindow:{label:"search"}},
         transformCallback(fn) { callback = fn; return 1; },
         async invoke(command, args) {
           if (command === "plugin:event|listen" && args.target.label === "search") {
@@ -36,6 +38,10 @@ try {
           }
           if (command === "plugin:event|emit_to" && args.target.label === "main") {
             window.opener.deliver(args.event, structuredClone(args.payload));
+            return;
+          }
+          if (command.startsWith("plugin:window|") && args.label === "search") {
+            window.windowActions.push(command.split("|")[1]);
             return;
           }
           throw new Error(command);
@@ -60,10 +66,12 @@ try {
       b.invoke = async (cmd,args) => {
         if (cmd === "plugin:event|listen" && args.target.label === "main") listeners[args.event] = args.handler;
         if (cmd === "plugin:event|emit_to" && args.target.label === "search") {
+          if (args.payload.data?.error) window.failedSearches = (window.failedSearches || 0) + 1;
           child?.deliver(structuredClone(args.payload));
           return;
         }
         if (cmd === "toggle_global_search" || cmd === "close_global_search") {
+          if (args?.focusOnly) return;
           if (child && !child.closed) {
             const closing = child;
             child = null;
@@ -74,8 +82,9 @@ try {
           }
           return;
         }
-        if (cmd === "agent_sessions") return sessions;
-        if (cmd === "agent_session_load") return {meta:sessions.find(s=>s.id===args.id),events:args.id==="two"?events:[]};
+        if (cmd === "agent_workspaces") return [{id:"default",name:"默认工作区",path:""},{id:"lab",name:"Orbit Studio",path:"D:/Demo/BoardLab"},{id:"empty",name:"Orbit Empty",path:""}];
+        if (cmd === "agent_sessions") return [...sessions,...Array.from({length:65},(_,i)=>({id:"orbit"+i,title:"Check "+i,ws:"lab",workspace:"D:/Demo/BoardLab"}))];
+        if (cmd === "agent_session_load") return {meta:(await b.invoke("agent_sessions")).find(s=>s.id===args.id),events:args.id==="two"?events:[]};
         if (cmd === "agent_tools_list") return [{name:"workspace_test", description:"Run tests",category:"Workspace",enabled:true}];
         if (cmd === "agent_search_messages") {
           if (args.terms[0] === "stale") await new Promise(resolve=>setTimeout(resolve,750));
@@ -107,46 +116,6 @@ try {
       assert.deepEqual(blocked,[]);
       await page.keyboard.press("Escape");
     }
-    const quick = page.locator("#pf-input");
-    const count = value => page.waitForFunction(v => document.getElementById("pf-count").textContent === v, value);
-    await page.evaluate(() => {
-      const rx = document.getElementById("rx");
-      rx.focus();
-      const text = rx.querySelector(".rxtx").lastChild;
-      const start = text.data.indexOf("UART");
-      getSelection().setBaseAndExtent(text, start, text, start + 4);
-    });
-    await page.keyboard.press("Control+f");
-    assert.equal(await quick.inputValue(), "UART");
-    await count("1 / 1");
-    await page.evaluate(() => window.receive({payload:{text:"uart UART2 UART", ts_ms:Date.now()}}));
-    await count("1 / 4");
-    assert.ok(await page.locator("#page-find").evaluate(bar => bar.scrollWidth <= bar.clientWidth));
-    await page.keyboard.press("Shift+Enter");
-    await count("4 / 4");
-    await page.keyboard.press("F3");
-    await count("1 / 4");
-    await page.keyboard.press("Enter");
-    await count("2 / 4");
-    assert.equal(await page.evaluate(() => [...CSS.highlights.get("page-active")][0].toString()), "uart");
-    await page.click("#pf-case");
-    await count("1 / 3");
-    await page.click("#pf-word");
-    await count("1 / 2");
-    await page.click("#pf-case");
-    await count("1 / 3");
-    await page.click("#pf-word");
-    await quick.fill("[a+b]");
-    await count("1 / 1");
-    await page.click("#pf-regex");
-    await quick.fill("[");
-    await count(lang === "en" ? "Invalid regex" : "正则无效");
-    await quick.fill("uart[0-9]");
-    await count("1 / 1");
-    await page.click("#pf-regex");
-    await page.keyboard.press("Escape");
-    assert.ok(await quick.isHidden());
-    assert.ok(await page.evaluate(() => document.activeElement.id === "rx" && !CSS.highlights.has("page-active") && !CSS.highlights.has("page-matches")));
     let search, input, results;
     const openSearch = async (trigger = () => page.keyboard.press("Control+Shift+F")) => {
       const popup = page.waitForEvent("popup");
@@ -160,9 +129,78 @@ try {
       assert.equal(await page.locator("#search-modal, #global-search").count(),0);
       assert.equal(await search.locator("#settings-modal").count(),0);
     };
+    const openPage = () => openSearch(() => page.keyboard.press("Control+f"));
+    const count = value => search.waitForFunction(v => document.getElementById("pf-count").textContent === v, value);
+    const closeSearch = () => Promise.all([search.waitForEvent("close"),search.keyboard.press("Escape")]);
+    await page.evaluate(() => {
+      const rx = document.getElementById("rx");
+      rx.focus();
+      const text = rx.querySelector(".rxtx").lastChild;
+      const start = text.data.indexOf("UART");
+      getSelection().setBaseAndExtent(text, start, text, start + 4);
+    });
+    await openPage();
+    assert.equal(await input.inputValue(), "UART");
+    await search.locator("#finder-drag").dblclick();
+    await search.click("#win-max");
+    await search.click("#win-min");
+    assert.deepEqual(await search.evaluate(()=>window.windowActions),["start_dragging","toggle_maximize","toggle_maximize","minimize"]);
+    assert.equal(await page.locator("#page-find").count(),0);
+    await count("1 / 1");
+    await page.evaluate(() => window.receive({payload:{text:"uart UART2 UART", ts_ms:Date.now()}}));
+    await count("1 / 4");
+    if (process.env.KDOCK_SEARCH_SHOT) await search.screenshot({path:process.env.KDOCK_SEARCH_SHOT+"-page-"+lang+".png"});
+    assert.ok(await search.locator(".search-head").evaluate(bar => bar.scrollWidth <= bar.clientWidth));
+    await search.keyboard.press("Shift+F3");
+    await count("4 / 4");
+    await search.keyboard.press("F3");
+    await count("1 / 4");
+    await search.keyboard.press("ArrowDown");
+    await count("2 / 4");
+    assert.equal(await page.evaluate(() => [...CSS.highlights.get("page-active")][0].toString()), "uart");
+    await search.click("#pf-case");
+    await count("1 / 3");
+    await search.click("#pf-word");
+    await count("1 / 2");
+    await search.click("#pf-case");
+    await count("1 / 3");
+    await search.click("#pf-word");
+    await input.fill("[a+b]");
+    await count("1 / 1");
+    await search.click("#pf-regex");
+    await input.fill("[");
+    await count(lang === "en" ? "Invalid regex" : "正则无效");
+    await page.evaluate(()=>window.receive({payload:{text:"log update",ts_ms:Date.now()}}));
+    await page.waitForTimeout(550);
+    assert.equal(await page.evaluate(()=>window.failedSearches),1);
+    await input.fill("uart[0-9]");
+    await count("1 / 1");
+    await search.click("#pf-regex");
+    await closeSearch();
+    assert.ok(await page.evaluate(() => document.activeElement.id === "rx" && !CSS.highlights.has("page-active") && !CSS.highlights.has("page-matches")));
     await openSearch();
     assert.ok(await results.locator("[role=option]").count() > 5);
     await search.setViewportSize({width:420,height:280});
+    const typography = () => {
+      const ui = document.querySelector("#ui-root");
+      return [getComputedStyle(ui).fontFamily,getComputedStyle(ui).fontSize,getComputedStyle(ui).zoom];
+    };
+    assert.deepEqual(await search.evaluate(typography),await page.evaluate(typography));
+    await search.keyboard.press("Control+f");
+    await search.waitForSelector('#page-options:visible');
+    await input.fill("UART");
+    await count("1 / 4");
+    await page.evaluate(()=>document.documentElement.style.setProperty("--ui-scale","2"));
+    await search.waitForFunction(()=>getComputedStyle(document.getElementById("ui-root")).zoom === "2");
+    assert.ok(await search.evaluate(()=>{
+      const el = id => document.getElementById(id).getBoundingClientRect();
+      return el("global-search").width > 70 && el("global-results").height > 40 && el("win-close").right <= innerWidth+1;
+    }));
+    if (process.env.KDOCK_SEARCH_SHOT) await search.screenshot({path:process.env.KDOCK_SEARCH_SHOT+"-small-"+lang+".png"});
+    await page.evaluate(()=>document.documentElement.style.setProperty("--ui-scale","1"));
+    await search.keyboard.press("Control+Shift+f");
+    await search.waitForSelector('[data-mode="global"][aria-pressed="true"]');
+    assert.equal(await input.inputValue(),"UART");
     assert.ok(await search.evaluate(() => document.body.scrollWidth <= innerWidth && document.body.scrollHeight <= innerHeight));
     await page.locator("#tx").fill("still interactive");
     assert.equal(await page.locator("#tx").inputValue(),"still interactive");
@@ -186,9 +224,21 @@ try {
     if (process.env.KDOCK_SEARCH_SHOT) await search.screenshot({path:process.env.KDOCK_SEARCH_SHOT+"-"+lang+".png"});
     assert.equal(await page.locator("#ag-nav-tree .sess").count(), 5);
     assert.equal(await page.locator("#ag-nav-tree input").count(), 0);
+    await input.fill("rBiT");
+    await results.locator('[data-kind="agent"]').first().waitFor();
+    if (process.env.KDOCK_SEARCH_SHOT) await search.screenshot({path:process.env.KDOCK_SEARCH_SHOT+"-projects-"+lang+".png"});
+    await results.locator('[data-kind="agent"]').filter({hasText:"Orbit Empty"}).waitFor();
+    assert.equal(await results.locator('[data-kind="agent"] .search-copy small').count(),60);
+    await results.locator('[data-kind="agent"]:has(.search-copy):not(:has(small))').click();
+    await search.waitForSelector('[data-scope="agent"][aria-pressed="true"]');
+    await results.locator('[data-kind="agent"]').filter({hasText:"Check 64"}).waitFor();
+    assert.equal(await results.locator('[data-kind="agent"] .search-copy small').count(),67);
+    await input.fill("ardlab 64");
+    await results.locator('[data-kind="agent"]').filter({hasText:"Check 64"}).waitFor();
     await input.fill("sensor timings");
     await results.locator('[data-kind="agent"]').filter({hasText:"Inspect sensor timings"}).waitFor();
     assert.match(await results.innerText(), /Notes/);
+    await search.click('[data-scope="all"]');
     await input.fill("stale");
     await page.waitForTimeout(200);
     await input.fill("zznotfound");
@@ -197,16 +247,26 @@ try {
     await input.fill('"[a+b]" uart');
     await results.locator('[data-kind="agent"]').first().click();
     await page.waitForSelector('#ag-chat .agmsg.assistant[data-event-index="1"].found-setting');
-    await page.keyboard.press("Control+f");
-    await quick.fill("uart");
-    await count("1 / 2");
-    await openSearch();
-    assert.ok(await quick.isHidden());
+    await openPage();
+    await input.fill("uart");
+    await count("1 / 3");
+    await search.click('[data-mode="global"]');
+    await search.waitForSelector('[data-mode="global"][aria-pressed="true"]');
     assert.equal(await input.inputValue(), "uart");
     await input.fill("uart 测试");
     await search.click('[data-scope="logs"]');
     await results.locator('[data-kind="logs"]').first().click();
     await page.waitForSelector("#rx .rxline.found-setting");
+    await openSearch();
+    await input.fill("ardlab");
+    await results.locator('[data-kind="agent"]').filter({hasText:"Orbit Studio"}).first().click();
+    await page.waitForSelector('.wsrow.open.found-setting[data-ws="lab"]');
+    await openPage();
+    await input.fill("Check 64");
+    await count("1 / 1");
+    await results.locator('[data-kind="agent"]').filter({hasText:"Check 64"}).click();
+    await page.waitForSelector('.sess.active[data-session="orbit64"]');
+    await page.click('[data-tab="link"]');
     for (const [query, selector] of [["debounce","#netip-debounce"],["font size","#ui-font-scale"],
         ["workspace_test","#set-tool-list .row"],["全局指导","#sk-guid-body"],["Ctrl+Shift+F",'[data-action="app.search"]'],
         ["stdio","#mp-f-cmd"]]) {
@@ -234,19 +294,22 @@ try {
       await mode.onchange({target:mode});
       document.getElementById("rx").focus();
     });
-    await page.keyboard.press("Control+f");
-    await page.waitForSelector("#pf-input:focus");
+    await openPage();
+    await input.fill("uart");
+    await count("1 / 4");
     await page.keyboard.press("Control+Alt+3");
-    assert.ok(await quick.isHidden());
+    await closeSearch();
     await page.evaluate(() => {
       const p = document.createElement("p");
       p.innerHTML = "boot <strong>sequence</strong> complete<span hidden>boot sequence</span>";
       document.getElementById("ag-chat").append(p);
     });
-    await page.keyboard.press("Control+f");
-    await quick.fill("boot sequence");
+    await openPage();
+    await input.fill("boot sequence");
     await count("1 / 1");
     assert.equal(await page.evaluate(() => [...CSS.highlights.get("page-active")][0].toString()), "boot sequence");
+    await Promise.all([search.waitForEvent("close"),input.press("Enter")]);
+    assert.ok(await page.evaluate(()=>CSS.highlights.has("kdock-match")));
     await page.keyboard.press("Control+,");
     await page.keyboard.press("Control+f");
     await page.waitForSelector("#settings-search:focus");
@@ -255,9 +318,17 @@ try {
     await page.waitForFunction(() => document.getElementById("bt-in").__bound);
     await page.fill("#bt-in", "Hello world");
     await page.locator("#bt-in").evaluate(el => el.setSelectionRange(0, 5));
-    await page.keyboard.press("Control+f");
-    await page.waitForSelector("#bt-find:focus");
-    assert.equal(await page.inputValue("#bt-find"), "Hello");
+    await openPage();
+    assert.equal(await input.inputValue(), "Hello");
+    await count("1 / 1");
+    await page.fill("#bt-in","Hello ".repeat(75));
+    await count("1 / 75");
+    await search.click("#pf-more");
+    await count("61 / 75");
+    assert.equal(await results.locator("[role=option]").count(),15);
+    await search.keyboard.press("PageUp");
+    await count("1 / 75");
+    await Promise.all([search.waitForEvent("close"),search.click("#win-close")]);
     await openSearch();
     await Promise.all([search.waitForEvent("close"), search.keyboard.press("Escape")]);
     assert.deepEqual(errors,[]);
@@ -288,8 +359,7 @@ try {
       control.dispatchEvent(new Event("change"));
     }
   });
-  await ui.keyboard.press("Control+f");
-  await ui.waitForSelector("#pf-input:focus");
+  assert.equal(await ui.locator("#page-find").count(),0);
   await ui.waitForFunction(() => document.querySelector("#ui-root").clientHeight === 300);
   assert.match(await ui.locator("#ui-scale-hint").textContent(),/150%.*200%.*80%/);
   assert.ok(await ui.evaluate(() => {

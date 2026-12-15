@@ -5,56 +5,75 @@ function appearance() {
   const {theme, resolvedTheme, preset, scene, uiScale} = root.dataset;
   const keys = ["--primary", "--ring", "--ui-scale", "--ui-font", "--tint-h", "--scheme-h"];
   return {
-    attributes: {theme, resolvedTheme, preset, scene, uiScale},
+    attributes: {theme:theme || "",resolvedTheme:resolvedTheme || "",preset:preset || "",scene:scene || "",uiScale:uiScale || ""},
     styles: Object.fromEntries(keys.map(key => [key, root.style.getPropertyValue(key)])),
   };
 }
 
 export async function createSearchHost(api, createFinder) {
-  let session, initial, query, revision, serial = 0;
+  let session, initial, query, mode, revision, serial = 0;
   const close = () => api.invoke("close_global_search");
-  const dispatch = createFinder(data => {
+  const changes = new MutationObserver(()=>{
+    if (!session) return;
+    emitTo("search","finder:results",{session,appearance:appearance()}).catch(error=>api.toast(String(error)));
+  });
+  function publish(data) {
     if (!session || !data) return;
-    const packet = {session, revision, serial: ++serial, data, initial};
+    const packet = {session,revision,serial:++serial,data,initial,mode};
     initial = null;
-    emitTo("search", "finder:results", packet).catch(error => {
+    emitTo("search","finder:results",packet).catch(error => {
       if (session === packet.session) api.toast(String(error));
     });
-  }, close);
-
+  }
+  const global = createFinder(publish,close);
+  const dispatch = event => (mode === "page" ? api.pageFind.dispatch : global)(event);
   function reset() {
+    changes.disconnect();
     session = initial = null;
     dispatch({type:"close"});
   }
-  await listen("finder:closed", reset, {target:"main"});
-  await listen("finder:request", ({payload}) => {
+  function begin(event) {
+    dispatch({type:"close"});
+    mode = event.mode === "page" ? "page" : "global";
+    dispatch({...event,type:"begin",publish,leave:close,tree:api.tree,jump:api.jump,onError:error=>api.toast(String(error))});
+  }
+  await listen("finder:closed",reset,{target:"main"});
+  await listen("finder:request",({payload})=>{
     const {type} = payload;
     if (type === "ready") {
       reset();
       session = payload.session;
       revision = 0;
-      initial = {query, english:api.english(), ...appearance()};
-      dispatch({type:"begin", query});
+      initial = {query,english:api.english(),...appearance()};
+      begin({query,mode});
+      changes.observe(document.documentElement,{attributes:true,attributeFilter:["style","data-theme","data-resolved-theme","data-scene","data-preset","data-ui-scale"]});
     } else if (session && payload.session === session) {
       if (type === "close") {
         reset();
-        close().catch(error => api.toast(String(error)));
-      } else if (type === "query" || type === "scope") {
+        close().catch(error=>api.toast(String(error)));
+      } else if (["mode","query","scope"].includes(type)) {
         if (payload.revision <= revision) return;
         revision = payload.revision;
-        dispatch(payload);
-      } else if (type === "choose" && payload.revision === revision) {
-        dispatch(payload);
-      }
+        query = payload.query ?? query;
+        if (type === "mode" || payload.mode !== mode) begin({...payload,query});
+        else dispatch(payload);
+      } else if (["choose","step"].includes(type) && payload.revision === revision) dispatch(payload);
     }
-  }, {target:"main"});
+  },{target:"main"});
 
-  // Serialize rapid repeated shortcuts while the native window is being built.
   let toggle = Promise.resolve();
-  return text => {
-    toggle = toggle.catch(() => {}).then(() => {
-      query = (text || "").slice(0,240);
-      return api.invoke("toggle_global_search", {english:api.english()});
+  return (text,nextMode)=>{
+    toggle = toggle.catch(()=>{}).then(async ()=>{
+      if (session && (mode !== nextMode || nextMode === "page")) {
+        // Keep the user's query when the main window owns the shortcut.
+        await emitTo("search","finder:results",{session,changeMode:nextMode});
+        return api.invoke("toggle_global_search",{english:api.english(),focusOnly:true});
+      }
+      if (!session) {
+        query = (text || "").slice(0,240);
+        mode = nextMode;
+      }
+      return api.invoke("toggle_global_search",{english:api.english(),focusOnly:false});
     });
     return toggle;
   };

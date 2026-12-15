@@ -23,7 +23,7 @@ export const SHORTCUT_DEFS = [
   {
     id: "app.search", group: "app", defaultBinding: "Ctrl+Shift+F",
     titleZh: "全局搜索", titleEn: "Search everywhere",
-    descZh: "搜索设置、日志和 Agent 对话。", descEn: "Search settings, logs and Agent conversations.",
+    descZh: "搜索设置、日志、Agent 工作区和对话。", descEn: "Search settings, logs, Agent workspaces and chats.",
   },
   {
     id: "app.settings", group: "app", defaultBinding: "Ctrl+,",

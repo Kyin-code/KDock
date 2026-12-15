@@ -3,19 +3,44 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>全局搜索 — KDock</title>
+    <title>搜索 — KDock</title>
     <link rel="stylesheet" href="/src/styles.css" />
+    <link rel="stylesheet" href="/src/search-window.css" />
   </head>
   <body>
     <!-- search-icons -->
     <main id="ui-root" class="search-box">
+      <header class="finder-title">
+        <div id="finder-drag"><span class="tb-logo">K</span><strong>KDock</strong><span id="finder-name">搜索</span></div>
+        <div class="tb-win">
+          <button class="tb-wbtn" id="win-min">–</button>
+          <button class="tb-wbtn" id="win-max">□</button>
+          <button class="tb-wbtn close" id="win-close">×</button>
+        </div>
+      </header>
+      <div class="finder-modes">
+        <button data-mode="page" aria-pressed="false">当前页面</button>
+        <button data-mode="global" aria-pressed="true">全局搜索</button>
+        <span id="pf-count" role="status" aria-live="polite"></span>
+      </div>
       <div class="search-head">
         <svg class="modalnavico" aria-hidden="true"><use href="#ni-search"></use></svg>
         <input id="global-search" disabled type="search" autocomplete="off" spellcheck="false"
-          aria-label="全局搜索" placeholder="搜索设置、日志和 Agent 对话"
-          role="combobox" aria-controls="global-results" aria-expanded="false" aria-autocomplete="list" />
+          aria-label="搜索" role="combobox" aria-controls="global-results" aria-expanded="false" aria-autocomplete="list" />
+        <div id="page-options" hidden>
+          <button id="pf-case" aria-pressed="false">Aa</button>
+          <button id="pf-word" aria-pressed="false"><u>W</u></button>
+          <button id="pf-regex" aria-pressed="false">.*</button>
+        </div>
       </div>
       <div id="global-results" role="listbox" aria-label="搜索结果"></div>
+      <footer id="finder-footer">
+        <span id="finder-hint"></span>
+        <div id="page-nav" hidden>
+          <button id="pf-prev">↑</button><button id="pf-next">↓</button>
+          <button id="pf-back" hidden>‹</button><button id="pf-more" hidden>›</button>
+        </div>
+      </footer>
     </main>
     <script type="module" src="/src/search-window.js"></script>
   </body>

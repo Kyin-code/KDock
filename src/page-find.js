@@ -62,201 +62,212 @@ function reveal(range) {
   }
 }
 
+// Ranges and editor offsets stay in the main WebView. Send bounded excerpts
+// to the search window, even if the live log contains thousands of hits.
 export function bindPageFind(english) {
-  const $ = id => document.getElementById("pf-" + id);
-  const bar = document.getElementById("page-find");
-  const input = $("input"), count = $("count");
-  const pick = (zh, en) => english() ? en : zh;
-  let roots = [], ranges = [], index = 0, previousFocus, truncated;
-  let worker, timeout, timer, dirty = false, pendingStep = 0;
-  let blocks, selectionStart, failed = false;
-  const searchingLog = () => roots[0]?.id === "rx" && !roots[0].closest("[hidden]") && !!input.value && !failed;
-  const refresh = () => setTimeout(() => scan(true), searchingLog() ? 0 : 320);
-  const changed = new MutationObserver(() => {
-    // Throttle sustained streams instead of postponing the refresh indefinitely.
+  const pick = (zh,en) => english() ? en : zh;
+  let publish, leave, tree, jump, onError, roots = [], editor, query, options, origin, title;
+  let timer, timeout, worker, dirty, blocks, hits = [], index, pending, generation = 0;
+  let failed = false;
+  const searchingLog = () => !!publish && !!query && !failed && roots[0]?.id === "rx";
+  const changed = new MutationObserver(refresh);
+  function refresh() {
     blocks = null;
-    if (!input.value || dirty || failed) return;
+    if (!query || !publish || failed) return;
     dirty = true;
-    if (timer || timeout) return;
-    // RX replaces all nodes on each paint. Restore literal highlights before
-    // that frame is displayed so they do not flash during a live stream.
-    if (searchingLog() && $("regex").getAttribute("aria-pressed") === "false") scan(true);
-    else timer = refresh();
-  });
-
-  function reset() {
-    ranges = [];
-    CSS.highlights?.delete("page-matches");
-    CSS.highlights?.delete("page-active");
-    $("prev").disabled = $("next").disabled = true;
-    count.textContent = "";
-    input.removeAttribute("aria-invalid");
+    if (!timer && !timeout) {
+      if (searchingLog() && !options.regex) scan(true);
+      else timer = setTimeout(() => scan(true), 240);
+    }
   }
-
+  function clear() {
+    CSS.highlights?.delete("page-active");
+    CSS.highlights?.delete("page-matches");
+    hits = [];
+  }
   function cancel() {
     clearTimeout(timer);
     clearTimeout(timeout);
-    timer = null;
+    timer = timeout = null;
     worker?.terminate();
     worker = null;
-    timeout = null;
+    pending = 0;
     dirty = false;
-    pendingStep = 0;
   }
-
-  function close(restore = true) {
-    if (bar.hidden) return;
-    changed.disconnect();
+  function close() {
     cancel();
-    reset();
-    bar.hidden = true;
+    clear();
+    changed.disconnect();
+    editor?.removeEventListener("input",refresh);
     roots = [];
-    blocks = selectionStart = null;
-    if (restore && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
-    previousFocus = null;
+    editor = blocks = publish = origin = null;
   }
-
-  function step(delta, scroll = true) {
-    if (!ranges.length) {
-      if (timeout || timer) pendingStep += delta;
-      return;
-    }
-    index = (index + delta % ranges.length + ranges.length) % ranges.length;
-    const range = ranges[index];
-    count.textContent = (index + 1) + " / " + ranges.length + (truncated ? "+" : "");
-    if (CSS.highlights) {
-      const active = new Highlight(range);
-      active.priority = 2;
-      CSS.highlights.set("page-active", active);
-    }
-    if (scroll) reveal(range);
+  function selection() {
+    const batch = document.querySelector('.workpane:not([hidden]) #bt-in');
+    const selected = batch ? batch.value.slice(batch.selectionStart,batch.selectionEnd) : window.getSelection()?.toString();
+    return selected?.trim() && selected.length <= 240 && !/[\r\n]/.test(selected) ? selected : "";
   }
-
-  function fail(message) {
+  function target() {
+    changed.disconnect();
+    editor?.removeEventListener("input",refresh);
+    const pane = document.querySelector(".workpane:not([hidden])");
+    editor = pane?.querySelector("#bt-in");
+    const content = pane?.querySelector("#rx, #ag-chat");
+    roots = editor || !pane ? [] : content ? [...pane.querySelectorAll("#rx, #xfer-compare-host, #ag-chat")]
+      : [pane,...document.querySelectorAll(".parampane:not([hidden])")];
+    title = editor ? pick("批量文本","Batch text") : content?.id === "rx" ? pick("当前日志","Current log")
+      : content ? pick("当前对话","Conversation") : pick("当前页面","Current page");
+    for (const root of roots) changed.observe(root,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:["hidden","open","class"]});
+    if (content?.id === "ag-chat") {
+      changed.observe(document.getElementById("ag-nav-tree"),{childList:true});
+    }
+    editor?.addEventListener("input",refresh);
+    blocks = null;
+  }
+  function message(status, error = false) {
+    publish({terms:[],rows:[],filters:[],status,error,title,count:error ? status : query ? status : ""});
+  }
+  function fail(status) {
+    // A busy log must not keep retrying a failed or timed-out pattern.
     failed = true;
     cancel();
-    reset();
-    input.setAttribute("aria-invalid", "true");
-    count.textContent = message;
+    clear();
+    message(status,true);
   }
-
-  function scan(isRefresh) {
+  function collect() {
+    if (editor) return [{text:editor.value,editor}];
+    const result = roots.flatMap(textBlocks);
+    if (roots.some(root=>root.id === "ag-chat")) {
+      // Use sidebar labels even when a workspace is collapsed or paginated.
+      for (const item of tree()) {
+        const folder = item.folder && item.folder !== item.label ? " · " + item.folder : "";
+        result.push({text:item.label+folder,item});
+      }
+    }
+    return result;
+  }
+  function scan(again) {
     timer = null;
     dirty = false;
-    const snapshot = blocks ??= roots.flatMap(textBlocks);
-    const on = key => $(key).getAttribute("aria-pressed") === "true";
-    const request = { lines: snapshot.map(b => b.text), query: input.value,
-      exact: on("case"), word: on("word"), regex: on("regex") };
+    const snapshot = blocks ??= collect();
+    const request = {lines:snapshot.map(b=>b.text),query,...options};
     if (!request.regex && searchingLog()) {
-      applyMatches(findMatches(request), snapshot, isRefresh);
+      apply(findMatches(request), snapshot, again);
       return;
     }
-    const task = worker ??= new Worker(new URL("./page-find.worker.js", import.meta.url), { type: "module" });
-    timeout = setTimeout(() => fail(pick("查找超时", "Timed out")), 1800);
-    task.onerror = () => { if (task === worker) fail(pick("查找失败", "Search failed")); };
-    task.onmessage = ({ data }) => {
+    const task = worker ??= new Worker(new URL("./page-find.worker.js", import.meta.url),{type:"module"});
+    timeout = setTimeout(() => fail(pick("查找超时","Timed out")),1800);
+    task.onerror = () => { if (task === worker) fail(pick("查找失败","Search failed")); };
+    task.onmessage = ({data}) => {
       if (task !== worker) return;
-      if (data.error) return fail(pick("正则无效", "Invalid regex"));
+      if (data.error) return fail(pick("正则无效","Invalid regex"));
       clearTimeout(timeout);
       timeout = null;
-      if (dirty && snapshot.some(block => !block.parts[0].node.isConnected)) {
-        timer = refresh();
-        return;
-      }
-      applyMatches(data, snapshot, isRefresh);
-      if (dirty) timer = refresh();
+      if (!dirty || !snapshot.some(b=>b.parts && !b.parts[0].node.isConnected)) apply(data,snapshot,again);
+      if (dirty) timer = setTimeout(() => scan(true),240);
     };
     task.postMessage(request);
   }
-
-  function applyMatches(data, snapshot, isRefresh) {
-    const prior = selectionStart || (isRefresh && ranges[index]);
-    selectionStart = null;
-    reset();
+  let truncated;
+  function apply(data,snapshot,again) {
+    const prior = origin || (again && hits[index]?.range);
+    origin = null;
+    clear();
+    generation++;
     truncated = data.truncated;
-    ranges = data.hits.map(([line, from, to]) => hitRange(snapshot[line], from, to)).filter(Boolean);
-    if (!ranges.length) {
-      count.textContent = pick("无匹配", "No results");
-      input.setAttribute("aria-invalid", "true");
-    } else {
-      $("prev").disabled = $("next").disabled = false;
-      if (CSS.highlights) CSS.highlights.set("page-matches", new Highlight(...ranges));
-      const kept = prior ? ranges.findIndex(r =>
-        r.startContainer === prior.startContainer && r.startOffset === prior.startOffset) : -1;
-      index = kept >= 0 ? kept : isRefresh ? Math.min(index, ranges.length - 1) : 0;
-      step(pendingStep, !isRefresh || !prior || pendingStep !== 0);
+    for (const [line,from,to] of data.hits) {
+      const block = snapshot[line];
+      const range = block.editor || block.item ? null : hitRange(block,from,to);
+      if (block.editor || block.item || range) hits.push({block,range,from,to});
     }
-    pendingStep = 0;
+    if (!hits.length) {
+      message(pick("无匹配","No results"));
+      pending = 0;
+      return;
+    }
+    if (!editor && CSS.highlights) CSS.highlights.set("page-matches",new Highlight(...hits.map(h=>h.range).filter(Boolean)));
+    const kept = prior ? hits.findIndex(({range})=>range && range.startContainer === prior.startContainer && range.startOffset === prior.startOffset) : -1;
+    index = kept >= 0 ? kept : again ? Math.min(index,hits.length-1) : 0;
+    step(pending,!again || !!pending);
+    pending = 0;
   }
-
-  function search() {
-    failed = false;
+  function show(hit) {
+    if (editor) {
+      editor.setSelectionRange(hit.from,hit.to);
+      const before = editor.value.slice(0,hit.from).split("\n").length;
+      editor.scrollTop = before / editor.value.split("\n").length * editor.scrollHeight - editor.clientHeight/2;
+    } else if (hit.range) reveal(hit.range);
+  }
+  function step(delta,scroll = true) {
+    if (!hits.length) { if (timer || timeout) pending += delta; return; }
+    if (Math.abs(delta) === 60) index = Math.max(0,Math.min(hits.length-1,index+delta));
+    else index = (index + delta % hits.length + hits.length) % hits.length;
+    const hit = hits[index];
+    CSS.highlights?.delete("page-active");
+    if (hit.range && CSS.highlights) {
+      const active = new Highlight(hit.range);
+      active.priority = 2;
+      CSS.highlights.set("page-active",active);
+    }
+    if (scroll) show(hit);
+    const start = Math.floor(index/60)*60;
+    const rows = hits.slice(start,start+60).map(({block,from,to},i)=>{
+      const left = Math.max(0,from-38), right = Math.min(block.text.length,from+142);
+      const label = (left ? "…" : "") + block.text.slice(left,right) + (right < block.text.length ? "…" : "");
+      const offset = from-left+Number(left>0);
+      const item = block.item;
+      return {id:generation+":"+(start+i),kind:item ? "agent" : "page",label,
+        category:item ? (item.project ? pick("工作区","Project") : pick("对话","Chat")) : "#"+(start+i+1),
+        match:[offset,offset+Math.min(to-from,right-from)],path:item?.source || title};
+    });
+    publish({rows,terms:[query],filters:[],title,select:index-start,count:(index+1)+" / "+hits.length+(truncated ? "+" : ""),
+      status:"",previous:start>0,next:start+60<hits.length});
+  }
+  function search(event) {
     cancel();
-    reset();
-    if (!input.value) return;
-    count.textContent = "…";
-    timer = setTimeout(() => scan(false), 65);
+    clear();
+    failed = false;
+    query = event.query.slice(0,240);
+    options = {exact:!!event.exact,word:!!event.word,regex:!!event.regex};
+    index = 0;
+    if (!query) return message(pick("输入关键词，在当前页面中查找","Type to find text on this page"));
+    message("…");
+    timer = setTimeout(()=>scan(false),65);
   }
-
-  function open() {
-    const pane = document.querySelector(".workpane:not([hidden])");
-    const content = pane.querySelector("#rx, #ag-chat");
-    if (bar.hidden) {
-      previousFocus = document.activeElement;
-      roots = content ? [...pane.querySelectorAll("#rx, #xfer-compare-host, #ag-chat")]
-        : [pane, ...document.querySelectorAll(".parampane:not([hidden])")];
-      for (const root of roots) changed.observe(root, { subtree: true, childList: true,
-        characterData: true, attributes: true, attributeFilter: ["hidden", "open", "class"] });
-    }
-    selectionStart = null;
-    const selection = window.getSelection();
-    if (selection?.rangeCount && roots.some(root => root.contains(selection.getRangeAt(0).commonAncestorContainer))) {
-      const text = selection.toString();
-      if (text.trim() && text.length <= input.maxLength && !/[\r\n]/.test(text)) {
-        selectionStart = selection.getRangeAt(0).cloneRange();
-        input.value = text;
-        $("regex").setAttribute("aria-pressed", "false");
-        selection.removeAllRanges();
+  function dispatch(event) {
+    if (event.type === "close") return close();
+    if (event.type === "begin") {
+      publish = event.publish;
+      leave = event.leave;
+      tree = event.tree;
+      jump = event.jump;
+      onError = event.onError;
+      target();
+      const sel = window.getSelection();
+      if (event.query && sel?.rangeCount && roots.some(root=>root.contains(sel.getRangeAt(0).commonAncestorContainer))) {
+        origin = sel.getRangeAt(0).cloneRange();
+        sel.removeAllRanges();
       }
+      search(event);
+    } else if (publish && event.type === "query") search(event);
+    else if (publish && event.type === "step") step(event.delta);
+    else if (publish && event.type === "choose") {
+      const [version,i] = String(event.id).split(":").map(Number);
+      if (version !== generation || !hits[i]) return;
+      const hit = hits[i];
+      show(hit);
+      editor?.focus({preventScroll:true});
+      if (hit.range && CSS.highlights) {
+        const flash = new Highlight(hit.range);
+        CSS.highlights.set("kdock-match",flash);
+        setTimeout(()=>{ if (CSS.highlights.get("kdock-match") === flash) CSS.highlights.delete("kdock-match"); },3000);
+      }
+      close();
+      void leave().then(()=>hit.block.item && jump(hit.block.item)).catch(onError);
     }
-    input.placeholder = content?.id === "rx" ? pick("查找当前日志", "Find in current log")
-      : content ? pick("查找当前对话", "Find in conversation") : pick("页内查找", "Find in page");
-    for (const [id, title] of Object.entries({
-      case: pick("区分大小写", "Match case"), word: pick("全词匹配", "Whole words"),
-      regex: pick("正则表达式", "Regular expression"),
-      prev: pick("上一处", "Previous") + " (Shift+F3)", next: pick("下一处", "Next") + " (F3)",
-      close: pick("关闭", "Close") + " (Esc)",
-    })) {
-      $(id).title = title;
-      $(id).setAttribute("aria-label", title);
-    }
-    bar.hidden = false;
-    input.focus({ preventScroll: true });
-    input.select();
-    search();
   }
-
-  for (const id of ["case", "word", "regex"]) {
-    const button = $(id);
-    button.onclick = () => {
-      button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true"));
-      input.focus();
-      search();
-    };
+  function retarget() {
+    if (publish) queueMicrotask(()=>{ if (publish) { target(); search({query,...options}); } });
   }
-  input.oninput = event => { if (!event.isComposing) search(); };
-  input.oncompositionend = search;
-  $("prev").onclick = () => { step(-1); input.focus(); };
-  $("next").onclick = () => { step(1); input.focus(); };
-  $("close").onclick = () => close();
-  document.addEventListener("keydown", event => {
-    if (bar.hidden || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
-    if (document.querySelector(".modal:not([hidden]), .kdmodal")) return;
-    if (event.key === "Escape") close(bar.contains(document.activeElement));
-    else if (event.key === "F3" || (event.key === "Enter" && event.target === input)) step(event.shiftKey ? -1 : 1);
-    else return;
-    event.preventDefault();
-    event.stopImmediatePropagation();
-  }, true);
-  return { open, close, searchingLog, query: () => bar.hidden ? "" : input.value };
+  return {selection,dispatch,searchingLog,retarget};
 }

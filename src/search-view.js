@@ -40,7 +40,7 @@ export function bindSearchView(prefix, dispatch) {
     current = -1;
     list.hidden = false;
     input.setAttribute("aria-expanded","true");
-    scopes.hidden = !terms.length;
+    scopes.hidden = !terms.length || !filters.length;
     scopes.replaceChildren(...filters.map(({kind,label}) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -73,11 +73,17 @@ export function bindSearchView(prefix, dispatch) {
         const copy = document.createElement("span");
         copy.className = "search-copy";
         const label = document.createElement("b");
-        markText(label,row.label,terms);
+        if (row.match) {
+          const [start,end] = row.match;
+          const mark = document.createElement("mark");
+          mark.textContent = row.label.slice(start,end);
+          label.append(row.label.slice(0,start),mark,row.label.slice(end));
+        } else markText(label,row.label,terms);
         copy.append(label);
         if (!row.more) {
           const source = document.createElement("small");
-          markText(source,row.path,terms);
+          if (row.match) source.textContent = row.path;
+          else markText(source,row.path,terms);
           copy.append(source);
           option.title = row.label + "\n" + row.path;
         }
@@ -94,7 +100,7 @@ export function bindSearchView(prefix, dispatch) {
     }
     const selected = rows.findIndex(row => row.id === prior);
     highlight(rows.length ? Math.min(rows.length - 1, data.select ?? Math.max(0,selected)) : -1);
-    list.scrollTop = scroll;
+    if (data.select == null) list.scrollTop = scroll;
   }
 
   function choose(index) {
@@ -111,7 +117,8 @@ export function bindSearchView(prefix, dispatch) {
     input.addEventListener("blur", () => dispatch({type:"close"}));
     input.disabled = false;
   }
-  input.addEventListener("input", () => dispatch({type:"query", query:input.value}));
+  input.addEventListener("input", event => { if (!event.isComposing) dispatch({type:"query",query:input.value}); });
+  input.addEventListener("compositionend", () => dispatch({type:"query",query:input.value}));
   input.addEventListener("keydown", event => {
     if (event.isComposing) return;
     if (event.key === "Escape") {

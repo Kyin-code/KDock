@@ -805,7 +805,7 @@ export function initBatch(opts) {
     if (e.key === "Enter") { e.preventDefault(); btFindStep(e.shiftKey ? -1 : 1); }
     if (e.key === "Escape") { e.preventDefault(); box.focus(); }
   };
-  // The configurable app.find action focuses this editor's search field.
+  // F3 in the editor is local to the batch find/replace controls.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "F3" || e.defaultPrevented || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
     if (document.documentElement.dataset.tab !== "batch" || document.querySelector(".modal:not([hidden]), .kdmodal")) return;
