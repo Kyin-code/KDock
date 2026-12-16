@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.82 -->
+## v0.3.82
+
+### 新增
+
+- feat(agent): add local Agent Talk rooms and goal-driven collaboration
+
+### Dependencies
+
+- Update kdock-core to 0.3.82.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.81 -->
 ## v0.3.81
 
