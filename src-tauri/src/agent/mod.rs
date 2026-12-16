@@ -23,6 +23,7 @@ pub mod sandbox;
 pub mod schedule;
 pub mod terminal;
 pub mod search;
+pub mod talk;
 pub mod store;
 pub mod tools;
 

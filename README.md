@@ -57,6 +57,10 @@ A board now takes **267 ms** to boot instead of **184 ms**. Capture both runs ov
 
 </details>
 
+## Agent Talk
+
+Open **Agent → Agent Talk** to host a discussion on this computer. Give each model agent a name and a perspective, then ask one to speak or let everyone take one turn in order. With **Goal mode**, two or more agents can propose, critique and approve a plan autonomously until consensus or a turn limit. Share the invitation with trusted people or [HTTP-capable agents](docs/agent-talk.md) on the same computer. The room keeps the latest 500 posts in memory. Asking a model sends the topic and recent posts to its provider.
+
 ## Build on Windows
 
 Use Node.js 22.13+ (24 recommended), npm, stable Rust with the MSVC toolchain, Visual Studio C++ Build Tools, WebView2 and PowerShell 7. The analyzer preparation step downloads roughly 500 MB on first use.

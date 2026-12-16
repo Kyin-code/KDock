@@ -2213,6 +2213,15 @@ function closeTransientPopovers() {
   if (morePop) morePop.hidden = true;
 }
 
+let talkModule;
+function openTalk() {
+  talkModule ??= import("./agent-talk.js").then(({ mountTalk }) => mountTalk($("talk-root"), {
+    invoke, toast, ask: agAsk, confirm: agConfirm, english: () => LANG === "en",
+    configure: () => openSettings("model"),
+  })).catch(error => { talkModule = null; throw error; });
+  talkModule.then(talk => talk.show()).catch(error => toast(String(error)));
+}
+
 function showPane(tab, markRead = true) {
   if (tab !== shortcutCurrentTab()) pageFind?.retarget();
   closeTransientPopovers();
@@ -2255,6 +2264,7 @@ function showPane(tab, markRead = true) {
   if (tab === "flash") { flashSync(); flashBootstrap(); }
   if (tab === "capture" && capRefresh) capRefresh();
   if (tab === "agent") agOnShow();
+  if (tab === "talk") openTalk();
   if (tab === "batch") void initToolsPage("batch");
   if (tab === "calc" || tab === "datacalc") void initToolsPage("calc");
   if (tab === "logic") void initLogicPage();
@@ -9126,14 +9136,14 @@ window.kdockSyncDataLang = syncDataLang;
 
 // ---------------- 上下文帮助（分区 / 标题栏 / 设置） ----------------
 const HELP_PAGE_LABEL = {
-  link: "传输", cmds: "命令表", agent: "Agent", kb: "浏览器",
+  link: "传输", cmds: "命令表", agent: "Agent", talk: "Agent Talk", kb: "浏览器",
   upgrade: "固件升级", runtime: "运行结构", flash: "烧录", files: "文件管理", adb: "安卓 ADB",
   env: "环境配置", chart: "实时图表", seq: "中控编排", scope: "示波器",
   capture: "屏幕共享", logic: "逻辑分析仪", usb: "监听", batch: "批量文本",
   calc: "计算器", datacalc: "数据计算", debug: "调试",
 };
 const HELP_PAGE_ROOT = {
-  link: "help-transfer-start", cmds: "help-cmds", agent: "help-agent-chat",
+  link: "help-transfer-start", cmds: "help-cmds", agent: "help-agent-chat", talk: "help-agent-talk",
   kb: "help-kb-shared", upgrade: "help-upgrade-start", runtime: "help-runtime-start", flash: "help-flash-programmer",
   files: "help-files-start", adb: "help-adb-device", env: "help-env-first",
   chart: "help-chart-main", seq: "help-seq-links", scope: "help-scope-connect",
@@ -9571,6 +9581,7 @@ function openSettings(section = "general") {
 
 function closeSettings() {
   agNewProfile = false;
+  if (document.documentElement.dataset.tab === "talk") openTalk();
   if (shortcutSettingsUi && shortcutSettingsUi.stopRecording) shortcutSettingsUi.stopRecording();
   const m = document.getElementById("settings-modal");
   if (m) m.hidden = true;
@@ -14625,6 +14636,7 @@ function applyLang(lang) {
   const pg = $("tb-page");
   if (active && pg) { const p = TB_PAGES.find((x) => x[0] === active.dataset.tab); pg.textContent = p ? en(p[1]) : active.dataset.tab; }
   document.title = "KDock";
+  if (active?.dataset.tab === "talk") openTalk();
   // 下面这些都是"运行时拼出来的"文字，DOM 扫描扫不到它们，切语言要主动重画一次
   window.__langBusy = true;          // 重画时会走到 sqRenderCfg，靠这个标志避免反复进 applyLang
   // 每步单独兜底：任何一步抛错都不该让"最后那次 DOM 扫描"被跳过
@@ -14665,7 +14677,7 @@ function applyLang(lang) {
 }
 
 // ---------------- 自绘标题栏：菜单栏 + 窗口按钮 ----------------
-const TB_CORE_PAGES = [["link", "传输"], ["usb", "监听"], ["agent", "Agent"],
+const TB_CORE_PAGES = [["link", "传输"], ["usb", "监听"], ["agent", "Agent"], ["talk", "Agent Talk"],
   ["upgrade", "固件升级"], ["flash", "烧录"], ["files", "文件管理"], ["runtime", "运行结构"], ["env", "环境配置"]];
 const TB_ADV_PAGES = [["cmds", "命令表"], ["kb", "浏览器"], ["adb", "安卓 ADB"], ["debug", "调试"],
   ["scope", "示波器"], ["logic", "逻辑分析仪"], ["capture", "屏幕共享"],

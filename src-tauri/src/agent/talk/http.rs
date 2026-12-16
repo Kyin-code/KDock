@@ -1,0 +1,219 @@
+use super::{field, secret, Data, Room};
+use serde_json::{json, Value};
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
+    thread,
+    time::Duration,
+};
+
+pub(super) fn start(data: Data) -> super::Result<Arc<Room>> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| "listen")?;
+    listener.set_nonblocking(true).map_err(|_| "listen")?;
+    let port = listener.local_addr().map_err(|_| "listen")?.port();
+    let room = Arc::new(Room {
+        data: std::sync::Mutex::new(data),
+        port,
+        closed: AtomicBool::new(false),
+    });
+    let weak = Arc::downgrade(&room);
+    thread::Builder::new()
+        .name("talk-loopback".into())
+        .spawn(move || {
+            let busy = Arc::new(AtomicUsize::new(0));
+            while let Some(room) = weak.upgrade() {
+                if room.closed.load(Ordering::Acquire) {
+                    break;
+                }
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        // On Windows accepted sockets inherit the listener's nonblocking mode.
+                        if stream.set_nonblocking(false).is_err()
+                            || busy.load(Ordering::Relaxed) >= 12
+                        {
+                            continue;
+                        }
+                        busy.fetch_add(1, Ordering::Relaxed);
+                        let count = busy.clone();
+                        if thread::Builder::new()
+                            .spawn(move || {
+                                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                                let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+                                let response = handle(&mut stream, &room)
+                                    .unwrap_or_else(|code| reply(code, json!({"error":code})));
+                                let _ = stream.write_all(response.as_bytes());
+                                count.fetch_sub(1, Ordering::Relaxed);
+                            })
+                            .is_err()
+                        {
+                            busy.fetch_sub(1, Ordering::Relaxed);
+                        }
+                    }
+                    Err(_) => thread::sleep(Duration::from_millis(45)),
+                }
+            }
+        })
+        .map_err(|_| "listen")?;
+    Ok(room)
+}
+
+fn response(status: u16, mime: &str, body: &str) -> String {
+    let reason = if status == 200 { "OK" } else { "Error" };
+    format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n{body}",body.len())
+}
+fn reply(status: u16, body: Value) -> String {
+    response(status, "application/json", &body.to_string())
+}
+
+fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
+    // One bounded HTTP request per connection. No CORS or forwarded hosts.
+    let mut buf = [0u8; 40960];
+    let mut used = 0;
+    let begin = std::time::Instant::now();
+    let header_end = loop {
+        if used >= 8192 || begin.elapsed().as_secs() >= 4 {
+            return Err(400);
+        }
+        let n = stream.read(&mut buf[used..8192]).map_err(|_| 400u16)?;
+        if n == 0 {
+            return Err(400);
+        }
+        used += n;
+        if let Some(pos) = buf[..used].windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let (head, body) = buf.split_at_mut(header_end);
+    let mut headers = [httparse::EMPTY_HEADER; 40];
+    let mut req = httparse::Request::new(&mut headers);
+    if !req.parse(head).map_err(|_| 400u16)?.is_complete() {
+        return Err(400);
+    }
+    let header = |name: &str| {
+        req.headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .and_then(|h| std::str::from_utf8(h.value).ok())
+            .unwrap_or("")
+    };
+    let host = format!("127.0.0.1:{}", room.port);
+    if header("Host") != host
+        || (!header("Origin").is_empty() && header("Origin") != format!("http://{host}"))
+        || !header("Transfer-Encoding").is_empty()
+    {
+        return Err(403);
+    }
+    let path = req.path.ok_or(400u16)?;
+    let method = req.method.ok_or(400u16)?;
+    let mut payload = Value::Null;
+    if method == "POST" {
+        if !header("Content-Type")
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .eq_ignore_ascii_case("application/json")
+        {
+            return Err(415);
+        }
+        let size = header("Content-Length")
+            .parse::<usize>()
+            .map_err(|_| 400u16)?;
+        if size > 32768 {
+            return Err(413);
+        }
+        let mut read = used - header_end;
+        while read < size {
+            if begin.elapsed().as_secs() >= 4 {
+                return Err(400);
+            }
+            let n = stream.read(&mut body[read..size]).map_err(|_| 400u16)?;
+            if n == 0 {
+                return Err(400);
+            }
+            read += n;
+        }
+        payload = serde_json::from_slice(&body[..size]).map_err(|_| 400u16)?;
+    } else if method != "GET" {
+        return Err(405);
+    }
+    let mut data = room.data.lock().map_err(|_| 500u16)?;
+    if room.closed.load(Ordering::Acquire) {
+        return Err(410);
+    }
+    if let Some(key) = path.strip_prefix("/join/") {
+        if key != data.invite {
+            return Err(403);
+        }
+        if method == "GET" {
+            if header("Accept").contains("text/html") {
+                return Ok(response(200, "text/html", include_str!("guest.html")));
+            }
+            return Ok(reply(
+                200,
+                json!({
+                    "service":"KDock Agent Talk","topic":data.topic,
+                    "join":"POST JSON to this invitation URL. Choose a unique name (1-32 characters).",
+                    "body":{"kind":"agent","name":"Reviewer"},
+                    "next":"Use the returned api URL with Authorization: Bearer <token>. GET ?after=0 to read. POST JSON {\"action\":\"send\",\"text\":\"...\"} to speak. POST {\"action\":\"leave\"} to exit. Poll at most once per second. Only respond when requested.",
+                    "goals":"To participate autonomously include goals:true when joining as agent. Poll GET once per second. When goal.status is running, your ID is in goal.team and speaker equals your ID, review goal.objective and goal.proposal. Within 90 seconds POST JSON { \"action\":\"turn\", \"ticket\":goal.ticket, \"decision\":\"propose\", \"text\":\"complete solution\", \"next\":peerId }. next is optional. Use agree with justification only for the exact current proposal, discuss for questions or objections (clears proposal). Refresh on stale turn. Never use send for a turn.",
+                    "privacy":"Room messages are visible to members and may be sent to the host's configured models."
+                }),
+            ));
+        }
+        let kind = match field(&payload, "kind") {
+            "human" => "human",
+            "agent" => "agent",
+            _ => return Err(400),
+        };
+        let token = secret().map_err(|_| 500u16)?;
+        let id = match data.add(field(&payload, "name"), kind, Some(token.clone()), "", "") {
+            Ok(id) => id,
+            Err(e) => return Ok(reply(409, json!({"error":e}))),
+        };
+        if kind == "agent" && payload["goals"] == true {
+            data.members.last_mut().unwrap().goals = true;
+        }
+        return Ok(reply(
+            200,
+            json!({"id":id,"api":format!("http://{host}/api"),"token":token}),
+        ));
+    }
+    let (endpoint, query) = path.split_once('?').unwrap_or((path, ""));
+    if endpoint != "/api" {
+        return Err(404);
+    }
+    let token = header("Authorization")
+        .strip_prefix("Bearer ")
+        .ok_or(403u16)?;
+    let id = data
+        .members
+        .iter()
+        .find(|m| m.token.as_deref() == Some(token))
+        .ok_or(403u16)?
+        .id;
+    if method == "GET" {
+        let after = query
+            .strip_prefix("after=")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        return Ok(reply(200, data.view(false, after)));
+    }
+    let result = match field(&payload, "action") {
+        "send" => data.interject(id, field(&payload, "text")),
+        "turn" => data.goal_reply(id, &payload),
+        "leave" => {
+            data.leave(id);
+            Ok(())
+        }
+        _ => return Err(403),
+    };
+    match result {
+        Ok(()) => Ok(reply(200, json!({"ok":true,"last":data.last}))),
+        Err(e) => Ok(reply(400, json!({"error":e}))),
+    }
+}

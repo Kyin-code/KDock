@@ -160,7 +160,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [gdkx11-sys](https://crates.io/crates/gdkx11-sys/0.18.2) | 0.18.2 | Other targets | [gtk-rs/gtk3-rs](https://github.com/gtk-rs/gtk3-rs) | MIT |
 | [generic-array](https://crates.io/crates/generic-array/0.14.7) | 0.14.7 | Transitive | [fizyk20/generic-array](https://github.com/fizyk20/generic-array) | MIT |
 | [getrandom](https://crates.io/crates/getrandom/0.2.17) | 0.2.17 | Transitive | [rust-random/getrandom](https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 |
-| [getrandom](https://crates.io/crates/getrandom/0.3.4) | 0.3.4 | Transitive | [rust-random/getrandom](https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 |
+| [getrandom](https://crates.io/crates/getrandom/0.3.4) | 0.3.4 | Direct | [rust-random/getrandom](https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 |
 | [getrandom](https://crates.io/crates/getrandom/0.4.3) | 0.4.3 | Transitive | [rust-random/getrandom](https://github.com/rust-random/getrandom) | MIT OR Apache-2.0 |
 | [gif](https://crates.io/crates/gif/0.13.3) | 0.13.3 | Transitive | [image-rs/image-gif](https://github.com/image-rs/image-gif) | MIT OR Apache-2.0 |
 | [gio](https://crates.io/crates/gio/0.18.4) | 0.18.4 | Other targets | [gtk-rs/gtk-rs-core](https://github.com/gtk-rs/gtk-rs-core) | MIT |
@@ -185,7 +185,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [http](https://crates.io/crates/http/1.5.0) | 1.5.0 | Transitive | [hyperium/http](https://github.com/hyperium/http) | MIT OR Apache-2.0 |
 | [http-body](https://crates.io/crates/http-body/1.1.0) | 1.1.0 | Other targets | [hyperium/http-body](https://github.com/hyperium/http-body) | MIT |
 | [http-body-util](https://crates.io/crates/http-body-util/0.1.4) | 0.1.4 | Other targets | [hyperium/http-body](https://github.com/hyperium/http-body) | MIT |
-| [httparse](https://crates.io/crates/httparse/1.10.1) | 1.10.1 | Other targets | [seanmonstar/httparse](https://github.com/seanmonstar/httparse) | MIT OR Apache-2.0 |
+| [httparse](https://crates.io/crates/httparse/1.10.1) | 1.10.1 | Direct | [seanmonstar/httparse](https://github.com/seanmonstar/httparse) | MIT OR Apache-2.0 |
 | [hybrid-array](https://crates.io/crates/hybrid-array/0.4.15) | 0.4.15 | Transitive | [RustCrypto/hybrid-array](https://github.com/RustCrypto/hybrid-array) | MIT OR Apache-2.0 |
 | [hyper](https://crates.io/crates/hyper/1.11.0) | 1.11.0 | Other targets | [hyperium/hyper](https://github.com/hyperium/hyper) | MIT |
 | [hyper-util](https://crates.io/crates/hyper-util/0.1.20) | 0.1.20 | Other targets | [hyperium/hyper-util](https://github.com/hyperium/hyper-util) | MIT |

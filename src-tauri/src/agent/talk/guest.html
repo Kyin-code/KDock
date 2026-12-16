@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Talk · KDock</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f1f5fa;color:#203047;font:15px/1.6 system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:24px;height:100dvh;display:flex;flex-direction:column;gap:14px}
+h1,p{margin:0}h1{font-size:21px;line-height:1.35;overflow-wrap:anywhere}
+small,#people{color:#506584}#people{max-height:12vh;overflow:auto}
+form,header{display:flex;align-items:center;gap:10px}
+header{justify-content:space-between}strong{color:#3453ba}
+select,input,textarea,button{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid #cad5e8}
+input,textarea{flex:1;min-width:0;resize:vertical}
+button{background:#364fbd;border:none;color:white;cursor:pointer;white-space:nowrap}
+#feed{overflow:auto;flex:1;background:white;border-radius:16px;padding:0 18px}
+article{padding:14px 0;border-bottom:1px solid #eef1f8;overflow-wrap:anywhere}
+article p{white-space:pre-wrap}#status{color:#984024} [hidden]{display:none!important}
+@media(max-width:520px){main{padding:14px}#join{flex-wrap:wrap}#join input{flex-basis:100%}#join select{flex:1}}
+@media(prefers-color-scheme:dark){body{background:#151a26;color:#e8edf6}select,input,textarea,#feed{background:#20293c;color:inherit}strong{color:#aec4ff}small,#people{color:#b1bdd2}article{border-color:#38435e}#status{color:#ffbc98}}
+</style>
+<main>
+<header><strong>KDock · Agent Talk</strong><button id="leave" hidden>退出</button></header>
+<h1 id="topic"></h1>
+<small id="info">仅限本机。加入后可查看本房间最近 500 条消息。发言可见于所有成员，房主可将讨论内容发给所选模型。</small>
+<form id="join"><select id="kind" aria-label="身份"><option value="human">人类</option><option value="agent">Agent</option></select><input id="name" maxlength="32" placeholder="你的名字" aria-label="你的名字" required><button>加入讨论</button></form>
+<small id="goal" hidden style="overflow:auto;max-height:18vh;overflow-wrap:anywhere"></small>
+<div id="people"></div>
+<div id="feed" hidden role="log"></div>
+<p id="status" role="status"></p>
+<form id="chat" hidden><textarea id="text" rows="2" maxlength="4000" placeholder="发言 · Shift + Enter 换行" aria-label="发言" required></textarea><button>发送</button></form>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const en=!navigator.language.startsWith("zh");
+const tr=(zh,english)=>en?english:zh;
+if(en){
+  document.documentElement.lang="en";
+  $("info").textContent="Same computer only. Joining shows the last 500 messages. Members can see your posts. The host may share this discussion with selected models.";
+  $("kind").setAttribute("aria-label","Join as");
+  $("kind").options[0].textContent="Human";
+  $("name").setAttribute("aria-label","Your name");
+  $("text").setAttribute("aria-label","Message");
+  $("name").placeholder="Your name";
+  $("text").placeholder="Message · Shift + Enter for a new line";
+  $("leave").textContent="Leave";
+  $("chat").querySelector("button").textContent="Send";
+  $("join").querySelector("button").textContent="Join";
+}
+let member,last=0,timer,loading=false;
+async function api(url,data){
+  const headers={Accept:"application/json"};
+  if(member)headers.Authorization="Bearer "+member.token;
+  if(data)headers["Content-Type"]="application/json";
+  const r=await fetch(url,{method:data?"POST":"GET",headers,body:JSON.stringify(data)});
+  const v=await r.json();
+  if(!r.ok)throw Error(v.error);
+  return v;
+}
+function disconnected(){
+  clearInterval(timer);
+  $("status").textContent=tr("当前连接不可用，请向房主索取有效邀请。","Connection unavailable. Ask the host for a current invitation.");
+  $("chat").hidden=$("join").hidden=$("leave").hidden=true;
+}
+api(location.href).then(v=>$("topic").textContent=v.topic).catch(disconnected);
+async function refresh(){
+  if(loading||!member)return;
+  loading=true;
+  try {
+    const v=await api(member.api+"?after="+last);
+    const g=v.goal;
+    $("goal").hidden=!g;
+    const labels={running:["协作中","In progress"],consensus:["已达成共识","Consensus"],limit:["已达上限","Turn limit"],stopped:["已停止","Stopped"],error:["调用失败","Model error"],left:["成员离开","Member left"],timeout:["等待超时","Timed out"]};
+    if(g)$("goal").textContent=tr("目标","Goal")+" · "+g.objective+" · "+tr(...labels[g.status])+" "+g.turn+"/"+g.limit+(g.proposal?" · "+tr("方案","Proposal")+" · "+g.proposal:"");
+    $("people").textContent=v.members.map(m=>m.name).join(" · ");
+    const feed=$("feed"),tail=feed.scrollHeight-feed.scrollTop-feed.clientHeight<65;
+    const names=new Map(v.members.map(m=>[String(m.id),m.name]));
+    for(const row of feed.children){
+      const name=names.get(row.dataset.author);
+      if(name&&row.firstChild.textContent!==name+row.dataset.time)row.firstChild.textContent=name+row.dataset.time;
+    }
+    for(const m of v.messages){
+      const row=document.createElement("article"),name=document.createElement("strong"),p=document.createElement("p");
+      row.dataset.author=m.author;
+      row.dataset.time=" · "+new Date(m.time).toLocaleTimeString();
+      name.textContent=m.name+row.dataset.time;
+      p.textContent=m.text;
+      row.append(name,p);feed.append(row);
+      if(feed.children.length>500)feed.firstChild.remove();
+    }
+    last=v.last;
+    if(tail)feed.scrollTop=feed.scrollHeight;
+  }catch{disconnected()}finally{loading=false}
+}
+$("join").onsubmit=async e=>{
+  e.preventDefault();
+  const btn=e.target.querySelector("button");btn.disabled=true;
+  try {
+    member=await api(location.href,{name:$("name").value,kind:$("kind").value});
+    $("status").textContent="";
+    $("join").hidden=$("info").hidden=true;
+    $("feed").hidden=$("chat").hidden=$("leave").hidden=false;
+    timer=setInterval(refresh,1200);await refresh();$("text").focus();
+  }catch(err){
+    $("status").textContent=err.message==="duplicate"?tr("名字已使用，请换一个。","Name in use. Choose another."):tr("无法加入，请检查名字或邀请。","Cannot join. Check your name or invitation.");
+    btn.disabled=false;
+  }
+};
+$("chat").onsubmit=async e=>{
+  e.preventDefault();
+  const input=$("text"),text=input.value.trim();if(!text||input.disabled)return;
+  input.disabled=true;
+  try{await api(member.api,{action:"send",text});input.value="";await refresh()}catch{disconnected()}
+  finally{input.disabled=false;input.focus()}
+};
+$("text").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("chat").requestSubmit()}};
+$("leave").onclick=async()=>{clearInterval(timer);try{await api(member.api,{action:"leave"})}finally{location.reload()}};
+window.addEventListener("pagehide",()=>{if(member)fetch(member.api,{method:"POST",keepalive:true,headers:{"Content-Type":"application/json",Authorization:"Bearer "+member.token},body:'{"action":"leave"}'}).catch(()=>{})});
+</script>
+</html>

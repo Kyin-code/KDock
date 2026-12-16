@@ -5845,6 +5845,7 @@ pub fn run() {
         .manage(Arc::new(debug::DebugState::default()))
         .manage(Arc::new(MainLinks::new()))
         .manage(Arc::new(agent::AgentState::default()))
+        .manage(agent::talk::Talk::default())
         .invoke_handler(tauri::generate_handler![
             list_ports,
             main_slot_ensure,
@@ -6023,6 +6024,7 @@ pub fn run() {
                 remote_screen::rs_ffmpeg,
             // ── Agent ──
             agent::agent_config_get,
+            agent::talk::agent_talk,
             agent::agent_provider_save,
             agent::agent_provider_delete,
             agent::agent_provider_set_active,

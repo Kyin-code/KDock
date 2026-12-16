@@ -57,6 +57,10 @@
 
 </details>
 
+## Agent Talk
+
+从 **Agent → Agent Talk** 创建本机讨论室。为每个内置 Agent 选择模型、名字和角色，点名发言或让它们依次讨论一轮。使用 **目标协作** 时，两位以上 Agent 可自主提案、质疑和评审，直至全员认可同一方案或达到发言上限。复制邀请链接即可邀请同一台电脑上的人和[支持 HTTP 的外部 Agent](docs/agent-talk.md) 加入。房间仅在内存中保留最近 500 条发言。请只向可信成员分享链接，调用模型时会把主题和最近发言发给对应的模型服务。
+
 ## 在 Windows 上构建
 
 准备 Node.js 22.13 及以上版本（推荐 24）、npm、稳定版 Rust MSVC 工具链、Visual Studio C++ 生成工具、WebView2 和 PowerShell 7。首次准备分析器约需下载 500 MB。

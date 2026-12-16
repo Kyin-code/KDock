@@ -824,6 +824,10 @@
             <button class="navitem" data-tab="agent" title="和 KDock 一起工作"><svg class="navico" aria-hidden="true"><use href="#ni-sparkles"></use></svg><span>Agent</span><span id="ag-nav-unread" hidden></span></button>
             <button id="ag-ws-new" class="navmini" title="新建工作区（选一个目录）"><svg class="navico" aria-hidden="true"><use href="#ni-folder-plus"></use></svg></button>
           </div>
+          <button class="navitem talk-nav" data-tab="talk" title="Agent Talk">
+            <svg class="navico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16H7l-4 3V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2"/><path d="M12 10h8a2 2 0 0 1 2 2v9l-4-3h-6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z"/></svg>
+            <span>Agent Talk</span>
+          </button>
           <div id="ag-nav-tree" class="navsub"></div>
         </div>
         <div class="navsec">
@@ -1088,6 +1092,7 @@
         </div>
 
         <!-- Agent：对话 + 工具调用 -->
+        <div class="workpane" id="talk-root" data-work="talk" hidden></div>
         <div class="workpane" data-work="agent" hidden>
           <div class="trow">
             <span id="ag-title" class="agtitle">和 KDock 一起工作</span>

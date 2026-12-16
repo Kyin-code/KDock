@@ -2231,6 +2231,8 @@ dependencies = [
  "crc32fast",
  "des",
  "digest",
+ "getrandom 0.3.4",
+ "httparse",
  "image 0.24.9",
  "kdock-core",
  "md-5",

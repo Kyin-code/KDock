@@ -311,11 +311,16 @@ try {
         bodyOverflow: document.documentElement.scrollWidth - window.innerWidth,
       };
     }, tab);
-    if (!state.work || !state.param) throw new Error(`${tab}: missing work/param pane ${JSON.stringify(state)}`);
+    // Talk owns its member panel inside the work pane and hides the global parameter column.
+    if (tab === "talk") {
+      assert.equal(state.work, "talk");
+      assert.equal(state.param, "");
+      assert.equal(await page.locator(".split > .params").isVisible(), false);
+    } else if (!state.work || !state.param) throw new Error(`${tab}: missing work/param pane ${JSON.stringify(state)}`);
     if (state.workSize[0] < 80 || state.workSize[1] < 80) {
       throw new Error(`${tab}: work pane collapsed ${JSON.stringify(state)}`);
     }
-    if (state.paramSize[0] < 120 || state.paramSize[1] < 40) {
+    if (tab !== "talk" && (state.paramSize[0] < 120 || state.paramSize[1] < 40)) {
       throw new Error(`${tab}: param pane collapsed ${JSON.stringify(state)}`);
     }
     if (state.bodyOverflow > 2) throw new Error(`${tab}: page overflows horizontally by ${state.bodyOverflow}px`);
@@ -1715,7 +1720,8 @@ try {
       if (!state.work || state.workSize[0] < 80 || state.workSize[1] < 80) {
         throw new Error(`${profile.name}/${tab}: work pane collapsed ${JSON.stringify(state)}`);
       }
-      if (!state.param) throw new Error(`${profile.name}/${tab}: parameter pane missing`);
+      if (tab === "talk") assert.equal(state.param, "");
+      else if (!state.param) throw new Error(`${profile.name}/${tab}: parameter pane missing`);
       if (state.bodyOverflow > 2) {
         throw new Error(`${profile.name}/${tab}: body overflows by ${state.bodyOverflow}px`);
       }

@@ -1,0 +1,166 @@
+import assert from "node:assert/strict";
+import {existsSync} from "node:fs";
+import {createServer} from "vite";
+import {chromium} from "playwright-core";
+import {mockDesktop} from "./mock-desktop.mjs";
+
+const executablePath=["C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe","C:/Program Files/Microsoft/Edge/Application/msedge.exe"].find(existsSync);
+const browser=await chromium.launch({headless:true,executablePath});
+let server;
+async function guestTest(invite){
+  const page=await browser.newPage({viewport:{width:390,height:780},locale:"zh-CN"});
+  page.setDefaultTimeout(8000);
+  const info=await (await fetch(invite)).json();
+  assert.equal(info.service,"KDock Agent Talk");
+  const {api,token}=await (await fetch(invite,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(info.body)})).json();
+  assert.ok(token);
+  const headers={Authorization:"Bearer "+token,"Content-Type":"application/json"};
+  await page.goto(invite);
+  await page.fill("#name","同事");
+  await page.click("#join button");
+  await page.waitForSelector("#chat:visible");
+  await page.fill("#text","先给一个建议");
+  await page.press("#text","Enter");
+  await page.getByText("先给一个建议").waitFor();
+  const data=await (await fetch(api,{headers})).json();
+  assert.equal(data.messages[0].name,"同事");
+  assert.equal(data.messages[0].text,"先给一个建议");
+  const sent=await fetch(api,{method:"POST",headers,body:JSON.stringify({action:"send",text:"<b>review</b>"})});
+  assert.equal(sent.status,200);
+  await page.getByText("<b>review</b>").waitFor();
+  assert.equal(await page.locator("#feed b").count(),0);
+  assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  await page.click("#leave");
+  await page.waitForSelector("#join:visible");
+  const after=await (await fetch(api,{headers})).json();
+  assert.equal(after.members.length,2);
+  console.log("Guest browser and external HTTP agent exchanged posts on loopback");
+}
+
+async function hostTest(lang){
+  const page=await browser.newPage({viewport:{width:1300,height:840},locale:lang,reducedMotion:"reduce"});
+  await mockDesktop(page,{mode:lang==="en"?"dark":"light"},lang);
+  page.setDefaultTimeout(10000);
+  const errors=[];
+  page.on("pageerror",e=>errors.push(e.message));
+  await page.addInitScript(()=>{
+    const b=window.__TAURI_INTERNALS__,invoke=b.invoke;
+    let room=null;
+    window.actions=[];
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>{window.copy=text;}}});
+    b.invoke=async(cmd,args)=>{
+      if(cmd==="agent_config_get"){
+        const config=await invoke.call(b,cmd,args);
+        return {...config,providers:[{id:"local",name:"Local",model:"Demo"}],activeId:"local"};
+      }
+      if(cmd!=="agent_talk")return invoke.call(b,cmd,args);
+      const r=args.request;
+      window.actions.push(r.op);
+      if(r.op==="create")room={topic:r.topic,members:[{name:r.name,id:1,kind:"host"}],revision:1,messages:[],last:0,errors:[]};
+      if(r.op==="close")room=null;
+      if(!room)return null;
+      if(r.op==="invite")return "mock-invitation";
+      if(r.op==="read" && r.revision===room.revision && !(room.speaker && window.finishGoal))return {unchanged:true};
+      if(r.op==="add")room.members.push({...r,kind:"model",id:room.members.length+1});
+      if(r.op==="rename")room.members.find(m=>m.id===r.id).name=r.name;
+      if(r.op==="remove")room.members=room.members.filter(m=>m.id!==r.id);
+      const post=(m,text)=>room.messages.push({name:m.name,kind:m.kind,id:++room.last,author:m.id,time:Date.now(),text});
+      if(r.op==="send")post(room.members[0],r.text);
+      if(r.op==="round")for(const m of room.members.filter(m=>m.kind==="model"&&(!r.id||r.id===m.id)))post(m,m.role);
+      if(r.op==="goal"){
+        if(r.limit!==6)throw Error("Unexpected goal turn limit");
+        room.speaker=2;
+        room.goal={objective:r.objective,team:[2,3],limit:r.limit,turn:1,approvals:[],status:"running"};
+      }
+      if(r.op==="stop"){
+        room.speaker=null;
+        room.goal.status="stopped";
+      }
+      if(r.op==="read" && room.speaker && window.finishGoal){
+        room.speaker=null;
+        const proposal="先识别可用串口，再预览参数。用首次连接成功率验证。";
+        room.goal={...room.goal,turn:2,approvals:[2,3],status:"consensus",proposal};
+        post(room.members[1],proposal);
+        Object.assign(room.messages.at(-1),{decision:"propose",next:3});
+        post(room.members[2],"同意。预览可以帮助发现参数错误。");
+        room.messages.at(-1).decision="agree";
+      }
+      room.revision++;
+      return structuredClone({...room,messages:room.messages.filter(m=>m.id>r.after)});
+    };
+  });
+  await page.goto("http://127.0.0.1:"+server.httpServer.address().port+"/");
+  await page.waitForFunction(()=>window.__xferTabs);
+  await page.click('[data-tab="talk"].navitem');
+  await page.waitForSelector("#talk-create:visible");
+  assert.equal(await page.locator(".navitem[data-tab=agent].active").count(),0);
+  if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-lobby-"+lang+".png"});
+  await page.fill("#talk-topic","让第一次串口调试更简单");
+  await page.fill("#talk-name","星河");
+  await page.click("#talk-create button");
+  for(const [name,idea] of [["小满","先自动识别可用串口，再显示设备名称，减少第一次配置时的猜测。"],["晴川","可以增加连接前预览，列出波特率和校验位，帮助新用户核对。"]]){
+    await page.fill("#talk-agent",name);
+    await page.fill("#talk-role",idea);
+    await page.click("#talk-add-button");
+    await page.locator("#talk-list").getByText(name).waitFor();
+  }
+  await page.fill("#talk-message","如果只改一个地方，你们会先做什么？");
+  await page.press("#talk-message","Enter");
+  await page.click("#talk-round");
+  await page.waitForSelector(".talk-post:nth-child(3)");
+  await page.click("#talk-invite");
+  assert.equal(await page.evaluate(()=>window.copy),"mock-invitation");
+  await page.locator(".talk-person").nth(1).getByText("✎").click();
+  await page.fill("#ag-dlg-input","言夏");
+  await page.click("#ag-dlg-ok");
+  await page.locator("#talk-feed").getByText("言夏").waitFor();
+  await page.click(".navitem[data-tab=link]");
+  await page.click(".navitem[data-tab=talk]");
+  await page.waitForSelector("#talk-room:visible");
+  assert.equal(await page.locator(".talk-post").count(),3);
+  if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-room-"+lang+".png"});
+  await page.click("#talk-goal");
+  await page.fill("#talk-objective","给出一个改进方案和可量化的验证方式");
+  await page.fill("#talk-limit","6");
+  await page.click("#talk-start");
+  await page.getByText(lang==="en"?"Stop goal":"停止协作",{exact:true}).waitFor();
+  await page.click("#talk-round");
+  await page.locator("#talk-progress-title").filter({hasText:lang==="en"?"Stopped":"已停止"}).waitFor();
+  await page.click("#talk-goal");
+  await page.click("#talk-start");
+  await page.evaluate(()=>window.finishGoal=true);
+  await page.locator("#talk-progress-title").filter({hasText:lang==="en"?"Consensus":"已达成共识"}).waitFor();
+  assert.match(await page.innerText("#talk-proposal"),/连接成功率/);
+  assert.match(await page.locator(".talk-decision").first().innerText(),/晴川/);
+  if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-goal-"+lang+".png"});
+  for(const [width,height] of [[900,600],[720,550]]){
+    await page.setViewportSize({width,height});
+    if(await page.locator("#talk-members").isVisible()){
+      await page.click("#talk-members");
+      assert.ok(await page.locator("#talk-side").isVisible());
+      await page.click("#talk-members");
+    }
+    await page.click("#talk-goal");
+    assert.ok(await page.evaluate(()=>{const p=document.querySelector("#talk-plan");return p.scrollWidth<=p.clientWidth+1;}));
+    await page.click("#talk-dismiss");
+    assert.ok(await page.evaluate(()=>["#talk-room","#talk-compose",".talk-bar"].every(s=>{
+      const el=document.querySelector(s);
+      return el.scrollWidth<=el.clientWidth+1;
+    })));
+  }
+  await page.click("#talk-close");
+  await page.click("#ag-dlg-ok");
+  await page.waitForSelector("#talk-lobby:visible");
+  assert.equal(await page.locator(".talk-post").count(),0);
+  assert.deepEqual(errors,[]);
+  await page.close();
+  console.log(lang,"host navigation, models, posting, rename, layout and end passed");
+}
+try{
+  if(process.env.KDOCK_TEST_TALK_URL)await guestTest(process.env.KDOCK_TEST_TALK_URL);
+  else {
+    server=await createServer({server:{host:"127.0.0.1",port:0,strictPort:false},logLevel:"error"});
+    await server.listen();
+    for(const lang of ["zh","en"])await hostTest(lang);
+  }
+}finally{await server?.close();await browser.close();}
