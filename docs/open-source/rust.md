@@ -9,6 +9,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | Package | Version | Scope | Upstream repository | License |
 | --- | --- | --- | --- | --- |
 | [adler2](https://crates.io/crates/adler2/2.0.1) | 2.0.1 | Transitive | [oyvindln/adler2](https://github.com/oyvindln/adler2) | 0BSD OR MIT OR Apache-2.0 |
+| [ahash](https://crates.io/crates/ahash/0.8.17) | 0.8.17 | Transitive | [tkaitchuck/ahash](https://github.com/tkaitchuck/ahash) | MIT OR Apache-2.0 |
 | [aho-corasick](https://crates.io/crates/aho-corasick/1.1.5) | 1.1.5 | Transitive | [BurntSushi/aho-corasick](https://github.com/BurntSushi/aho-corasick) | Unlicense OR MIT |
 | [alloc-no-stdlib](https://crates.io/crates/alloc-no-stdlib/3.0.0) | 3.0.0 | Transitive | [dropbox/rust-alloc-no-stdlib](https://github.com/dropbox/rust-alloc-no-stdlib) | BSD-3-Clause |
 | [alloc-stdlib](https://crates.io/crates/alloc-stdlib/0.3.0) | 0.3.0 | Transitive | [dropbox/rust-alloc-no-stdlib](https://github.com/dropbox/rust-alloc-no-stdlib) | BSD-3-Clause |
@@ -127,6 +128,8 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [event-listener](https://crates.io/crates/event-listener/5.4.2) | 5.4.2 | Other targets | [smol-rs/event-listener](https://github.com/smol-rs/event-listener) | Apache-2.0 OR MIT |
 | [event-listener-strategy](https://crates.io/crates/event-listener-strategy/0.5.4) | 0.5.4 | Other targets | [smol-rs/event-listener-strategy](https://github.com/smol-rs/event-listener-strategy) | Apache-2.0 OR MIT |
 | [exr](https://crates.io/crates/exr/1.74.2) | 1.74.2 | Transitive | [johannesvollmer/exrs](https://github.com/johannesvollmer/exrs) | BSD-3-Clause |
+| [fallible-iterator](https://crates.io/crates/fallible-iterator/0.3.0) | 0.3.0 | Transitive | [sfackler/rust-fallible-iterator](https://github.com/sfackler/rust-fallible-iterator) | MIT/Apache-2.0 |
+| [fallible-streaming-iterator](https://crates.io/crates/fallible-streaming-iterator/0.1.9) | 0.1.9 | Transitive | [sfackler/fallible-streaming-iterator](https://github.com/sfackler/fallible-streaming-iterator) | MIT/Apache-2.0 |
 | [fastrand](https://crates.io/crates/fastrand/2.5.0) | 2.5.0 | Transitive | [smol-rs/fastrand](https://github.com/smol-rs/fastrand) | Apache-2.0 OR MIT |
 | [fdeflate](https://crates.io/crates/fdeflate/0.3.7) | 0.3.7 | Transitive | [image-rs/fdeflate](https://github.com/image-rs/fdeflate) | MIT OR Apache-2.0 |
 | [field-offset](https://crates.io/crates/field-offset/0.3.6) | 0.3.6 | Other targets | [Diggsey/rust-field-offset](https://github.com/Diggsey/rust-field-offset) | MIT OR Apache-2.0 |
@@ -175,7 +178,9 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [gtk3-macros](https://crates.io/crates/gtk3-macros/0.18.2) | 0.18.2 | Other targets | [gtk-rs/gtk3-rs](https://github.com/gtk-rs/gtk3-rs) | MIT |
 | [half](https://crates.io/crates/half/2.7.1) | 2.7.1 | Transitive | [VoidStarKat/half-rs](https://github.com/VoidStarKat/half-rs) | MIT OR Apache-2.0 |
 | [hashbrown](https://crates.io/crates/hashbrown/0.12.3) | 0.12.3 | Transitive | [rust-lang/hashbrown](https://github.com/rust-lang/hashbrown) | MIT OR Apache-2.0 |
+| [hashbrown](https://crates.io/crates/hashbrown/0.14.5) | 0.14.5 | Transitive | [rust-lang/hashbrown](https://github.com/rust-lang/hashbrown) | MIT OR Apache-2.0 |
 | [hashbrown](https://crates.io/crates/hashbrown/0.17.1) | 0.17.1 | Transitive | [rust-lang/hashbrown](https://github.com/rust-lang/hashbrown) | MIT OR Apache-2.0 |
+| [hashlink](https://crates.io/crates/hashlink/0.9.1) | 0.9.1 | Transitive | [kyren/hashlink](https://github.com/kyren/hashlink) | MIT OR Apache-2.0 |
 | [heck](https://crates.io/crates/heck/0.4.1) | 0.4.1 | Other targets | [withoutboats/heck](https://github.com/withoutboats/heck) | MIT OR Apache-2.0 |
 | [heck](https://crates.io/crates/heck/0.5.0) | 0.5.0 | Transitive | [withoutboats/heck](https://github.com/withoutboats/heck) | MIT OR Apache-2.0 |
 | [hermit-abi](https://crates.io/crates/hermit-abi/0.3.9) | 0.3.9 | Other targets | [hermit-os/hermit-rs](https://github.com/hermit-os/hermit-rs) | MIT OR Apache-2.0 |
@@ -237,6 +242,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [libloading](https://crates.io/crates/libloading/0.7.4) | 0.7.4 | Other targets | [nagisa/rust_libloading](https://github.com/nagisa/rust_libloading) | ISC |
 | [libm](https://crates.io/crates/libm/0.2.16) | 0.2.16 | Transitive | [rust-lang/compiler-builtins](https://github.com/rust-lang/compiler-builtins) | MIT |
 | [libredox](https://crates.io/crates/libredox/0.1.25) | 0.1.25 | Other targets | [gitlab.redox-os.org/redox-os/libredox](https://gitlab.redox-os.org/redox-os/libredox) | MIT |
+| [libsqlite3-sys](https://crates.io/crates/libsqlite3-sys/0.30.1) | 0.30.1 | Transitive | [rusqlite/rusqlite](https://github.com/rusqlite/rusqlite) | MIT |
 | [libudev](https://crates.io/crates/libudev/0.3.0) | 0.3.0 | Other targets | [dcuddeback/libudev-rs](https://github.com/dcuddeback/libudev-rs) | MIT |
 | [libudev-sys](https://crates.io/crates/libudev-sys/0.1.4) | 0.1.4 | Other targets | [dcuddeback/libudev-sys](https://github.com/dcuddeback/libudev-sys) | MIT |
 | [libwayshot](https://crates.io/crates/libwayshot/0.2.0) | 0.2.0 | Other targets | [git.sr.ht/~shinyzenith/wayshot](https://git.sr.ht/~shinyzenith/wayshot) | BSD-2-Clause |
@@ -307,7 +313,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [pin-project-lite](https://crates.io/crates/pin-project-lite/0.2.17) | 0.2.17 | Transitive | [taiki-e/pin-project-lite](https://github.com/taiki-e/pin-project-lite) | Apache-2.0 OR MIT |
 | [pin-utils](https://crates.io/crates/pin-utils/0.1.1) | 0.1.1 | Other targets | [rust-lang/pin-utils](https://github.com/rust-lang/pin-utils) | MIT OR Apache-2.0 |
 | [piper](https://crates.io/crates/piper/0.2.5) | 0.2.5 | Other targets | [smol-rs/piper](https://github.com/smol-rs/piper) | MIT OR Apache-2.0 |
-| [pkg-config](https://crates.io/crates/pkg-config/0.3.33) | 0.3.33 | Other targets | [rust-lang/pkg-config-rs](https://github.com/rust-lang/pkg-config-rs) | MIT OR Apache-2.0 |
+| [pkg-config](https://crates.io/crates/pkg-config/0.3.33) | 0.3.33 | Transitive | [rust-lang/pkg-config-rs](https://github.com/rust-lang/pkg-config-rs) | MIT OR Apache-2.0 |
 | [plist](https://crates.io/crates/plist/1.10.1) | 1.10.1 | Transitive | [ebarnard/rust-plist](https://github.com/ebarnard/rust-plist) | MIT |
 | [png](https://crates.io/crates/png/0.17.16) | 0.17.16 | Transitive | [image-rs/image-png](https://github.com/image-rs/image-png) | MIT OR Apache-2.0 |
 | [png](https://crates.io/crates/png/0.18.1) | 0.18.1 | Transitive | [image-rs/image-png](https://github.com/image-rs/image-png) | MIT OR Apache-2.0 |
@@ -349,6 +355,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [reqwest](https://crates.io/crates/reqwest/0.13.5) | 0.13.5 | Other targets | [seanmonstar/reqwest](https://github.com/seanmonstar/reqwest) | MIT OR Apache-2.0 |
 | [rfd](https://crates.io/crates/rfd/0.16.0) | 0.16.0 | Transitive | [PolyMeilex/rfd](https://github.com/PolyMeilex/rfd) | MIT |
 | [ring](https://crates.io/crates/ring/0.17.14) | 0.17.14 | Transitive | [briansmith/ring](https://github.com/briansmith/ring) | Apache-2.0 AND ISC |
+| [rusqlite](https://crates.io/crates/rusqlite/0.32.1) | 0.32.1 | Direct | [rusqlite/rusqlite](https://github.com/rusqlite/rusqlite) | MIT |
 | [rustc-hash](https://crates.io/crates/rustc-hash/2.1.3) | 2.1.3 | Transitive | [rust-lang/rustc-hash](https://github.com/rust-lang/rustc-hash) | Apache-2.0 OR MIT |
 | [rustc_version](https://crates.io/crates/rustc_version/0.4.1) | 0.4.1 | Transitive | [djc/rustc-version-rs](https://github.com/djc/rustc-version-rs) | MIT OR Apache-2.0 |
 | [rustix](https://crates.io/crates/rustix/1.1.5) | 1.1.5 | Other targets | [bytecodealliance/rustix](https://github.com/bytecodealliance/rustix) | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT |
@@ -473,6 +480,7 @@ License expressions come from Cargo metadata or the crate's license file. For MP
 | [urlpattern](https://crates.io/crates/urlpattern/0.6.0) | 0.6.0 | Transitive | [denoland/rust-urlpattern](https://github.com/denoland/rust-urlpattern) | MIT |
 | [utf8_iter](https://crates.io/crates/utf8_iter/1.0.4) | 1.0.4 | Transitive | [hsivonen/utf8_iter](https://github.com/hsivonen/utf8_iter) | Apache-2.0 OR MIT |
 | [uuid](https://crates.io/crates/uuid/1.27.0) | 1.27.0 | Transitive | [uuid-rs/uuid](https://github.com/uuid-rs/uuid) | Apache-2.0 OR MIT |
+| [vcpkg](https://crates.io/crates/vcpkg/0.2.15) | 0.2.15 | Transitive | [mcgoo/vcpkg-rs](https://github.com/mcgoo/vcpkg-rs) | MIT/Apache-2.0 |
 | [version-compare](https://crates.io/crates/version-compare/0.2.1) | 0.2.1 | Other targets | [gitlab.com/timvisee/version-compare](https://gitlab.com/timvisee/version-compare) | MIT |
 | [version_check](https://crates.io/crates/version_check/0.9.5) | 0.9.5 | Transitive | [SergioBenitez/version_check](https://github.com/SergioBenitez/version_check) | MIT/Apache-2.0 |
 | [vswhom](https://crates.io/crates/vswhom/0.1.0) | 0.1.0 | Transitive | [nabijaczleweli/vswhom.rs](https://github.com/nabijaczleweli/vswhom.rs) | MIT |

@@ -1,18 +1,52 @@
-//! Room-local, cooperative write leases. The room mutex serializes a whole
-//! request. No host files are opened, so filesystem aliases (e.g. symlinks)
-//! and edits outside the protocol cannot be detected here.
+//! Process-local, cooperative write leases. All rooms linked to a project
+//! share one mutex for the whole check-and-claim operation. No host files
+//! are opened, so aliases and edits outside the protocol cannot be detected.
 use super::*;
 use std::collections::BTreeMap;
+use std::sync::{LazyLock, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 
 const TTL: Duration = Duration::from_secs(180);
 const PER_MEMBER: usize = 32;
 const PER_ROOM: usize = 256;
 
+// Only room handles keep a project alive. Never hold the registry while
+// acquiring the project mutex, or acquire a room mutex from the project.
+type Project = Mutex<Table>;
+static PROJECTS: LazyLock<Mutex<BTreeMap<String, Weak<Project>>>> = LazyLock::new(Default::default);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|err| err.into_inner())
+}
+
 #[derive(Default)]
-pub(super) struct Leases(BTreeMap<String, Lease>);
+struct Table {
+    files: BTreeMap<String, Lease>,
+    generation: u64,
+}
+
+impl Table {
+    fn retain(&mut self, keep: impl FnMut(&String, &mut Lease) -> bool) {
+        let before = self.files.len();
+        self.files.retain(keep);
+        if self.files.len() != before {
+            self.generation += 1;
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Leases {
+    project: Arc<Project>,
+    // A freshly reopened room has the same persistent ID, but a different
+    // handle. A late drop from the previous listener cannot clear its leases.
+    room: Arc<str>,
+    seen: u64,
+    closed: bool,
+}
 
 struct Lease {
+    room: Arc<str>,
     owner: u64,
     path: String,
     // None is a task reservation. Only the host's task lifecycle can end it.
@@ -20,17 +54,32 @@ struct Lease {
 }
 
 impl Lease {
+    fn in_room(&self, room: &Arc<str>) -> bool {
+        Arc::ptr_eq(&self.room, room)
+    }
+
+    fn owned_by(&self, room: &Arc<str>, owner: u64) -> bool {
+        self.owner == owner && self.in_room(room)
+    }
+
     fn active(&self, now: Instant) -> bool {
         self.until.is_none_or(|until| until > now)
     }
 
-    fn view(&self, now: Instant) -> Value {
-        let Some(until) = self.until else {
-            return json!({"owner":self.owner,"path":self.path,"reserved":true,"remainingSeconds":null});
-        };
-        let left = until.saturating_duration_since(now);
-        let seconds = left.as_secs() + u64::from(left.subsec_nanos() != 0);
-        json!({"owner":self.owner,"path":self.path,"remainingSeconds":seconds})
+    fn view(&self, room: &Arc<str>, now: Instant) -> Value {
+        let seconds = self.until.map(|until| {
+            let left = until.saturating_duration_since(now);
+            left.as_secs() + u64::from(left.subsec_nanos() != 0)
+        });
+        let mut info = json!({"owner":self.owner,"path":self.path,"remainingSeconds":seconds});
+        if self.until.is_none() {
+            info["reserved"] = json!(true);
+        }
+        if !self.in_room(room) {
+            info["owner"] = Value::Null;
+            info["otherRoom"] = json!(true);
+        }
+        info
     }
 }
 
@@ -99,11 +148,35 @@ fn parse(paths: &Value) -> Result<BTreeMap<String, String>> {
 }
 
 impl Leases {
+    pub(super) fn project(project_key: &str, room_id: &str) -> Self {
+        if project_key.is_empty() {
+            return Self::default();
+        }
+        let mut registry = lock(&PROJECTS);
+        registry.retain(|_, weak| weak.strong_count() != 0);
+        let project = registry
+            .get(project_key)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                let project = Arc::<Project>::default();
+                registry.insert(project_key.into(), Arc::downgrade(&project));
+                project
+            });
+        Self {
+            project,
+            room: room_id.into(),
+            seen: 0,
+            closed: false,
+        }
+    }
+
     pub(super) fn has_owner(&self, owner: u64) -> bool {
+        let table = lock(&self.project);
         let now = Instant::now();
-        self.0
+        table
+            .files
             .values()
-            .any(|lease| lease.owner == owner && lease.active(now))
+            .any(|lease| lease.owned_by(&self.room, owner) && lease.active(now))
     }
 
     pub(super) fn acquire(&mut self, owner: u64, paths: &Value) -> Result<Value> {
@@ -115,47 +188,62 @@ impl Leases {
     }
 
     fn claim(&mut self, owner: u64, paths: &Value, reserve: bool) -> Result<Value> {
+        if self.closed {
+            return Err("missing".into());
+        }
         let requested = parse(paths)?;
         if requested.is_empty() {
             return Err("paths".into());
         }
+        let mut table = lock(&self.project);
         let now = Instant::now();
-        self.0.retain(|_, lease| lease.active(now));
+        table.retain(|_, lease| lease.active(now));
         // Completion drops all leases of the assignee. Never merge a new
         // job's reservations with leases left from an earlier job.
-        let conflicts: Vec<_> = self
-            .0
+        let conflicts: Vec<_> = table
+            .files
             .iter()
             .filter(|(key, lease)| {
-                if lease.owner == owner {
+                if lease.owned_by(&self.room, owner) {
                     reserve
                 } else {
                     requested.contains_key(*key)
                 }
             })
-            .map(|(_, lease)| lease.view(now))
+            .map(|(_, lease)| lease.view(&self.room, now))
             .collect();
         if !conflicts.is_empty() {
             return Ok(json!({"ok":false,"error":"conflict","conflicts":conflicts}));
         }
         let extra = requested
             .keys()
-            .filter(|key| !self.0.contains_key(*key))
+            .filter(|key| !table.files.contains_key(*key))
             .count();
-        let owned = self.0.values().filter(|lease| lease.owner == owner).count();
-        if owned + extra > PER_MEMBER || self.0.len() + extra > PER_ROOM {
+        let local = table
+            .files
+            .values()
+            .filter(|lease| lease.in_room(&self.room));
+        let owned = local.clone().filter(|lease| lease.owner == owner).count();
+        if owned + extra > PER_MEMBER || local.count() + extra > PER_ROOM {
             return Err("leaseLimit".into());
         }
         // No partial acquisitions or renewals when any check fails.
         let mut granted = Vec::new();
         let until = (!reserve).then_some(now + TTL);
         for (key, path) in requested {
-            let lease = self.0.entry(key).or_insert(Lease { owner, path, until });
+            let lease = table.files.entry(key).or_insert_with(|| Lease {
+                room: self.room.clone(),
+                owner,
+                path,
+                until,
+            });
             if lease.until.is_some() {
                 lease.until = until;
             }
             granted.push(lease.path.clone());
         }
+        table.generation += 1;
+        self.seen = table.generation;
         if reserve {
             return Ok(json!({"ok":true,"paths":granted,"reserved":true,"ttlSeconds":null}));
         }
@@ -168,10 +256,14 @@ impl Leases {
         } else {
             parse(paths)?
         };
-        self.expire();
+        let mut table = lock(&self.project);
+        let now = Instant::now();
         let mut released = Vec::new();
-        self.0.retain(|key, lease| {
-            if owner == lease.owner
+        table.retain(|key, lease| {
+            if !lease.active(now) {
+                return false;
+            }
+            if lease.owned_by(&self.room, owner)
                 && lease.until.is_some()
                 && (keys.is_empty() || keys.contains_key(key))
             {
@@ -180,35 +272,137 @@ impl Leases {
             }
             true
         });
+        self.seen = table.generation;
         Ok(json!({"ok":true,"released":released}))
     }
 
     pub(super) fn drop_owner(&mut self, owner: u64) {
-        self.0.retain(|_, lease| lease.owner != owner);
+        let mut table = lock(&self.project);
+        table.retain(|_, lease| !lease.owned_by(&self.room, owner));
+        self.seen = table.generation;
+    }
+
+    pub(super) fn drop_room(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            lock(&self.project).retain(|_, lease| !lease.in_room(&self.room));
+        }
     }
 
     pub(super) fn expire(&mut self) -> bool {
-        let before = self.0.len();
+        let mut table = lock(&self.project);
         let now = Instant::now();
-        self.0.retain(|_, lease| lease.active(now));
-        before != self.0.len()
+        table.retain(|_, lease| lease.active(now));
+        // Also invalidate the host's incremental feed on another room's writes.
+        let changed = self.seen != table.generation;
+        self.seen = table.generation;
+        changed
     }
 
     pub(super) fn view(&self) -> Value {
+        let table = lock(&self.project);
         let now = Instant::now();
         Value::Array(
-            self.0
+            table
+                .files
                 .values()
                 .filter(|lease| lease.active(now))
-                .map(|lease| lease.view(now))
+                .map(|lease| lease.view(&self.room, now))
                 .collect(),
         )
+    }
+}
+
+impl Drop for Leases {
+    fn drop(&mut self) {
+        self.drop_room();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_scopes_owner_ids_and_redacts_foreign_conflicts() {
+        let mut a = Leases::project("lock-tests:scope", "one");
+        let mut b = Leases::project("lock-tests:scope", "two");
+        let mut isolated = Leases::project("lock-tests:elsewhere", "two");
+        let mut solo = Leases::project("", "one");
+        let mut another_solo = Leases::project("", "two");
+        let path = json!(["src/shared.rs"]);
+        assert_eq!(a.reserve(2, &path).unwrap()["ok"], true);
+        assert_eq!(isolated.reserve(2, &path).unwrap()["ok"], true);
+        assert_eq!(solo.reserve(2, &path).unwrap()["ok"], true);
+        assert_eq!(another_solo.reserve(2, &path).unwrap()["ok"], true);
+        assert!(b.expire());
+        assert!(!b.expire());
+        assert!(!b.has_owner(2));
+        let conflict = b.acquire(2, &json!(["free.rs", r"SRC\Shared.rs"])).unwrap();
+        assert_eq!(conflict["ok"], false);
+        assert_eq!(
+            conflict["conflicts"],
+            json!([{
+                "owner":null, "otherRoom":true, "path":"src/shared.rs", "reserved":true, "remainingSeconds":null
+            }])
+        );
+        assert_eq!(b.view(), conflict["conflicts"]);
+        assert_eq!(b.reserve(2, &json!(["free.rs"])).unwrap()["ok"], true);
+        b.drop_owner(2);
+        assert!(a.has_owner(2));
+        a.drop_owner(2);
+        assert_eq!(a.acquire(2, &path).unwrap()["ok"], true);
+        assert_eq!(b.release(2, &path).unwrap()["released"], json!([]));
+        assert_eq!(b.acquire(2, &path).unwrap()["ok"], false);
+        drop(a);
+        assert!(b.expire());
+        assert_eq!(b.acquire(2, &path).unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn archiving_releases_only_this_handle_even_after_immediate_reopen() {
+        let key = "lock-tests:archive";
+        let mut a = Leases::project(key, "A");
+        let mut b = Leases::project(key, "B");
+        let shared = json!(["src/index.js"]);
+        assert_eq!(a.reserve(3, &shared).unwrap()["ok"], true);
+        assert_eq!(b.acquire(3, &json!(["src/other.js"])).unwrap()["ok"], true);
+        a.drop_room();
+        assert!(a.acquire(3, &shared).is_err());
+        assert!(b.has_owner(3));
+        let mut restored = Leases::project(key, "A");
+        assert_eq!(restored.reserve(3, &shared).unwrap()["ok"], true);
+        a.drop_owner(3);
+        drop(a);
+        assert!(restored.has_owner(3));
+        assert_eq!(b.acquire(3, &shared).unwrap()["ok"], false);
+        drop(restored);
+        assert_eq!(b.acquire(3, &shared).unwrap()["ok"], true);
+    }
+
+    #[test]
+    fn simultaneous_cross_room_reservations_are_atomic() {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let spawn = |name: &'static str| {
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let mut leases = Leases::project("lock-tests:race", name);
+                barrier.wait();
+                let result = leases.reserve(2, &json!(["same.rs", name])).unwrap();
+                // Return the live handle so the winner cannot release the
+                // shared path while its contender is still attempting it.
+                (leases, result["ok"] == true)
+            })
+        };
+        let a = spawn("first.rs");
+        let b = spawn("second.rs");
+        let (a, a_won) = a.join().unwrap();
+        let (b, b_won) = b.join().unwrap();
+        assert_ne!(a_won, b_won);
+        assert_eq!(a.has_owner(2), a_won);
+        assert_eq!(b.has_owner(2), b_won);
+        assert_eq!(a.view().as_array().unwrap().len(), 2);
+    }
 
     #[test]
     fn competing_agents_get_all_or_none_and_can_only_release_their_own() {
@@ -285,10 +479,11 @@ mod tests {
         let mut leases = Leases::default();
         let files = json!(["a.rs", "b.rs"]);
         leases.acquire(2, &files).unwrap();
-        leases.0.get_mut("A.RS").unwrap().until = Some(Instant::now() + Duration::from_secs(10));
+        lock(&leases.project).files.get_mut("A.RS").unwrap().until =
+            Some(Instant::now() + Duration::from_secs(10));
         leases.acquire(2, &json!(["a.rs"])).unwrap();
         assert!(leases.view()[0]["remainingSeconds"].as_u64().unwrap() > 10);
-        leases.0.get_mut("A.RS").unwrap().until = Some(Instant::now());
+        lock(&leases.project).files.get_mut("A.RS").unwrap().until = Some(Instant::now());
         assert!(leases.expire());
         assert!(!leases.expire());
         assert_eq!(leases.acquire(3, &json!(["a.rs"])).unwrap()["ok"], true);
@@ -342,7 +537,7 @@ mod tests {
             leases.reserve(2, &json!(["old.rs"])).unwrap()["error"],
             "conflict"
         );
-        leases.0.get_mut("OLD.RS").unwrap().until = Some(Instant::now());
+        lock(&leases.project).files.get_mut("OLD.RS").unwrap().until = Some(Instant::now());
         assert!(!leases.has_owner(2));
         assert_eq!(leases.reserve(2, &json!(["other.rs"])).unwrap()["ok"], true);
     }

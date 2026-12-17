@@ -89,6 +89,9 @@ Android Platform Tools / adb  (https://developer.android.com/tools/releases/plat
   Rust crates (src-tauri, crates/kdock-core):
     tauri, tauri-plugin-*      MIT OR Apache-2.0
     serde, serde_json          MIT OR Apache-2.0
+    rusqlite, libsqlite3-sys   MIT (https://github.com/rusqlite/rusqlite)
+    SQLite 3.46.0              Public domain (bundled by libsqlite3-sys)
+                               https://sqlite.org/copyright.html
     tempfile, base64           MIT OR Apache-2.0
     image, screenshots         MIT OR Apache-2.0 / Apache-2.0
     url, ureq                  MIT OR Apache-2.0

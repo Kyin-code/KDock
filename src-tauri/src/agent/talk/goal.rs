@@ -14,6 +14,29 @@ pub(super) struct Goal {
 }
 
 impl Goal {
+    pub(super) fn restore(v: &Value) -> Result<Self> {
+        let status = match field(v, "status") {
+            "running" | "interrupted" => "interrupted",
+            "consensus" => "consensus",
+            "stopped" => "stopped",
+            "limit" => "limit",
+            "left" => "left",
+            "timeout" => "timeout",
+            "error" => "error",
+            _ => return Err("storage".into()),
+        };
+        Ok(Self {
+            status,
+            objective: field(v, "objective").to_owned(),
+            team: serde_json::from_value(v["team"].clone()).map_err(|_| "storage")?,
+            turn: v["turn"].as_u64().ok_or("storage")?,
+            limit: v["limit"].as_u64().ok_or("storage")?,
+            ticket: v["ticket"].as_u64().ok_or("storage")?,
+            proposal: v["proposal"].as_str().map(str::to_owned),
+            approvals: serde_json::from_value(v["approvals"].clone()).map_err(|_| "storage")?,
+            since: Instant::now(),
+        })
+    }
     pub(super) fn view(&self) -> Value {
         json!({"objective":self.objective,"team":self.team,"limit":self.limit,"turn":self.turn,
             "ticket":self.ticket,"status":self.status,"proposal":self.proposal,"approvals":self.approvals})
@@ -122,7 +145,8 @@ impl Data {
     }
 
     pub(super) fn leave(&mut self, id: u64) {
-        self.bindings.retain(|_, b| b.member != Some(id));
+        self.bindings
+            .retain(|_, b| b.member != Some(id) && b.resume != Some(id));
         if self.reporter == Some(id) {
             self.reporter = None;
             self.policy_changed();
@@ -203,8 +227,11 @@ impl Data {
         };
         let post = self.messages.back_mut().unwrap();
         post["decision"] = json!(decision);
+        post["goalObjective"] = json!(g.objective);
+        post["goalStart"] = json!(g.turn == 1);
         post["audience"] = json!(g.team);
         if g.approvals.len() == g.team.len() {
+            post["consensus"] = json!(g.proposal);
             self.end_goal("consensus");
             return Ok(());
         }
@@ -255,6 +282,7 @@ impl Room {
                 };
                 let Some(agent) = d.members.iter().find(|m| Some(m.id) == d.speaker) else {
                     d.end_goal("left");
+                    let _ = d.save();
                     return;
                 };
                 if agent.kind == "agent" {
@@ -262,6 +290,7 @@ impl Room {
                     if g.since.elapsed() >= Duration::from_secs(90) {
                         let id = agent.id;
                         d.drop_reviewer(id, "timeout");
+                        let _ = d.save();
                         continue;
                     }
                     drop(d);
@@ -300,6 +329,11 @@ impl Room {
             });
             if result.is_err() {
                 d.errors.push(agent.name);
+                d.end_goal("error");
+                let _ = d.save();
+                return;
+            }
+            if d.save().is_err() {
                 d.end_goal("error");
                 return;
             }

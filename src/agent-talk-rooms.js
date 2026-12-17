@@ -1,0 +1,220 @@
+// Each live page captures exactly one roomId. Opening another room mounts a
+// new page, so an outstanding read/confirmation cannot target the new room.
+export function mountRooms(root, context, mountPage) {
+  const {invoke,confirm,toast,english}=context;
+  const t=(zh,en)=>english()?en:zh;
+  const send=(op,params={})=>invoke("agent_talk",{request:{op,...params}});
+  const el=id=>root.querySelector("#talk-"+id);
+  const drafts=new Map(), seen=new Map();
+  let page, rooms=[], selected="", initialized=false, switching=false;
+  let language, timer, polling=false, sequence=0, lastList=0, signature;
+
+  function draw(){
+    language=english();
+    root.innerHTML=`
+      <div id="talk-space">
+        <div id="talk-rail">
+          <button class="btn small" id="talk-switch" aria-expanded="false" aria-controls="talk-shelf">☰ ${t("讨论室","Rooms")}</button>
+          <button class="btn small" id="talk-quick-new">＋ ${t("新建","New room")}</button>
+        </div>
+        <button id="talk-scrim" aria-label="${t("关闭列表","Close list")}"></button>
+        <div id="talk-shelf">
+          <div class="talk-shelf-top"><h2>${t("讨论室","Rooms")}</h2><span id="talk-room-count"></span></div>
+          <button id="talk-new" class="btn small primary">＋ ${t("新建讨论室","New room")}</button>
+          <div id="talk-directory">
+            <div id="talk-active"></div>
+            <details id="talk-archives"><summary id="talk-archive-total"></summary><div id="talk-archived"></div></details>
+          </div>
+          <button id="talk-retry" class="btn small" hidden>${t("读取失败，点击重试","Could not load. Retry")}</button>
+        </div>
+        <div id="talk-pane"></div>
+      </div>`;
+    el("switch").onclick=()=>toggle(!el("space").classList.contains("show-shelf"));
+    el("scrim").onclick=()=>toggle(false);
+    el("new").onclick=el("quick-new").onclick=()=>navigate("new");
+    el("space").onkeydown=e=>{
+      if(e.key==="Escape"&&el("space").classList.contains("show-shelf")){
+        e.preventDefault();
+        toggle(false);
+        el("switch").focus();
+      }
+    };
+    el("retry").onclick=()=>refresh(true);
+    signature=null;
+  }
+
+  function toggle(open){
+    el("space").classList.toggle("show-shelf",open);
+    el("switch").setAttribute("aria-expanded",String(open));
+    if(open)el("shelf").querySelector('[aria-current="page"]')?.focus();
+  }
+
+  function list(){
+    const unread=r=>!r.archived && selected!==r.roomId && r.last>(seen.get(r.roomId)??r.last);
+    const key=JSON.stringify([selected,rooms.map(r=>[r.roomId,r.topic,r.project,r.archived,r.count,r.running,unread(r)])]);
+    if(key===signature)return;
+    signature=key;
+    const active=rooms.filter(r=>!r.archived);
+    const archives=rooms.filter(r=>r.archived);
+    el("room-count").textContent=active.length;
+    el("archive-total").textContent=t("已归档","Archived")+" · "+archives.length;
+    el("archives").hidden=!archives.length;
+    if(!active.length&&archives.length)el("archives").open=true;
+    const row=r=>{
+      const holder=document.createElement("div");
+      holder.className="talk-room-item";
+      const btn=document.createElement("button");
+      btn.type="button";
+      btn.className="talk-room-link";
+      btn.dataset.room=r.roomId;
+      const name=document.createElement("span"), detail=document.createElement("small");
+      name.textContent=r.topic;
+      const project=r.project?.split(/[\\/]/).filter(Boolean).at(-1);
+      detail.textContent=r.archived?t("恢复讨论","Restore"):
+        [r.running?t("进行中","Working"):"",t(r.count+" 人",r.count===1?"1 member":r.count+" members"),project].filter(Boolean).join(" · ");
+      btn.title=[r.topic,r.project,detail.textContent].filter(Boolean).join("\n");
+      btn.append(name,detail);
+      if(r.roomId===selected)btn.setAttribute("aria-current","page");
+      if(unread(r)){
+        btn.classList.add("unread");
+        btn.title=t("有新消息","New messages")+" · "+btn.title;
+      }
+      if(r.running)btn.classList.add("working");
+      btn.onclick=()=>navigate("open",{roomId:r.roomId});
+      holder.append(btn);
+      if(r.archived){
+        const del=document.createElement("button");
+        del.type="button";
+        del.className="talk-tool talk-delete";
+        del.textContent="×";
+        del.title=t("永久删除","Delete permanently")+" · "+r.topic;
+        del.setAttribute("aria-label",del.title);
+        del.onclick=async()=>{
+          if(!await confirm(t("将永久删除这个讨论室及其历史记录。如果这是项目最后一个房间，共享记忆也会删除。此操作无法撤销。","Permanently delete this room and its history? If this is the project's last room, shared memory is also deleted. This cannot be undone."),r.topic,true,t("永久删除","Delete permanently")))return;
+          await navigate("delete",{roomId:r.roomId});
+        };
+        holder.append(del);
+      }
+      return holder;
+    };
+    el("active").replaceChildren(...active.map(row));
+    el("archived").replaceChildren(...archives.map(row));
+    if(!active.length){
+      const empty=document.createElement("p");
+      empty.textContent=t("还没有进行中的讨论。","No active rooms.");
+      el("active").append(empty);
+    }
+  }
+
+  async function refresh(initial=false){
+    const token=++sequence;
+    try{
+      const data=await send("list");
+      if(sequence!==token)return;
+      lastList=Date.now();
+      rooms=data?.rooms||[];
+      for(const r of rooms)if(!seen.has(r.roomId))seen.set(r.roomId,r.last);
+      el("retry").hidden=true;
+      list();
+      if(initial && !page){
+        const current=rooms.find(r=>!r.archived&&r.roomId===data?.selected);
+        if(current && await navigate("open",{roomId:current.roomId}))return;
+        await navigate("new");
+      }
+    }catch{
+      if(sequence!==token)return;
+      el("retry").hidden=false;
+      if(!page)await navigate("new");
+      toast(t("无法读取讨论室列表，请重试。","Could not load rooms. Please retry."));
+    }
+  }
+
+  function mount(data){
+    const pane=document.createElement("div");
+    pane.className="talk-page";
+    el("pane").replaceChildren(pane);
+    const id=selected=data?.roomId||"";
+    page=mountPage(pane,context,{
+      data,id,draft:drafts.get(id),
+      active:()=>pane.isConnected&&selected===id,
+      seen:last=>{if(id&&pane.isConnected)seen.set(id,last);},
+      request:(op,args={})=>{
+        if(!id||!pane.isConnected||id!==selected)return Promise.reject("missing");
+        return send(op,{...args,roomId:id});
+      },
+      navigate:(op,args={})=>pane.isConnected?navigate(op,{...args,...(id?{roomId:id}:{})}):Promise.resolve(false)
+    });
+    drafts.delete(id);
+    list();
+    toggle(false);
+  }
+
+  async function navigate(op,params={}){
+    if(switching)return false;
+    if((op==="new"&&!selected&&page)||(op==="open"&&page&&params.roomId===selected)){
+      toggle(false);
+      return true;
+    }
+    ++sequence;
+    switching=true;
+    el("space").inert=true;
+    try{
+      await page?.drain();
+      const data=op==="new"?null:await send(op,params);
+      if(op==="delete"){
+        seen.delete(params.roomId);
+        drafts.delete(params.roomId);
+      }else{
+        if(page&&op!=="close"&&op!=="create")drafts.set(selected,page.capture());
+        if(op==="close")drafts.delete(selected);
+        if(op==="create")drafts.delete("");
+        mount(data);
+        if(op==="close")el("archives").open=true;
+      }
+      return true;
+    }catch(error){
+      const messages={
+        project:["请选择已存在的项目根目录，可留空。","Use an existing project directory or leave it blank."],
+        storage:["无法读写本地讨论记录，请检查存储。","Unable to read or write local room data."],
+        topic:["请输入讨论主题。","Enter a topic."],
+        name:["请使用 1–32 个字符的名字，避开 @ 和所有人。","Use a name of 1–32 characters. Avoid @ and all."],
+        listen:["无法启动本机邀请服务。","Unable to start the invitation service."]
+      };
+      toast(t(...(messages[String(error)]||["无法切换讨论室，请重试。","Could not switch rooms. Please retry."])));
+      return false;
+    }finally{
+      switching=false;
+      el("space").inert=false;
+      if(op==="create")el("message")?.focus();
+      if(op==="new")el("topic")?.focus();
+      if(op!=="new")void refresh();
+    }
+  }
+
+  async function poll(){
+    if(root.hidden){clearInterval(timer);return;}
+    if(switching||polling||document.hidden)return;
+    polling=true;
+    try{
+      if(selected)await page.read();
+      if(!switching && Date.now()-lastList>3500)await refresh();
+    }finally{polling=false;}
+  }
+  return {
+    async show(){
+      if(root.hidden)return;
+      clearInterval(timer);
+      if(!initialized||language!==english()){
+        if(page){await page.drain();drafts.set(selected,page.capture());page=null;}
+        draw();
+        if(initialized&&selected){
+          if(!await navigate("open",{roomId:selected}))mount(null);
+        }else await refresh(true);
+        initialized=true;
+      }else{
+        await Promise.all([refresh(),page?.show()]);
+      }
+      timer=setInterval(poll,900);
+    }
+  };
+}

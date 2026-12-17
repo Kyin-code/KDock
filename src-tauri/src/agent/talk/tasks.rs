@@ -2,16 +2,41 @@ use super::*;
 use std::time::{Duration, Instant};
 
 pub(super) struct Job {
-    id: u64,
-    owner: u64,
+    pub(super) id: u64,
+    pub(super) owner: u64,
     name: String,
     brief: String,
     files: Value,
-    status: &'static str,
+    pub(super) status: &'static str,
     updated: Option<Instant>,
     stop: Arc<AtomicBool>,
 }
 impl Job {
+    pub(super) fn owned_by(&self, id: u64) -> bool {
+        self.owner == id
+    }
+    pub(super) fn restore(v: &Value) -> Result<Self> {
+        let status = match field(v, "status") {
+            "working" | "queued" | "interrupted" => "interrupted",
+            "done" => "done",
+            "blocked" => "blocked",
+            "offline" => "offline",
+            "timeout" => "timeout",
+            "cancelled" => "cancelled",
+            "error" => "error",
+            _ => return Err("storage".into()),
+        };
+        Ok(Self {
+            id: v["id"].as_u64().ok_or("storage")?,
+            owner: v["owner"].as_u64().ok_or("storage")?,
+            name: field(v, "name").to_owned(),
+            brief: field(v, "brief").to_owned(),
+            files: v["files"].clone(),
+            status,
+            updated: None,
+            stop: Arc::new(AtomicBool::new(false)),
+        })
+    }
     pub(super) fn active(&self) -> bool {
         matches!(self.status, "queued" | "working")
     }
@@ -97,10 +122,13 @@ impl Data {
             }
             lock["paths"].clone()
         };
+        let mut evicted = Vec::new();
         while self.jobs.len() + ids.len() > 64 {
             let pos = self.jobs.iter().position(|j| !j.active()).unwrap();
-            self.jobs.remove(pos);
+            evicted.push((pos, self.jobs.remove(pos)));
         }
+        let previous_revision = self.revision;
+        let first = (self.messages.len() == 500).then(|| self.messages[0].clone());
         let mut models = vec![];
         self.post(1, brief)?;
         let batch = self.last;
@@ -127,6 +155,24 @@ impl Data {
         let msg = self.messages.back_mut().unwrap();
         msg["assignments"] = json!(assigned);
         msg["batch"] = json!(batch);
+        // No worker can observe this batch until the room mutex is released.
+        // Roll back a failed commit before releasing it, including reserved files.
+        if let Err(error) = self.save() {
+            if files.as_array().is_some_and(|paths| !paths.is_empty()) {
+                self.leases.drop_owner(self.jobs.last().unwrap().owner);
+            }
+            self.jobs.truncate(self.jobs.len() - targets.len());
+            for (index, job) in evicted.into_iter().rev() {
+                self.jobs.insert(index, job);
+            }
+            self.messages.pop_back();
+            if let Some(first) = first {
+                self.messages.push_front(first);
+            }
+            self.last -= 1;
+            self.revision = previous_revision;
+            return Err(error);
+        }
         Ok(models)
     }
 
@@ -282,6 +328,10 @@ impl Room {
                     job.brief
                 ));
                 d.task_update(owner, id, "working", "").unwrap();
+                if d.save().is_err() {
+                    d.cancel_jobs(Some(owner), None, "error");
+                    return;
+                }
                 (agent, id, stop, messages)
             };
             let response = generate(&agent, &prompt, &stop);
@@ -299,6 +349,10 @@ impl Room {
             });
             if result.is_err() {
                 d.cancel_jobs(Some(owner), Some(id), "error");
+            }
+            if d.save().is_err() {
+                d.cancel_jobs(Some(owner), None, "error");
+                return;
             }
         }
     }

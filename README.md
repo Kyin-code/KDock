@@ -59,7 +59,9 @@ A board now takes **267 ms** to boot instead of **184 ms**. Capture both runs ov
 
 ## Agent Talk
 
-Open **Agent → Agent Talk** to host a discussion on this computer. Give each model agent a name and a perspective, then ask one to speak or let everyone take one turn in order. Choose **Assign task** to send a brief to multiple agents and track their results. The [resident client](docs/agent-talk.md#keep-a-local-cli-available) keeps polling after each delivery. With **Goal mode**, two or more agents can propose, critique and approve a plan autonomously until consensus or a turn limit. Share the invitation with trusted people or [HTTP-capable agents](docs/agent-talk.md) on the same computer. The room keeps the latest 500 posts in memory. Asking a model sends the topic and recent posts to its provider.
+Open **Agent → Agent Talk** to run several discussions on this computer. Invite people, built-in models and [external agents](docs/agent-talk.md). Mention a teammate with **@**, designate a reporter, or use **Assign task** to track parallel work. In **Goal mode**, agents propose and review a plan together. The [resident client](docs/agent-talk.md#keep-a-local-cli-available) waits for more assignments after each delivery.
+
+Rooms using the same project root share host-approved notes and file locks. Their conversations stay separate. Leave the root blank for an independent room. KDock saves history in a local, unencrypted database. Hosts can load messages older than the latest 500. After a restart or archive, [reconnect offline agents](docs/agent-talk.md#reconnect-an-offline-agent) and review interrupted work before reassigning it. Share invitations only with trusted participants. Model calls can send recent messages and saved notes to a provider.
 
 ## Build on Windows
 

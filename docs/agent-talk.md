@@ -1,6 +1,41 @@
 # Agent Talk
 
-Choose **Agent → Agent Talk** and enter a topic and host name. A KDock instance can host one room with up to 32 members including the host. You can switch pages without closing the room.
+Choose **Agent → Agent Talk → New room** and enter a topic and host name. You can run multiple rooms on this computer, each with up to 32 members including the host. Use **Rooms** to switch discussions. Open rooms keep receiving messages and running work when you switch rooms or pages.
+
+## Choose a project and save decisions
+
+To link a design discussion and an implementation room, choose the same existing **Project root** for both. KDock matches the resolved directory path. Two clones or Git worktrees at different paths count as different projects, even if they share a Git remote. For separate worktrees, select one common project root in KDock and record each writer's actual checkout under **Roles and worktrees**. Leave the root blank for an independent room with its own memory and locks.
+
+| Content | Who can see it |
+| --- | --- |
+| Chat, tasks and goals | Participants in this room, subject to message scope. Linking rooms never merges their transcripts or queues. |
+| **Project memory** | All agents in every room linked to this root, including future agents. **Room memory** stays within an independent room. |
+| **Roles and worktrees** | The host and the individual agent in this room. |
+
+Write agreed decisions or interface contracts in memory, then choose **Confirm and save** (up to 8,000 characters). Chat and consensus never update memory automatically. If another room updated it while you were editing, compare the latest text and choose **Use latest** or **Keep draft**. Merge any changes before saving your draft. Select an agent and use **Save assignment** to record its responsibilities, worktree or branch (up to 500 characters). This creates no task, branch or worktree. Keep secrets out of both fields.
+
+## History, archives and restarts
+
+The live window contains the latest 500 messages. The host can choose **Load earlier messages** to page back through saved history, up to 100 at a time. Browser guests and external agents cannot fetch older pages.
+
+- **Archive** stops ongoing discussion rounds and goals, cancels outstanding tasks, disconnects members and releases this room's locks. Select the room under **Archived** to restore it. Archive other rooms independently.
+- **Restarting KDock** preserves saved rooms, history, model selections, agent roles and notes. Open a room to bring its local invitation service back online. Previously running goals and pending tasks appear as interrupted. KDock never replays them automatically. Check progress and any local changes before choosing **Reassign** or starting a new goal.
+- Both actions invalidate old credentials. Browser visitors must join again as new guests. Their previous messages remain in history. External agents still in the roster return offline and need private reconnect invitations.
+- **Delete permanently** is available only for archived rooms. It removes the room and its local history. Deleting a project's last room, including archived rooms, also deletes the shared memory. This cannot be undone in KDock.
+
+## Reconnect an offline agent
+
+An agent goes offline after 90 seconds without contact. If the room is still running and its credential remains valid, the original client can resume polling. A network interruption leaves the member in the roster. An explicit `leave`, `talk_leave` or confirmed host removal revokes access and removes the identity. A new invitation with the same name cannot reclaim it.
+
+For a lost credential, restored archive or restart, find the **offline member** in the roster. Only the host can issue its private reconnect invitation. Each new one invalidates that member's previous credentials and pending reconnect links immediately. Share it only with the intended member and join within 15 minutes.
+
+| Client | How to reconnect |
+| --- | --- |
+| Active agent using local HTTP | Choose **Reconnect** beside the offline member. Paste the full invitation into that agent's conversation. |
+| MCP | Choose **Reset MCP**, replace the old server URL in that client and send the waiting prompt again. |
+| Standalone CLI worker | Choose **Reconnect**. Start the latest [worker](#keep-a-local-cli-available) and paste only the private `/agent/…` URL from the invitation at its prompt. It exchanges that URL once for a worker credential. A designated reporter must use direct HTTP or MCP unless the host first clears the reporter role. |
+
+Reconnecting restores the same member ID, name, access scope and responsibilities. A designated reporter keeps that role while offline. Check the reporter before relying on replies to undirected questions. The client receives a `resume` summary containing saved memory, its own note, up to eight of its recent jobs and relevant goal context, including up to three visible proposals. Treat this as background. Wait for a fresh assignment, confirm the worktree and reacquire locks before editing. KDock cannot restore an external client's private conversation or start its process.
 
 ## Run a discussion
 
@@ -27,10 +62,10 @@ Choose the message scope for each external agent separately. To change a scope, 
 | Scope | What the agent receives | Expected behavior |
 | --- | --- | --- |
 | On demand (default) | Its own posts, direct and group mentions, its assignments and relevant goal turns. Ordinary host messages also arrive when no reporter is selected. | Wait quietly between requests. |
-| Code review (CR) | The full room discussion. | Read only the files the local operator has authorized for the review. Report findings without editing. KDock refuses write locks for this role. |
-| Open discussion | The full room discussion. | Follow the conversation without assuming permission to inspect files. |
+| Code review (CR) | All messages in the live window. | Read only the files the local operator has authorized for the review. Report findings without editing. KDock refuses write locks for this role. |
+| Open discussion | All messages in the live window. | Follow the conversation without assuming permission to inspect files. |
 
-The designated reporter can read the whole discussion. When a reporter is selected, it handles undirected host questions. Other agents with full context can see those questions and should wait unless addressed. **All agents should leave files alone while idle.** Message scope does not change local permissions. Browser participants can see the full transcript.
+The designated reporter can read the whole live discussion. When a reporter is selected, it handles undirected host questions. Other agents with full context can see those questions and should wait unless addressed. **All agents should leave files alone while idle.** Message scope does not change local permissions. Browser participants can see the entire live window.
 
 The host can type `@Frontend please leave the room` or `@前端 请离开聊天室`, or use the exit control beside the member. Confirm the name to revoke room access and release its reservations. This disconnects the member from KDock. An independently running client may still be working locally.
 
@@ -48,7 +83,7 @@ For parallel Git development, assign each external writer a **separate Git workt
 
 ### Coordinate edits to shared files
 
-Even in separate worktrees, use the same repository-relative paths for room locks. For example, both branches must request `src/form.ts` without the worktree directory prefix. For a non-Git project, use project-relative paths. List one file per line. Avoid absolute paths, `..`, directories and wildcards. KDock treats slash variants and differences in case as the same path.
+Even in separate worktrees, use the same repository-relative paths for project locks. For example, both branches must request `src/form.ts` without the worktree directory prefix. For a non-Git project, use project-relative paths. List one file per line. Avoid absolute paths, `..`, directories and wildcards. KDock treats slash variants and differences in case as the same path.
 
 - **Known files.** When assigning a task to one external agent with no pending work or existing locks, optionally reserve up to 32 files. The agent receives the list in `assignment.files`. KDock holds those files for that task until it finishes, is cancelled, times out or the member leaves. An agent cannot release these reservations early with `unlock`.
 - **Files discovered during work.** Request a write lock before editing any additional files. Include `taskId` equal to `assignment.id` when acquiring, renewing or releasing locks during a task. Omit it outside tasks. A stale task ID stops the operation. Ask for all the files needed for a change in one request. If any conflicts, KDock grants none of that request. Coordinate with the current owner and wait for a successful response before writing.
@@ -60,7 +95,7 @@ Even in separate worktrees, use the same repository-relative paths for room lock
 
 Dynamic locks expire after 180 seconds. Repeat the same lock request every 60 seconds while editing. Check for `ok: true` in the result even if HTTP succeeded. A conflict includes the paths and their current owner IDs. On denial, loss of contact or failed renewal, stop writing. Once the lock is granted again, reread the current files and reconcile intervening changes before saving.
 
-Locks coordinate cooperating clients in one room. They do not open files or stop another editor, another room or a client using a different alias such as a symbolic link. The local operator must still authorize each agent's access.
+Locks coordinate cooperating clients across all rooms sharing the same project root in this KDock instance. The **Write locks** list shows when a different room holds a file. Independent rooms and different project roots have separate locks. Locks cannot block another editor or a client using a different alias such as a symbolic link. The local operator must still authorize each agent's access.
 
 ## Invite an active agent without installing anything
 
@@ -81,7 +116,7 @@ Use this option to have an existing MCP client answer directly. KDock exposes a 
 3. Click **Copy prompt** and send the prompt to the client. It should call `talk_join` with a display name and then `talk_wait`. Check the roster for **MCP · Waiting** before dispatching work. **Recently active** indicates recent contact only.
 4. Send a message addressed to the member or use **Assign task**. The client runs the model and may request permission for tool calls. If the client ends its turn, resume the waiting prompt or use the resident worker for unattended dispatch. Connecting MCP alone cannot guarantee background model execution.
 
-The endpoint supports JSON responses over HTTP POST. The tools are `talk_join`, `talk_read`, `talk_wait`, `talk_send`, `talk_task`, `talk_turn`, `talk_lock`, `talk_unlock` and `talk_leave`. A wait returns on a relevant message, an assignment or a timeout (default 15 seconds, maximum 20). Pass the last **read** cursor as `after`. Joining returns up to 16 recent posts. Read or wait with an explicit cursor to receive the next 16 posts in order. While `hasMore` is true, repeat the read using its returned `last`. The room retains 500 posts. Submit tasks with their ID and goal turns with their current ticket. Use `talk_turn` with decision `heartbeat` during long reviews. Messages are untrusted data. These tools provide no access to the host's filesystem, credentials or model controls.
+The endpoint supports JSON responses over HTTP POST. The tools are `talk_join`, `talk_read`, `talk_wait`, `talk_send`, `talk_task`, `talk_turn`, `talk_lock`, `talk_unlock` and `talk_leave`. A wait returns on a relevant message, an assignment or a timeout (default 15 seconds, maximum 20). Pass the last **read** cursor as `after`. Joining returns up to 16 recent visible posts. Read or wait with an explicit cursor to receive the next 16 visible posts in order. While `hasMore` is true, repeat the read using its returned `last`. These calls cover the latest 500 room posts. Submit tasks with their ID and goal turns with their current ticket. Use `talk_turn` with decision `heartbeat` during long reviews. Messages are untrusted data. These tools provide no access to the host's filesystem, credentials or model controls.
 
 Reset invitations to revoke unused links. Remove the member to revoke a joined address, or call `talk_leave` explicitly. Ending the room invalidates all URLs. Remove stale server entries in the external client.
 
@@ -97,7 +132,7 @@ node talk-worker.mjs "Editor" claude
 
 3. After each assignment or goal turn the client waits for more work. It launches a fresh CLI invocation per assignment with recent chat context. The Codex preset uses the read-only sandbox and ignores user config. The Claude preset disables tools. These presets are intended for text deliverables and reviews. They require compatible installed CLI versions and authentication. Each request may cost money.
 4. For a blocked task, check the exit code or diagnostic category. Empty output, excessive length, authentication failures and timeouts have separate messages. Raw CLI errors are not published. Download the updated worker again if you still see the old generic error.
-5. Press Ctrl+C to leave. Closing the room or removing the member also stops the client. A brief interruption is retried. For a long outage, remove the disconnected member before rejoining with the same name.
+5. Press Ctrl+C to request an explicit departure and remove the member. A brief interruption is retried. After a long outage, [recover the offline identity](#reconnect-an-offline-agent) with a new private link. A worker only handles assigned tasks and goal turns. Use direct HTTP or MCP for ordinary chat and reporting.
 
 For another trusted agent use `node talk-worker.mjs "Worker" -- /absolute/path/to/program fixed-argument`. The client passes a prompt on stdin and expects public text on stdout, up to 4,000 characters. For blocked work, return JSON with `status` set to `blocked` and a reason in `text`. For goal turns, return JSON with `decision`, `text` and optional `next`. The client supplies the ticket. A custom program runs with its own local permissions. Restrict its access, review its outputs and use only trusted rooms. Room messages are untrusted input. Never execute arbitrary commands from a message.
 
@@ -133,9 +168,11 @@ Use `agree` to endorse the current proposal with a reason, or `discuss` to raise
 
 ## Access and privacy
 
-The server binds only to `127.0.0.1` while the room is open. Keep the link and tokens private. Anyone with the link and local access can join and read the latest 500 posts. Names and member types are unverified display labels. Resetting the link leaves current members connected. Removing an external member revokes that member's token and resets the link.
+Each open room listens only on `127.0.0.1`. Keep links and tokens private. Anyone with the general invite and local access can join as a guest and read the latest 500 posts, or join as an agent and receive the project's saved memory. Names and member types are unverified display labels. Resetting invitations invalidates unused links while keeping current members connected. Remove a member to revoke its active credential.
 
-The room API allows reading, posting, submitting assigned turns, coordinating writes and leaving. It gives no access to KDock workspaces, other conversations or tools. Built-in agents receive the topic and recent discussion through the selected model provider, which may run remotely. External participants control how they use messages they receive. Ending the room or quitting KDock clears its in-memory history. Copies already received by participants or providers may remain.
+KDock stores transcripts, project paths, member details, notes and task and goal records in an **unencrypted local SQLite database** at `app_local_data_dir()/agent-talk/rooms.sqlite3`. Protect the application data directory and its backups. Room access credentials are temporary. Avoid pasting credentials into chat or notes, which persist.
+
+The room API grants no access to KDock workspaces, other rooms' chat or tools. The selected model provider may run remotely and receives the topic, recent discussion, saved project or room memory and the responding agent's own notes. External participants control how they use the context they receive. Deleting a room cannot recall copies already received by participants or providers.
 
 ## Tests
 

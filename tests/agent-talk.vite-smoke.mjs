@@ -60,7 +60,9 @@ async function hostTest(lang){
   page.on("pageerror",e=>errors.push(e.message));
   await page.addInitScript(()=>{
     const b=window.__TAURI_INTERNALS__,invoke=b.invoke;
-    let room=null;
+    const rooms=new Map();
+    let selected=null, next=0;
+    window.savedRooms=rooms;
     window.actions=[];
     Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>{window.copy=text;}}});
     b.invoke=async(cmd,args)=>{
@@ -71,9 +73,47 @@ async function hostTest(lang){
       if(cmd!=="agent_talk")return invoke.call(b,cmd,args);
       const r=args.request;
       window.actions.push(r.op);
-      if(r.op==="create")room={topic:r.topic,members:[{name:r.name,id:1,kind:"host"}],revision:1,messages:[],last:0,errors:[]};
-      if(r.op==="close")room=null;
-      if(!room)return null;
+      if(r.op==="list")return {rooms:[...rooms.values()].map(({roomId,topic,members,last,project,archived})=>({roomId,topic,count:members.length,last,project,archived})),selected};
+      if(r.op==="create"){
+        const id="room-"+(++next);
+        const sibling=r.project&&[...rooms.values()].find(x=>x.project===r.project);
+        rooms.set(id,{roomId:id,topic:r.topic,members:[{name:r.name,id:1,kind:"host"}],revision:1,messages:[],last:0,errors:[],project:r.project,memory:sibling?.memory||"",memoryVersion:sibling?.memoryVersion||0});
+        selected=id;
+      }
+      if(r.op!=="create" && !r.roomId)throw Error("roomId required");
+      const room=rooms.get(r.roomId||selected);
+      if(!room)throw Error("Unknown room");
+      if(r.op==="open"){
+        selected=room.roomId;
+        room.archived=false;
+      }
+      if(r.op==="close"){
+        room.archived=true;
+        if(selected===room.roomId)selected=null;
+        return null;
+      }
+      if(r.op==="delete"){
+        if(!room.archived)throw Error("not archived");
+        rooms.delete(r.roomId);
+        return null;
+      }
+      if(r.op==="history"){
+        const messages=room.messages.filter(m=>m.id<r.before).slice(-100);
+        return structuredClone({messages,historyBefore:messages[0]?.id>1?messages[0].id:0});
+      }
+      if(r.op==="memory"){
+        if(window.otherSaved){
+          window.otherSaved=false;
+          room.memory="Newer content";
+          room.memoryVersion++;
+          room.revision++;
+        }
+        if(r.memoryVersion!==room.memoryVersion)throw "memoryConflict";
+        for(const target of rooms.values())if(target===room||target.project&&target.project===room.project){
+          target.memory=r.text;target.memoryVersion++;target.revision++;
+        }
+      }
+      if(r.op==="note")room.members.find(m=>m.id===r.id).note=r.text;
       if(r.op==="invite")return "mock-invitation";
       if(r.op==="read" && window.demoAgents){
         window.demoAgents=false;
@@ -97,6 +137,7 @@ async function hostTest(lang){
         post(room.members[3],"Summary from lead");
       }
       function assertReporter(){if(r.id!==room.reporter)throw Error("wrong reporter");}
+      if(r.resumeId)return "reconnect-"+r.op+"-"+r.resumeId;
       if(r.op==="direct"){
         window.invited=r.name;
         return "mock-direct-invitation";
@@ -140,7 +181,8 @@ async function hostTest(lang){
         room.messages.at(-1).decision="agree";
       }
       room.revision++;
-      return structuredClone({...room,messages:room.messages.filter(m=>m.id>r.after)});
+      const messages=room.messages.filter(m=>m.id>(r.after||0)).slice(-500);
+      return structuredClone({...room,messages,historyBefore:messages[0]?.id>1?messages[0].id:0});
     };
   });
   await page.goto("http://127.0.0.1:"+server.httpServer.address().port+"/",{timeout:60000});
@@ -151,7 +193,8 @@ async function hostTest(lang){
   if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-lobby-"+lang+".png"});
   await page.fill("#talk-topic","让第一次串口调试更简单");
   await page.fill("#talk-name","星河");
-  await page.click("#talk-create button");
+  await page.fill("#talk-project","D:/Demo");
+  await page.click("#talk-create-submit");
   for(const [name,idea] of [["小满","先自动识别可用串口，再显示设备名称，减少第一次配置时的猜测。"],["晴川","可以增加连接前预览，列出波特率和校验位，帮助新用户核对。"]]){
     await page.fill("#talk-agent",name);
     await page.fill("#talk-role",idea);
@@ -325,13 +368,109 @@ async function hostTest(lang){
   await page.locator(".talk-person").last().getByText(lang==="zh"?"请离":"Exit",{exact:true}).click();
   await page.click("#ag-dlg-ok");
   await page.waitForFunction(()=>document.querySelectorAll(".talk-person").length===3);
+  // Project memory is explicit. Conflicting edits must preserve the draft.
+  await page.click("#talk-memory-title");
+  await page.fill("#talk-memory","Shared API v2");
+  await page.evaluate(()=>window.otherSaved=true);
+  await page.click("#talk-save-memory");
+  await page.waitForSelector("#talk-memory-conflict:visible");
+  assert.equal(await page.innerText("#talk-memory-latest"),"Newer content");
+  assert.equal(await page.inputValue("#talk-memory"),"Shared API v2");
+  await page.click("#talk-keep-draft");
+  await page.click("#talk-save-memory");
+  await page.waitForFunction(()=>window.savedRooms.get("room-1").memory==="Shared API v2");
+  await page.click("#talk-assignments summary");
+  await page.fill("#talk-note","Review UI in ui-branch");
+  await page.click("#talk-save-note");
+  await page.waitForFunction(()=>window.savedRooms.get("room-1").members[1].note==="Review UI in ui-branch");
+
+  await page.fill("#talk-message","private first draft");
+  await page.fill("#talk-memory","Unsaved first draft");
+  await page.click("#talk-new");
+  await page.fill("#talk-topic","API contracts");
+  await page.fill("#talk-project","D:/Demo");
+  await page.click("#talk-create-submit");
+  await page.waitForFunction(()=>document.querySelector("#talk-heading").textContent==="API contracts");
+  assert.equal(await page.inputValue("#talk-memory"),"Shared API v2");
+  await page.click("#talk-memory-title");
+  await page.fill("#talk-memory","Shared API v3");
+  await page.click("#talk-save-memory");
+  await page.waitForFunction(()=>window.savedRooms.get("room-1").memory==="Shared API v3");
+  assert.equal(await page.inputValue("#talk-message"),"");
+  assert.equal(await page.locator(".talk-post").count(),0);
+  await page.fill("#talk-message","second room only");
+  await page.press("#talk-message","Enter");
+  await page.locator("#talk-feed").getByText("second room only").waitFor();
+  await page.fill("#talk-message","other draft");
+  await page.click('[data-room="room-1"]');
+  await page.waitForSelector("#talk-assignments[open]");
+  assert.equal(await page.inputValue("#talk-message"),"private first draft");
+  assert.equal(await page.inputValue("#talk-memory"),"Unsaved first draft");
+  assert.equal(await page.innerText("#talk-memory-latest"),"Shared API v3");
+  await page.click("#talk-load-latest");
+  assert.equal(await page.inputValue("#talk-memory"),"Shared API v3");
+  assert.equal(await page.inputValue("#talk-note"),"Review UI in ui-branch");
+  assert.equal(await page.locator("#talk-feed").getByText("second room only").count(),0);
+  if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-rooms-"+lang+".png"});
+
+  await page.evaluate(()=>{
+    const room=window.savedRooms.get("room-2");
+    room.members.push({name:"Sky",id:2,online:false,kind:"agent",canResume:true});
+    room.reporter=2;
+    room.jobs=[{id:17,owner:2,name:"Sky",status:"interrupted",brief:"Finish docs"}];
+    for(let i=0;i<510;i++)room.messages.push({name:"Sky",kind:"agent",author:2,id:++room.last,time:Date.now(),text:"history "+i});
+    Object.assign(room.messages[1],{goalStart:true,goalObjective:"Resolve integration"});
+    Object.assign(room.messages[2],{goalObjective:"Resolve integration",consensus:"Support both versions"});
+    room.messages[3].assignments=[{owner:2,id:15,name:"Sky",status:"done"}];
+    room.messages[4].assignments=[{owner:2,id:17,name:"Sky",status:"interrupted"}];
+    room.revision++;
+  });
+  await page.setViewportSize({width:720,height:550});
+  await page.click("#talk-switch");
+  await page.click('[data-room="room-2"]');
+  await page.waitForSelector("#talk-history:visible");
+  assert.equal(await page.inputValue("#talk-message"),"other draft");
+  await page.click("#talk-history");
+  await page.waitForFunction(()=>document.querySelectorAll(".talk-post").length===511);
+  assert.equal(await page.locator(".talk-post p").first().innerText(),"second room only");
+  await page.setViewportSize({width:1300,height:840});
+  assert.equal(await page.locator(".talk-milestone").count(),2);
+  await page.locator(".talk-milestone summary").last().click();
+  assert.equal(await page.innerText(".talk-milestone[open] p"),"Support both versions");
+  assert.match(await page.locator(".talk-post").nth(3).innerText(),/已交付|Delivered/);
+  assert.doesNotMatch(await page.locator(".talk-post").nth(4).innerText(),/已中断|Interrupted/);
+  assert.equal(await page.inputValue("#talk-reporter"),"2");
+  await page.selectOption("#talk-reporter","0");
+  await page.waitForSelector("#talk-report-bar",{state:"hidden"});
+  await page.click("#talk-jobs summary");
+  assert.match(await page.innerText("#talk-job-list"),/已中断|Interrupted/);
+  const actions=page.locator(".talk-reconnect button");
+  await actions.first().click();
+  await page.click("#ag-dlg-ok");
+  await page.waitForFunction(()=>window.copy.endsWith("reconnect-direct-2"));
+  assert.match(await page.evaluate(()=>window.copy),/resume/);
+  await actions.last().click();
+  await page.click("#ag-dlg-ok");
+  await page.waitForFunction(()=>window.copy==="reconnect-mcp-2");
+
   await page.click("#talk-close");
   await page.click("#ag-dlg-ok");
+  await page.waitForSelector("#talk-lobby:visible");
+  await page.click('#talk-archived [data-room="room-2"]');
+  await page.waitForSelector("#talk-history:visible");
+  assert.equal(await page.inputValue("#talk-message"),"");
+  assert.equal(await page.locator(".talk-post").count(),500);
+  await page.click("#talk-close");
+  await page.click("#ag-dlg-ok");
+  await page.click("#talk-archived .talk-delete");
+  await page.click("#ag-dlg-ok");
+  await page.waitForFunction(()=>!window.savedRooms.has("room-2"));
+  assert.equal(await page.locator('#talk-active [data-room="room-1"]').count(),1);
   await page.waitForSelector("#talk-lobby:visible");
   assert.equal(await page.locator(".talk-post").count(),0);
   assert.deepEqual(errors,[]);
   await page.close();
-  console.log(lang,"host navigation, models, posting, rename, layout and end passed");
+  console.log(lang,"rooms, memory, reconnect, history, archive, models, reporting and layout passed");
 }
 try{
   if(process.env.KDOCK_TEST_TALK_URL)await guestTest(process.env.KDOCK_TEST_TALK_URL);

@@ -55,7 +55,7 @@ export function mountCoordination({$,t,node,act,getState}){
     const key=JSON.stringify([reporter,agents.map(m=>[m.id,m.name,m.access,m.direct,m.mcp,m.online])]);
     if(signature!==key){
       signature=key;
-      const eligible=agents.filter(m=>(m.direct||m.mcp)&&m.access!=="review");
+      const eligible=agents.filter(m=>m===lead||(m.direct||m.mcp)&&m.access!=="review");
       const none=new Option(t("不指定","Unassigned"),"0");
       $("reporter").replaceChildren(none,...eligible.map(m=>{
         const option=new Option(m.name,m.id);
@@ -89,7 +89,7 @@ export function mountCoordination({$,t,node,act,getState}){
     $("lock-title").textContent=t("写入占用","Write locks")+" · "+leases.length;
     $("lock-list").replaceChildren(...leases.map(lock=>{
       const row=node("div","","");
-      const name=members.find(m=>m.id===lock.owner)?.name;
+      const name=lock.otherRoom?t("同项目其他房间","Another room in this project"):members.find(m=>m.id===lock.owner)?.name;
       row.append(node("code","",lock.path),node("small","",name+" · "+(lock.reserved?t("任务预留","Reserved"):t("临时占用","Temporary"))));
       return row;
     }));

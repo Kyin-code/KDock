@@ -301,6 +301,36 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==========================================================================
+ahash 0.8.17 / LICENSE-MIT
+--------------------------------------------------------------------------
+
+Copyright (c) 2018 Tom Kaitchuck
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==========================================================================
 aho-corasick 1.1.5 / COPYING
 byteorder 1.5.0 / COPYING
 memchr 2.8.3 / COPYING
@@ -629,6 +659,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==========================================================================
+ahash 0.8.17 / LICENSE-APACHE
 autocfg 1.5.1 / LICENSE-APACHE
 base64 0.22.1 / LICENSE-APACHE
 base64 0.23.1 / LICENSE-APACHE
@@ -652,6 +683,7 @@ form_urlencoded 1.2.2 / LICENSE-APACHE
 gif 0.13.3 / LICENSE-APACHE
 glob 0.3.4 / LICENSE-APACHE
 hashbrown 0.12.3 / LICENSE-APACHE
+hashbrown 0.14.5 / LICENSE-APACHE
 hashbrown 0.17.1 / LICENSE-APACHE
 heck 0.5.0 / LICENSE-APACHE
 html5ever 0.39.0 / LICENSE-APACHE
@@ -672,6 +704,7 @@ once_cell 1.21.4 / LICENSE-APACHE
 parking_lot 0.12.5 / LICENSE-APACHE
 parking_lot_core 0.9.12 / LICENSE-APACHE
 percent-encoding 2.3.2 / LICENSE-APACHE
+pkg-config 0.3.33 / LICENSE-APACHE
 png 0.17.16 / LICENSE-APACHE
 png 0.18.1 / LICENSE-APACHE
 rayon 1.12.0 / LICENSE-APACHE
@@ -698,6 +731,7 @@ tray-icon 0.25.1 / LICENSE-APACHE
 unicode-segmentation 1.13.3 / LICENSE-APACHE
 url 2.5.8 / LICENSE-APACHE
 uuid 1.27.0 / LICENSE-APACHE
+vcpkg 0.2.15 / LICENSE-APACHE
 version_check 0.9.5 / LICENSE-APACHE
 web_atoms 0.2.6 / LICENSE-APACHE
 weezl 0.1.12 / LICENSE-APACHE
@@ -992,6 +1026,7 @@ THE SOFTWARE.
 ==========================================================================
 bit-set 0.8.0 / LICENSE-APACHE
 bit-vec 0.8.0 / LICENSE-APACHE
+hashlink 0.9.1 / LICENSE-APACHE
 qoi 0.4.1 / LICENSE-APACHE
 --------------------------------------------------------------------------
 
@@ -1233,6 +1268,8 @@ bit_field 0.10.3 / LICENSE-APACHE
 crc32fast 1.5.2 / LICENSE-APACHE
 ctor 1.0.13 / LICENSE-APACHE
 dpi 0.1.2 / LICENSE
+fallible-iterator 0.3.0 / LICENSE-APACHE
+fallible-streaming-iterator 0.1.9 / LICENSE-APACHE
 json-patch 4.2.0 / LICENSE-APACHE
 tao 0.37.1 / LICENSE
 --------------------------------------------------------------------------
@@ -2110,6 +2147,7 @@ DEALINGS IN THE SOFTWARE.
 cc 1.6.0 / LICENSE-MIT
 cfg-if 1.0.5 / LICENSE-MIT
 find-msvc-tools 0.1.14 / LICENSE-MIT
+pkg-config 0.3.33 / LICENSE-MIT
 socket2 0.5.10 / LICENSE-MIT
 socket2 0.6.5 / LICENSE-MIT
 --------------------------------------------------------------------------
@@ -5161,6 +5199,54 @@ Redistribution and use in source and binary forms, with or without modification,
 THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ==========================================================================
+fallible-iterator 0.3.0 / LICENSE-MIT
+--------------------------------------------------------------------------
+
+Copyright (c) 2015 The rust-openssl-verify Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==========================================================================
+fallible-streaming-iterator 0.1.9 / LICENSE-MIT
+--------------------------------------------------------------------------
+
+Copyright (c) 2016 The fallible-streaming-iterator Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==========================================================================
 fdeflate 0.3.7 / LICENSE-APACHE
 half 2.7.1 / LICENSE-APACHE
 image 0.24.9 / LICENSE-APACHE
@@ -5911,10 +5997,42 @@ SOFTWARE.
 
 ==========================================================================
 hashbrown 0.12.3 / LICENSE-MIT
+hashbrown 0.14.5 / LICENSE-MIT
 hashbrown 0.17.1 / LICENSE-MIT
 --------------------------------------------------------------------------
 
 Copyright (c) 2016 Amanieu d'Antras
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==========================================================================
+hashlink 0.9.1 / LICENSE-MIT
+--------------------------------------------------------------------------
+
+This work is derived in part from the `linked-hash-map` crate, Copyright (c)
+2015 The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -7168,6 +7286,31 @@ have been licensed under extremely permissive terms.
 ------------------------------------------------------------------------------
 
 Copyright notices are retained in src/* files where relevant.
+
+==========================================================================
+libsqlite3-sys 0.30.1 / LICENSE
+rusqlite 0.32.1 / LICENSE
+--------------------------------------------------------------------------
+
+Copyright (c) 2014-2021 The rusqlite developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 ==========================================================================
 lock_api 0.4.14 / LICENSE-MIT
@@ -10028,6 +10171,21 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ==========================================================================
+SQLite 3.46.0 / sqlite3/sqlite3.h (bundled with libsqlite3-sys 0.30.1)
+--------------------------------------------------------------------------
+
+SQLite 3.46.0 — Public domain
+https://sqlite.org/copyright.html
+https://sqlite.org/src/info/96c92aba00c8375b
+
+The author disclaims copyright to this source code.  In place of
+a legal notice, here is a blessing:
+
+   May you do good and not evil.
+   May you find forgiveness for yourself and forgive others.
+   May you share freely, never taking more than you give.
+
+==========================================================================
 stable_deref_trait 1.2.1 / LICENSE-MIT
 --------------------------------------------------------------------------
 
@@ -10957,6 +11115,36 @@ uuid 1.27.0 / LICENSE-MIT
 
 Copyright (c) 2014 The Rust Project Developers
 Copyright (c) 2018 Ashley Mannix, Christopher Armstrong, Dylan DPC, Hunar Roop Kahlon
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+==========================================================================
+vcpkg 0.2.15 / LICENSE-MIT
+--------------------------------------------------------------------------
+
+Copyright (c) 2017 Jim McGrath
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated

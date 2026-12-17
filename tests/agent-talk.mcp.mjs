@@ -17,7 +17,9 @@ try{
   const {tools}=await client.listTools();
   assert.equal(tools.length,9);
   for(const name of ["talk_lock","talk_unlock"])assert.ok(tools.some(t=>t.name===name));
-  const {me,policy}=await invoke("talk_join",{name:"Reviewer"});
+  const {me,policy,resume}=await invoke("talk_join",{name:"Reviewer"});
+  assert.equal(resume.myName,"Reviewer");
+  assert.deepEqual(resume.recentJobs,[]);
   assert.match(policy.worktree,/dedicated Git worktree and branch/);
   assert.match(policy.worktree,/blocked/);
   assert.ok(me>1);
@@ -35,6 +37,11 @@ try{
     await invoke("talk_task",{id,status:"done",text:"在线，已收到"+brief});
     cursor=(await invoke("talk_read",{after:room.last})).last;
   }
+  const reconnect=await invoke("talk_join",{name:"Ignored on reconnect"});
+  assert.equal(reconnect.me,me);
+  assert.equal(reconnect.resume.myName,"Reviewer");
+  assert.equal(reconnect.assignment,null);
+  assert.deepEqual(reconnect.resume.recentJobs.map(j=>j.status),["done","done"]);
   assert.equal((await invoke("talk_leave",{})).left,true);
   console.log("MCP SDK connected, discovered tools, joined, sent, waited, delivered two assignments and left");
 }catch(error){
