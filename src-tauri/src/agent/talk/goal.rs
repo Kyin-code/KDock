@@ -63,7 +63,7 @@ impl Data {
         let team: Vec<_> = self
             .members
             .iter()
-            .filter(|m| m.goals)
+            .filter(|m| m.goals && m.online)
             .map(|m| m.id)
             .collect();
         if team.len() < 2 {
@@ -112,11 +112,45 @@ impl Data {
     }
 
     pub(super) fn leave(&mut self, id: u64) {
-        if self.goal.as_ref().is_some_and(|g| g.team.contains(&id)) {
-            self.end_goal("left");
-        }
+        self.cancel_jobs(Some(id), None, "offline");
+        self.drop_reviewer(id, "left");
         self.members.retain(|m| m.id != id);
         self.revision += 1;
+    }
+
+    pub(super) fn drop_reviewer(&mut self, id: u64, reason: &'static str) {
+        let Some(g) = self
+            .goal
+            .as_mut()
+            .filter(|g| g.running() && g.team.contains(&id))
+        else {
+            return;
+        };
+        if g.team.len() <= 2 {
+            self.end_goal(reason);
+            return;
+        }
+        g.team.retain(|&n| n != id);
+        g.invalidate();
+        self.revision += 1;
+        g.ticket = self.revision;
+        if self.speaker == Some(id) {
+            self.speaker = Some(g.team[0]);
+        }
+        g.since = Instant::now();
+    }
+
+    pub(super) fn goal_heartbeat(&mut self, id: u64, ticket: u64) -> Result<()> {
+        let g = self
+            .goal
+            .as_mut()
+            .filter(|g| g.running())
+            .ok_or("inactive")?;
+        if self.speaker != Some(id) || g.ticket != ticket {
+            return Err("turn".into());
+        }
+        g.since = Instant::now();
+        Ok(())
     }
 
     pub(super) fn goal_reply(&mut self, id: u64, payload: &Value) -> Result<()> {
@@ -206,8 +240,9 @@ impl Room {
                 if agent.kind == "agent" {
                     // External clients poll and submit their own turns via HTTP.
                     if g.since.elapsed() >= Duration::from_secs(90) {
-                        d.end_goal("timeout");
-                        return;
+                        let id = agent.id;
+                        d.drop_reviewer(id, "timeout");
+                        continue;
                     }
                     drop(d);
                     std::thread::sleep(Duration::from_millis(200));

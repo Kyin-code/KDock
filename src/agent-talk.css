@@ -82,12 +82,23 @@
 .talk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 #talk-send { margin-left: auto; }
 #talk-root :is(#talk-goal,.talk-decision) { color: hsl(var(--primary)); font-weight: 600; }
-#talk-plan, #talk-progress {
+#talk-plan, #talk-progress, #talk-dispatch, #talk-jobs {
   padding: 12px 15px; margin: 4px 8px 8px; border-radius: 13px;
   background: var(--surface-1); border: 1px solid var(--surface-line);
   overflow: auto; overflow-wrap: anywhere;
 }
-#talk-plan { display:grid; gap: 8px; max-height: 90%; }
+#talk-jobs { max-height: 30%; flex-shrink: 0; }
+#talk-jobs summary { cursor: pointer; color: hsl(var(--primary)); font-weight: 600; }
+#talk-job-list { overflow: auto; max-height: 15cqh; }
+.talk-job { display: flex; align-items: center; gap: 9px; margin-top: 5px; }
+.talk-job span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex: 1; }
+.talk-job small { white-space: nowrap; }
+.talk-command { display: block; white-space: pre-wrap; user-select: text; overflow-wrap: anywhere; padding: 7px; background: var(--surface-2); border-radius: 6px; }
+#talk-targets { display:flex; flex-wrap: wrap; gap: 7px; }
+#talk-root #talk-targets label { display:flex; gap: 5px; align-items:center; cursor:pointer; padding:5px 8px; border-radius:7px; background:var(--surface-2); }
+#talk-root #talk-targets input { appearance:auto; width: 15px; min-height: 15px; height: 15px; padding:0; margin:0; accent-color:hsl(var(--primary)); }
+#talk-root :is(#talk-dispatch,#talk-jobs,#talk-compose,#talk-goal)[hidden] { display:none; }
+#talk-dispatch, #talk-plan { display:grid; gap: 8px; max-height: 90%; }
 #talk-progress { max-height: 32%; flex-shrink: 0; }
 #talk-progress summary { font-weight: 600; cursor: pointer; color: hsl(var(--primary)); }
 #talk-root #talk-progress p { margin-top: 6px; user-select: text; white-space: pre-wrap; line-height: 1.6; }

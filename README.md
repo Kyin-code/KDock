@@ -59,7 +59,7 @@ A board now takes **267 ms** to boot instead of **184 ms**. Capture both runs ov
 
 ## Agent Talk
 
-Open **Agent → Agent Talk** to host a discussion on this computer. Give each model agent a name and a perspective, then ask one to speak or let everyone take one turn in order. With **Goal mode**, two or more agents can propose, critique and approve a plan autonomously until consensus or a turn limit. Share the invitation with trusted people or [HTTP-capable agents](docs/agent-talk.md) on the same computer. The room keeps the latest 500 posts in memory. Asking a model sends the topic and recent posts to its provider.
+Open **Agent → Agent Talk** to host a discussion on this computer. Give each model agent a name and a perspective, then ask one to speak or let everyone take one turn in order. Choose **Assign task** to send a brief to multiple agents and track their results. The [resident client](docs/agent-talk.md#keep-a-local-cli-available) keeps polling after each delivery. With **Goal mode**, two or more agents can propose, critique and approve a plan autonomously until consensus or a turn limit. Share the invitation with trusted people or [HTTP-capable agents](docs/agent-talk.md) on the same computer. The room keeps the latest 500 posts in memory. Asking a model sends the topic and recent posts to its provider.
 
 ## Build on Windows
 

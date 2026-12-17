@@ -5,6 +5,9 @@ mod goal;
 mod goal_tests;
 mod http;
 #[cfg(test)]
+mod task_tests;
+mod tasks;
+#[cfg(test)]
 mod tests;
 
 use super::{llm, resolve_provider};
@@ -52,6 +55,9 @@ struct Member {
     provider: String,
     role: String,
     goals: bool,
+    tasks: bool,
+    seen: std::time::Instant,
+    online: bool,
 }
 
 struct Data {
@@ -66,6 +72,7 @@ struct Data {
     stop: Option<Arc<AtomicBool>>,
     errors: Vec<String>,
     goal: Option<goal::Goal>,
+    jobs: Vec<tasks::Job>,
 }
 
 impl Data {
@@ -85,6 +92,7 @@ impl Data {
             stop: None,
             errors: vec![],
             goal: None,
+            jobs: vec![],
         };
         d.add(name, "host", None, "", "")?;
         Ok(d)
@@ -124,6 +132,9 @@ impl Data {
             provider: provider.into(),
             role: role.into(),
             goals: kind == "model",
+            tasks: kind == "model",
+            seen: std::time::Instant::now(),
+            online: true,
         });
         self.revision += 1;
         Ok(id)
@@ -162,7 +173,7 @@ impl Data {
             .members
             .iter()
             .map(|m| {
-                let mut v = json!({"id":m.id,"name":m.name,"kind":m.kind,"goals":m.goals});
+                let mut v = json!({"id":m.id,"name":m.name,"kind":m.kind,"goals":m.goals,"tasks":m.tasks,"online":m.online});
                 if host && m.kind == "model" {
                     v["provider"] = json!(m.provider);
                     v["role"] = json!(m.role);
@@ -178,6 +189,7 @@ impl Data {
         let mut v = json!({"topic":self.topic,"members":members,"messages":messages,"last":self.last,"revision":self.revision,"speaker":self.speaker});
         v["goal"] = self.goal.as_ref().map(|g| g.view()).unwrap_or(Value::Null);
         if host {
+            v["jobs"] = Value::Array(self.jobs.iter().map(tasks::Job::view).collect());
             v["errors"] = json!(self.errors);
         }
         v
@@ -213,6 +225,7 @@ impl Room {
         self.closed.store(true, Ordering::Release);
         if let Ok(mut data) = self.data.lock() {
             data.end_goal("stopped");
+            data.cancel_jobs(None, None, "cancelled");
             data.cancel();
         }
     }
@@ -252,6 +265,20 @@ impl Room {
     }
 }
 
+fn generate(
+    app: &AppHandle,
+    agent: &Member,
+    messages: &[Value],
+    stop: &AtomicBool,
+) -> Result<String> {
+    let (mut provider, key) = resolve_provider(app, Some(&agent.provider))?;
+    provider.max_output_tokens = match provider.max_output_tokens {
+        0 => 2048,
+        n => n.min(2048),
+    };
+    llm::chat(&provider, &key, messages, &[], stop, &mut llm::NullSink).map(|out| out.content)
+}
+
 #[tauri::command]
 pub fn agent_talk(
     window: WebviewWindow,
@@ -285,6 +312,7 @@ pub fn agent_talk(
         };
     };
     let mut d = room.data.lock().map_err(|_| "room")?;
+    d.maintenance();
     let id = request["id"].as_u64().unwrap_or(0);
     let name = field(&request, "name");
     match op {
@@ -294,6 +322,23 @@ pub fn agent_talk(
                 return Ok(json!({"unchanged":true}));
             }
         }
+        "publish" => {
+            let models = d.publish(
+                field(&request, "text"),
+                request["targets"].as_array().ok_or("task")?,
+            )?;
+            for owner in models {
+                let app = app.clone();
+                let room = room.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    room.run_jobs(owner, |agent, messages, stop| {
+                        generate(&app, agent, messages, stop)
+                    })
+                });
+            }
+        }
+        "cancelTask" if id > 0 => d.cancel_jobs(None, Some(id), "cancelled"),
+        "worker" => return Ok(json!(include_str!("talk-worker.mjs"))),
         "send" => d.interject(1, field(&request, "text"))?,
         "invite" => {
             return Ok(json!(format!(
@@ -310,8 +355,7 @@ pub fn agent_talk(
             if d.members.iter().any(|m| m.id == id && m.token.is_some()) {
                 d.invite = secret()?;
             }
-            d.members.retain(|m| m.id != id);
-            d.revision += 1;
+            d.leave(id);
         }
         "add" => {
             let provider = field(&request, "provider");
@@ -330,6 +374,9 @@ pub fn agent_talk(
         "round" | "goal" => {
             if d.speaker.is_some() {
                 return Err("busy".into());
+            }
+            if d.busy_tasks() {
+                return Err("pending".into());
             }
             let autonomous = op == "goal";
             let (agents, stop) = if autonomous {
@@ -359,15 +406,8 @@ pub fn agent_talk(
             };
             let room = room.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                let generate = |agent: &Member, messages: &[Value]| {
-                    let (mut provider, key) = resolve_provider(&app, Some(&agent.provider))?;
-                    provider.max_output_tokens = match provider.max_output_tokens {
-                        0 => 2048,
-                        n => n.min(2048),
-                    };
-                    llm::chat(&provider, &key, messages, &[], &stop, &mut llm::NullSink)
-                        .map(|out| out.content)
-                };
+                let generate =
+                    |agent: &Member, messages: &[Value]| generate(&app, agent, messages, &stop);
                 if autonomous {
                     room.collaborate(&stop, generate);
                 } else {

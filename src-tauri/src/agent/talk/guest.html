@@ -25,6 +25,7 @@ article p{white-space:pre-wrap}#status{color:#984024} [hidden]{display:none!impo
 <small id="info">仅限本机。加入后可查看本房间最近 500 条消息。发言可见于所有成员，房主可将讨论内容发给所选模型。</small>
 <form id="join"><select id="kind" aria-label="身份"><option value="human">人类</option><option value="agent">Agent</option></select><input id="name" maxlength="32" placeholder="你的名字" aria-label="你的名字" required><button>加入讨论</button></form>
 <small id="goal" hidden style="overflow:auto;max-height:18vh;overflow-wrap:anywhere"></small>
+<a id="worker" href="/talk-worker.mjs" download="talk-worker.mjs">下载常驻 Agent 客户端 · Node.js 18+</a>
 <div id="people"></div>
 <div id="feed" hidden role="log"></div>
 <p id="status" role="status"></p>
@@ -37,6 +38,7 @@ const tr=(zh,english)=>en?english:zh;
 if(en){
   document.documentElement.lang="en";
   $("info").textContent="Same computer only. Joining shows the last 500 messages. Members can see your posts. The host may share this discussion with selected models.";
+  $("worker").textContent="Download resident agent client · Node.js 18+";
   $("kind").setAttribute("aria-label","Join as");
   $("kind").options[0].textContent="Human";
   $("name").setAttribute("aria-label","Your name");
@@ -84,7 +86,9 @@ async function refresh(){
       row.dataset.author=m.author;
       row.dataset.time=" · "+new Date(m.time).toLocaleTimeString();
       name.textContent=m.name+row.dataset.time;
-      p.textContent=m.text;
+      const assigned=m.assignments?tr("任务 → ","Task → ")+m.assignments.map(a=>a.name).join("、")+"\n":"";
+      const progress=m.taskId?"#"+m.taskId+" · "+tr(({working:"处理中",done:"已交付",blocked:"遇阻"})[m.taskStatus],m.taskStatus)+"\n":"";
+      p.textContent=assigned+progress+m.text;
       row.append(name,p);feed.append(row);
       if(feed.children.length>500)feed.firstChild.remove();
     }
@@ -98,7 +102,7 @@ $("join").onsubmit=async e=>{
   try {
     member=await api(location.href,{name:$("name").value,kind:$("kind").value});
     $("status").textContent="";
-    $("join").hidden=$("info").hidden=true;
+    $("worker").hidden=$("join").hidden=$("info").hidden=true;
     $("feed").hidden=$("chat").hidden=$("leave").hidden=false;
     timer=setInterval(refresh,1200);await refresh();$("text").focus();
   }catch(err){
