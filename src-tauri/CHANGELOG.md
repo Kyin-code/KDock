@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.85 -->
+## v0.3.85
+
+### 新增
+
+- feat(agent): let existing agents join Talk directly over local HTTP
+
+### Dependencies
+
+- Update kdock-core to 0.3.85.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.84 -->
 ## v0.3.84
 
