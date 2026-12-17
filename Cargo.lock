@@ -2224,7 +2224,7 @@ dependencies = [
 
 [[package]]
 name = "kdock"
-version = "0.3.85"
+version = "0.3.86"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2263,7 +2263,7 @@ dependencies = [
 
 [[package]]
 name = "kdock-core"
-version = "0.3.85"
+version = "0.3.86"
 dependencies = [
  "serde",
  "serde_json",

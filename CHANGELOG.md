@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.86 -->
+## v0.3.86
+
+### 新增
+
+- feat(agent): coordinate Agent Talk mentions, reporting and isolated work
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.85 -->
 ## v0.3.85
 
