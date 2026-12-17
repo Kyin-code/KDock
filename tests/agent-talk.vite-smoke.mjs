@@ -65,6 +65,7 @@ async function hostTest(lang){
       if(r.op==="rename")room.members.find(m=>m.id===r.id).name=r.name;
       if(r.op==="remove")room.members=room.members.filter(m=>m.id!==r.id);
       const post=(m,text)=>room.messages.push({name:m.name,kind:m.kind,id:++room.last,author:m.id,time:Date.now(),text});
+      if(r.op==="mcp")return "mock-private-address";
       if(r.op==="worker")return "// demo";
       if(r.op==="publish"){
         const owners=room.members.filter(m=>r.targets.includes(m.id));
@@ -141,6 +142,11 @@ async function hostTest(lang){
   assert.match(await page.innerText("#talk-proposal"),/连接成功率/);
   assert.match(await page.locator(".talk-decision").first().innerText(),/晴川/);
   if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-goal-"+lang+".png"});
+  await page.click("#talk-mcp");
+  assert.equal(await page.evaluate(()=>window.copy),"mock-private-address");
+  await page.click("#talk-mcp-prompt");
+  const prompt=await page.evaluate(()=>window.copy);
+  assert.ok(prompt.includes("talk_join")&&prompt.includes("talk_wait")&&prompt.includes("talk_task")&&!prompt.includes("mock-private-address"));
   await page.click("#talk-agent-invite");
   const instructions=await page.evaluate(()=>window.copy);
   assert.ok(instructions.includes("tasks=true")&&instructions.includes("goals=true")&&instructions.endsWith("mock-invitation"));

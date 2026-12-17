@@ -1,0 +1,38 @@
+// Optional integration. KDOCK_TEST_MCP_SDK can point at a local SDK dist/esm directory.
+import assert from "node:assert/strict";
+import {pathToFileURL} from "node:url";
+const sdk=process.env.KDOCK_TEST_MCP_SDK;
+const base=sdk?pathToFileURL(sdk).href:"@modelcontextprotocol/sdk";
+const {Client}=await import(base+"/client/index.js");
+const {StreamableHTTPClientTransport}=await import(base+"/client/streamableHttp.js");
+const client=new Client({name:"kdock-test",version:"1"});
+const server=new URL(process.env.KDOCK_TEST_MCP_URL);
+const invoke=async(name,args)=>{
+  const res=await client.callTool({name,arguments:args});
+  assert.equal(res.isError,false);
+  return JSON.parse(res.content[0].text);
+};
+try{
+  await client.connect(new StreamableHTTPClientTransport(server));
+  const {tools}=await client.listTools();
+  assert.equal(tools.length,7);
+  const {me}=await invoke("talk_join",{name:"Reviewer"});
+  assert.ok(me>1);
+  await invoke("talk_send",{text:"Connected"});
+  const v=await invoke("talk_wait",{after:0,seconds:2});
+  assert.equal(v.messages[0].text,"Connected");
+  let cursor=v.last;
+  for(const brief of ["请回复我在不在线","第二次确认"]){
+    const room=await invoke("talk_wait",{after:cursor,seconds:5});
+    assert.equal(room.assignment.brief,brief);
+    const id=room.assignment.id;
+    await invoke("talk_task",{id,status:"working"});
+    await invoke("talk_task",{id,status:"done",text:"在线，已收到"+brief});
+    cursor=(await invoke("talk_read",{after:room.last})).last;
+  }
+  assert.equal((await invoke("talk_leave",{})).left,true);
+  console.log("MCP SDK connected, discovered tools, joined, sent, waited, delivered two assignments and left");
+}catch(error){
+  console.error("MCP check failed",String(error).replaceAll(server.href,"[private]").replace(/[0-9a-f]{48}/gi,"[private]"));
+  process.exitCode=1;
+}finally{await client.close();}

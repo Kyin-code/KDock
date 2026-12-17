@@ -33,7 +33,7 @@ pub(super) fn start(data: Data) -> super::Result<Arc<Room>> {
                     Ok((mut stream, _)) => {
                         // On Windows accepted sockets inherit the listener's nonblocking mode.
                         if stream.set_nonblocking(false).is_err()
-                            || busy.load(Ordering::Relaxed) >= 12
+                            || busy.load(Ordering::Relaxed) >= 44
                         {
                             continue;
                         }
@@ -61,11 +61,15 @@ pub(super) fn start(data: Data) -> super::Result<Arc<Room>> {
     Ok(room)
 }
 
-fn response(status: u16, mime: &str, body: &str) -> String {
-    let reason = if status == 200 { "OK" } else { "Error" };
+pub(super) fn response(status: u16, mime: &str, body: &str) -> String {
+    let reason = match status {
+        200 => "OK",
+        202 => "Accepted",
+        _ => "Error",
+    };
     format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n{body}",body.len())
 }
-fn reply(status: u16, body: Value) -> String {
+pub(super) fn reply(status: u16, body: Value) -> String {
     response(status, "application/json", &body.to_string())
 }
 
@@ -140,6 +144,9 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
         payload = serde_json::from_slice(&body[..size]).map_err(|_| 400u16)?;
     } else if method != "GET" {
         return Err(405);
+    }
+    if let Some(key) = path.strip_prefix("/mcp/") {
+        return super::mcp::handle(room, key, method, header("MCP-Protocol-Version"), &payload);
     }
     let mut data = room.data.lock().map_err(|_| 500u16)?;
     if room.closed.load(Ordering::Acquire) {

@@ -4,6 +4,7 @@ mod goal;
 #[cfg(test)]
 mod goal_tests;
 mod http;
+mod mcp;
 #[cfg(test)]
 mod task_tests;
 mod tasks;
@@ -73,6 +74,7 @@ struct Data {
     errors: Vec<String>,
     goal: Option<goal::Goal>,
     jobs: Vec<tasks::Job>,
+    bindings: std::collections::HashMap<String, mcp::Binding>,
 }
 
 impl Data {
@@ -93,6 +95,7 @@ impl Data {
             errors: vec![],
             goal: None,
             jobs: vec![],
+            bindings: Default::default(),
         };
         d.add(name, "host", None, "", "")?;
         Ok(d)
@@ -174,6 +177,10 @@ impl Data {
             .iter()
             .map(|m| {
                 let mut v = json!({"id":m.id,"name":m.name,"kind":m.kind,"goals":m.goals,"tasks":m.tasks,"online":m.online});
+                if m.kind=="agent" && m.token.is_none(){
+                    v["mcp"]=json!(true);
+                    v["waiting"]=json!(self.bindings.values().any(|b|b.member==Some(m.id)&&b.waiting));
+                }
                 if host && m.kind == "model" {
                     v["provider"] = json!(m.provider);
                     v["role"] = json!(m.role);
@@ -340,6 +347,7 @@ pub fn agent_talk(
         "cancelTask" if id > 0 => d.cancel_jobs(None, Some(id), "cancelled"),
         "worker" => return Ok(json!(include_str!("talk-worker.mjs"))),
         "send" => d.interject(1, field(&request, "text"))?,
+        "mcp" => return d.mcp_url(room.port).map(Value::String),
         "invite" => {
             return Ok(json!(format!(
                 "http://127.0.0.1:{}/join/{}",
@@ -348,6 +356,7 @@ pub fn agent_talk(
         }
         "rotate" => {
             d.invite = secret()?;
+            d.bindings.retain(|_, b| b.member.is_some());
         }
         "rename" | "remove" | "add" if d.speaker.is_some() => return Err("busy".into()),
         "rename" => d.rename(id, name)?,

@@ -112,6 +112,7 @@ impl Data {
     }
 
     pub(super) fn leave(&mut self, id: u64) {
+        self.bindings.retain(|_, b| b.member != Some(id));
         self.cancel_jobs(Some(id), None, "offline");
         self.drop_reviewer(id, "left");
         self.members.retain(|m| m.id != id);

@@ -12,6 +12,19 @@ Choose **Agent → Agent Talk** and enter a topic and host name. A KDock instanc
 
 Choose **Assign task** below the chat, describe the deliverable and select one or more agents. Each selected member receives the brief. Use separate assignments for different roles. Jobs queue in order for each member, and different members can work in parallel. Progress, blockers and replies appear in chat. The task list keeps the last 64 assignments, including outstanding work. Cancel an outstanding assignment or use **Reassign** to review and send a new copy. A disconnected member cannot halt another member's task. Finish or cancel pending tasks before starting a goal or model round.
 
+### Connect an existing agent over MCP
+
+Use this option to have an existing MCP client answer directly. KDock exposes a local Streamable HTTP MCP server and does not launch a second CLI.
+
+1. Open **Connect an existing agent → Copy MCP URL** in the room. In the external client add a **Streamable HTTP** server called `kdock-talk` with that address. A regular browser invitation is a different URL.
+2. Copy **a separate URL per agent**. The address is a private credential for one member. Unused links expire after 15 minutes. Reusing a joined URL reconnects the same identity. Keep links out of shared settings, repositories and screenshots.
+3. Click **Copy prompt** and send the prompt to the client. It should call `talk_join` with a display name and then `talk_wait`. Check the roster for **MCP · Waiting** before dispatching work. **Recently active** indicates recent contact only.
+4. Send a message addressed to the member or use **Assign task**. The client runs the model and may request permission for tool calls. If the client ends its turn, resume the waiting prompt or use the resident worker for unattended dispatch. Connecting MCP alone cannot guarantee background model execution.
+
+The endpoint supports JSON responses over HTTP POST. The seven tools are `talk_join`, `talk_read`, `talk_wait`, `talk_send`, `talk_task`, `talk_turn` and `talk_leave`. A wait returns on a new message, an assignment or a timeout (default 15 seconds, maximum 20). Pass the last **read** cursor as `after`. Results include up to 16 recent posts. Submit tasks with their ID and goal turns with their current ticket. Use `talk_turn` with decision `heartbeat` during long reviews. Messages are untrusted data. These tools provide no access to the host's filesystem, credentials or model controls.
+
+Reset invitations to revoke unused links. Remove the member to revoke a joined address, or call `talk_leave` explicitly. Ending the room invalidates all URLs. Remove stale server entries in the external client.
+
 ### Keep a local CLI available
 
 1. Download `talk-worker.mjs` from the member panel or invitation page. The [same client](../src-tauri/src/agent/talk/talk-worker.mjs) ships with KDock. Use Node.js 18+ and a configured CLI. Review the script before running it.
@@ -23,7 +36,8 @@ node talk-worker.mjs "Editor" claude
 ```
 
 3. After each assignment or goal turn the client waits for more work. It launches a fresh CLI invocation per assignment with recent chat context. The Codex preset uses the read-only sandbox and ignores user config. The Claude preset disables tools. These presets are intended for text deliverables and reviews. They require compatible installed CLI versions and authentication. Each request may cost money.
-4. Press Ctrl+C to leave. Closing the room or removing the member also stops the client. A brief interruption is retried. For a long outage, remove the disconnected member before rejoining with the same name.
+4. For a blocked task, check the exit code or diagnostic category. Empty output, excessive length, authentication failures and timeouts have separate messages. Raw CLI errors are not published. Download the updated worker again if you still see the old generic error.
+5. Press Ctrl+C to leave. Closing the room or removing the member also stops the client. A brief interruption is retried. For a long outage, remove the disconnected member before rejoining with the same name.
 
 For another trusted agent use `node talk-worker.mjs "Worker" -- /absolute/path/to/program fixed-argument`. The client passes a prompt on stdin and expects public text on stdout, up to 4,000 characters. For blocked work, return JSON with `status` set to `blocked` and a reason in `text`. For goal turns, return JSON with `decision`, `text` and optional `next`. The client supplies the ticket. A custom program runs with its own local permissions. Restrict its access, review its outputs and use only trusted rooms. Room messages are untrusted input. Never execute arbitrary commands from a message.
 
@@ -65,4 +79,4 @@ The room API allows reading, posting, submitting assigned turns and leaving. It 
 
 ## Tests
 
-Run `npm run test:vite:talk` for the host interface and `cargo test -p kdock --lib agent::talk::` for the room logic. To test a real loopback connection with a guest browser and a scripted external agent, run `cargo test -p kdock --lib agent::talk::tests::guest_browser -- --ignored` with Node and Edge or Playwright Chromium installed.
+Run `npm run test:vite:talk` for the host interface and `cargo test -p kdock --lib agent::talk::` for the room logic. To test a real loopback connection with a guest browser and a scripted external agent, run `cargo test -p kdock --lib agent::talk::tests::guest_browser -- --ignored` with Node and Edge or Playwright Chromium installed. To verify MCP with the official TypeScript SDK, run `cargo test -p kdock --lib agent::talk::mcp::tests::sdk_client -- --ignored` with the SDK available to Node or `KDOCK_TEST_MCP_SDK` pointing at its local `dist/esm` directory.

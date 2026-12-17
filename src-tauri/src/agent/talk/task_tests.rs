@@ -109,6 +109,9 @@ fn resident_workers_keep_polling_across_jobs_and_goals() {
       const line=require('fs').readFileSync(0,'utf8').trim().split('\n').at(-1);
       if(line.includes('/join/')||line.includes('Bearer '))process.exit(3);
       const a=JSON.parse(line).assignment;
+      if(a.brief==='auth error'){console.error("401 Unauthorized PRIVATE_DIAGNOSTIC");process.exit(7);}
+      if(a.brief==='empty')process.exit(0);
+      if(a.brief==='long'){console.log("x".repeat(4001));process.exit(0);}
       if(a.type==='goal')console.log(JSON.stringify({decision:a.turn===1?'discuss':a.turn===2?'propose':'agree',text:'review '+a.turn}));
       else console.log('delivered '+a.brief);
     "#;
@@ -147,6 +150,9 @@ fn resident_workers_keep_polling_across_jobs_and_goals() {
         let mut d = room.data.lock().unwrap();
         assert_eq!(d.view(true, 0)["goal"]["status"], "consensus");
         assert_eq!(d.members.len(), 3);
+        d.publish("auth error", &targets[..1]).unwrap();
+        d.publish("empty", &targets[1..]).unwrap();
+        d.publish("long", &targets[1..]).unwrap();
         d.publish("after consensus", &targets).unwrap();
     }
     wait_for(|d| !d.busy_tasks());
@@ -160,6 +166,11 @@ fn resident_workers_keep_polling_across_jobs_and_goals() {
             .count(),
         2
     );
+    let transcript = room.data.lock().unwrap().view(true, 0).to_string();
+    for hint in ["exit code 7", "authentication", "Empty CLI stdout", "4001"] {
+        assert!(transcript.contains(hint), "missing {hint}");
+    }
+    assert!(!transcript.contains("PRIVATE_DIAGNOSTIC"));
     room.close();
     for mut c in children {
         let start = Instant::now();
