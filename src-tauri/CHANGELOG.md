@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.83 -->
+## v0.3.83
+
+### 新增
+
+- feat(agent): dispatch Agent Talk tasks and keep external workers available across turns
+
+### Dependencies
+
+- Update kdock-core to 0.3.83.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.82 -->
 ## v0.3.82
 
