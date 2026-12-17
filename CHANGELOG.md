@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.84 -->
+## v0.3.84
+
+### 新增
+
+- feat(agent): expose Agent Talk over MCP and diagnose worker failures
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.83 -->
 ## v0.3.83
 
