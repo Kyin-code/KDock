@@ -67,15 +67,16 @@ function run(prompt){
       if(tooLong)return resolve({error:"CLI 输出过长。 / CLI output too large."});
       if(code===0)return resolve({output:out.trim()});
       let hint="请检查客户端配置。 / Check CLI settings.";
-      if(/401|unauthorized|not logged in|authentication failed|invalid api key/i.test(diagnostic))
-        hint="请检查 CLI 登录和凭据。 / Check CLI authentication.";
-      else if(/429|rate limit|quota exceeded/i.test(diagnostic))
+      const auth=/\b401\b|\bunauthorized\b|not logged in|authentication failed|invalid api key/i.test(diagnostic);
+      if(auth)
+        hint="CLI 认证失败。已有 Agent 请用直连邀请。 / CLI authentication failed. Use a direct invite for an existing agent.";
+      else if(/\b429\b|rate limit|quota exceeded/i.test(diagnostic))
         hint="请检查限流或配额。 / Check rate limits or quota.";
       else if(/unexpected argument|unknown option|unrecognized (option|argument)/i.test(diagnostic))
         hint="请检查 CLI 版本和参数。 / Check CLI version and flags.";
       else if(/ECONN|ENOTFOUND|network error|connection failed|timed out/i.test(diagnostic))
         hint="请检查模型服务连接。 / Check provider connectivity.";
-      resolve({error:"CLI "+(code===null?"中断 / interrupted":"退出码 / exit code "+code)+" · "+hint});
+      resolve({failure:auth?"auth":"cli",error:"CLI "+(code===null?"中断 / interrupted":"退出码 / exit code "+code)+" · "+hint});
     });
     p.stdin.end(prompt);
   });
@@ -119,13 +120,13 @@ async function tick(){
   const reply=bad?(job.result.error||(length?"回复有 "+length+" 个字符，最多 4000。 / Response exceeds 4000 characters.":"CLI 未返回文本，请检查标准输出。 / Empty CLI stdout.")):text;
   if(bad)console.error(reply);
   if(goal && bad){
-    await http(session.api,{action:"blocked",ticket:a.ticket});
+    await http(session.api,{action:"blocked",ticket:a.ticket,failure:job.result.failure});
     console.error("Invalid CLI output. Skipping this goal and waiting for other work.");
     discard();
     return;
   }
   const body=goal?{action:"turn",ticket:a.ticket,decision:result?.decision||"discuss",next:result?.next,text:reply}:
-    {action:"task",id:a.id,status:bad||result?.status==="blocked"?"blocked":"done",text:reply};
+    {action:"task",id:a.id,status:bad||result?.status==="blocked"?"blocked":"done",text:reply,failure:job.result.failure};
   await http(session.api,body);
   console.error("Submitted:",key,"· waiting for more assignments");
   discard();

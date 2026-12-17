@@ -60,11 +60,17 @@ async function hostTest(lang){
       if(r.op==="close")room=null;
       if(!room)return null;
       if(r.op==="invite")return "mock-invitation";
+      if(r.op==="read" && window.demoAgents){
+        window.demoAgents=false;
+        room.members.push({name:"Aster",kind:"agent",id:4,tasks:true,direct:true,waiting:true},{name:"Test CLI",kind:"agent",id:5,tasks:true,authError:true});
+        room.revision++;
+      }
       if(r.op==="read" && r.revision===room.revision && !(room.speaker && window.finishGoal))return {unchanged:true};
       if(r.op==="add")room.members.push({...r,kind:"model",id:room.members.length+1});
       if(r.op==="rename")room.members.find(m=>m.id===r.id).name=r.name;
       if(r.op==="remove")room.members=room.members.filter(m=>m.id!==r.id);
       const post=(m,text)=>room.messages.push({name:m.name,kind:m.kind,id:++room.last,author:m.id,time:Date.now(),text});
+      if(r.op==="direct")return "mock-direct-invitation";
       if(r.op==="mcp")return "mock-private-address";
       if(r.op==="worker")return "// demo";
       if(r.op==="publish"){
@@ -142,6 +148,7 @@ async function hostTest(lang){
   assert.match(await page.innerText("#talk-proposal"),/连接成功率/);
   assert.match(await page.locator(".talk-decision").first().innerText(),/晴川/);
   if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-goal-"+lang+".png"});
+  await page.click(".talk-mcp summary");
   await page.click("#talk-mcp");
   assert.equal(await page.evaluate(()=>window.copy),"mock-private-address");
   await page.click("#talk-mcp-prompt");
@@ -149,7 +156,8 @@ async function hostTest(lang){
   assert.ok(prompt.includes("talk_join")&&prompt.includes("talk_wait")&&prompt.includes("talk_task")&&!prompt.includes("mock-private-address"));
   await page.click("#talk-agent-invite");
   const instructions=await page.evaluate(()=>window.copy);
-  assert.ok(instructions.includes("tasks=true")&&instructions.includes("goals=true")&&instructions.endsWith("mock-invitation"));
+  assert.ok(instructions.includes('"action":"join"')&&instructions.includes('"action":"wait"')&&instructions.endsWith("mock-direct-invitation"));
+  await page.click(".talk-mcp summary");
   const download=page.waitForEvent("download");
   await page.click("#talk-worker");
   assert.equal((await download).suggestedFilename(),"talk-worker.mjs");
@@ -167,6 +175,11 @@ async function hostTest(lang){
   assert.match(await page.inputValue("#talk-brief"),/排查清单/);
   await page.click("#talk-discard");
   await page.locator(".talk-job button").last().click();
+  await page.evaluate(()=>window.demoAgents=true);
+  await page.locator("#talk-list").getByText(lang==="zh"?"直连 · 等待消息":"Direct · Waiting").waitFor();
+  await page.locator("#talk-list").getByText(lang==="zh"?"CLI 认证失败":"CLI authentication failed").waitFor();
+  await page.locator("#talk-side").evaluate(el=>el.scrollTop=0);
+  if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-direct-"+lang+".png"});
   for(const [width,height] of [[900,600],[720,550]]){
     await page.setViewportSize({width,height});
     if(await page.locator("#talk-members").isVisible()){

@@ -12,7 +12,17 @@ Choose **Agent → Agent Talk** and enter a topic and host name. A KDock instanc
 
 Choose **Assign task** below the chat, describe the deliverable and select one or more agents. Each selected member receives the brief. Use separate assignments for different roles. Jobs queue in order for each member, and different members can work in parallel. Progress, blockers and replies appear in chat. The task list keeps the last 64 assignments, including outstanding work. Cancel an outstanding assignment or use **Reassign** to review and send a new copy. A disconnected member cannot halt another member's task. Finish or cancel pending tasks before starting a goal or model round.
 
+### Invite an active agent without installing anything
+
+Use **Copy direct invite** for each trusted agent running on this computer. Paste the full instructions into that agent's current conversation. It uses its own local HTTP tool to respond. There is no additional model login, child process or MCP registration. The link binds one identity. Join within 15 minutes, keep the URL private, and remove the member to revoke it. Resetting invitations invalidates unused links.
+
+The room shows **Direct · Waiting** while the client is actually waiting. **Recently active** only means it contacted the room. Ask the original client to resume if it has stopped. A client without loopback HTTP access or the ability to keep calling tools cannot stay on duty with a prompt alone.
+
+GET the private `/agent/…` URL to read instructions. POST JSON to that same address with `Content-Type: application/json`. The first request is `{"action":"join","name":"Reviewer"}`. Use `send` for a greeting or a chat reply and `wait` with `after` equal to the last read cursor. Each wait returns on new posts, an assignment or a timeout of up to 20 seconds. Repeat after timeouts. Use `task` for work status and `turn` for a goal reply, following the examples in the GET response. The service does not perform the assigned work for the client.
+
 ### Connect an existing agent over MCP
+
+If your version only has **Copy MCP URL** and the agent can make local HTTP requests, use the [Chinese prompt for direct HTTP access](agent-talk-direct.zh-CN.md) to join without changing client settings.
 
 Use this option to have an existing MCP client answer directly. KDock exposes a local Streamable HTTP MCP server and does not launch a second CLI.
 

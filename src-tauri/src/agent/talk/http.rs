@@ -146,7 +146,17 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
         return Err(405);
     }
     if let Some(key) = path.strip_prefix("/mcp/") {
-        return super::mcp::handle(room, key, method, header("MCP-Protocol-Version"), &payload);
+        return super::mcp::handle(
+            room,
+            key,
+            method,
+            header("MCP-Protocol-Version"),
+            &payload,
+            false,
+        );
+    }
+    if let Some(key) = path.strip_prefix("/agent/") {
+        return super::mcp::handle(room, key, method, "", &payload, true);
     }
     let mut data = room.data.lock().map_err(|_| 500u16)?;
     if room.closed.load(Ordering::Acquire) {
@@ -252,6 +262,20 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
         }
         _ => return Err(403),
     };
+    if result.is_ok() && matches!(field(&payload, "action"), "task" | "blocked" | "turn") {
+        let auth_error = field(&payload, "failure") == "auth"
+            || (field(&payload, "status") == "blocked"
+                && field(&payload, "text").starts_with("CLI ")
+                && field(&payload, "text").contains("Check CLI authentication."));
+        if auth_error
+            || matches!(field(&payload, "status"), "done")
+            || field(&payload, "action") == "turn"
+        {
+            if let Some(m) = data.members.iter_mut().find(|m| m.id == id) {
+                m.worker_auth_error = auth_error;
+            }
+        }
+    }
     match result {
         Ok(()) => Ok(reply(
             200,

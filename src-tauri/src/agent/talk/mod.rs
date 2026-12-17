@@ -57,6 +57,7 @@ struct Member {
     role: String,
     goals: bool,
     tasks: bool,
+    worker_auth_error: bool,
     seen: std::time::Instant,
     online: bool,
 }
@@ -136,6 +137,7 @@ impl Data {
             role: role.into(),
             goals: kind == "model",
             tasks: kind == "model",
+            worker_auth_error: false,
             seen: std::time::Instant::now(),
             online: true,
         });
@@ -177,10 +179,12 @@ impl Data {
             .iter()
             .map(|m| {
                 let mut v = json!({"id":m.id,"name":m.name,"kind":m.kind,"goals":m.goals,"tasks":m.tasks,"online":m.online});
-                if m.kind=="agent" && m.token.is_none(){
-                    v["mcp"]=json!(true);
-                    v["waiting"]=json!(self.bindings.values().any(|b|b.member==Some(m.id)&&b.waiting));
+                if let Some(b)=self.bindings.values().find(|b|b.member==Some(m.id)){
+                    v["mcp"]=json!(!b.direct);
+                    v["direct"]=json!(b.direct);
+                    v["waiting"]=json!(b.waiting);
                 }
+                if host && m.worker_auth_error {v["authError"]=json!(true);}
                 if host && m.kind == "model" {
                     v["provider"] = json!(m.provider);
                     v["role"] = json!(m.role);
@@ -347,7 +351,11 @@ pub fn agent_talk(
         "cancelTask" if id > 0 => d.cancel_jobs(None, Some(id), "cancelled"),
         "worker" => return Ok(json!(include_str!("talk-worker.mjs"))),
         "send" => d.interject(1, field(&request, "text"))?,
-        "mcp" => return d.mcp_url(room.port).map(Value::String),
+        "mcp" | "direct" => {
+            return d
+                .connection_url(room.port, op == "direct")
+                .map(Value::String)
+        }
         "invite" => {
             return Ok(json!(format!(
                 "http://127.0.0.1:{}/join/{}",

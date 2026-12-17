@@ -113,7 +113,11 @@
 }
 #talk-root #talk-side > * + * { margin-top: 12px; }
 #talk-side > h3:not(:first-child), #talk-add { padding-top: 14px; border-top: 1px solid var(--surface-line-soft); }
-.talk-mcp { display: grid; gap: 7px; border-top: 1px solid var(--surface-line-soft); padding-top: 12px; }
+.talk-direct { display: grid; gap: 7px; border-top: 1px solid var(--surface-line-soft); padding-top: 12px; }
+.talk-mcp summary { cursor: pointer; color:hsl(var(--muted-foreground)); font-size:12px; }
+#talk-root .talk-mcp[open] > :not(summary) { display:block; margin-top:7px; }
+#talk-root .talk-mcp[open] > div { display:flex; }
+#talk-root .talk-auth-error small:first-of-type {color:hsl(var(--destructive));}
 .talk-mcp > div { display: flex; gap: 6px; flex-wrap: wrap; }
 #talk-root #talk-mcp { color: hsl(var(--primary)); background: hsl(var(--primary) / .09); }
 #talk-list,#talk-add { display: grid; gap: 10px; }

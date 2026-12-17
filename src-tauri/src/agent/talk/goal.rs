@@ -63,7 +63,7 @@ impl Data {
         let team: Vec<_> = self
             .members
             .iter()
-            .filter(|m| m.goals && m.online)
+            .filter(|m| m.goals && m.online && !m.worker_auth_error)
             .map(|m| m.id)
             .collect();
         if team.len() < 2 {
