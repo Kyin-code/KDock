@@ -12,6 +12,7 @@ async function guestTest(invite){
   page.setDefaultTimeout(8000);
   const info=await (await fetch(invite)).json();
   assert.equal(info.service,"KDock Agent Talk");
+  assert.match(info.worktree,/dedicated Git worktree and branch/);
   const {api,token}=await (await fetch(invite,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(info.body)})).json();
   assert.ok(token);
   const headers={Authorization:"Bearer "+token,"Content-Type":"application/json"};
@@ -22,14 +23,28 @@ async function guestTest(invite){
   await page.fill("#text","先给一个建议");
   await page.press("#text","Enter");
   await page.getByText("先给一个建议").waitFor();
+  const idle=await (await fetch(api,{headers})).json();
+  assert.equal(idle.messages.length,0);
+  assert.equal(idle.policy.worktree,info.worktree);
+  await page.locator("#people button").getByText("@Reviewer",{exact:true}).click();
+  await page.keyboard.insertText("先给一个建议");
+  await page.press("#text","Enter");
+  await page.locator("#feed mark").getByText("@Reviewer").waitFor();
   const data=await (await fetch(api,{headers})).json();
   assert.equal(data.messages[0].name,"同事");
-  assert.equal(data.messages[0].text,"先给一个建议");
+  assert.equal(data.messages[0].text,"@Reviewer 先给一个建议");
+  assert.equal(data.messages[0].mentionedMe,true);
   const sent=await fetch(api,{method:"POST",headers,body:JSON.stringify({action:"send",text:"<b>review</b>"})});
   assert.equal(sent.status,200);
   await page.getByText("<b>review</b>").waitFor();
   assert.equal(await page.locator("#feed b").count(),0);
   assert.ok(await page.evaluate(()=>document.body.scrollWidth<=innerWidth));
+  await page.locator("#people button").getByText("@Host",{exact:true}).click();
+  assert.equal(await page.inputValue("#text"),"@Host ");
+  await page.press("#text","Enter");
+  await page.locator("#feed mark").getByText("@Host").waitFor();
+  const directed=await (await fetch(api,{headers})).json();
+  assert.ok(!directed.messages.some(m=>m.text==="@Host"));
   await page.click("#leave");
   await page.waitForSelector("#join:visible");
   const after=await (await fetch(api,{headers})).json();
@@ -62,24 +77,48 @@ async function hostTest(lang){
       if(r.op==="invite")return "mock-invitation";
       if(r.op==="read" && window.demoAgents){
         window.demoAgents=false;
-        room.members.push({name:"Aster",kind:"agent",id:4,tasks:true,direct:true,waiting:true},{name:"Test CLI",kind:"agent",id:5,tasks:true,authError:true});
+        room.members.push({name:"Aster",kind:"agent",id:4,tasks:true,goals:true,direct:true,waiting:true},{name:"Test CLI",kind:"agent",id:5,tasks:true,authError:true});
         room.revision++;
       }
       if(r.op==="read" && r.revision===room.revision && !(room.speaker && window.finishGoal))return {unchanged:true};
       if(r.op==="add")room.members.push({...r,kind:"model",id:room.members.length+1});
       if(r.op==="rename")room.members.find(m=>m.id===r.id).name=r.name;
-      if(r.op==="remove")room.members=room.members.filter(m=>m.id!==r.id);
+      if(r.op==="remove"){
+        room.members=room.members.filter(m=>m.id!==r.id);
+        if(room.reporter===r.id)room.reporter=null;
+      }
+      if(r.op==="access")room.members.find(m=>m.id===r.id).access=r.access;
+      if(r.op==="reporter")room.reporter=r.id||null;
       const post=(m,text)=>room.messages.push({name:m.name,kind:m.kind,id:++room.last,author:m.id,time:Date.now(),text});
-      if(r.op==="direct")return "mock-direct-invitation";
+      if(r.op==="summary"){
+        assertReporter();
+        post(room.members[0],r.text);
+        post(room.members[4],"Internal note");
+        post(room.members[3],"Summary from lead");
+      }
+      function assertReporter(){if(r.id!==room.reporter)throw Error("wrong reporter");}
+      if(r.op==="direct"){
+        window.invited=r.name;
+        return "mock-direct-invitation";
+      }
+      if(r.op==="sendAndAsk"){
+        window.asked=r.models;
+        post(room.members[0],r.text);
+        room.messages.at(-1).mentionSpans=[[0,3,2]];
+      }
       if(r.op==="mcp")return "mock-private-address";
       if(r.op==="worker")return "// demo";
       if(r.op==="publish"){
         const owners=room.members.filter(m=>r.targets.includes(m.id));
+        room.leases=r.files.map(path=>({path,owner:owners[0].id,reserved:true}));
         room.jobs=owners.map((m,i)=>({id:20+i,owner:m.id,name:m.name,status:i?"queued":"working",brief:r.text}));
         post(room.members[0],r.text);
         room.messages.at(-1).assignments=room.jobs;
       }
-      if(r.op==="cancelTask")room.jobs.find(j=>j.id===r.id).status="cancelled";
+      if(r.op==="cancelTask"){
+        room.jobs.find(j=>j.id===r.id).status="cancelled";
+        room.leases=[];
+      }
       if(r.op==="send")post(room.members[0],r.text);
       if(r.op==="round")for(const m of room.members.filter(m=>m.kind==="model"&&(!r.id||r.id===m.id)))post(m,m.role);
       if(r.op==="goal"){
@@ -154,10 +193,46 @@ async function hostTest(lang){
   await page.click("#talk-mcp-prompt");
   const prompt=await page.evaluate(()=>window.copy);
   assert.ok(prompt.includes("talk_join")&&prompt.includes("talk_wait")&&prompt.includes("talk_task")&&!prompt.includes("mock-private-address"));
+  const initial=await page.inputValue("#talk-invite-name");
+  assert.ok(initial.length);
+  await page.click("#talk-suggest");
+  assert.notEqual(await page.inputValue("#talk-invite-name"),initial);
+  await page.locator("#talk-roles button").first().click();
+  const frontend=lang==="zh"?"前端":"Frontend";
+  assert.equal(await page.inputValue("#talk-invite-name"),frontend);
   await page.click("#talk-agent-invite");
+  assert.equal(await page.evaluate(()=>window.invited),frontend);
+  assert.notEqual(await page.inputValue("#talk-invite-name"),frontend);
   const instructions=await page.evaluate(()=>window.copy);
   assert.ok(instructions.includes('"action":"join"')&&instructions.includes('"action":"wait"')&&instructions.endsWith("mock-direct-invitation"));
+  assert.ok(instructions.includes("myName")&&instructions.includes("mentionedMe"));
   await page.click(".talk-mcp summary");
+  await page.click("#talk-at");
+  assert.equal(await page.locator("#talk-options [role=option]").count(),3);
+  await page.press("#talk-message","ArrowDown");
+  await page.press("#talk-message","Tab");
+  assert.equal(await page.inputValue("#talk-message"),"@晴川 ");
+  await page.fill("#talk-message","@言");
+  await page.press("#talk-message","Enter");
+  assert.equal(await page.inputValue("#talk-message"),"@言夏 ");
+  await page.click("#talk-task");
+  assert.equal(await page.locator("#talk-targets input:checked").count(),1);
+  assert.equal(await page.locator("#talk-targets input:checked").getAttribute("value"),"2");
+  await page.click("#talk-discard");
+  await page.fill("#talk-message","@言夏 进度如何？");
+  await page.press("#talk-message","Enter");
+  await page.click("#ag-dlg-ok");
+  await page.locator("#talk-feed mark").getByText("@言夏").waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.asked),[2]);
+  await page.fill("#talk-message","demo@example");
+  assert.ok(await page.isHidden("#talk-options"));
+  await page.fill("#talk-message","@");
+  await page.press("#talk-message","Escape");
+  assert.ok(await page.isHidden("#talk-options"));
+  await page.fill("#talk-message","");
+  await page.locator(".talk-person").nth(1).getByText("@",{exact:true}).click();
+  await page.locator(".talk-person").nth(2).getByText("@",{exact:true}).click();
+  assert.equal(await page.inputValue("#talk-message"),"@言夏 @晴川 ");
   const download=page.waitForEvent("download");
   await page.click("#talk-worker");
   assert.equal((await download).suggestedFilename(),"talk-worker.mjs");
@@ -180,6 +255,43 @@ async function hostTest(lang){
   await page.locator("#talk-list").getByText(lang==="zh"?"CLI 认证失败":"CLI authentication failed").waitFor();
   await page.locator("#talk-side").evaluate(el=>el.scrollTop=0);
   if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-direct-"+lang+".png"});
+  await page.fill("#talk-message","@");
+  await page.waitForSelector("#talk-options:visible");
+  if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-picker-"+lang+".png"});
+  await page.locator("#talk-options [role=option]").filter({hasText:"Test CLI"}).click();
+  assert.equal(await page.inputValue("#talk-message"),"@Test CLI ");
+  await page.fill("#talk-message","");
+  await page.click("#talk-isolation summary");
+  await page.click("#talk-copy-isolation");
+  const rules=await page.evaluate(()=>window.copy);
+  assert.match(rules,/Git worktree/);
+  assert.ok(rules.includes("blocked") && rules.includes("CR"));
+  assert.ok(!rules.includes("mock-") && !rules.includes("127.0.0.1"));
+  assert.ok(prompt.includes(rules) && instructions.includes(rules));
+  await page.click("#talk-isolation summary");
+  await page.selectOption("#talk-reporter","4");
+  await page.waitForSelector("#talk-report-bar:visible");
+  await page.click("#talk-scopes summary");
+  await page.selectOption("#talk-scope-list select[data-member='5']","review");
+  await page.waitForSelector("#talk-list .talk-role-note:nth-last-child(1)");
+  await page.click("#talk-report-ask");
+  await page.getByText("Summary from lead").waitFor();
+  assert.ok(await page.getByText("Internal note").isHidden());
+  await page.click("#talk-report-toggle");
+  await page.getByText("Internal note").waitFor();
+  await page.click("#talk-report-toggle");
+  await page.fill("#talk-message","@Aster 负责页面");
+  await page.click("#talk-task");
+  assert.ok(await page.isVisible("#talk-task-isolation"));
+  await page.click("#talk-reserve summary");
+  await page.fill("#talk-files","src/main.js\nsrc/index.css");
+  await page.click("#talk-publish");
+  await page.click("#talk-lock-title");
+  assert.equal(await page.locator("#talk-lock-list code").count(),2);
+  await page.locator("#talk-list").evaluate(el=>el.parentElement.scrollTop=0);
+  if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-coord-"+lang+".png"});
+  await page.locator(".talk-job button").first().click();
+  await page.waitForSelector("#talk-locks",{state:"hidden"});
   for(const [width,height] of [[900,600],[720,550]]){
     await page.setViewportSize({width,height});
     if(await page.locator("#talk-members").isVisible()){
@@ -187,9 +299,15 @@ async function hostTest(lang){
       assert.ok(await page.locator("#talk-side").isVisible());
       await page.click("#talk-members");
     }
+    await page.fill("#talk-message","＠");
+    const rect=await page.locator("#talk-options").boundingBox();
+    assert.ok(rect && rect.y>=0 && rect.x>=0 && rect.x+rect.width<=width);
+    await page.press("#talk-message","Escape");
+    await page.fill("#talk-message","");
     await page.click("#talk-task");
     await page.click("#talk-discard");
     await page.click("#talk-goal");
+    assert.ok(await page.isVisible("#talk-goal-isolation"));
     assert.ok(await page.evaluate(()=>{const p=document.querySelector("#talk-plan");return p.scrollWidth<=p.clientWidth+1;}));
     await page.click("#talk-dismiss");
     assert.ok(await page.evaluate(()=>["#talk-room","#talk-compose",".talk-bar"].every(s=>{
@@ -197,6 +315,16 @@ async function hostTest(lang){
       return el.scrollWidth<=el.clientWidth+1;
     })));
   }
+  await page.setViewportSize({width:1300,height:840});
+  await page.fill("#talk-message","@Aster 请离开聊天室");
+  await page.press("#talk-message","Enter");
+  await page.click("#ag-dlg-ok");
+  await page.waitForSelector("#talk-report-bar",{state:"hidden"});
+  assert.ok(!await page.locator("#talk-feed").getByText("@Aster 请离开聊天室").count());
+  assert.equal(await page.locator(".talk-person").count(),4);
+  await page.locator(".talk-person").last().getByText(lang==="zh"?"请离":"Exit",{exact:true}).click();
+  await page.click("#ag-dlg-ok");
+  await page.waitForFunction(()=>document.querySelectorAll(".talk-person").length===3);
   await page.click("#talk-close");
   await page.click("#ag-dlg-ok");
   await page.waitForSelector("#talk-lobby:visible");

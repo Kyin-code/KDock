@@ -53,6 +53,28 @@
 #talk-members { display: none; }
 #talk-close:hover { color: hsl(var(--destructive)); border-color: currentColor; }
 .talk-stage { min-width: 0; display: flex; flex-direction: column; min-height: 0; }
+#talk-root :is(#talk-coord,#talk-report-bar,#talk-locks,.talk-post)[hidden] { display: none; }
+#talk-report-bar {
+  display:flex; align-items:center; gap:6px; margin:4px 8px; padding:7px 10px;
+  border-radius:11px; border:1px solid var(--surface-line-soft); background:var(--surface-1);
+}
+#talk-report-label {
+  flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  color:hsl(var(--primary)); font-weight:600;
+}
+#talk-root .talk-role-note, #talk-root #talk-report-toggle { color:hsl(var(--primary)); font-weight:600; }
+#talk-coord { display:grid; gap:7px; border-top:1px solid var(--surface-line-soft); padding-top:12px; }
+#talk-root #talk-coord select { appearance:auto; cursor:pointer; }
+#talk-root #talk-coord select:disabled { cursor:default; }
+#talk-root #talk-isolation-text { margin: 7px 0; white-space: pre-line; line-height: 1.65; user-select: text; }
+#talk-coord summary, #talk-reserve summary { cursor:pointer; color:hsl(var(--primary)); font-weight:550; font-size:12px; }
+#talk-scope-list, #talk-lock-list { display:grid; gap:7px; margin:8px 0; }
+#talk-root #talk-scope-list label { grid-template-columns:minmax(0,1fr) minmax(112px,57%); align-items:center; }
+#talk-scope-list span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#talk-root #talk-scope-list select { min-height:30px; padding:4px 6px; font-size:12px; }
+#talk-lock-list { max-height:180px; overflow:auto; }
+#talk-lock-list code { display:block; user-select:text; overflow-wrap:anywhere; font-size:12px; }
+#talk-reserve textarea { margin:6px 0; display:block; }
 #talk-feed { flex: 1; overflow: auto; padding: 8px clamp(4px,3.5cqw,52px); scrollbar-gutter: stable; }
 #talk-root .talk-empty { text-align: center; margin: 12% 0; font-size: 14px; }
 .talk-post { display: flex; gap: 12px; margin: 10px 0 26px; }
@@ -71,6 +93,7 @@
 .talk-avatar[data-color="5"] { background: #ffdfeb; color: #96325c; }
 #talk-activity { font-size: 12px; padding: 4px 12px; color: hsl(var(--primary)); overflow-wrap: anywhere; }
 #talk-compose {
+  position: relative;
   margin: 5px 8px 8px; padding: 9px 12px; border-radius: 15px;
   background: var(--surface-1); border: 1px solid var(--surface-line);
 }
@@ -81,6 +104,36 @@
 }
 .talk-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 #talk-send { margin-left: auto; }
+#talk-at { font-size: 15px; font-weight: 650; color: hsl(var(--primary)); }
+#talk-options {
+  position: absolute; left: 0; bottom: calc(100% + 7px); z-index: 3;
+  width: min(340px,100%); max-height: min(240px,38cqh); overflow: auto;
+  background: hsl(var(--background)); color: hsl(var(--foreground));
+  padding: 5px; border-radius: 13px; border: 1px solid var(--surface-line);
+  box-shadow: 0 8px 26px hsl(0 0% 0% / .14);
+}
+#talk-options [role=option] {
+  display: flex; align-items: center; gap: 9px; padding: 6px 8px;
+  border-radius: 8px; cursor: pointer;
+}
+#talk-options [role=option]:hover { background: hsl(var(--primary) / .07); }
+#talk-options [aria-selected=true] { background: hsl(var(--primary) / .14); color: hsl(var(--primary)); }
+#talk-options :is(b,small) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#talk-options small { margin-left: auto; max-width: 48%; }
+#talk-options .talk-avatar { width: 27px; height: 27px; border-radius: 9px; }
+.talk-mention {
+  background: hsl(var(--primary) / .11); color: hsl(var(--primary));
+  border-radius: 5px; padding: 1px 3px; font-weight: 600;
+}
+.talk-mention.talk-to-me { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); }
+.talk-naming, #talk-roles { display: flex; align-items: center; gap: 6px; }
+.talk-naming input { flex: 1; }
+#talk-roles { flex-wrap: wrap; }
+#talk-roles .talk-tool {
+  font-size: 12px; padding: 2px 9px; border-radius: 12px;
+  color: hsl(var(--primary)); background: hsl(var(--primary) / .07);
+}
+#talk-roles .talk-tool:hover { background: hsl(var(--primary) / .16); }
 #talk-root :is(#talk-goal,.talk-decision) { color: hsl(var(--primary)); font-weight: 600; }
 #talk-plan, #talk-progress, #talk-dispatch, #talk-jobs {
   padding: 12px 15px; margin: 4px 8px 8px; border-radius: 13px;

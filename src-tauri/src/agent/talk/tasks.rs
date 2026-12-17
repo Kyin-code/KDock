@@ -6,6 +6,7 @@ pub(super) struct Job {
     owner: u64,
     name: String,
     brief: String,
+    files: Value,
     status: &'static str,
     updated: Option<Instant>,
     stop: Arc<AtomicBool>,
@@ -15,20 +16,40 @@ impl Job {
         matches!(self.status, "queued" | "working")
     }
     pub(super) fn view(&self) -> Value {
-        json!({"id":self.id,"owner":self.owner,"name":self.name,"brief":self.brief,"status":self.status})
+        json!({"id":self.id,"owner":self.owner,"name":self.name,"brief":self.brief,"status":self.status,"files":self.files})
     }
 }
 
 impl Data {
+    pub(super) fn rename_jobs(&mut self, id: u64, name: &str) {
+        for job in self.jobs.iter_mut().filter(|j| j.owner == id) {
+            job.name = name.to_owned();
+        }
+    }
+
     pub(super) fn busy_tasks(&self) -> bool {
         self.jobs.iter().any(Job::active)
     }
 
+    pub(super) fn has_work(&self, id: u64) -> bool {
+        self.jobs.iter().any(|j| j.owner == id && j.active())
+    }
+
+    #[cfg(test)]
     pub(super) fn publish(&mut self, brief: &str, targets: &[Value]) -> Result<Vec<u64>> {
+        self.publish_files(brief, targets, &Value::Null)
+    }
+
+    pub(super) fn publish_files(
+        &mut self,
+        brief: &str,
+        targets: &[Value],
+        files: &Value,
+    ) -> Result<Vec<u64>> {
         if self.speaker.is_some() {
             return Err("busy".into());
         }
-        if brief.is_empty()
+        if brief.trim().is_empty()
             || brief.chars().count() > 2000
             || targets.is_empty()
             || targets.len() > 31
@@ -46,11 +67,36 @@ impl Data {
             if ids.contains(&id) || (m.kind == "agent" && !m.online) {
                 return Err("task".into());
             }
+            if !self.has_work(id) && self.leases.has_owner(id) {
+                // A chat edit has no task ID. Don't silently reassign its
+                // leases to an unrelated first job.
+                return Err("conflict".into());
+            }
             ids.push(id);
         }
         if self.jobs.iter().filter(|j| j.active()).count() + ids.len() > 64 {
             return Err("queue".into());
         }
+        // Both the reservation and the dispatch happen under the room mutex.
+        // Only the head job can own leases. Cancelling a queued successor must
+        // leave the current writer's reservations untouched.
+        let files = if files.is_null() || files.as_array().is_some_and(Vec::is_empty) {
+            json!([])
+        } else {
+            let owner = ids[0];
+            let writer = self
+                .members
+                .iter()
+                .any(|m| m.id == owner && m.kind == "agent" && m.access != "review");
+            if ids.len() != 1 || !writer || self.has_work(owner) {
+                return Err("writer".into());
+            }
+            let lock = self.leases.reserve(owner, files)?;
+            if lock["ok"] != true {
+                return Err("conflict".into());
+            }
+            lock["paths"].clone()
+        };
         while self.jobs.len() + ids.len() > 64 {
             let pos = self.jobs.iter().position(|j| !j.active()).unwrap();
             self.jobs.remove(pos);
@@ -66,12 +112,13 @@ impl Data {
             }
             self.revision += 1;
             let id = self.revision;
-            assigned.push(json!({"id":id,"name":agent.name}));
+            assigned.push(json!({"id":id,"owner":owner,"name":agent.name}));
             self.jobs.push(Job {
                 id,
                 owner,
                 name: agent.name.clone(),
                 brief: brief.into(),
+                files: files.clone(),
                 status: "queued",
                 updated: None,
                 stop: Arc::new(AtomicBool::new(false)),
@@ -111,6 +158,9 @@ impl Data {
             };
             self.revision += 1;
         }
+        if status != "working" {
+            self.leases.drop_owner(owner);
+        }
         if !text.trim().is_empty() {
             self.post(owner, text)?;
             let msg = self.messages.back_mut().unwrap();
@@ -125,9 +175,16 @@ impl Data {
         job_id: Option<u64>,
         status: &'static str,
     ) {
+        let mut heads = std::collections::HashSet::new();
         for j in &mut self.jobs {
-            if j.active() && owner.is_none_or(|n| j.owner == n) && job_id.is_none_or(|n| j.id == n)
-            {
+            if !j.active() {
+                continue;
+            }
+            let first = heads.insert(j.owner);
+            if owner.is_none_or(|n| j.owner == n) && job_id.is_none_or(|n| j.id == n) {
+                if first {
+                    self.leases.drop_owner(j.owner);
+                }
                 j.stop.store(true, Ordering::Release);
                 j.status = status;
                 self.revision += 1;
@@ -144,6 +201,9 @@ impl Data {
         }
     }
     pub(super) fn maintenance(&mut self) {
+        if self.leases.expire() {
+            self.revision += 1;
+        }
         for m in &mut self.members {
             if m.kind == "agent" && m.online && m.seen.elapsed() > Duration::from_secs(90) {
                 m.online = false;
@@ -159,6 +219,7 @@ impl Data {
                 .filter(|j| j.owner == m.id && j.active())
             {
                 if !m.online {
+                    self.leases.drop_owner(m.id);
                     job.status = "offline";
                     self.revision += 1;
                     continue;
@@ -167,6 +228,7 @@ impl Data {
                 if job.updated.get_or_insert_with(Instant::now).elapsed()
                     >= Duration::from_secs(limit)
                 {
+                    self.leases.drop_owner(m.id);
                     job.status = "timeout";
                     self.revision += 1;
                     continue;
@@ -248,13 +310,17 @@ fn stalled_or_missing_workers_release_the_queue() {
     let mut d = Data::new("test", "host").unwrap();
     let id = d.add("agent", "agent", None, "", "").unwrap();
     d.members[1].tasks = true;
-    for _ in 0..3 {
+    d.publish_files("brief", &[json!(id)], &json!(["src/page.js"]))
+        .unwrap();
+    assert!(d.leases.has_owner(id));
+    for _ in 0..2 {
         d.publish("brief", &[json!(id)]).unwrap();
     }
     let first = d.jobs[0].id;
     d.jobs[0].updated = Some(Instant::now() - Duration::from_secs(91));
     d.maintenance();
     assert_eq!(d.jobs[0].status, "timeout");
+    assert!(!d.leases.has_owner(id));
     assert_eq!(d.jobs[1].status, "queued");
     assert!(d.task_update(id, first, "done", "late").is_err());
     d.members[1].seen = Instant::now() - Duration::from_secs(91);

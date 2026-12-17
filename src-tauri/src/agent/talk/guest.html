@@ -13,6 +13,9 @@ header{justify-content:space-between}strong{color:#3453ba}
 select,input,textarea,button{font:inherit;padding:10px 14px;border-radius:10px;border:1px solid #cad5e8}
 input,textarea{flex:1;min-width:0;resize:vertical}
 button{background:#364fbd;border:none;color:white;cursor:pointer;white-space:nowrap}
+#people button{background:transparent;color:inherit;padding:2px 6px;font-size:13px}
+#people button:hover,mark{color:#23469d;background:#dfeaff;border-radius:5px}mark{padding:1px 3px}
+mark.me{color:white;background:#364fbd}
 #feed{overflow:auto;flex:1;background:white;border-radius:16px;padding:0 18px}
 article{padding:14px 0;border-bottom:1px solid #eef1f8;overflow-wrap:anywhere}
 article p{white-space:pre-wrap}#status{color:#984024} [hidden]{display:none!important}
@@ -74,7 +77,22 @@ async function refresh(){
     $("goal").hidden=!g;
     const labels={running:["协作中","In progress"],consensus:["已达成共识","Consensus"],limit:["已达上限","Turn limit"],stopped:["已停止","Stopped"],error:["调用失败","Model error"],left:["成员离开","Member left"],timeout:["等待超时","Timed out"]};
     if(g)$("goal").textContent=tr("目标","Goal")+" · "+g.objective+" · "+tr(...labels[g.status])+" "+g.turn+"/"+g.limit+(g.proposal?" · "+tr("方案","Proposal")+" · "+g.proposal:"");
-    $("people").textContent=v.members.map(m=>m.name).join(" · ");
+    const contacts=v.members.filter(m=>m.id!==member.id);
+    if(contacts.length)contacts.push({name:tr("所有人","all")});
+    if($("people").dataset.names!==JSON.stringify(contacts.map(m=>m.name))){
+      $("people").dataset.names=JSON.stringify(contacts.map(m=>m.name));
+      $("people").replaceChildren(...contacts.map(m=>{
+        const btn=document.createElement("button");
+        btn.textContent="@"+m.name;
+        btn.onclick=()=>{
+          const input=$("text"), token=" @"+m.name+" ";
+          if(input.value.length+token.length>input.maxLength)return;
+          input.setRangeText(input.selectionStart?token:token.trimStart(),input.selectionStart,input.selectionEnd,"end");
+          input.focus();
+        };
+        return btn;
+      }));
+    }
     const feed=$("feed"),tail=feed.scrollHeight-feed.scrollTop-feed.clientHeight<65;
     const names=new Map(v.members.map(m=>[String(m.id),m.name]));
     for(const row of feed.children){
@@ -88,7 +106,16 @@ async function refresh(){
       name.textContent=m.name+row.dataset.time;
       const assigned=m.assignments?tr("任务 → ","Task → ")+m.assignments.map(a=>a.name).join("、")+"\n":"";
       const progress=m.taskId?"#"+m.taskId+" · "+tr(({working:"处理中",done:"已交付",blocked:"遇阻"})[m.taskStatus],m.taskStatus)+"\n":"";
-      p.textContent=assigned+progress+m.text;
+      p.textContent=assigned+progress;
+      let pos=0;
+      for(const [start,end,id] of m.mentionSpans||[]){
+        const mark=document.createElement("mark");
+        mark.textContent=m.text.slice(start,end);
+        if(id===member.id||!id)mark.className="me";
+        p.append(m.text.slice(pos,start),mark);
+        pos=end;
+      }
+      p.append(m.text.slice(pos));
       row.append(name,p);feed.append(row);
       if(feed.children.length>500)feed.firstChild.remove();
     }

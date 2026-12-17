@@ -15,9 +15,14 @@ const invoke=async(name,args)=>{
 try{
   await client.connect(new StreamableHTTPClientTransport(server));
   const {tools}=await client.listTools();
-  assert.equal(tools.length,7);
-  const {me}=await invoke("talk_join",{name:"Reviewer"});
+  assert.equal(tools.length,9);
+  for(const name of ["talk_lock","talk_unlock"])assert.ok(tools.some(t=>t.name===name));
+  const {me,policy}=await invoke("talk_join",{name:"Reviewer"});
+  assert.match(policy.worktree,/dedicated Git worktree and branch/);
+  assert.match(policy.worktree,/blocked/);
   assert.ok(me>1);
+  assert.equal((await invoke("talk_lock",{paths:["src/demo.js"]})).ok,true);
+  assert.deepEqual((await invoke("talk_unlock",{paths:[]})).released,["src/demo.js"]);
   await invoke("talk_send",{text:"Connected"});
   const v=await invoke("talk_wait",{after:0,seconds:2});
   assert.equal(v.messages[0].text,"Connected");

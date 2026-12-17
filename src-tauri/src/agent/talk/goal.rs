@@ -19,6 +19,10 @@ impl Goal {
             "ticket":self.ticket,"status":self.status,"proposal":self.proposal,"approvals":self.approvals})
     }
 
+    pub(super) fn includes(&self, id: u64) -> bool {
+        self.team.contains(&id)
+    }
+
     pub(super) fn running(&self) -> bool {
         self.status == "running"
     }
@@ -56,6 +60,12 @@ Aim to propose early enough for others to review. On the last turn, if no agreem
 }
 
 impl Data {
+    pub(super) fn is_participant(&self, id: u64) -> bool {
+        self.goal
+            .as_ref()
+            .is_some_and(|g| g.running() && g.includes(id))
+    }
+
     pub(super) fn start_goal(&mut self, objective: &str, limit: u64) -> Result<Arc<AtomicBool>> {
         if self.speaker.is_some() {
             return Err("busy".into());
@@ -113,7 +123,15 @@ impl Data {
 
     pub(super) fn leave(&mut self, id: u64) {
         self.bindings.retain(|_, b| b.member != Some(id));
+        if self.reporter == Some(id) {
+            self.reporter = None;
+            self.policy_changed();
+        }
+        self.leases.drop_owner(id);
         self.cancel_jobs(Some(id), None, "offline");
+        if self.speaker == Some(id) && !self.is_participant(id) {
+            self.cancel();
+        }
         self.drop_reviewer(id, "left");
         self.members.retain(|m| m.id != id);
         self.revision += 1;
@@ -185,6 +203,7 @@ impl Data {
         };
         let post = self.messages.back_mut().unwrap();
         post["decision"] = json!(decision);
+        post["audience"] = json!(g.team);
         if g.approvals.len() == g.team.len() {
             self.end_goal("consensus");
             return Ok(());
@@ -255,6 +274,9 @@ impl Room {
             let mut d = self.data.lock().unwrap();
             if stop.load(Ordering::Acquire) {
                 return;
+            }
+            if d.speaker != Some(agent.id) {
+                continue;
             }
             let result = reply.and_then(|text| {
                 let trimmed = text.trim();

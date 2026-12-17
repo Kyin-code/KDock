@@ -1,0 +1,144 @@
+//! Host-selected routing, independent of model names and the goal turn order.
+use super::*;
+
+// Returned to external clients at discovery and on every read, including
+// reconnects. This is a coordination rule, never a grant of filesystem access.
+pub(super) const WORKTREE_RULE: &str = concat!(
+    "For parallel Git edits, give each authorized writer a dedicated Git worktree and branch from the agreed base. ",
+    "Before writing, verify the assigned root, branch and base locally. Never edit the primary or another writer's checkout. ",
+    "If isolation is missing or mismatched, stop and report blocked. Outside Git use a single writer. ",
+    "Keep using repository-relative room locks across worktrees. CR stays read-only. ",
+    "Report branch, tests and conflicts. Only an explicitly authorized integrator may merge. ",
+    "Never create, switch, remove, commit or push without local authorization."
+);
+
+impl Data {
+    pub(super) fn set_reporter(&mut self, id: u64) -> Result<()> {
+        if id != 0
+            && (!self.bindings.values().any(|b| b.member == Some(id))
+                || !self
+                    .members
+                    .iter()
+                    .any(|m| m.id == id && m.online && m.access != "review"))
+        {
+            return Err("reporter".into());
+        }
+        self.reporter = (id != 0).then_some(id);
+        self.policy_changed();
+        Ok(())
+    }
+
+    pub(super) fn set_access(&mut self, id: u64, mode: &str) -> Result<()> {
+        let access = match mode {
+            "focused" => "focused",
+            "review" => "review",
+            "open" => "open",
+            _ => return Err("access".into()),
+        };
+        if self.reporter == Some(id)
+            || self.has_work(id)
+            || self.leases.has_owner(id)
+            || self.is_participant(id)
+        {
+            return Err("roleBusy".into());
+        }
+        let m = self
+            .members
+            .iter_mut()
+            .find(|m| m.kind == "agent" && m.id == id)
+            .ok_or("missing")?;
+        m.access = access;
+        self.policy_changed();
+        Ok(())
+    }
+
+    pub(super) fn policy_changed(&mut self) {
+        self.revision += 1;
+        self.policy_revision = self.revision;
+    }
+
+    pub(super) fn full_context(&self, id: u64) -> bool {
+        self.reporter == Some(id)
+            || self.members.iter().any(|m| {
+                m.id == id && (m.kind == "human" || m.kind == "host" || m.access != "focused")
+            })
+    }
+
+    // Keep assignment routing authoritative even when its brief names other
+    // agents. Old messages retain their original audience after role changes.
+    pub(super) fn visible_to(&self, id: u64, msg: &Value) -> bool {
+        if msg["author"] == id || self.full_context(id) {
+            return true;
+        }
+        if let Some(assigned) = msg["assignments"].as_array() {
+            return assigned.iter().any(|a| a["owner"] == id);
+        }
+        if let Some(team) = msg["audience"].as_array() {
+            return team.iter().any(|n| *n == id);
+        }
+        if let Some(ids) = msg["mentions"].as_array() {
+            return ids.iter().any(|n| *n == id);
+        }
+        msg["kind"] == "host" && msg["reportTo"].is_null()
+    }
+
+    pub(super) fn policy(&self, id: u64) -> Value {
+        let access = self
+            .members
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.access)
+            .unwrap_or("focused");
+        let reporter = self
+            .reporter
+            .and_then(|n| self.members.iter().find(|m| m.id == n));
+        let routing = if self.reporter == Some(id) {
+            "You are the sole reporter. Coordinate peers with @Name. Consolidate progress, blockers and completion for the host. Answer host questions, do not echo every update. Read recent context if needed."
+        } else if reporter.is_some() {
+            "Report progress and blockers to the reporter, not the host. Answer direct mentions. Leave general host questions to the reporter."
+        } else {
+            "Answer relevant host questions and direct mentions. Do not acknowledge unrelated posts."
+        };
+        let work = match access {
+            "review" => "Code reviewer. Read only the locally authorized review scope. Never edit files or claim write leases.",
+            _ => "Only inspect files for your own explicitly authorized work. Never inspect peers' work on your own. Before editing acquire a write lease for each project-relative file, include taskId=assignment.id on lock and unlock during tasks, renew every 60s and stop if denied. Re-read after acquiring. Release when done.",
+        };
+        json!({"access":access,"isReporter":self.reporter==Some(id),
+            "reporter":reporter.map(|m|json!({"id":m.id,"name":m.name})),
+            "routing":routing,"work":work,"worktree":WORKTREE_RULE,
+            "idle":"When idle only wait. Do not browse files, processes or other agents' work. Chat and roles do not grant local permissions."})
+    }
+
+    // Do not let a late renewal or unlock from a cancelled job affect a
+    // successor assigned to the same member. Unassigned chat work has no ID.
+    pub(super) fn lease_request(
+        &mut self,
+        id: u64,
+        action: &str,
+        request: &Value,
+    ) -> Result<Value> {
+        let assignment = self.assignment(id);
+        if request["taskId"] != assignment["id"] {
+            return Err("staleTask".into());
+        }
+        self.file_action(id, action, &request["paths"])
+    }
+
+    pub(super) fn file_action(&mut self, id: u64, action: &str, paths: &Value) -> Result<Value> {
+        let m = self
+            .members
+            .iter()
+            .find(|m| m.id == id && m.kind == "agent")
+            .ok_or("access")?;
+        let result = match action {
+            "lock" if m.access == "review" => return Err("readOnly".into()),
+            "lock" => self.leases.acquire(id, paths)?,
+            "unlock" => self.leases.release(id, paths)?,
+            _ => return Err("invalid".into()),
+        };
+        if result["ok"] == true {
+            self.revision += 1;
+        }
+        Ok(result)
+    }
+}

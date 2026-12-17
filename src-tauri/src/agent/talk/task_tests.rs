@@ -108,7 +108,8 @@ fn resident_workers_keep_polling_across_jobs_and_goals() {
     let script = r#"
       const line=require('fs').readFileSync(0,'utf8').trim().split('\n').at(-1);
       if(line.includes('/join/')||line.includes('Bearer '))process.exit(3);
-      const a=JSON.parse(line).assignment;
+      const {assignment:a,policy}=JSON.parse(line);
+      if(!policy?.worktree?.includes("Git worktree"))process.exit(8);
       if(a.brief==='auth error'){console.error("401 Unauthorized PRIVATE_DIAGNOSTIC");process.exit(7);}
       if(a.brief==='empty')process.exit(0);
       if(a.brief==='long'){console.log("x".repeat(4001));process.exit(0);}
