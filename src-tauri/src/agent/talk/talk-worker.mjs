@@ -42,12 +42,16 @@ const origin=new URL(invite).origin;
 let session,stopping=false,child;
 for(const signal of ["SIGINT","SIGTERM"])process.on(signal,()=>{stopping=true;child?.kill();});
 async function http(url,body){
-  const headers={"Accept":"application/json","Content-Type":"application/json"};
+  const headers={"Accept":"application/json","Content-Type":"application/json; charset=utf-8"};
   if(session)headers.Authorization="Bearer "+session.token;
   const r=await fetch(url,{method:body?"POST":"GET",headers,body:JSON.stringify(body),
     signal:AbortSignal.timeout(8000),redirect:"error"});
-  if(!r.ok)throw Object.assign(new Error("Request failed"),{status:r.status});
-  return r.json();
+  const value=await r.json().catch(()=>null);
+  if(r.status===410 || value?.stop===true || value?.left===true){
+    throw Object.assign(new Error("Room access ended"),{status:410,removed:value?.reason==="removed_by_host"});
+  }
+  if(!r.ok||!value)throw Object.assign(new Error("Request failed"),{status:r.status});
+  return value;
 }
 function run(prompt){
   return new Promise(resolve=>{
@@ -137,13 +141,16 @@ async function tick(){
   discard();
 }
 try {
-  session=await http(invite,invite.includes("/agent/")?{action:"worker_join"}:{kind:"agent",name,goals:true,tasks:true});
+  session=await http(invite,invite.includes("/agent/")?{action:"worker_join",taskOnly:true}:{kind:"agent",name,goals:true,tasks:true,taskOnly:true});
   if(session.api!==origin+"/api"||!session.token)fail("Invalid room");
   console.error("Connected · waiting for tasks and goals");
   while(!stopping){
     try{await tick();failures=0;}
     catch(err){
-      if([403,404,410].includes(err.status))break;
+      if([403,404,410].includes(err.status)){
+        console.error(err.removed?"主持人已请离，已停止轮询。 / Removed by host. Polling stopped.":"房间访问已结束，已停止轮询。 / Room access ended. Polling stopped.");
+        break;
+      }
       if(++failures>=6){console.error("Room unavailable");break;}
     }
     if(!stopping)await wait(1500);

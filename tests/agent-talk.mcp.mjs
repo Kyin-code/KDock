@@ -15,9 +15,18 @@ const invoke=async(name,args)=>{
 try{
   await client.connect(new StreamableHTTPClientTransport(server));
   const {tools}=await client.listTools();
-  assert.equal(tools.length,9);
-  for(const name of ["talk_lock","talk_unlock"])assert.ok(tools.some(t=>t.name===name));
-  const {me,policy,resume}=await invoke("talk_join",{name:"Reviewer"});
+  assert.equal(tools.length,11);
+  for(const name of ["talk_lock","talk_unlock","talk_resource","talk_history"])assert.ok(tools.some(t=>t.name===name));
+  const {me,policy,resume,contextTag,groups}=await invoke("talk_join",{name:"Reviewer",groups:true});
+  assert.deepEqual(groups,[]);
+  assert.ok(contextTag);
+  const idle=await invoke("talk_read",{after:0,groups:true,omitSelf:true,contextTag});
+  assert.equal(idle.contextUnchanged,true);
+  assert.equal(idle.policy,undefined);
+  assert.equal(idle.contextTag,contextTag);
+  const noGap=await client.callTool({name:"talk_history",arguments:{after:0,before:2}});
+  assert.equal(noGap.isError,true);
+  assert.equal(JSON.parse(noGap.content[0].text).error,"historyRange");
   assert.equal(resume.myName,"Reviewer");
   assert.deepEqual(resume.recentJobs,[]);
   assert.match(policy.worktree,/dedicated Git worktree and branch/);
@@ -42,8 +51,17 @@ try{
   assert.equal(reconnect.resume.myName,"Reviewer");
   assert.equal(reconnect.assignment,null);
   assert.deepEqual(reconnect.resume.recentJobs.map(j=>j.status),["done","done"]);
-  assert.equal((await invoke("talk_leave",{})).left,true);
-  console.log("MCP SDK connected, discovered tools, joined, sent, waited, delivered two assignments and left");
+  const stopped=await invoke("talk_wait",{after:reconnect.last,seconds:5});
+  assert.equal(stopped.stop,true);
+  assert.equal(stopped.left,true);
+  assert.equal(stopped.retry,false);
+  assert.equal(stopped.reason,"removed_by_host");
+  assert.equal(stopped.assignment,null);
+  assert.deepEqual(stopped.messages,[]);
+  const late=await client.callTool({name:"talk_send",arguments:{text:"late result"}});
+  assert.equal(late.isError,true);
+  assert.equal(JSON.parse(late.content[0].text).stop,true);
+  console.log("MCP SDK delivered two assignments and received a final stop on host removal");
 }catch(error){
   console.error("MCP check failed",String(error).replaceAll(server.href,"[private]").replace(/[0-9a-f]{48}/gi,"[private]"));
   process.exitCode=1;

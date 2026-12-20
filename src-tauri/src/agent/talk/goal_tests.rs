@@ -70,6 +70,33 @@ fn limit_cancellation_and_provider_failure() {
 }
 
 #[test]
+fn unrelated_posts_leave_the_ticket_and_votes_intact() {
+    let mut d = team();
+    let bystander = d.add("Bystander", "agent", None, "", "").unwrap();
+    d.start_goal("Review", 6).unwrap();
+    let ticket = d.assignment(2)["ticket"].clone();
+    d.goal_reply(
+        2,
+        &json!({"decision":"propose","ticket":ticket,"text":"Proposed plan"}),
+    )
+    .unwrap();
+    let next = d.assignment(3);
+    for who in [1, bystander] {
+        d.send_chat(who, delivery::Channel::Api, &json!({"text":"unrelated"}))
+            .unwrap();
+        assert_eq!(d.assignment(3), next);
+    }
+    assert!(d.interject(bystander, "untrusted").is_err());
+    d.interject(1, "Updated constraint").unwrap();
+    assert!(d.assignment(3)["proposal"].is_null());
+    assert_ne!(d.assignment(3)["ticket"], next["ticket"]);
+    assert!(d
+        .goal_heartbeat(3, next["ticket"].as_u64().unwrap())
+        .is_err());
+    assert!(d.visible_to(3, d.messages.back().unwrap()));
+}
+
+#[test]
 fn human_intervention_invalidates_pending_approval() {
     let mut d = team();
     let stop = d.start_goal("plan", 3).unwrap();

@@ -1,6 +1,8 @@
 //! Local durable records are deliberately separate from runtime identities.
 //! No HTTP tokens, invitations, listener ports, stop flags or leases go to disk.
 use super::*;
+#[path = "resources.rs"]
+mod resources;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{
     collections::{HashMap, HashSet},
@@ -18,6 +20,7 @@ pub(super) struct Store {
     db: Database,
     id: String,
     project: String,
+    linked_checkout: bool,
     key: String,
     memory: Memory,
     saved_revision: u64,
@@ -50,6 +53,8 @@ struct Snapshot {
     next_id: u64,
     revision: u64,
     reporter: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<channels::Group>,
     members: Vec<Participant>,
     jobs: Vec<Value>,
     goal: Option<Value>,
@@ -81,6 +86,7 @@ impl Participant {
             note: self.note,
             token: None,
             worker_auth_error: false,
+            task_only: false,
             seen: std::time::Instant::now(),
             online: kind != "agent",
         })
@@ -176,6 +182,12 @@ impl Hub {
             CREATE TABLE IF NOT EXISTS posts(
                 room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
                 seq INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(room,seq));
+            CREATE TABLE IF NOT EXISTS chat_receipts(
+                room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL, tag BLOB NOT NULL, PRIMARY KEY(room,seq));
+            CREATE TABLE IF NOT EXISTS resources(
+                room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL, readers TEXT NOT NULL, content BLOB NOT NULL, PRIMARY KEY(room,seq));
             CREATE TABLE IF NOT EXISTS completed(
                 room TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
                 job INTEGER NOT NULL, owner INTEGER NOT NULL, status TEXT NOT NULL,
@@ -217,6 +229,8 @@ impl Hub {
         Ok(Store {
             db: self.db.clone(),
             id: id.to_owned(),
+            // A .git file is a hint only. Keep lock and memory scopes intact.
+            linked_checkout: !project.is_empty() && Path::new(&project).join(".git").is_file(),
             project,
             key,
             memory,
@@ -241,7 +255,7 @@ impl Hub {
             .map_err(storage_error)?
             .ok_or("missing")?;
         let snap: Snapshot = serde_json::from_str(&raw).map_err(storage_error)?;
-        if snap.format != 1
+        if !matches!(snap.format, 1 | 2)
             || !snap
                 .members
                 .first()
@@ -258,6 +272,7 @@ impl Hub {
         d.next_id = snap.next_id;
         d.revision = snap.revision + 1;
         d.reporter = snap.reporter;
+        d.groups = snap.groups;
         d.last = last;
         d.jobs = snap
             .jobs
@@ -274,6 +289,19 @@ impl Hub {
         )?
         .into();
         d.leases = leases::Leases::project(&key, id);
+        {
+            let db = self.db.lock().map_err(storage_error)?;
+            let mut receipts = db
+                .prepare_cached("SELECT seq,tag FROM chat_receipts WHERE room=?1 AND seq>?2")
+                .map_err(storage_error)?;
+            d.receipts = receipts
+                .query_map(params![id, last.saturating_sub(500)], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .map_err(storage_error)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(storage_error)?;
+        }
         d.store = Some(self.store(id, project, key, last)?);
         Ok(d)
     }
@@ -477,6 +505,10 @@ impl Data {
     }
 
     fn persist(&mut self, archive: bool) -> Result<()> {
+        self.commit_snapshot(archive, None)
+    }
+
+    fn commit_snapshot(&mut self, archive: bool, attachment: Option<(&[u8], &str)>) -> Result<()> {
         let Some(store) = self.store.as_mut() else {
             return Ok(());
         };
@@ -484,7 +516,10 @@ impl Data {
             return Ok(());
         }
         let snapshot = Snapshot {
-            format: 1,
+            // Older readers must refuse a room with private posts instead
+            // of treating them as room-wide messages after a downgrade.
+            format: if self.groups.is_empty() { 1 } else { 2 },
+            groups: self.groups.clone(),
             next_id: self.next_id,
             revision: self.revision,
             reporter: self.reporter,
@@ -544,11 +579,32 @@ impl Data {
                 insert
                     .execute(params![store.id, seq, m.to_string()])
                     .map_err(storage_error)?;
+                if let Some(tag) = self.receipts.get(&seq) {
+                    tx.execute(
+                        "INSERT INTO chat_receipts(room,seq,tag) VALUES(?1,?2,?3)",
+                        params![store.id, seq, tag.as_slice()],
+                    )
+                    .map_err(storage_error)?;
+                }
                 next += 1;
             }
             if next != self.last + 1 {
                 return Err("storage".into());
             }
+            if self.last > 500 && !self.receipts.is_empty() {
+                tx.execute(
+                    "DELETE FROM chat_receipts WHERE room=?1 AND seq<=?2",
+                    params![store.id, self.last - 500],
+                )
+                .map_err(storage_error)?;
+            }
+        }
+        if let Some((bytes, readers)) = attachment {
+            tx.execute(
+                "INSERT INTO resources(room,seq,readers,content) VALUES(?1,?2,?3,?4)",
+                params![store.id, self.last, readers, bytes],
+            )
+            .map_err(storage_error)?;
         }
         // The live task board holds at most 64 jobs. Keep terminal outcomes
         // with the transcript even when a later batch displaces those jobs.
@@ -590,6 +646,7 @@ impl Data {
         if let Some(s) = &self.store {
             v["roomId"] = json!(s.id);
             v["project"] = json!(s.project);
+            v["linkedCheckout"] = json!(s.linked_checkout);
             if let Ok(m) = s.memory.lock() {
                 v["memory"] = json!(m.1);
                 v["memoryVersion"] = json!(m.0);

@@ -6,7 +6,7 @@ pub(super) struct Goal {
     team: Vec<u64>,
     limit: u64,
     turn: u64,
-    ticket: u64,
+    pub(super) ticket: u64,
     status: &'static str,
     proposal: Option<String>,
     approvals: Vec<u64>,
@@ -135,11 +135,18 @@ impl Data {
     }
 
     pub(super) fn interject(&mut self, id: u64, text: &str) -> Result<()> {
+        if id != 1 {
+            return Err("access".into());
+        }
         self.post(id, text)?;
         // A new constraint must be seen before the team can endorse a proposal.
         if let Some(g) = self.goal.as_mut().filter(|g| g.running()) {
             g.invalidate();
             g.ticket = self.revision;
+            g.since = Instant::now();
+            let message = self.messages.back_mut().unwrap();
+            message["audience"] = json!(g.team);
+            message["goalConstraint"] = json!(true);
         }
         Ok(())
     }

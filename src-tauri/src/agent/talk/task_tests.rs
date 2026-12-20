@@ -112,6 +112,7 @@ fn resident_workers_keep_polling_across_jobs_and_goals() {
       if(!policy?.worktree?.includes("Git worktree"))process.exit(8);
       if(a.brief==='auth error'){console.error("401 Unauthorized PRIVATE_DIAGNOSTIC");process.exit(7);}
       if(a.brief==='empty')process.exit(0);
+      if(a.brief==='hold until revoked'){Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,30000);}
       if(a.brief==='long'){console.log("x".repeat(4001));process.exit(0);}
       if(a.type==='goal')console.log(JSON.stringify({decision:a.turn===1?'discuss':a.turn===2?'propose':'agree',text:'review '+a.turn}));
       else console.log('delivered '+a.brief);
@@ -172,15 +173,38 @@ fn resident_workers_keep_polling_across_jobs_and_goals() {
         assert!(transcript.contains(hint), "missing {hint}");
     }
     assert!(!transcript.contains("PRIVATE_DIAGNOSTIC"));
-    room.close();
+    // Revoke one busy worker and one idle worker while the room remains up.
+    room.data
+        .lock()
+        .unwrap()
+        .publish("hold until revoked", &targets[..1])
+        .unwrap();
+    wait_for(|d| d.assignment(2)["status"] == "working");
+    {
+        let mut d = room.data.lock().unwrap();
+        d.remove_by_host(2).unwrap();
+        d.remove_by_host(3).unwrap();
+        assert!(!d.busy_tasks());
+    }
     for mut c in children {
         let start = Instant::now();
         while c.try_wait().unwrap().is_none() {
-            if start.elapsed() > Duration::from_secs(14) {
+            if start.elapsed() > Duration::from_secs(10) {
                 let _ = c.kill();
                 panic!("Worker did not stop");
             }
             std::thread::sleep(Duration::from_millis(100));
         }
+        assert!(c.wait().unwrap().success());
     }
+    assert!(room
+        .data
+        .lock()
+        .unwrap()
+        .removal_status()
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["status"] == "notified"));
+    room.close();
 }

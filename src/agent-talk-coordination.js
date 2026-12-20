@@ -1,20 +1,69 @@
+import "./agent-talk-access.css";
+
 // Room-level controls stay mounted while polling so an open native select
 // is not torn down when another agent starts or finishes a wait.
-export function mountCoordination({$,t,node,act,getState}){
-  let signature,reporterId,all=false;
+export function mountCoordination({$,t,node,act,confirm,getState}){
+  let signature;
   const scopes=[
     ["focused",t("按需接收","On demand")],
     ["review",t("CR · 只读审查","CR · Read only")],
     ["open",t("开放讨论","Open discussion")]
   ];
+  const list=$("scope-list"), bar=node("div","talk-scope-actions","");
+  const mode=node("select","",""), apply=node("button","btn small","");
+  const notice=node("small","talk-scope-notice","");
+  notice.setAttribute("role","status");
+  mode.id="talk-scope-mode";
+  mode.setAttribute("aria-label",t("批量设置消息范围","Set message scope for selected agents"));
+  mode.add(new Option(t("批量设置…","Set scope…"),""));
+  for(const [value,text] of scopes)mode.add(new Option(text,value));
+  apply.type="button";
+  apply.id="talk-scope-apply";
+  bar.append(mode,apply);
+  list.before(bar,notice);
+  const picked=()=>Array.from(list.querySelectorAll("input:checked"),el=>Number(el.value));
+  const scopeName=id=>scopes.find(([key])=>key===id)?.[1];
+  let saving=false;
+  function sync(){
+    const n=picked().length;
+    const label=t("应用","Apply")+" · "+n;
+    if(apply.textContent!==label)apply.textContent=label;
+    apply.disabled=saving||!n||!mode.value;
+    mode.disabled=saving;
+  }
+  mode.onchange=list.onchange=()=>{notice.textContent="";sync();};
+  apply.onclick=async()=>{
+    if(apply.disabled)return;
+    const access=mode.value, ids=picked();
+    const targets=getState().members.filter(m=>ids.includes(m.id)).map(m=>({id:m.id,name:m.name,access:m.access||"focused"}));
+    if(!targets.length||targets.length!==ids.length)return;
+    const names=targets.map(m=>m.name+" · "+scopeName(m.access)).join("\n");
+    const effect=access==="review"?t("可读主群全部消息，禁止申请写锁。","Read all main chat messages. Write locks disabled.")
+      :access==="open"?t("可读主群全部消息。","Read all main chat messages.")
+      :t("按需接收主群消息。","Receive relevant main chat messages.");
+    const release=access!=="review"&&targets.some(m=>m.access==="review")
+      ?t("所选 CR 将退出只读审查。符合条件的成员可申请写锁。","Selected reviewers will leave read-only review. Eligible agents can request write locks."):"";
+    const body=[names,effect,release,t("不改变小群成员或本机授权。","Private group membership and local permissions stay unchanged.")].filter(Boolean).join("\n\n");
+    saving=true;
+    sync();
+    try{
+      bar.dataset.confirming="";
+      if(!await confirm(body,t("改为","Change to ")+scopeName(access)+" · "+targets.length,false,t("确认更改","Apply changes")))return;
+      if(!bar.isConnected)return;
+      if(await act("accessBatch",{targets,access})){
+        for(const input of list.querySelectorAll("input:checked"))input.checked=false;
+        mode.value="";
+        notice.textContent=t("已更新 ","Updated ")+targets.length+t(" 人"," agents");
+      }else notice.textContent=t("批量设置未完成，请重新核对成员与范围。","Batch not applied. Recheck members and scopes.");
+    }finally{
+      delete bar.dataset.confirming;
+      saving=false;
+      sync();
+    }
+  };
   $("reporter").onchange=async e=>{
     const id=Number(e.target.value);
     if(!await act("reporter",{id}))$("reporter").value=String(getState()?.reporter||0);
-  };
-  $("report-toggle").onclick=()=>{
-    all=!all;
-    filter();
-    $("feed").scrollTop=$("feed").scrollHeight;
   };
   $("report-ask").onclick=async()=>{
     const id=getState()?.reporter;
@@ -24,28 +73,10 @@ export function mountCoordination({$,t,node,act,getState}){
     $("report-ask").disabled=getState()?.members.find(m=>m.id===id)?.online===false;
   };
 
-  function filter(){
-    const data=getState();
-    if(!data)return;
-    let hidden=0;
-    for(const row of $("feed").children){
-      if(!row.dataset.author)continue;
-      const other=reporterId && Number(row.dataset.author)!==reporterId && row.dataset.agent==="true";
-      row.hidden=!!(other&&!all);
-      if(other)hidden++;
-    }
-    $("report-toggle").textContent=all?t("只看汇报","Reports only"):t("全部消息","All messages")+(hidden?" +"+hidden:"");
-    $("report-toggle").setAttribute("aria-pressed",String(all));
-  }
-
   function update(){
-    const {members,reporter,leases=[]}=getState();
+    const {members,reporter,leases=[],jobs=[],goal}=getState();
     const agents=members.filter(m=>m.kind==="agent");
     const lead=agents.find(m=>m.id===reporter);
-    if(reporterId!==reporter){
-      reporterId=reporter;
-      all=false;
-    }
     $("coord").hidden=!agents.length;
     $("report-bar").hidden=!lead;
     if(lead){
@@ -64,8 +95,14 @@ export function mountCoordination({$,t,node,act,getState}){
       }));
       $("reporter").value=String(reporter||0);
       $("reporter").disabled=!eligible.length;
-      $("scope-list").replaceChildren(...agents.map(m=>{
+      const selected=picked();
+      list.replaceChildren(...agents.map(m=>{
+        const row=node("div","talk-scope-row","");
         const label=node("label","","");
+        const check=node("input","","");
+        check.type="checkbox";
+        check.value=m.id;
+        check.checked=selected.includes(m.id);
         const name=node("span","",m.name);
         name.title=m.name;
         const select=node("select","","");
@@ -81,10 +118,25 @@ export function mountCoordination({$,t,node,act,getState}){
             if(!await act("access",{id:m.id,access:select.value}))select.value=m.access||"focused";
           };
         }
-        label.append(name,select);
-        return label;
+        label.append(check,name);
+        row.append(label,select,node("small","",""));
+        return row;
       }));
     }
+    agents.forEach((m,i)=>{
+      const row=list.children[i], check=row.querySelector("input");
+      const reason=m===lead?t("汇报人","Reporter"):
+        jobs.some(j=>j.owner===m.id&&["working","queued"].includes(j.status))?t("任务中","Assigned"):
+        goal?.status==="running"&&goal.team?.includes(m.id)?t("协作中","Active goal"):
+        leases.some(l=>l.owner===m.id)?t("持有写锁","Write lock"):"";
+      if(reason&&check.checked){
+        check.checked=false;
+        notice.textContent=m.name+" · "+reason+t("，已取消勾选。",". Selection cleared.");
+      }
+      check.disabled=row.querySelector("select").disabled=!!reason;
+      if(row.lastChild.textContent!==reason)row.lastChild.textContent=reason;
+    });
+    sync();
     $("locks").hidden=!leases.length;
     $("lock-title").textContent=t("写入占用","Write locks")+" · "+leases.length;
     $("lock-list").replaceChildren(...leases.map(lock=>{
@@ -94,5 +146,5 @@ export function mountCoordination({$,t,node,act,getState}){
       return row;
     }));
   }
-  return {update,filter};
+  return {update};
 }

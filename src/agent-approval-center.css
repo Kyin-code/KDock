@@ -1,0 +1,91 @@
+/* The center shares KDock's dialog stack and theme, including scaled windows. */
+#ag-approval-center .ac-panel {
+  width: min(740px, calc(var(--app-vw) * 95));
+  height: min(680px, calc(var(--app-vh) * 92));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: hsl(var(--foreground));
+  background: hsl(var(--background));
+  border: 1px solid var(--surface-line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-2);
+  font-size: 13px;
+  line-height: 1.5;
+}
+#ag-approval-center .ac-line:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+#ag-approval-center :is(h2, h3, p) { margin: 0; }
+#ag-approval-center .ac-head { padding: 14px 16px 6px; }
+#ag-approval-center h2 { font-size: 16px; margin-right: auto; }
+#ag-approval-center h3 { font-size: 13px; overflow-wrap: anywhere; margin: 12px 0 6px; }
+#ag-approval-center select {
+  appearance: auto;
+  height: 27px;
+  padding: 0 6px;
+  color: inherit;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-1);
+  border-radius: 7px;
+  font-size: 12px;
+}
+#ag-approval-center .ac-note { padding: 2px 16px 12px; }
+#ag-approval-center :is(.ac-note, .ac-source, small, .ac-foot span, .ac-id, .ac-empty) {
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+  overflow-wrap: anywhere;
+}
+#ag-approval-center .ac-list {
+  flex: 1;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  border-block: 1px solid var(--surface-line-soft);
+  padding: 0 12px 14px 16px;
+}
+#ag-approval-center .ac-request {
+  margin-bottom: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--surface-line);
+  border-radius: 10px;
+  background: var(--surface-1);
+}
+#ag-approval-center .ac-request:has(input:checked) {
+  border-color: hsl(var(--primary) / .65);
+  background: hsl(var(--primary) / .06);
+}
+#ag-approval-center input[type=checkbox] {
+  appearance: auto;
+  min-height: 0;
+  width: 16px;
+  height: 16px;
+  margin: 0 3px 0 0;
+  accent-color: hsl(var(--primary));
+}
+#ag-approval-center .ac-id { margin-right: auto; }
+#ag-approval-center code { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+#ag-approval-center .ac-source { user-select: text; margin-top: 4px; }
+#ag-approval-center pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border-radius: 6px;
+  font: 12px/1.5 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+#ag-approval-center small { display: block; margin-top: 6px; }
+#ag-approval-center .ac-results {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+#ag-approval-center .ac-ok { color: hsl(var(--primary)); }
+#ag-approval-center :is(.ac-warning, .ac-stale, .ac-failed) { color: hsl(var(--destructive)); }
+#ag-approval-center .ac-empty { padding: 32px 0; text-align: center; }
+#ag-approval-center .ac-foot { justify-content: flex-end; padding: 12px 16px; }
+#ag-approval-center .ac-foot span { margin-right: auto; }

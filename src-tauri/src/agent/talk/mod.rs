@@ -1,8 +1,14 @@
 //! Independent local rooms with durable history. Only the main window may
 //! manage rooms or start inference. Guest HTTP requests never use Tauri IPC.
+mod channels;
+#[cfg(test)]
+mod channels_tests;
 mod coordination;
 #[cfg(test)]
 mod coordination_tests;
+#[cfg(test)]
+mod crash_tests;
+mod delivery;
 mod goal;
 #[cfg(test)]
 mod goal_tests;
@@ -10,6 +16,7 @@ mod http;
 mod leases;
 mod mcp;
 mod mentions;
+mod removal;
 mod storage;
 #[cfg(test)]
 mod task_tests;
@@ -68,6 +75,7 @@ struct Member {
     goals: bool,
     tasks: bool,
     worker_auth_error: bool,
+    task_only: bool,
     access: &'static str,
     seen: std::time::Instant,
     online: bool,
@@ -78,6 +86,8 @@ struct Data {
     topic: String,
     invite: String,
     members: Vec<Member>,
+    groups: Vec<channels::Group>,
+    receipts: std::collections::BTreeMap<u64, [u8; 32]>,
     messages: std::collections::VecDeque<Value>,
     next_id: u64,
     last: u64,
@@ -91,6 +101,7 @@ struct Data {
     policy_revision: u64,
     leases: leases::Leases,
     bindings: std::collections::HashMap<String, mcp::Binding>,
+    removed: std::collections::VecDeque<removal::Removal>,
 }
 
 impl Data {
@@ -103,6 +114,8 @@ impl Data {
             topic: topic.into(),
             invite: secret()?,
             members: vec![],
+            groups: vec![],
+            receipts: Default::default(),
             messages: Default::default(),
             next_id: 1,
             last: 0,
@@ -116,6 +129,7 @@ impl Data {
             policy_revision: 0,
             leases: Default::default(),
             bindings: Default::default(),
+            removed: Default::default(),
         };
         d.add(name, "host", None, "", "")?;
         Ok(d)
@@ -159,6 +173,7 @@ impl Data {
             goals: kind == "model",
             tasks: kind == "model",
             worker_auth_error: false,
+            task_only: false,
             access: "focused",
             seen: std::time::Instant::now(),
             online: true,
@@ -226,6 +241,7 @@ impl Data {
                     v["canResume"]=json!(self.can_resume(m.id));
                 }
                 if host && matches!(m.kind,"agent"|"model"){v["note"]=json!(m.note);}
+                if m.task_only {v["taskOnly"]=json!(true);}
                 if host && m.worker_auth_error {v["authError"]=json!(true);}
                 if host && m.kind == "model" {
                     v["provider"] = json!(m.provider);
@@ -243,6 +259,8 @@ impl Data {
         v["goal"] = self.goal.as_ref().map(|g| g.view()).unwrap_or(Value::Null);
         if host {
             self.host_details(&mut v);
+            v["groups"] = self.group_list(1);
+            v["removals"] = self.removal_status();
             v["reporter"] = json!(self.reporter);
             v["leases"] = self.leases.view();
             v["jobs"] = Value::Array(self.jobs.iter().map(tasks::Job::view).collect());
@@ -264,7 +282,8 @@ impl Data {
             .messages
             .iter()
             .rev()
-            .filter(|m| self.visible_to(agent.id, m))
+            // Inference is currently invoked for the main discussion only.
+            .filter(|m| m.get("groupId").is_none() && self.visible_to(agent.id, m))
         {
             let addressed = m["mentions"]
                 .as_array()
@@ -391,7 +410,45 @@ pub fn agent_talk(
     d.save()?;
     let id = request["id"].as_u64().unwrap_or(0);
     let name = field(&request, "name");
+    if request.get("groupId").is_some()
+        && matches!(
+            op,
+            "publish" | "round" | "sendAndAsk" | "goal" | "goalConstraint" | "summary"
+        )
+    {
+        return Err("group".into());
+    }
+    if matches!(op, "share" | "send" | "sendAndAsk") {
+        if let Some(expected) = request.get("expectedMentions") {
+            let text = field(&request, "text");
+            let mut ids = match request.get("groupId") {
+                Some(group) => d.group_mentions(group.as_u64().ok_or("group")?, text)?,
+                None => d.mentions(text).ids,
+            };
+            ids.sort_unstable();
+            if expected != &json!(ids) {
+                return Err("changed".into());
+            }
+        }
+        if let Some(expected) = request.get("expectedReporter") {
+            if expected != &json!(d.reporter) {
+                return Err("changed".into());
+            }
+        }
+    }
     match op {
+        "resource" => return d.read_resource(1, &request),
+        "share" => d.share_resource(&request)?,
+        "goalConstraint" => {
+            if !d
+                .goal
+                .as_ref()
+                .is_some_and(|g| g.running() && Some(g.ticket) == request["ticket"].as_u64())
+            {
+                return Err("changed".into());
+            }
+            d.interject(1, field(&request, "text"))?;
+        }
         "history" => return d.history(request["before"].as_u64().ok_or("missing")?),
         "memory" => d.update_memory(
             request["text"].as_str().ok_or("memory")?,
@@ -433,7 +490,14 @@ pub fn agent_talk(
         }
         "cancelTask" if id > 0 => d.cancel_jobs(None, Some(id), "cancelled"),
         "worker" => return Ok(json!(include_str!("talk-worker.mjs"))),
-        "send" => d.interject(1, field(&request, "text"))?,
+        "createGroup" | "groupMembers" | "archiveGroup" => d.manage_group(&request)?,
+        "send" => {
+            let seq = d.send_chat(1, delivery::Channel::Host, &request)?;
+            d.save()?;
+            let mut view = d.view(true, request["after"].as_u64().unwrap_or(0));
+            view["messageId"] = json!(seq);
+            return Ok(view);
+        }
         "summary" => {
             if d.reporter != Some(id) || !d.members.iter().any(|m| m.id == id && m.online) {
                 return Err("reporter".into());
@@ -441,6 +505,11 @@ pub fn agent_talk(
             d.post(1, field(&request, "text"))?;
         }
         "mcp" | "direct" => {
+            if op == "direct" && request.get("previousUrl").is_some() {
+                return d
+                    .repeat_direct(room.port, name, field(&request, "previousUrl"))
+                    .map(Value::String);
+            }
             if let Some(member) = request.get("resumeId") {
                 let url =
                     d.resume_url(room.port, op == "direct", member.as_u64().ok_or("resume")?)?;
@@ -463,17 +532,10 @@ pub fn agent_talk(
         }
         "reporter" => d.set_reporter(request["id"].as_u64().ok_or("reporter")?)?,
         "access" => d.set_access(id, field(&request, "access"))?,
+        "accessBatch" => d.set_access_batch(&request)?,
         "rename" | "add" if d.speaker.is_some() => return Err("busy".into()),
         "rename" => d.rename(id, name)?,
-        "remove" if id > 1 => {
-            if !d.members.iter().any(|m| m.id == id) {
-                return Err("missing".into());
-            }
-            if d.members.iter().any(|m| m.id == id && m.token.is_some()) {
-                d.invite = secret()?;
-            }
-            d.leave(id);
-        }
+        "remove" if id > 1 => d.remove_by_host(id)?,
         "add" => {
             let provider = field(&request, "provider");
             let role = field(&request, "role");
@@ -533,7 +595,7 @@ pub fn agent_talk(
                     if request["models"] != json!(agents.iter().map(|m| m.id).collect::<Vec<_>>()) {
                         return Err("changed".into());
                     }
-                    d.interject(1, text)?;
+                    d.post(1, text)?;
                 }
                 d.errors.clear();
                 d.speaker = Some(agents[0].id);

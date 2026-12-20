@@ -1,0 +1,34 @@
+#talk-scopes .talk-scope-actions, #talk-scopes .talk-scope-row {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(108px,56%);
+  gap:4px 7px;
+  align-items:center;
+}
+#talk-scopes .talk-scope-actions {
+  grid-template-columns:minmax(0,1fr) auto;
+  margin:8px 0;
+}
+#talk-root #talk-scopes .talk-scope-actions select { min-height:30px; padding:4px 6px; font-size:12px; }
+#talk-root #talk-scope-list .talk-scope-row label {
+  display:flex;
+  gap:6px;
+  align-items:center;
+  cursor:pointer;
+}
+#talk-root #talk-scope-list input[type=checkbox] {
+  appearance:auto;
+  width:15px;
+  height:15px;
+  min-height:0;
+  flex:none;
+  margin:0;
+  padding:0;
+  accent-color:hsl(var(--primary));
+}
+#talk-scopes .talk-scope-row small { grid-column:1 / -1; }
+#talk-scopes .talk-scope-row small:empty, #talk-scopes .talk-scope-notice:empty { display:none; }
+body:has(.talk-scope-actions[data-confirming]) #ag-dlg-text {
+  max-height:calc(var(--app-vh) * 48);
+  overflow:auto;
+  overflow-wrap:anywhere;
+}

@@ -28,7 +28,7 @@ impl Data {
         Ok(())
     }
 
-    pub(super) fn set_access(&mut self, id: u64, mode: &str) -> Result<()> {
+    fn access_change(&self, id: u64, mode: &str) -> Result<(usize, &'static str)> {
         let access = match mode {
             "focused" => "focused",
             "review" => "review",
@@ -42,13 +42,53 @@ impl Data {
         {
             return Err("roleBusy".into());
         }
-        let m = self
+        let index = self
             .members
-            .iter_mut()
-            .find(|m| m.kind == "agent" && m.id == id)
+            .iter()
+            .position(|m| m.kind == "agent" && m.id == id)
             .ok_or("missing")?;
-        m.access = access;
+        Ok((index, access))
+    }
+
+    pub(super) fn set_access(&mut self, id: u64, mode: &str) -> Result<()> {
+        let (index, access) = self.access_change(id, mode)?;
+        self.members[index].access = access;
         self.policy_changed();
+        Ok(())
+    }
+
+    // Validate the entire confirmed roster under the room mutex. Unrelated
+    // chat and heartbeat revisions should not invalidate a host confirmation.
+    pub(super) fn set_access_batch(&mut self, request: &Value) -> Result<()> {
+        let targets = request["targets"]
+            .as_array()
+            .filter(|items| (1..=31).contains(&items.len()))
+            .ok_or("changed")?;
+        let mut changes = Vec::new();
+        for target in targets {
+            let id = target["id"].as_u64().ok_or("changed")?;
+            let (index, access) = self.access_change(id, field(request, "access"))?;
+            let member = &self.members[index];
+            if target["name"] != member.name
+                || target["access"] != member.access
+                || changes.iter().any(|&(i, _, _)| i == index)
+            {
+                return Err("changed".into());
+            }
+            changes.push((index, member.access, access));
+        }
+        let previous = (self.revision, self.policy_revision);
+        for &(index, _, access) in &changes {
+            self.members[index].access = access;
+        }
+        self.policy_changed();
+        if let Err(error) = self.save() {
+            for (index, original, _) in changes {
+                self.members[index].access = original;
+            }
+            (self.revision, self.policy_revision) = previous;
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -67,6 +107,11 @@ impl Data {
     // Keep assignment routing authoritative even when its brief names other
     // agents. Old messages retain their original audience after role changes.
     pub(super) fn visible_to(&self, id: u64, msg: &Value) -> bool {
+        // Check private history before author and room-wide privileges, even
+        // when a former group member now serves as the reporter or reviewer.
+        if msg.get("groupId").is_some() {
+            return self.group_visible(id, msg);
+        }
         if msg["author"] == id || self.full_context(id) {
             return true;
         }
@@ -105,7 +150,7 @@ impl Data {
         };
         json!({"access":access,"isReporter":self.reporter==Some(id),
             "reporter":reporter.map(|m|json!({"id":m.id,"name":m.name})),
-            "routing":routing,"work":work,"worktree":WORKTREE_RULE,
+            "routing":routing,"work":work,"worktree":WORKTREE_RULE,"exit":removal::EXIT_RULE,
             "idle":"When idle only wait. Do not browse files, processes or other agents' work. Chat and roles do not grant local permissions."})
     }
 
@@ -131,7 +176,7 @@ impl Data {
             .find(|m| m.id == id && m.kind == "agent")
             .ok_or("access")?;
         let result = match action {
-            "lock" if m.access == "review" => return Err("readOnly".into()),
+            "lock" if m.access == "review" || m.task_only => return Err("readOnly".into()),
             "lock" => self.leases.acquire(id, paths)?,
             "unlock" => self.leases.release(id, paths)?,
             _ => return Err("invalid".into()),
@@ -142,3 +187,7 @@ impl Data {
         Ok(result)
     }
 }
+
+#[cfg(test)]
+#[path = "access_batch_tests.rs"]
+mod access_batch_tests;

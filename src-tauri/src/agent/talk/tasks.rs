@@ -109,10 +109,9 @@ impl Data {
             json!([])
         } else {
             let owner = ids[0];
-            let writer = self
-                .members
-                .iter()
-                .any(|m| m.id == owner && m.kind == "agent" && m.access != "review");
+            let writer = self.members.iter().any(|m| {
+                m.id == owner && m.kind == "agent" && !m.task_only && m.access != "review"
+            });
             if ids.len() != 1 || !writer || self.has_work(owner) {
                 return Err("writer".into());
             }
@@ -250,8 +249,22 @@ impl Data {
         if self.leases.expire() {
             self.revision += 1;
         }
+        // Browsers cannot always deliver pagehide. Bound stale seats even after
+        // a hard close, while allowing a suspended tab to resume briefly.
+        let abandoned: Vec<_> = self
+            .members
+            .iter()
+            .filter(|m| m.kind == "human" && m.seen.elapsed() > Duration::from_secs(900))
+            .map(|m| m.id)
+            .collect();
+        for id in abandoned {
+            self.leave(id);
+        }
         for m in &mut self.members {
-            if m.kind == "agent" && m.online && m.seen.elapsed() > Duration::from_secs(90) {
+            if matches!(m.kind, "agent" | "human")
+                && m.online
+                && m.seen.elapsed() > Duration::from_secs(90)
+            {
                 m.online = false;
                 self.revision += 1;
             }
@@ -356,6 +369,31 @@ impl Room {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn task_only_workers_cannot_reserve_files_and_stale_guests_release_seats() {
+    let mut d = Data::new("Test", "Host").unwrap();
+    let worker = d.add("CLI", "agent", None, "", "").unwrap();
+    let guest = d.add("Guest", "human", None, "", "").unwrap();
+    d.members[1].task_only = true;
+    d.members[1].tasks = true;
+    assert!(d
+        .publish_files("Edit", &[json!(worker)], &json!(["src/x"]))
+        .is_err());
+    assert!(d.file_action(worker, "lock", &json!(["src/x"])).is_err());
+    assert!(d.publish("Review", &[json!(worker)]).is_ok());
+    assert_eq!(d.view(true, 0)["members"][1]["taskOnly"], true);
+    d.members[2].seen = Instant::now() - Duration::from_secs(91);
+    d.maintenance();
+    assert!(!d.members[2].online);
+    d.touch(guest);
+    assert!(d.members[2].online);
+    d.members[2].seen = Instant::now() - Duration::from_secs(901);
+    d.maintenance();
+    assert_eq!(d.members.len(), 2);
+    assert!(d.add("Guest", "human", None, "", "").is_ok());
 }
 
 #[cfg(test)]

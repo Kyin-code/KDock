@@ -4,20 +4,25 @@ const at = /[@＠]/gu;
 const inAddress = /[A-Za-z0-9_.+@＠-]$/;
 const fold = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
 
-export function recipients(text, members) {
+function resolve(text, members) {
   const names = [...members, {id:0,name:"all"}, {id:0,name:"所有人"}]
     .sort((a,b)=>b.name.length-a.name.length);
   const ids = new Set();
+  let unresolved=false,all=false;
   for (const {index} of text.matchAll(at)) {
     if (inAddress.test(text.slice(0,index))) continue;
     const rest = text.slice(index+1);
     const hit = names.find(({name})=>fold(rest.slice(0,name.length))===fold(name)
       && !/^[\p{L}\p{N}_-]/u.test(rest.slice(name.length)));
-    if (hit?.id===0) return members;
-    if (hit) ids.add(hit.id);
+    if(hit?.id===0)all=true;
+    else if(hit)ids.add(hit.id);
+    else if(/^[\p{L}\p{N}_-]/u.test(rest))unresolved=true;
   }
-  return members.filter(m=>ids.has(m.id));
+  return {members:all?members:members.filter(m=>ids.has(m.id)),unresolved};
 }
+
+export const recipients=(text,members)=>resolve(text,members).members;
+export const hasUnresolvedMention=(text,members)=>resolve(text,members).unresolved;
 
 export function mentionPicker({input,menu,trigger,people,caption,avatar,allName}) {
   let options=[], selected=0, start=0;

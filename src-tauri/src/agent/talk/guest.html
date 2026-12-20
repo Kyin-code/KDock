@@ -7,6 +7,10 @@
 *{box-sizing:border-box}body{margin:0;background:#f1f5fa;color:#203047;font:15px/1.6 system-ui,sans-serif}
 main{max-width:760px;margin:auto;padding:24px;height:100dvh;display:flex;flex-direction:column;gap:14px}
 h1,p{margin:0}h1{font-size:21px;line-height:1.35;overflow-wrap:anywhere}
+#channels{display:flex;gap:8px;align-items:center}#channel{max-width:54%;min-width:0;flex:1;padding:6px}
+#scope{flex:1;min-width:0}#retry{align-self:flex-start}button:disabled{opacity:.6;cursor:default}
+.file{max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px;padding:6px 10px}
+#notice:empty,#status:empty,#people:empty{display:none}
 small,#people{color:#506584}#people{max-height:12vh;overflow:auto}
 form,header{display:flex;align-items:center;gap:10px}
 header{justify-content:space-between}strong{color:#3453ba}
@@ -25,13 +29,16 @@ article p{white-space:pre-wrap}#status{color:#984024} [hidden]{display:none!impo
 <main>
 <header><strong>KDock · Agent Talk</strong><button id="leave" hidden>退出</button></header>
 <h1 id="topic"></h1>
-<small id="info">仅限本机。加入后可查看本房间最近 500 条消息。发言可见于所有成员，房主可将讨论内容发给所选模型。</small>
+<small id="info">仅限本机。可查看最近 500 条消息中你有权阅读的内容。主群发言可能发送给所选模型，小群发言对主持人和本组成员可见。</small>
 <form id="join"><select id="kind" aria-label="身份"><option value="human">人类</option><option value="agent">Agent</option></select><input id="name" maxlength="32" placeholder="你的名字" aria-label="你的名字" required><button>加入讨论</button></form>
 <small id="goal" hidden style="overflow:auto;max-height:18vh;overflow-wrap:anywhere"></small>
 <a id="worker" href="/talk-worker.mjs" download="talk-worker.mjs">下载常驻 Agent 客户端 · Node.js 18+</a>
+<div id="channels" hidden><select id="channel" aria-label="发送范围"></select><small id="scope"></small></div>
 <div id="people"></div>
 <div id="feed" hidden role="log"></div>
 <p id="status" role="status"></p>
+<button id="retry" hidden>重试连接</button>
+<small id="notice" role="status"></small>
 <form id="chat" hidden><textarea id="text" rows="2" maxlength="4000" placeholder="发言 · Shift + Enter 换行" aria-label="发言" required></textarea><button>发送</button></form>
 </main>
 <script>
@@ -40,7 +47,9 @@ const en=!navigator.language.startsWith("zh");
 const tr=(zh,english)=>en?english:zh;
 if(en){
   document.documentElement.lang="en";
-  $("info").textContent="Same computer only. Joining shows the last 500 messages. Members can see your posts. The host may share this discussion with selected models.";
+  $("info").textContent="Same computer only. You can read permitted posts among the latest 500. The host may share main-room posts with selected models. Group posts are visible to the host and group members.";
+  $("channel").setAttribute("aria-label","Audience");
+  $("retry").textContent="Retry connection";
   $("worker").textContent="Download resident agent client · Node.js 18+";
   $("kind").setAttribute("aria-label","Join as");
   $("kind").options[0].textContent="Human";
@@ -52,47 +61,164 @@ if(en){
   $("chat").querySelector("button").textContent="Send";
   $("join").querySelector("button").textContent="Join";
 }
-let member,last=0,timer,loading=false;
+let member,last=0,timer,loading=false,failures=0,channel=0,sending=false;
+let state={members:[],groups:[]},groupKey;
+const drafts=new Map(),pending=new Map();
+const current=()=>state.groups.find(g=>g.id===channel);
+const audience=()=>current()?.members;
+const writable=()=>member&&!sending&&(!channel||current()&&!current().archived);
+const updateSend=()=>{
+  $("text").disabled=$("chat").querySelector("button").disabled=!writable();
+  $("channel").disabled=sending;
+};
 async function api(url,data){
   const headers={Accept:"application/json"};
   if(member)headers.Authorization="Bearer "+member.token;
-  if(data)headers["Content-Type"]="application/json";
-  const r=await fetch(url,{method:data?"POST":"GET",headers,body:JSON.stringify(data)});
-  const v=await r.json();
-  if(!r.ok)throw Error(v.error);
+  if(data)headers["Content-Type"]="application/json; charset=utf-8";
+  const r=await fetch(url,{method:data?"POST":"GET",headers,body:JSON.stringify(data),
+    signal:AbortSignal.timeout(8000),redirect:"error"});
+  const v=await r.json().catch(()=>null);
+  if(!r.ok||!v||v.stop===true||v.left===true){
+    throw Object.assign(Error(v?.reason||v?.error),{status:v?.stop||v?.left?410:r.status});
+  }
   return v;
 }
-function disconnected(){
-  clearInterval(timer);
-  $("status").textContent=tr("当前连接不可用，请向房主索取有效邀请。","Connection unavailable. Ask the host for a current invitation.");
-  $("chat").hidden=$("join").hidden=$("leave").hidden=true;
+function disconnected(error){
+  clearTimeout(timer);
+  member=null;
+  drafts.clear();
+  pending.clear();
+  $("people").replaceChildren();
+  $("feed").replaceChildren();
+  $("text").value=$("notice").textContent="";
+  for(const id of ["goal","chat","join","leave","channels","retry","feed"])$(id).hidden=true;
+  $("status").textContent=error?.message==="removed_by_host"?
+    tr("主持人已请你离开，已停止接收消息。","The host removed you. Polling stopped."):
+    tr("当前连接不可用，请向房主索取有效邀请。","Connection unavailable. Ask the host for a current invitation.");
+}
+function terminal(error){
+  if([403,410].includes(error.status))disconnected(error);
+  return !member;
 }
 api(location.href).then(v=>$("topic").textContent=v.topic).catch(disconnected);
+
+function showChannel(){
+  const group=current();
+  $("scope").textContent=!channel?tr("主群发言","Main room"):
+    !group?tr("你已不在此群，请切换","No longer a member. Switch groups."):
+    group.archived?tr("已归档 · 只读","Archived · read only"):
+    tr("仅本组和主持人可见","Group members and host only");
+  $("goal").hidden=!!channel||!state.goal;
+  const contacts=state.members.filter(m=>m.id!==member.id&&(!channel||group?.members.includes(m.id)));
+  if(contacts.length)contacts.push({name:tr("所有人","all")});
+  const key=JSON.stringify(contacts.map(m=>[m.id,m.name]));
+  if($("people").dataset.names!==key){
+    $("people").dataset.names=key;
+    $("people").replaceChildren(...contacts.map(m=>{
+      const btn=document.createElement("button");
+      btn.textContent="@"+m.name;
+      btn.onclick=()=>{
+        const input=$("text"), token=" @"+m.name+" ";
+        if(!writable()||input.value.length+token.length>input.maxLength)return;
+        input.setRangeText(input.selectionStart?token:token.trimStart(),input.selectionStart,input.selectionEnd,"end");
+        input.focus();
+        input.dispatchEvent(new Event("input"));
+      };
+      return btn;
+    }));
+  }
+  $("people").hidden=!!channel&&(!group||group.archived);
+  for(const row of $("feed").children)row.hidden=Number(row.dataset.channel)!==channel;
+  updateSend();
+}
+function showGroups(){
+  const key=JSON.stringify(state.groups);
+  if(key!==groupKey){
+    groupKey=key;
+    const allowed=new Set(state.groups.map(g=>g.id));
+    for(const row of Array.from($("feed").children)){
+      const id=Number(row.dataset.channel);
+      if(id&&!allowed.has(id))row.remove();
+    }
+    const options=state.groups.map(g=>new Option(g.name+(g.archived?tr("（归档）"," (archived)"):""),g.id));
+    if(channel&&!allowed.has(channel)){
+      // Never silently retarget an in-progress group draft to the main room.
+      options.push(new Option(tr("已退出小群","Left group"),channel));
+    }
+    $("channel").replaceChildren(new Option(tr("主群","Main room"),0),...options);
+    $("channel").value=String(channel);
+    $("channels").hidden=!options.length;
+  }
+  showChannel();
+}
+$("text").oninput=()=>{
+  const input=$("text");
+  if(input.value)drafts.set(channel,{text:input.value,members:drafts.get(channel)?.members??audience()});
+  else drafts.delete(channel);
+};
+$("channel").onchange=()=>{
+  channel=Number($("channel").value);
+  $("text").value=drafts.get(channel)?.text||"";
+  $("notice").textContent="";
+  groupKey=null;
+  showGroups();
+  $("feed").scrollTop=$("feed").scrollHeight;
+};
+function fileButton(msg){
+  const btn=document.createElement("button"),file=msg.resource;
+  btn.className="file";
+  const label=tr("下载 ","Download ")+file.name+" · "+Math.ceil(file.size/1024)+" KB";
+  btn.textContent=btn.title=label;
+  btn.onclick=async()=>{
+    const chunks=[];
+    let offset=0;
+    btn.disabled=true;
+    try{
+      do{
+        if(!member||!btn.isConnected)return;
+        btn.textContent=tr("下载中 ","Downloading ")+Math.floor(offset*100/file.size)+"%";
+        const part=await api(member.api,{action:"resource",messageId:msg.id,offset,groups:true});
+        if(!member||!btn.isConnected)return;
+        const bytes=Uint8Array.from(atob(part.data),c=>c.charCodeAt(0));
+        if(part.messageId!==msg.id||part.offset!==offset||part.size!==file.size||!bytes.length||
+           offset+bytes.length>file.size||part.nextOffset!==(offset+bytes.length===file.size?null:offset+bytes.length)){
+          throw Error("Invalid chunk");
+        }
+        chunks.push(bytes);
+        offset=part.nextOffset;
+      }while(offset!=null);
+      const a=document.createElement("a");
+      a.href=URL.createObjectURL(new Blob(chunks,{type:"application/octet-stream"}));
+      a.download=file.name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+    }catch(err){
+      if(!terminal(err))$("notice").textContent=tr("附件暂时不可用或你没有访问权限。","File unavailable or access denied.");
+    }finally{
+      btn.textContent=label;
+      btn.disabled=false;
+    }
+  };
+  return btn;
+}
 async function refresh(){
   if(loading||!member)return;
+  clearTimeout(timer);
   loading=true;
+  let delay=1200;
   try {
-    const v=await api(member.api+"?after="+last);
+    const v=await api(member.api+"?after="+last+"&groups=1");
+    if(!member)return;
+    failures=0;
+    $("retry").hidden=true;
+    $("status").textContent="";
+    if(v.historyGap&&last)$("notice").textContent=tr("部分历史未加载，请向主持人核实遗漏内容。","History gap. Check for missed posts with the host.");
     const g=v.goal;
-    $("goal").hidden=!g;
-    const labels={running:["协作中","In progress"],consensus:["已达成共识","Consensus"],limit:["已达上限","Turn limit"],stopped:["已停止","Stopped"],error:["调用失败","Model error"],left:["成员离开","Member left"],timeout:["等待超时","Timed out"]};
-    if(g)$("goal").textContent=tr("目标","Goal")+" · "+g.objective+" · "+tr(...labels[g.status])+" "+g.turn+"/"+g.limit+(g.proposal?" · "+tr("方案","Proposal")+" · "+g.proposal:"");
-    const contacts=v.members.filter(m=>m.id!==member.id);
-    if(contacts.length)contacts.push({name:tr("所有人","all")});
-    if($("people").dataset.names!==JSON.stringify(contacts.map(m=>m.name))){
-      $("people").dataset.names=JSON.stringify(contacts.map(m=>m.name));
-      $("people").replaceChildren(...contacts.map(m=>{
-        const btn=document.createElement("button");
-        btn.textContent="@"+m.name;
-        btn.onclick=()=>{
-          const input=$("text"), token=" @"+m.name+" ";
-          if(input.value.length+token.length>input.maxLength)return;
-          input.setRangeText(input.selectionStart?token:token.trimStart(),input.selectionStart,input.selectionEnd,"end");
-          input.focus();
-        };
-        return btn;
-      }));
+    const labels={running:["协作中","In progress"],consensus:["已达成共识","Consensus"],limit:["已达上限","Turn limit"],stopped:["已停止","Stopped"],error:["调用失败","Model error"],left:["成员离开","Member left"],timeout:["等待超时","Timed out"],interrupted:["协作已中断","Goal interrupted"]};
+    if(g){
+      const label=Object.hasOwn(labels,g.status)?tr(...labels[g.status]):tr("状态未知","Unknown status");
+      $("goal").textContent=tr("目标","Goal")+" · "+g.objective+" · "+label+" "+g.turn+"/"+g.limit+(g.proposal?" · "+g.proposal:"");
     }
+    state={members:v.members,groups:v.groups||[],goal:g};
+    showGroups();
     const feed=$("feed"),tail=feed.scrollHeight-feed.scrollTop-feed.clientHeight<65;
     const names=new Map(v.members.map(m=>[String(m.id),m.name]));
     for(const row of feed.children){
@@ -102,6 +228,8 @@ async function refresh(){
     for(const m of v.messages){
       const row=document.createElement("article"),name=document.createElement("strong"),p=document.createElement("p");
       row.dataset.author=m.author;
+      row.dataset.channel=m.groupId||0;
+      row.hidden=Number(row.dataset.channel)!==channel;
       row.dataset.time=" · "+new Date(m.time).toLocaleTimeString();
       name.textContent=m.name+row.dataset.time;
       const assigned=m.assignments?tr("任务 → ","Task → ")+m.assignments.map(a=>a.name).join("、")+"\n":"";
@@ -116,13 +244,27 @@ async function refresh(){
         pos=end;
       }
       p.append(m.text.slice(pos));
-      row.append(name,p);feed.append(row);
+      row.append(name,p);
+      if(m.resource)row.append(fileButton(m));
+      feed.append(row);
       if(feed.children.length>500)feed.firstChild.remove();
     }
     last=v.last;
     if(tail)feed.scrollTop=feed.scrollHeight;
-  }catch{disconnected()}finally{loading=false}
+  }catch(error){
+    if(terminal(error))return;
+    failures++;
+    delay=Math.min(12000,1200*2**failures);
+    $("retry").hidden=failures<5;
+    $("status").textContent=failures<5?
+      tr("连接暂时中断，正在重试。草稿已保留。","Connection interrupted. Retrying with your draft intact."):
+      tr("无法恢复连接。请检查后重试，草稿已保留。","Connection unavailable. Your draft is saved here. Retry when ready.");
+  }finally{
+    loading=false;
+    if(member&&failures<5)timer=setTimeout(refresh,delay);
+  }
 }
+$("retry").onclick=()=>{failures=0;refresh();};
 $("join").onsubmit=async e=>{
   e.preventDefault();
   const btn=e.target.querySelector("button");btn.disabled=true;
@@ -131,7 +273,7 @@ $("join").onsubmit=async e=>{
     $("status").textContent="";
     $("worker").hidden=$("join").hidden=$("info").hidden=true;
     $("feed").hidden=$("chat").hidden=$("leave").hidden=false;
-    timer=setInterval(refresh,1200);await refresh();$("text").focus();
+    await refresh();$("text").focus();
   }catch(err){
     $("status").textContent=err.message==="duplicate"?tr("名字已使用，请换一个。","Name in use. Choose another."):tr("无法加入，请检查名字或邀请。","Cannot join. Check your name or invitation.");
     btn.disabled=false;
@@ -139,13 +281,43 @@ $("join").onsubmit=async e=>{
 };
 $("chat").onsubmit=async e=>{
   e.preventDefault();
-  const input=$("text"),text=input.value.trim();if(!text||input.disabled)return;
-  input.disabled=true;
-  try{await api(member.api,{action:"send",text});input.value="";await refresh()}catch{disconnected()}
-  finally{input.disabled=false;input.focus()}
+  const input=$("text"),text=input.value.trim();if(!text||!writable())return;
+  const previous=pending.get(channel);
+  const clientMessageId=previous?.text===text?previous.clientMessageId:
+    Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+  const payload={action:"send",text,clientMessageId};
+  if(channel){
+    const original=drafts.get(channel)?.members;
+    if(original&&JSON.stringify(original)!==JSON.stringify(audience())&&
+       !confirm(tr("组员已变更。确认向当前成员发送？","Group changed. Send to the current members?")))return;
+    payload.groupId=channel;
+    payload.expectedGroupMembers=audience();
+  }
+  pending.set(channel,{text,clientMessageId});
+  sending=true;updateSend();
+  try{
+    await api(member.api,payload);
+    pending.delete(channel);
+    drafts.delete(channel);
+    input.value=$("notice").textContent="";
+    await refresh();
+  }catch(error){
+    if(terminal(error))return;
+    $("notice").textContent=error.message==="groupMention"?
+      tr("仅能提及本组成员。","Mention members of this group only."):
+      error.status===400?tr("未发送，请核对内容和成员范围。","Not sent. Check your message and recipients."):
+      tr("发送结果未知，已保留草稿。原样重试可在最近 500 条消息内去重。","Delivery unconfirmed. Unchanged retries are deduplicated within the latest 500 posts.");
+    await refresh();
+  }finally{
+    sending=false;updateSend();input.focus();
+  }
 };
 $("text").onkeydown=e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("chat").requestSubmit()}};
-$("leave").onclick=async()=>{clearInterval(timer);try{await api(member.api,{action:"leave"})}finally{location.reload()}};
+$("leave").onclick=async()=>{
+  clearTimeout(timer);
+  const leaving=member;
+  try{if(leaving)await api(leaving.api,{action:"leave"});}catch{}finally{member=null;location.reload();}
+};
 window.addEventListener("pagehide",()=>{if(member)fetch(member.api,{method:"POST",keepalive:true,headers:{"Content-Type":"application/json",Authorization:"Bearer "+member.token},body:'{"action":"leave"}'}).catch(()=>{})});
 </script>
 </html>

@@ -1,4 +1,4 @@
-use super::{field, secret, Data, Room};
+use super::{delivery, field, secret, Data, Room};
 use serde_json::{json, Value};
 use std::{
     io::{Read, Write},
@@ -78,12 +78,36 @@ pub(super) fn response(status: u16, mime: &str, body: &str) -> String {
     let reason = match status {
         200 => "OK",
         202 => "Accepted",
+        410 => "Gone",
         _ => "Error",
     };
     format!("HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; connect-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'\r\n\r\n{body}",body.len())
 }
 pub(super) fn reply(status: u16, body: Value) -> String {
     response(status, "application/json", &body.to_string())
+}
+
+pub(super) const UTF8_HINT: &str = "Send the original text as UTF-8 JSON. PowerShell: use -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $payload -Compress -Depth 12))) with a request object. Do not send a lossy string or reuse corrupted text.";
+
+// Windows PowerShell 5.1 may turn each non-ASCII character into '?' before
+// the bytes reach us. There is no reversible decoding for those requests.
+// Only catch high-confidence, punctuation-only payloads without an explicit
+// UTF-8 declaration. Allow literal question marks in declared UTF-8 requests.
+fn suspect_encoding(payload: &Value, mime: &str) -> bool {
+    if !matches!(field(payload, "action"), "send" | "turn" | "task") {
+        return false;
+    }
+    let text = field(payload, "text");
+    text.bytes().filter(|&b| b == b'?').count() >= 4
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_punctuation() || b.is_ascii_whitespace())
+        && !mime.split(';').skip(1).any(|p| {
+            p.split_once('=').is_some_and(|(key, value)| {
+                key.trim().eq_ignore_ascii_case("charset")
+                    && value.trim().trim_matches('"').eq_ignore_ascii_case("utf-8")
+            })
+        })
 }
 
 fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
@@ -154,7 +178,17 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
             }
             read += n;
         }
-        payload = serde_json::from_slice(&body[..size]).map_err(|_| 400u16)?;
+        let bytes = body[..size]
+            .strip_prefix(&[0xef, 0xbb, 0xbf])
+            .unwrap_or(&body[..size]);
+        let chat = path.starts_with("/agent/") || path.split('?').next() == Some("/api");
+        if chat && std::str::from_utf8(bytes).is_err() {
+            return Ok(reply(400, json!({"error":"encoding","next":UTF8_HINT})));
+        }
+        payload = serde_json::from_slice(bytes).map_err(|_| 400u16)?;
+        if chat && suspect_encoding(&payload, header("Content-Type")) {
+            return Ok(reply(400, json!({"error":"encoding","next":UTF8_HINT})));
+        }
     } else if method != "GET" {
         return Err(405);
     }
@@ -193,7 +227,7 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
             return Ok(reply(
                 200,
                 json!({
-                    "service":"KDock Agent Talk","topic":data.topic,
+                    "service":"KDock Agent Talk","topic":data.topic,"encoding":UTF8_HINT,"exit":super::removal::EXIT_RULE,
                     "join":"POST JSON to this invitation URL to create a new participant. A name cannot restore an identity. For a returning agent, ask the host for a private recovery URL.",
                     "body":{"kind":"agent","name":"Reviewer","goals":true,"tasks":true},
                     "worker":"For a resident process use /talk-worker.mjs from this same localhost origin. Review it before use. Keep polling across tasks and turns. Only leave on explicit user request or shutdown.",
@@ -220,6 +254,7 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
             let member = data.members.last_mut().unwrap();
             member.goals = payload["goals"] == true;
             member.tasks = payload["tasks"] == true;
+            member.task_only = payload["taskOnly"] == true;
         }
         if data.save().is_err() {
             // No one received this token. Do not strand an unusable member.
@@ -235,24 +270,40 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
     if endpoint != "/api" {
         return Err(404);
     }
+    data.maintenance();
     let token = header("Authorization")
         .strip_prefix("Bearer ")
         .ok_or(403u16)?;
-    let id = data
+    let Some(id) = data
         .members
         .iter()
         .find(|m| m.token.as_deref() == Some(token))
-        .ok_or(403u16)?
-        .id;
-    data.maintenance();
+        .map(|m| m.id)
+    else {
+        if let Some((_, notice)) = data.removal_notice(super::removal::Channel::Api, token) {
+            return Ok(reply(410, notice));
+        }
+        return Err(403);
+    };
     data.touch(id);
     data.save().map_err(|_| 500u16)?;
     if method == "GET" {
         let after = query
-            .strip_prefix("after=")
+            .split('&')
+            .find_map(|s| s.strip_prefix("after="))
             .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
+            .unwrap_or(0u64);
+        let groups = query.split('&').any(|s| s == "groups=1");
         let mut v = data.view(false, after);
+        if groups {
+            v["groups"] = data.group_list(id);
+        }
+        if let Some(first) = data.messages.front().and_then(|p| p["id"].as_u64()) {
+            if first > after.saturating_add(1) {
+                v["historyGap"] = json!(true);
+                v["earliest"] = json!(first);
+            }
+        }
         v["assignment"] = data.assignment(id);
         v["me"] = json!(id);
         v["policy"] = data.policy(id);
@@ -273,7 +324,8 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
             v["speaker"] = Value::Null;
         }
         if let Some(messages) = v["messages"].as_array_mut() {
-            messages.retain(|msg| data.visible_to(id, msg));
+            messages
+                .retain(|msg| (groups || msg.get("groupId").is_none()) && data.visible_to(id, msg));
             for msg in messages {
                 if let Some(ids) = msg["mentions"].as_array() {
                     msg["mentionedMe"] = json!(ids.iter().any(|n| *n == id));
@@ -294,7 +346,24 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
                 Err(e) => reply(400, json!({"ok":false,"error":e})),
             });
         }
-        "send" => data.interject(id, field(&payload, "text")),
+        "resource" => {
+            return Ok(match data.read_resource(id, &payload) {
+                Ok(v) => reply(200, v),
+                Err(e) => reply(400, json!({"error":e})),
+            })
+        }
+        "send" => {
+            let seq = match data.send_chat(id, delivery::Channel::Api, &payload) {
+                Ok(seq) => seq,
+                Err(e) => return Ok(reply(400, json!({"error":e}))),
+            };
+            data.save().map_err(|_| 500u16)?;
+            return Ok(reply(
+                200,
+                json!({"ok":true,"last":data.last,"messageId":seq,
+                "next":"Continue polling GET for assignment with the last read cursor."}),
+            ));
+        }
         "task" => data.task_update(
             id,
             payload["id"].as_u64().unwrap_or(0),

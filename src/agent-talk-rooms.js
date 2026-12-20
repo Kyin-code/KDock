@@ -1,3 +1,44 @@
+// Store only opaque room IDs and monotonic message positions. Drafts, invite
+// links, labels and posts must never enter this index.
+export function createRoomReadState(storage = () => localStorage) {
+  const key = "kdock_talk_seen_v1";
+  const seen = new Map();
+  const valid = (id,last) => typeof id==="string" && /^[a-zA-Z0-9_-]{1,32}$/.test(id) &&
+    Number.isSafeInteger(last) && last>=0;
+  try {
+    const stored=JSON.parse(storage().getItem(key)||"{}");
+    if(stored && typeof stored==="object" && !Array.isArray(stored)) {
+      for(const [id,last] of Object.entries(stored)) if(valid(id,last)) seen.set(id,last);
+    }
+  } catch { /* Continue with in-memory positions if storage is unavailable. */ }
+  function save(){
+    try {
+      if(seen.size)storage().setItem(key,JSON.stringify(Object.fromEntries(seen)));
+      else storage().removeItem(key);
+    } catch { /* A quota failure must not block room navigation. */ }
+  }
+  return {
+    baseline(rooms){
+      let changed=false;
+      for(const {roomId,last} of rooms) {
+        if(!seen.has(roomId) && valid(roomId,last)){
+          seen.set(roomId,last);
+          changed=true;
+        }
+      }
+      if(changed)save();
+    },
+    unread: r => !r.archived && valid(r.roomId,r.last) && r.last>(seen.get(r.roomId)??r.last),
+    advance(id,last){
+      if(!valid(id,last) || last<=(seen.get(id)??-1))return false;
+      seen.set(id,last);
+      save();
+      return true;
+    },
+    forget(id){if(seen.delete(id))save();}
+  };
+}
+
 // Each live page captures exactly one roomId. Opening another room mounts a
 // new page, so an outstanding read/confirmation cannot target the new room.
 export function mountRooms(root, context, mountPage) {
@@ -5,7 +46,7 @@ export function mountRooms(root, context, mountPage) {
   const t=(zh,en)=>english()?en:zh;
   const send=(op,params={})=>invoke("agent_talk",{request:{op,...params}});
   const el=id=>root.querySelector("#talk-"+id);
-  const drafts=new Map(), seen=new Map();
+  const drafts=new Map(), reads=createRoomReadState();
   let page, rooms=[], selected="", initialized=false, switching=false;
   let language, timer, polling=false, sequence=0, lastList=0, signature;
 
@@ -50,7 +91,7 @@ export function mountRooms(root, context, mountPage) {
   }
 
   function list(){
-    const unread=r=>!r.archived && selected!==r.roomId && r.last>(seen.get(r.roomId)??r.last);
+    const unread=reads.unread;
     const key=JSON.stringify([selected,rooms.map(r=>[r.roomId,r.topic,r.project,r.archived,r.count,r.running,unread(r)])]);
     if(key===signature)return;
     signature=key;
@@ -113,7 +154,7 @@ export function mountRooms(root, context, mountPage) {
       if(sequence!==token)return;
       lastList=Date.now();
       rooms=data?.rooms||[];
-      for(const r of rooms)if(!seen.has(r.roomId))seen.set(r.roomId,r.last);
+      reads.baseline(rooms);
       el("retry").hidden=true;
       list();
       if(initial && !page){
@@ -137,7 +178,11 @@ export function mountRooms(root, context, mountPage) {
     page=mountPage(pane,context,{
       data,id,draft:drafts.get(id),
       active:()=>pane.isConnected&&selected===id,
-      seen:last=>{if(id&&pane.isConnected)seen.set(id,last);},
+      seen:last=>{
+        if(!id || id!==selected || !pane.isConnected || root.hidden || document.hidden || !document.hasFocus())return;
+        if(el("space").classList.contains("show-shelf") || document.querySelector(".modal:not([hidden]), .kdmodal"))return;
+        if(reads.advance(id,last))list();
+      },
       request:(op,args={})=>{
         if(!id||!pane.isConnected||id!==selected)return Promise.reject("missing");
         return send(op,{...args,roomId:id});
@@ -162,11 +207,14 @@ export function mountRooms(root, context, mountPage) {
       await page?.drain();
       const data=op==="new"?null:await send(op,params);
       if(op==="delete"){
-        seen.delete(params.roomId);
+        reads.forget(params.roomId);
         drafts.delete(params.roomId);
       }else{
         if(page&&op!=="close"&&op!=="create")drafts.set(selected,page.capture());
-        if(op==="close")drafts.delete(selected);
+        if(op==="close"){
+          page.clearInvites();
+          drafts.delete(selected);
+        }
         if(op==="create")drafts.delete("");
         mount(data);
         if(op==="close")el("archives").open=true;
@@ -214,7 +262,9 @@ export function mountRooms(root, context, mountPage) {
       }else{
         await Promise.all([refresh(),page?.show()]);
       }
-      timer=setInterval(poll,900);
+      // Concurrent show calls must not leave multiple pollers running.
+      clearInterval(timer);
+      if(!root.hidden)timer=setInterval(poll,900);
     }
   };
 }

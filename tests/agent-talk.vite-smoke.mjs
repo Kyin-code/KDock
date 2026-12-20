@@ -54,7 +54,8 @@ async function guestTest(invite){
 
 async function hostTest(lang){
   const page=await browser.newPage({viewport:{width:1300,height:840},locale:lang,reducedMotion:"reduce"});
-  await mockDesktop(page,{mode:lang==="en"?"dark":"light"},lang);
+  const scene=lang==="en"?"whale":"summer";
+  await mockDesktop(page,{mode:lang==="en"?"dark":"light",scene:{id:scene,glass:60}},lang);
   page.setDefaultTimeout(10000);
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
@@ -64,7 +65,13 @@ async function hostTest(lang){
     let selected=null, next=0;
     window.savedRooms=rooms;
     window.actions=[];
-    Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>{window.copy=text;}}});
+    window.directCalls=[];
+    const now=Date.now;
+    Date.now=()=>now()+(window.clockOffset||0);
+    Object.defineProperty(navigator,"clipboard",{value:{writeText:async text=>{
+      if(window.blockCopy){window.blockCopy=false;throw Error("Denied");}
+      window.copy=text;
+    }}});
     b.invoke=async(cmd,args)=>{
       if(cmd==="agent_config_get"){
         const config=await invoke.call(b,cmd,args);
@@ -124,12 +131,25 @@ async function hostTest(lang){
       if(r.op==="add")room.members.push({...r,kind:"model",id:room.members.length+1});
       if(r.op==="rename")room.members.find(m=>m.id===r.id).name=r.name;
       if(r.op==="remove"){
+        const m=room.members.find(m=>m.id===r.id);
+        if(m.kind==="agent")room.removals=[{name:m.name,id:m.id,status:"revoked"},...(room.removals||[])];
         room.members=room.members.filter(m=>m.id!==r.id);
         if(room.reporter===r.id)room.reporter=null;
       }
       if(r.op==="access")room.members.find(m=>m.id===r.id).access=r.access;
       if(r.op==="reporter")room.reporter=r.id||null;
       const post=(m,text)=>room.messages.push({name:m.name,kind:m.kind,id:++room.last,author:m.id,time:Date.now(),text});
+      if(r.op==="createGroup"){
+        room.groups=[{id:1,name:r.name,members:[1,...r.targets],archived:false}];
+      }
+      if(r.op==="groupMembers")room.groups[0].members=[1,...r.targets];
+      if(r.op==="archiveGroup")room.groups[0].archived=true;
+      if(r.op==="resource")return {offset:0,size:4,data:"dGVzdA==",nextOffset:null};
+      if(r.op==="share"){
+        if(r.data!=="dGVzdA==")throw "resource";
+        post(room.members[0],r.text||"📎");
+        Object.assign(room.messages.at(-1),{groupId:r.groupId,resource:{name:r.name,size:4,messageId:room.last}});
+      }
       if(r.op==="summary"){
         assertReporter();
         post(room.members[0],r.text);
@@ -140,7 +160,9 @@ async function hostTest(lang){
       if(r.resumeId)return "reconnect-"+r.op+"-"+r.resumeId;
       if(r.op==="direct"){
         window.invited=r.name;
-        return "mock-direct-invitation";
+        window.directCalls.push({room:r.roomId,name:r.name,previous:r.previousUrl});
+        if(window.inviteUsed&&r.previousUrl){window.inviteUsed=false;throw "inviteUsed";}
+        return r.previousUrl||"mock-direct-invitation-"+window.directCalls.length;
       }
       if(r.op==="sendAndAsk"){
         window.asked=r.models;
@@ -160,7 +182,11 @@ async function hostTest(lang){
         room.jobs.find(j=>j.id===r.id).status="cancelled";
         room.leases=[];
       }
-      if(r.op==="send")post(room.members[0],r.text);
+      if(r.op==="send"){
+        post(room.members[0],r.text);
+        room.messages.at(-1).groupId=r.groupId;
+        window.lastPost=r;
+      }
       if(r.op==="round")for(const m of room.members.filter(m=>m.kind==="model"&&(!r.id||r.id===m.id)))post(m,m.role);
       if(r.op==="goal"){
         if(r.limit!==6)throw Error("Unexpected goal turn limit");
@@ -186,7 +212,7 @@ async function hostTest(lang){
     };
   });
   await page.goto("http://127.0.0.1:"+server.httpServer.address().port+"/",{timeout:60000});
-  await page.waitForFunction(()=>window.__xferTabs);
+  await page.waitForFunction(()=>window.__xferTabs,undefined,{timeout:30000});
   await page.click('[data-tab="talk"].navitem');
   await page.waitForSelector("#talk-create:visible");
   assert.equal(await page.locator(".navitem[data-tab=agent].active").count(),0);
@@ -195,6 +221,28 @@ async function hostTest(lang){
   await page.fill("#talk-name","星河");
   await page.fill("#talk-project","D:/Demo");
   await page.click("#talk-create-submit");
+  await page.waitForSelector("#talk-side:visible");
+  await page.waitForSelector('html[data-scene="'+scene+'"] #kd-scene');
+  const surfaces=await page.evaluate(()=>{
+    const root=document.documentElement,style=root.style,oldGlass=root.dataset.glass,oldSurf=style.getPropertyValue("--glass-surf");
+    const read=()=>["talk-shelf","talk-side"].map(id=>{
+      const s=getComputedStyle(document.getElementById(id));return [s.backgroundColor,s.backdropFilter];
+    });
+    const scene=read();
+    style.setProperty("--glass-surf","33%");
+    const custom=read();
+    root.dataset.glass="0";
+    const solid=read();
+    root.dataset.glass=oldGlass;
+    style.setProperty("--glass-surf",oldSurf);
+    return {scene,custom,solid};
+  });
+  for(const i of [0,1]){
+    assert.match(surfaces.scene[i][1],/blur/);
+    assert.notEqual(surfaces.scene[i][0],surfaces.custom[i][0]);
+    assert.notEqual(surfaces.scene[i][0],surfaces.solid[i][0]);
+    assert.equal(surfaces.solid[i][1],"none");
+  }
   for(const [name,idea] of [["小满","先自动识别可用串口，再显示设备名称，减少第一次配置时的猜测。"],["晴川","可以增加连接前预览，列出波特率和校验位，帮助新用户核对。"]]){
     await page.fill("#talk-agent",name);
     await page.fill("#talk-role",idea);
@@ -233,7 +281,12 @@ async function hostTest(lang){
   await page.click(".talk-mcp summary");
   await page.click("#talk-mcp");
   assert.equal(await page.evaluate(()=>window.copy),"mock-private-address");
+  assert.match(await page.innerText("#talk-mcp-status"),/已复制专属 MCP 地址|Private MCP URL copied/);
+  await page.evaluate(()=>window.blockCopy=true);
   await page.click("#talk-mcp-prompt");
+  assert.match(await page.innerText("#talk-mcp-status"),/无法写入剪贴板|Could not write/);
+  await page.click("#talk-mcp-prompt");
+  assert.match(await page.innerText("#talk-mcp-status"),/已复制待命提示词|Prompt copied/);
   const prompt=await page.evaluate(()=>window.copy);
   assert.ok(prompt.includes("talk_join")&&prompt.includes("talk_wait")&&prompt.includes("talk_task")&&!prompt.includes("mock-private-address"));
   const initial=await page.inputValue("#talk-invite-name");
@@ -243,12 +296,58 @@ async function hostTest(lang){
   await page.locator("#talk-roles button").first().click();
   const frontend=lang==="zh"?"前端":"Frontend";
   assert.equal(await page.inputValue("#talk-invite-name"),frontend);
+  const inviteColor=()=>page.locator("#talk-invite-status").evaluate(el=>getComputedStyle(el).color);
+  const pendingColor=await inviteColor();
   await page.click("#talk-agent-invite");
   assert.equal(await page.evaluate(()=>window.invited),frontend);
-  assert.notEqual(await page.inputValue("#talk-invite-name"),frontend);
+  assert.equal(await page.inputValue("#talk-invite-name"),frontend);
+  assert.equal(await page.getAttribute("#talk-roles button:first-child","aria-pressed"),"true");
+  const status=page.locator("#talk-invite-status");
+  assert.ok((await status.innerText()).includes(frontend));
+  assert.match(await status.innerText(),/已复制|Invite copied/);
+  const copiedColor=await inviteColor();
+  assert.notEqual(copiedColor,pendingColor);
   const instructions=await page.evaluate(()=>window.copy);
-  assert.ok(instructions.includes('"action":"join"')&&instructions.includes('"action":"wait"')&&instructions.endsWith("mock-direct-invitation"));
+  assert.ok(instructions.includes('"action":"join"')&&instructions.includes('"action":"wait"')&&instructions.endsWith("mock-direct-invitation-1"));
   assert.ok(instructions.includes("myName")&&instructions.includes("mentionedMe"));
+  assert.ok(instructions.includes("UTF8.GetBytes")&&instructions.includes("application/json; charset=utf-8"));
+  assert.ok(instructions.includes('"greeting":"'+(lang==="zh"?"zh-CN":"en")+'"'));
+  // Recopy only after the server verifies the ticket is still unbound.
+  await page.click("#talk-agent-invite");
+  assert.equal(await page.evaluate(()=>window.directCalls.at(-1).previous),"mock-direct-invitation-1");
+  assert.equal(await page.evaluate(()=>window.copy),instructions);
+  await page.click("#talk-suggest");
+  assert.notEqual(await page.inputValue("#talk-invite-name"),frontend);
+  assert.doesNotMatch(await status.innerText(),/已复制|Invite copied/);
+  await page.fill("#talk-invite-name","线路检查员");
+  await page.evaluate(()=>window.blockCopy=true);
+  await page.click("#talk-agent-invite");
+  assert.equal(await page.inputValue("#talk-invite-name"),"线路检查员");
+  assert.match(await status.innerText(),/无法写入剪贴板|Could not write/);
+  const errorColor=await inviteColor();
+  assert.notEqual(errorColor,copiedColor);
+  assert.notEqual(errorColor,pendingColor);
+  await page.click("#talk-agent-invite");
+  assert.match(await status.innerText(),/线路检查员/);
+  assert.equal(await page.evaluate(()=>window.directCalls.at(-1).previous),"mock-direct-invitation-3");
+  const inspectorInvite=await page.evaluate(()=>window.copy);
+  await page.locator("#talk-roles button").first().click();
+  await page.evaluate(()=>window.inviteUsed=true);
+  await page.click("#talk-agent-invite");
+  assert.equal(await page.evaluate(()=>window.copy),inspectorInvite);
+  assert.match(await status.innerText(),/邀请已使用或失效|invite was used/);
+  await page.fill("#talk-invite-name","线路检查员");
+  await page.evaluate(()=>window.clockOffset=901000);
+  await status.filter({hasText:/已过期|Invite expired/}).waitFor();
+  await page.click("#talk-agent-invite");
+  assert.equal(await page.evaluate(()=>window.directCalls.at(-1).previous),undefined);
+  assert.ok(!await page.evaluate(()=>document.body.textContent.includes("mock-direct-invitation")||JSON.stringify(localStorage).includes("mock-direct-invitation")));
+  await page.click("#talk-rotate");
+  assert.doesNotMatch(await status.innerText(),/已复制|Invite copied/);
+  await page.click("#talk-agent-invite");
+  assert.equal(await page.evaluate(()=>window.directCalls.at(-1).previous),undefined);
+  const originalRoomInvite=await page.evaluate(()=>window.copy);
+  if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-invite-"+lang+".png"});
   await page.click(".talk-mcp summary");
   await page.click("#talk-at");
   assert.equal(await page.locator("#talk-options [role=option]").count(),3);
@@ -291,6 +390,7 @@ async function hostTest(lang){
   await page.locator(".talk-job").first().filter({hasText:lang==="zh"?"已取消":"Cancelled"}).waitFor();
   await page.locator(".talk-job button").first().click();
   assert.match(await page.inputValue("#talk-brief"),/排查清单/);
+  assert.deepEqual(await page.locator("#talk-targets input:checked").evaluateAll(els=>els.map(el=>el.value)),["3"]);
   await page.click("#talk-discard");
   await page.locator(".talk-job button").last().click();
   await page.evaluate(()=>window.demoAgents=true);
@@ -311,6 +411,9 @@ async function hostTest(lang){
   assert.ok(rules.includes("blocked") && rules.includes("CR"));
   assert.ok(!rules.includes("mock-") && !rules.includes("127.0.0.1"));
   assert.ok(prompt.includes(rules) && instructions.includes(rules));
+  for(const text of [prompt,instructions]){
+    assert.ok(text.includes("stop=true")&&text.includes("removed_by_host")&&text.includes("403/410"));
+  }
   await page.click("#talk-isolation summary");
   await page.selectOption("#talk-reporter","4");
   await page.waitForSelector("#talk-report-bar:visible");
@@ -319,10 +422,59 @@ async function hostTest(lang){
   await page.waitForSelector("#talk-list .talk-role-note:nth-last-child(1)");
   await page.click("#talk-report-ask");
   await page.getByText("Summary from lead").waitFor();
-  assert.ok(await page.getByText("Internal note").isHidden());
+  const other=page.getByText("Internal note");
+  assert.ok(await other.isVisible());
+  assert.equal(await page.inputValue("#talk-focus"),"0");
   await page.click("#talk-report-toggle");
-  await page.getByText("Internal note").waitFor();
+  assert.ok(await other.isVisible());
+  assert.ok(await other.evaluate(el=>!!el.closest(".talk-condensed")));
+  await page.selectOption("#talk-focus","5");
+  assert.ok(await other.evaluate(el=>!!el.closest(".talk-following")));
+  assert.equal(await page.inputValue("#talk-reporter"),"4");
   await page.click("#talk-report-toggle");
+  assert.equal(await page.inputValue("#talk-focus"),"0");
+  assert.ok(instructions.includes("contextTag")&&instructions.includes("omitSelf")&&instructions.includes("groupId"));
+  await page.fill("#talk-message","main draft");
+  await page.click("#talk-group-new");
+  await page.fill("#talk-group-name","Review duo");
+  await page.check("#talk-group-people input[value='4']");
+  await page.click("#talk-group-save");
+  await page.waitForFunction(()=>document.querySelector("#talk-channel").value==="1");
+  assert.equal(await page.inputValue("#talk-message"),"");
+  assert.ok(await other.isHidden());
+  assert.ok(await page.locator("#talk-task").isHidden());
+  await page.fill("#talk-message","For review only");
+  await page.click("#talk-send");
+  await page.getByText("For review only").waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.lastPost.expectedGroupMembers),[1,4]);
+  assert.ok(await page.evaluate(()=>!!window.lastPost.clientMessageId));
+  await page.setInputFiles("#talk-file",{name:"资料.txt",mimeType:"text/plain",buffer:Buffer.from("test")});
+  await page.click("#talk-send");
+  await page.click("#ag-dlg-ok");
+  await page.click("#talk-feed .talk-resource");
+  assert.match(await page.innerText("#talk-preview-name"),/资料[.]txt/);
+  await page.click("#talk-preview-close");
+  await page.fill("#talk-message","draft for original members");
+  await page.selectOption("#talk-channel","0");
+  assert.equal(await page.inputValue("#talk-message"),"main draft");
+  assert.ok(await page.getByText("For review only").isHidden());
+  assert.ok(await other.isVisible());
+  await page.selectOption("#talk-channel","1");
+  await page.click("#talk-group-edit");
+  await page.check("#talk-group-people input[value='5']");
+  await page.click("#talk-group-save");
+  await page.click("#talk-send");
+  await page.waitForSelector("#ag-dlg-ok");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#ag-dlg-ok",{state:"hidden"});
+  assert.equal(await page.inputValue("#talk-message"),"draft for original members");
+  await page.selectOption("#talk-channel","0");
+  await page.fill("#talk-message","@Aster看一下");
+  await page.click("#talk-send");
+  await page.waitForSelector("#ag-dlg-ok");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector("#ag-dlg-ok",{state:"hidden"});
+  assert.equal(await page.inputValue("#talk-message"),"@Aster看一下");
   await page.fill("#talk-message","@Aster 负责页面");
   await page.click("#talk-task");
   assert.ok(await page.isVisible("#talk-task-isolation"));
@@ -365,6 +517,16 @@ async function hostTest(lang){
   await page.waitForSelector("#talk-report-bar",{state:"hidden"});
   assert.ok(!await page.locator("#talk-feed").getByText("@Aster 请离开聊天室").count());
   assert.equal(await page.locator(".talk-person").count(),4);
+  const departure=page.locator('#talk-removals .talk-removal').first();
+  assert.match(await departure.innerText(),/已撤销权限|Access revoked/);
+  await page.locator('.talk-post[data-author="4"] .talk-byline').first().filter({hasText:/已离开|Left/}).waitFor({state:"attached"});
+  for(const status of ["notified","retried"]){
+    await page.evaluate(status=>{const d=window.savedRooms.get("room-1");d.removals[0].status=status;d.revision++;},status);
+    await page.waitForSelector('.talk-removal[data-status="'+status+'"]');
+  }
+  assert.match(await departure.innerText(),/已拦截|Further requests blocked/);
+  await departure.locator("button").click();
+  assert.equal(await page.locator(".talk-removal").count(),0);
   await page.locator(".talk-person").last().getByText(lang==="zh"?"请离":"Exit",{exact:true}).click();
   await page.click("#ag-dlg-ok");
   await page.waitForFunction(()=>document.querySelectorAll(".talk-person").length===3);
@@ -392,6 +554,11 @@ async function hostTest(lang){
   await page.click("#talk-create-submit");
   await page.waitForFunction(()=>document.querySelector("#talk-heading").textContent==="API contracts");
   assert.equal(await page.inputValue("#talk-memory"),"Shared API v2");
+  assert.notEqual(await page.inputValue("#talk-invite-name"),"线路检查员");
+  await page.fill("#talk-invite-name","线路检查员");
+  await page.click("#talk-agent-invite");
+  assert.equal(await page.evaluate(()=>window.directCalls.at(-1).previous),undefined);
+  assert.notEqual(await page.evaluate(()=>window.copy),originalRoomInvite);
   await page.click("#talk-memory-title");
   await page.fill("#talk-memory","Shared API v3");
   await page.click("#talk-save-memory");
@@ -405,6 +572,17 @@ async function hostTest(lang){
   await page.click('[data-room="room-1"]');
   await page.waitForSelector("#talk-assignments[open]");
   assert.equal(await page.inputValue("#talk-message"),"private first draft");
+  assert.equal(await page.inputValue("#talk-invite-name"),"线路检查员");
+  await page.click("#talk-agent-invite");
+  assert.equal(await page.evaluate(()=>window.copy),originalRoomInvite);
+  await page.evaluate(()=>{
+    const room=window.savedRooms.get("room-1");
+    room.members.push({name:"线路检查员",id:9,kind:"agent",online:true});
+    room.revision++;
+  });
+  await status.filter({hasText:/已在讨论室|already in the room/}).waitFor();
+  assert.equal(await page.inputValue("#talk-invite-name"),"线路检查员");
+  assert.equal(await page.isDisabled("#talk-agent-invite"),true);
   assert.equal(await page.inputValue("#talk-memory"),"Unsaved first draft");
   assert.equal(await page.innerText("#talk-memory-latest"),"Shared API v3");
   await page.click("#talk-load-latest");
@@ -460,6 +638,10 @@ async function hostTest(lang){
   await page.waitForSelector("#talk-history:visible");
   assert.equal(await page.inputValue("#talk-message"),"");
   assert.equal(await page.locator(".talk-post").count(),500);
+  assert.notEqual(await page.inputValue("#talk-invite-name"),"线路检查员");
+  await page.fill("#talk-invite-name","线路检查员");
+  await page.click("#talk-agent-invite");
+  assert.equal(await page.evaluate(()=>window.directCalls.at(-1).previous),undefined);
   await page.click("#talk-close");
   await page.click("#ag-dlg-ok");
   await page.click("#talk-archived .talk-delete");

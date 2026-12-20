@@ -10906,19 +10906,115 @@ function agSyncWelcome() {
 
 // 待处理审批（按 session 分组保存，agRender() 或切换会话再切回时自动恢复卡片）
 const agApprovals = new Map();
+let agApprovalCenter, agApprovalImport;
+const agPendingApprovals = () => [...agApprovals.values()].flat().filter(item => !item.resolved);
+
+function agRefreshApprovals() {
+  const count = agPendingApprovals().length;
+  const button = agEl("ag-approval-open");
+  if (button) {
+    const changed = button.dataset.count !== String(count);
+    button.dataset.count = String(count);
+    button.textContent = (LANG === "en" ? "Approvals" : "审批") + (count ? " · " + count : "");
+    button.classList.toggle("primary", !!count);
+    button.dataset.tip = LANG === "en" ? "Pending approvals across Agent sessions" : "查看所有 Agent 会话的待审批操作";
+    if (changed) window.dispatchEvent(new CustomEvent("kdock:approval-count", { detail: { count } }));
+  }
+  agApprovalCenter?.refresh();
+}
+
+function agBindApprovalCenter() {
+  const button = document.createElement("button");
+  button.id = "ag-approval-open";
+  button.type = "button";
+  button.className = "btn small";
+  button.setAttribute("aria-haspopup", "dialog");
+  agEl("ag-stop-all").before(button);
+  button.onclick = async () => {
+    try {
+      agApprovalImport ??= import("./agent-approval-center.js");
+      const { createApprovalCenter } = await agApprovalImport;
+      agApprovalCenter ??= createApprovalCenter({
+        items: agPendingApprovals,
+        session: id => agSessions.find(s => s.id === id) || (agMeta?.id === id ? agMeta : null),
+        decide: agResolveApproval,
+        english: () => LANG === "en",
+      });
+      agApprovalCenter.show();
+    } catch (e) {
+      agApprovalImport = null;
+      toast(String(e), true);
+    }
+  };
+  window.addEventListener("kdock:show-approvals", button.onclick);
+  window.kdockOnLang(agRefreshApprovals);
+  agRefreshApprovals();
+}
+
 function agHasPendingApproval(sid) {
   const list = agApprovals.get(sid);
   return !!(list && list.some((a) => !a.resolved));
 }
+function agPaintApprovalCard(item) {
+  if (agMeta?.id !== item.session) return;
+  const acts = agEl("ag-chat")?.querySelector('.agapprove[data-approval-id="' + item.id + '"] .acts');
+  if (!acts) return;
+  if (item.resolved) {
+    const label = document.createElement("span");
+    label.className = "hint";
+    label.textContent = item.statusText;
+    acts.replaceChildren(label);
+  } else for (const b of acts.querySelectorAll("button")) b.disabled = item.busy;
+}
+
 function agClearSessionApprovals(sid, statusText) {
   const list = agApprovals.get(sid);
   if (list) {
     for (const item of list) {
-      if (!item.resolved) { item.resolved = true; item.statusText = statusText || en("已停止"); }
+      item.resolved = true;
+      item.statusText = statusText || en("已停止");
+      agPaintApprovalCard(item);
     }
     agApprovals.delete(sid);
+    agRefreshApprovals();
   }
   agRenderTree();
+}
+
+// The card and the center compete for the same waiter. Only the original
+// session card can request a persistent rule. The center submits one-shots.
+async function agResolveApproval(item, ok, alwaysValue = null) {
+  if (item.busy || item.resolved || agStoppingSessions.has(item.session) ||
+      !agApprovals.get(item.session)?.includes(item)) return "stale";
+  item.busy = true;
+  agPaintApprovalCard(item);
+  agRefreshApprovals();
+  let result;
+  try {
+    result = await invoke("agent_approval_result", {
+      id: item.id, ok, always: alwaysValue, session: alwaysValue ? item.session : null,
+    });
+  } catch (error) {
+    item.busy = false;
+    agPaintApprovalCard(item);
+    agRefreshApprovals();
+    toast(en("审批提交失败：") + String(error), true);
+    return "failed";
+  }
+  const accepted = result?.ok === true;
+  item.resolved = true;
+  item.statusText = !accepted ? en(result?.reason || "这条审批已失效")
+    : !ok ? en("已拒绝")
+    : !alwaysValue ? en("已允许")
+    : en("已允许") + "（" + en("本会话内不再问") + " " + alwaysValue.replace(/^cmd:/, en("命令") + " ") + "）";
+  agPaintApprovalCard(item);
+  const pending = agApprovals.get(item.session)?.filter(x => !x.resolved);
+  if (pending?.length) agApprovals.set(item.session, pending);
+  else agApprovals.delete(item.session);
+  agRefreshApprovals();
+  agRenderTree();
+  if (agMeta?.id === item.session && agRunning && !agStoppingSessions.has(item.session)) agPaintRunUi();
+  return accepted ? "ok" : "stale";
 }
 function agBuildApprovalCard(item) {
   const card = document.createElement("div");
@@ -10958,56 +11054,7 @@ function agBuildApprovalCard(item) {
     always.textContent = en("本会话都允许");
     always.title = `${en("这个会话里再遇到")}「${item.tool}」${en("就直接放行，不再问")}`;
     const buttons = [yes, always, no];
-    const done = async (ok, alwaysValue) => {
-      if (item.busy || item.resolved) return;
-      item.busy = true;
-      buttons.forEach((b) => { b.disabled = true; });
-      try {
-        const res = await invoke("agent_approval_result", {
-          id: item.id,
-          ok,
-          always: alwaysValue || null,
-          session: alwaysValue ? (item.session || (agMeta && agMeta.id) || null) : null,
-        });
-        item.resolved = true;
-        if (res && res.ok === false) {
-          item.statusText = res.reason ? en(res.reason) : en("这条审批已失效");
-        } else {
-          item.statusText = ok
-            ? (alwaysValue
-              ? `${en("已允许")}（${en("本会话内不再问")} ${String(alwaysValue).replace(/^cmd:/, en("命令") + " ")}）`
-              : en("已允许"))
-            : en("已拒绝");
-        }
-        const liveActs = acts.isConnected
-          ? acts
-          : document.querySelector(`#ag-chat .agapprove[data-approval-id="${CSS.escape(item.id || "")}"] .acts`);
-        if (liveActs) {
-          liveActs.textContent = "";
-          const sp = document.createElement("span");
-          sp.className = "hint";
-          sp.textContent = item.statusText;
-          liveActs.appendChild(sp);
-        }
-        const list = agApprovals.get(item.session);
-        if (list) {
-          const rest = list.filter((x) => !x.resolved);
-          if (rest.length) agApprovals.set(item.session, rest);
-          else agApprovals.delete(item.session);
-        }
-        agRenderTree();
-        if (agMeta && item.session === agMeta.id && agRunning && !agStoppingSessions.has(item.session)) {
-          agPaintRunUi();
-        }
-      } catch (err) {
-        item.busy = false;
-        const liveActs = acts.isConnected
-          ? acts
-          : document.querySelector(`#ag-chat .agapprove[data-approval-id="${CSS.escape(item.id || "")}"] .acts`);
-        (liveActs ? [...liveActs.querySelectorAll("button")] : buttons).forEach((b) => { b.disabled = false; });
-        toast(en("审批提交失败：") + String(err), true);
-      }
-    };
+    const done = (ok, alwaysValue) => agResolveApproval(item, ok, alwaysValue);
     yes.onclick = () => done(true, null);
     always.onclick = () => done(true, item.tool);
     no.onclick = () => done(false, null);
@@ -11829,16 +11876,10 @@ async function agBuildRail() {
  *  否则它们还挂着"允许/拒绝"两个已经没人接的按钮（用户会以为还得再点一下）。 */
 function agMarkPendingApprovalsStopped(sid) {
   agClearSessionApprovals(sid, en("已停止"));
-  document.querySelectorAll("#ag-chat .agapprove .acts").forEach((acts) => {
-    if (acts.querySelector("button")) acts.innerHTML = `<span class="hint">${agEscape(en("已停止"))}</span>`;
-  });
 }
 
-function agMarkPendingApprovalsAuto() {
-  if (agMeta) agClearSessionApprovals(agMeta.id, en("已自动放行（权限已切到「自动」）"));
-  document.querySelectorAll("#ag-chat .agapprove .acts").forEach((a) => {
-    if (a.querySelector("button")) a.innerHTML = `<span class="hint">${agEscape(en("已自动放行（权限已切到「自动」）"))}</span>`;
-  });
+function agMarkPendingApprovalsAuto(sid) {
+  agClearSessionApprovals(sid, en("已自动放行（权限已切到「自动」）"));
 }
 
 function agParseDelay(s) {
@@ -11920,10 +11961,12 @@ async function agSlash(text) {
       const p = (arg || "").toLowerCase();
       if (!["read", "ask", "auto"].includes(p)) { note("用法：/perm read | ask | auto"); return true; }
       try {
-        const r = await invoke("agent_session_set_perm", { id: agMeta.id, perm: p });
+        const sid = agMeta.id;
+        const r = await invoke("agent_session_set_perm", { id: sid, perm: p });
+        if (r.perm === "auto") agMarkPendingApprovalsAuto(sid);
+        if (agMeta?.id !== sid) return true;
         agMeta.perm = r.perm;
         if (agEl("ag-perm")) agEl("ag-perm").value = r.perm;
-        if (r.perm === "auto") agMarkPendingApprovalsAuto();
         agSyncPolicyUI();
         note(`权限已切到「${r.perm === "read" ? "只读" : r.perm === "auto" ? "自动" : "需要批准"}」` +
              (r.autoApproved ? `（顺手放行了 ${r.autoApproved} 个待批准的调用）` : ""));
@@ -12274,6 +12317,7 @@ function agFlushStream() {
 
 async function bindAgent() {
   if (!agEl("ag-chat")) return;
+  agBindApprovalCenter();
   if (window.kdockOnLang) {
     window.kdockOnLang(() => {
       agRenderPending();
@@ -12323,11 +12367,11 @@ async function bindAgent() {
       if (!agMeta) return toast("先建一个会话");
       const perm = agEl("ag-perm").value;
       try {
-        const r = await invoke("agent_session_set_perm", { id: agMeta.id, perm });
+        const sid = agMeta.id;
+        const r = await invoke("agent_session_set_perm", { id: sid, perm });
+        if (perm === "auto") agMarkPendingApprovalsAuto(sid);
+        if (agMeta?.id !== sid) return;
         agMeta.perm = perm;
-        // 切成"自动"时后端会把正等着的审批直接放行 —— 前端那张卡片也得跟着改成"已放行"，
-        // 不然它挂着"允许/拒绝"两个已经没用的按钮（点下去也没人接）
-        if (perm === "auto") agMarkPendingApprovalsAuto();
         agSyncPolicyUI();
         toast(perm === "read" ? "只读：写设备/写文件/烧录都会被拒" :
               perm === "auto" ? `自动：危险动作直接执行${r && r.autoApproved ? `（顺手放行 ${r.autoApproved} 个待批准）` : ""}` :
@@ -14479,14 +14523,15 @@ async function bindAgentEvents() {
   });
   await agOn("agent://approval", (ev) => {
     const p = ev.payload || {};
-    const sid = p.session || (agMeta && agMeta.id) || "";
+    const sid = p.session;
+    if (!sid || !Number.isSafeInteger(p.id) || p.id <= 0 || agStoppingSessions.has(sid)) return;
+    if (agPendingApprovals().some(item => item.id === p.id)) return;
     const item = { id: p.id, session: sid, tool: p.tool || "", args: p.args || {}, resolved: false, busy: false, statusText: "" };
-    if (sid) {
-      const list = agApprovals.get(sid) || [];
-      if (!list.some((x) => x.id === item.id)) list.push(item);
-      agApprovals.set(sid, list);
-      agRenderTree();
-    }
+    const list = agApprovals.get(sid) || [];
+    list.push(item);
+    agApprovals.set(sid, list);
+    agRefreshApprovals();
+    agRenderTree();
     const mine = !!(agMeta && sid === agMeta.id);
     if (mine) {
       const box = agEl("ag-chat");
