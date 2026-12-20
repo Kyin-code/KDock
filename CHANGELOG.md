@@ -1,5 +1,15 @@
 # Changelog
 
+<!-- semifold:release version=0.3.87 -->
+## v0.3.87
+
+### 新增
+
+- feat(agent): add private Talk groups, scoped files and shared approval controls
+<!-- semifold:release:end -->
+
+
+
 <!-- semifold:release version=0.3.86 -->
 ## v0.3.86
 

@@ -1,5 +1,19 @@
 # Changelog
 
+<!-- semifold:release version=0.3.87 -->
+## v0.3.87
+
+### 新增
+
+- feat(agent): add private Talk groups, scoped files and shared approval controls
+
+### Dependencies
+
+- Update kdock-core to 0.3.87.
+<!-- semifold:release:end -->
+
+
+
 <!-- semifold:release version=0.3.86 -->
 ## v0.3.86
 
