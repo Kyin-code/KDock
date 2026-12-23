@@ -8,9 +8,9 @@ const session = crypto.randomUUID();
 let revision = 0, serial = 0, rendered = 0, mode, english;
 let shortcuts = createShortcutManager();
 const pick = (zh,en) => english ? en : zh;
-const modes = [...document.querySelectorAll(".finder-modes button")];
+const modes = [...document.querySelectorAll(".finder-modes > button[data-mode]")];
 const flags = {exact:$("pf-case"),word:$("pf-word"),regex:$("pf-regex")};
-const {input,paint} = bindSearchView("global",send);
+const {input,paint,syncClear} = bindSearchView("global",send);
 
 function send(event) {
   if (["query","scope","mode"].includes(event.type)) revision++;
@@ -77,11 +77,13 @@ function initialize(initial,initialMode) {
   label("pf-next",pick("下一处","Next")+" (F3)");
   label("pf-back",pick("上一页","Previous page"));
   label("pf-more",pick("下一页","Next page"));
+  if ($("global-search-clear")) label("global-search-clear", pick("清空搜索", "Clear search"));
   label("win-min",pick("最小化","Minimize"));
   label("win-max",pick("最大化 / 还原","Maximize / Restore"));
   label("win-close",pick("关闭","Close")+" (Esc)");
   input.disabled = false;
   input.value = initial.query;
+  syncClear?.();
   setMode(initialMode,false);
 }
 $("finder-drag").onmousedown = event => {

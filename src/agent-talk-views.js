@@ -1,5 +1,7 @@
+import { showNativeDialog } from "./dialog-focus.js";
+
 // The host's reading view never changes server-side membership or model routing.
-export function mountTalkViews({$, t, node, draft, confirm, act, getState, resources, notify}) {
+export function mountTalkViews({$, t, node, draft, confirm, act, getState, resources, notify, onDraftChange}) {
   let groupId=draft?.groupId||0, focus=draft?.focus||0, editId=0;
   let peopleKey, groupsKey;
   const drafts=new Map(draft?.groupDrafts);
@@ -78,6 +80,7 @@ export function mountTalkViews({$, t, node, draft, confirm, act, getState, resou
     focus=0;
     priorMembers=drafts.get(next)?.members;
     $("message").value=drafts.get(next)?.text||"";
+    onDraftChange?.();
     resources.set(drafts.get(next)?.file);
     drafts.delete(next);
     $("dispatch").hidden=$("plan").hidden=true;
@@ -102,8 +105,7 @@ export function mountTalkViews({$, t, node, draft, confirm, act, getState, resou
       return label;
     }));
     $("group-error").textContent="";
-    dialog.showModal();
-    $("group-name").focus();
+    showNativeDialog(dialog, { initialFocus: $("group-name") });
   }
   $("group-new").onclick=()=>edit(null);
   $("group-edit").onclick=()=>edit(active());
@@ -163,11 +165,38 @@ export function mountTalkViews({$, t, node, draft, confirm, act, getState, resou
     $("audience").textContent=group?(group.archived?t("已归档 · 只读","Archived · read-only"):
       t("仅组内可见 · ","Only visible to ")+group.members.map(id=>person(id)?.name).filter(Boolean).join("、")):"";
     $("audience").title=$("audience").textContent;
-    $("compose").inert=!!groupId&&(!group||group.archived);
+    const isArchived=!!groupId&&(!group||group.archived);
+    const isSending=$("compose").dataset.sending==="1";
+    const count=group?group.members.length:(state.members||[]).length;
+    const countLabel=t(count+" 人",count===1?"1 member":count+" members");
+    const destBadge=$("dest-badge"), destNote=$("dest-note");
+    if(destBadge){
+      destBadge.textContent=group
+        ? t("房间 › ","Room › ")+"#"+group.name+" · "+countLabel
+        : t("房间 › 主群","Room › Main")+" · "+countLabel;
+      destBadge.title=destBadge.textContent;
+    }
+    if(destNote){
+      destNote.textContent=isArchived
+        ? t("已归档 · 只读，不可发送","Archived · read-only, sending disabled")
+        : group?t("仅小群成员可见","Group members only"):"";
+      destNote.title=destNote.textContent;
+    }
+    $("compose").classList.toggle("talk-compose-group",!!group&&!isArchived);
+    $("compose").classList.toggle("talk-compose-archived",isArchived);
+    $("compose").inert=isArchived;
+    $("send").disabled=isSending||isArchived;
+    $("send").textContent=isArchived
+      ? t("已归档","Archived")
+      : group?t("发往 #","Send to #")+group.name:t("发送","Send");
+    $("send").title=isArchived
+      ? t("小群已归档，无法继续发送","Archived group is read-only")
+      : group?t("发往小群 #","Send to group #")+group.name:t("发往主群","Send to main room");
+    if($("attach"))$("attach").disabled=isArchived;
     $("group-empty").hidden=!group||latest.has(groupId);
-    $("group-empty").textContent=group?.archived?t("此小群已归档。","This group is archived."):t("只有本组与主持人可见。可先发消息或共享附件。","Only this group and the host can see your posts and files.");
-    $("channel").disabled=!$("dispatch").hidden||!$("plan").hidden||$("send").disabled;
-    $("group-edit").disabled=$("send").disabled;
+    $("group-empty").textContent=group?.archived?t("此小群已归档，记录保持只读。","This group is archived and read-only."):t("只有本组与主持人可见。可先发消息或共享附件。","Only this group and the host can see your posts and files.");
+    $("channel").disabled=!$("dispatch").hidden||!$("plan").hidden||isSending;
+    $("group-edit").disabled=isSending;
     if($("channel").disabled)$("group-new").disabled=true;
   }
   return {update,filter,decorate,available,inScope,group:active,checkDraft,hasUnreadGroup:()=>groupUnread,

@@ -58,7 +58,7 @@ export async function testTransferLayout(browser, url) {
     assert.ok(await create.evaluate(el => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none"));
     assert.equal(await background(), clear);
     const initial = await size(".txpane");
-    for (const [tab, edge, at] of [["link", "#rx-edge", .12], ["cmds", "#tx-edge", .8], ["upgrade", "#rx-edge", .5]]) {
+    for (const [tab, edge, at] of [["link", "#rx-grip", .12], ["cmds", "#rx-grip", .8], ["upgrade", "#rx-grip", .5]]) {
       await page.locator('.navitem[data-tab="' + tab + '"]').evaluate(el => el.click());
       const before = await size(".txpane");
       await drag(edge, 0, -50, at);
@@ -69,17 +69,17 @@ export async function testTransferLayout(browser, url) {
     await page.reload();
     await ready();
     assert.equal(await size(".txpane"), saved);
-    await page.locator("#tx-edge").dblclick();
+    await page.locator("#rx-grip").dblclick();
     assert.equal(await size(".txpane"), initial);
-    await page.locator("#rx-edge").press("ArrowUp");
+    await page.locator("#rx-grip").press("ArrowUp");
     assert.equal(await size(".txpane"), initial + 10);
     // Check the synchronous reset value before ResizeObserver gets a chance to run.
-    const announced = await page.locator("#tx-edge").evaluate(el => {
+    const announced = await page.locator("#rx-grip").evaluate(el => {
       el.dispatchEvent(new MouseEvent("dblclick"));
-      return Number(document.getElementById("rx-edge").getAttribute("aria-valuenow"));
+      return Number(el.getAttribute("aria-valuenow"));
     });
     assert.equal(announced, initial);
-    await page.locator("#rx-edge").press("ArrowUp");
+    await page.locator("#rx-grip").press("ArrowUp");
     await page.locator("#rx-grip").dblclick();
     assert.equal(await size(".txpane"), initial);
     const right = await size(".params", "offsetWidth");

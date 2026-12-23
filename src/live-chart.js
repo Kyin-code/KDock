@@ -648,6 +648,40 @@ export function formatChartCsv(xs, channels, xHeader = "sample") {
   return rows.join("\r\n") + "\r\n";
 }
 
+/**
+ * Slices buffered chart series for CSV export (`all` vs zoomed `visible` range).
+ * Never silently falls back to exporting all points when the zoomed visible window is empty.
+ */
+export function sliceChartCsvData({ xs, channels, scope = "all", isZoomed = false, xMin, xMax }) {
+  const fullXs = Array.isArray(xs) ? xs : [];
+  const fullChs = Array.isArray(channels) ? channels : [];
+  if (scope === "visible" && isZoomed && Number.isFinite(xMin) && Number.isFinite(xMax)) {
+    const idxs = [];
+    for (let i = 0; i < fullXs.length; i++) {
+      const x = fullXs[i];
+      if (x >= xMin && x <= xMax) idxs.push(i);
+    }
+    if (!idxs.length) {
+      return { empty: true, visibleOnly: true, xs: [], channels: [] };
+    }
+    return {
+      empty: false,
+      visibleOnly: true,
+      xs: idxs.map((i) => fullXs[i]),
+      channels: fullChs.map((ch) => ({
+        ...ch,
+        values: idxs.map((i) => ch.values[i]),
+      })),
+    };
+  }
+  return {
+    empty: !fullXs.length || !fullChs.length,
+    visibleOnly: false,
+    xs: fullXs,
+    channels: fullChs,
+  };
+}
+
 export function computeSeriesStats(values) {
   let min = Infinity;
   let max = -Infinity;
@@ -1036,6 +1070,13 @@ export function createLiveChart(ctx) {
           <span class="lb" id="ch-l-pts"></span>
         </div>
       </div>
+      <div class="field">
+        <label for="ch-export-scope" id="ch-l-export-scope"></label>
+        <select id="ch-export-scope">
+          <option value="all"></option>
+          <option value="visible"></option>
+        </select>
+      </div>
       <div class="field ch-src-row">
         <label id="ch-l-status"></label>
         <span id="ch-src" class="lb"></span>
@@ -1058,16 +1099,35 @@ export function createLiveChart(ctx) {
     const store = activeStore();
     q("ch-pause").textContent = paused ? pick("继续", "Resume") : pick("暂停", "Pause");
     q("ch-pause").classList.toggle("primary", paused);
+    delete q("ch-pause").dataset.tip;
+    q("ch-pause").title = paused
+      ? pick("当前图表已停止接收新点（后台其余标签不受影响）；点击恢复采样与重绘", "Sampling is paused on this chart (background tabs stay independent); click to resume")
+      : pick("暂停当前图表的采样与重绘（暂停期间当前图不入新点）", "Pause live sampling and redraw on this chart (new points are skipped while paused)");
     q("ch-reset-zoom").textContent = pick("复位缩放", "Reset Zoom");
     q("ch-reset-zoom").classList.toggle("primary", isZoomed);
     q("ch-demo").textContent = demoTimer ? pick("停止演示", "Stop Demo") : pick("演示波形", "Demo Wave");
     q("ch-demo").classList.toggle("primary", !!demoTimer);
     q("ch-import-file").textContent = pick("导入文件", "Import File");
     q("ch-import-log").textContent = pick("导入日志", "Import Log");
-    q("ch-export-csv").textContent = pick("导出 CSV", "CSV");
+    const exportScope = q("ch-export-scope")?.value || "all";
+    q("ch-export-csv").textContent = exportScope === "visible" && isZoomed
+      ? pick("导出可视 CSV", "CSV (Visible)")
+      : pick("导出 CSV", "CSV");
+    delete q("ch-export-csv").dataset.tip;
+    q("ch-export-csv").title = exportScope === "visible"
+      ? pick("导出当前缩放可视区间内的数据为 CSV（未缩放时导出全部）", "Export points in the current zoomed range as CSV (all points if not zoomed)")
+      : pick("导出当前数据集的全部缓冲点为 CSV（不受缩放裁剪）", "Export all buffered points in this dataset as CSV (ignores zoom)");
     q("ch-export-png").textContent = pick("导出 PNG", "PNG");
+    delete q("ch-export-png").dataset.tip;
+    q("ch-export-png").title = pick("导出当前可视画面为 PNG 图片", "Export the currently visible chart view as PNG");
     q("ch-clear").textContent = pick("清空", "Clear");
     q("ch-back-live").textContent = pick("返回实时流", "Back to Live");
+    if (q("ch-l-export-scope")) {
+      q("ch-l-export-scope").textContent = pick("CSV 范围", "CSV Scope");
+      const scSel = q("ch-export-scope");
+      scSel.options[0].textContent = pick("全部缓冲数据", "All buffered points");
+      scSel.options[1].textContent = pick("仅当前可视区间", "Visible zoomed range");
+    }
 
     q("ch-empty-title").textContent = pick("等待数值遥测数据", "Waiting for Numeric Telemetry");
     q("ch-empty-sub").textContent = pick(
@@ -1260,7 +1320,7 @@ export function createLiveChart(ctx) {
     const hz = computeRateHz(store);
     const ratePart = hz >= 0.5 ? ` · ${hz >= 10 ? hz.toFixed(0) : hz.toFixed(1)} Hz` : "";
     const stateTag = paused && !isSnap
-      ? ` · ${pick("已暂停", "Paused")}`
+      ? ` · ${pick("已暂停（当前图停止采样）", "Paused (active sampling stopped)")}`
       : demoTimer
         ? ` · ${pick("演示中", "Demo")}`
         : "";
@@ -1888,7 +1948,23 @@ export function createLiveChart(ctx) {
   async function exportCsv() {
     const store = activeStore();
     if (!store.xs.length || !store.channels.length) return;
-    const csv = formatChartCsv(currentXData(store), store.channels, prefs.xAxis === "time" ? "time_s" : "sample");
+    const fullXs = currentXData(store);
+    const scope = q("ch-export-scope")?.value || "all";
+    const scaleX = chart?.scales?.x;
+    const sliced = sliceChartCsvData({
+      xs: fullXs,
+      channels: store.channels,
+      scope,
+      isZoomed,
+      xMin: scaleX?.min,
+      xMax: scaleX?.max,
+    });
+    if (sliced.empty) {
+      toast(pick("当前可视区间内没有数据点，未导出 CSV", "No data points in visible range; CSV not exported"));
+      return;
+    }
+    const { xs, channels, visibleOnly } = sliced;
+    const csv = formatChartCsv(xs, channels, prefs.xAxis === "time" ? "time_s" : "sample");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const saved = await saveChartFile({
       defaultPath: `kdock-chart-${stamp}.csv`,
@@ -1896,7 +1972,11 @@ export function createLiveChart(ctx) {
       content: csv,
       binary: false,
     });
-    if (saved) toast(pick("已导出 CSV", "CSV exported"));
+    if (saved) {
+      toast(visibleOnly
+        ? pick(`已导出 CSV（可视区间 ${xs.length} / ${fullXs.length} 点）`, `CSV exported (visible ${xs.length} / ${fullXs.length} pts)`)
+        : pick(`已导出 CSV（全部 ${fullXs.length} 点）`, `CSV exported (all ${fullXs.length} pts)`));
+    }
   }
 
   async function exportPng() {
@@ -1939,7 +2019,7 @@ export function createLiveChart(ctx) {
       content: bytes,
       binary: true,
     });
-    if (saved) toast(pick("已导出 PNG", "PNG exported"));
+    if (saved) toast(pick("已导出 PNG（当前可视画面）", "PNG exported (visible view)"));
   }
 
   function maybeAutoBackfill(st) {
@@ -1966,6 +2046,7 @@ export function createLiveChart(ctx) {
     q("ch-back-live").onclick = returnToLive;
     q("ch-export-csv").onclick = () => void exportCsv();
     q("ch-export-png").onclick = () => void exportPng();
+    if (q("ch-export-scope")) q("ch-export-scope").onchange = () => applyTexts();
     q("ch-clear").onclick = clear;
 
     q("ch-source").onchange = () => {

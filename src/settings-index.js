@@ -6,45 +6,45 @@ import { DARK_PRESETS, LIGHT_PRESETS, ATMOSPHERE_MODES, TERMINAL_THEMES, ACCENT_
 // text, never user-entered form values, credentials, command args or paths.
 const fields = {
   general: [
-    ["set-lang-zh", "界面语言", "Language", "中文 English"],
-    ["set-output-dir", "输出与日志目录", "Output and logs folder", "保存位置 下载 采集 路径 downloads captures path"],
-    ["opt-tray", "关闭到托盘", "Close to tray"],
-    ["opt-autostart", "开机自启", "Run at startup", "启动 autostart"],
-    ["opt-reconnect", "断线自动重连", "Reconnect automatically"],
+    ["set-lang-zh", "界面语言", "Language", "中文 English 中英文 语言 i18n"],
+    ["set-output-dir", "输出与日志目录", "Output and logs folder", "保存位置 保存目录 日志目录 下载 采集 路径 文件夹 downloads captures path directory"],
+    ["opt-tray", "关闭到托盘", "Close to tray", "托盘 最小化 tray minimize"],
+    ["opt-autostart", "开机自启", "Run at startup", "开机 启动 自启动 autostart startup"],
+    ["opt-reconnect", "断线自动重连", "Reconnect automatically", "自动重连 断线重连 reconnect"],
     ["opt-ascii-default", "默认开启 ASCII 交互", "Default ASCII mode", "全局 串口 终端 terminal"],
   ],
   theme: [
-    ["ts-scenes", "全窗场景", "Window scenes", "秋叶 落叶 风景"],
-    ["ts-scene-opacity", "场景背景不透明度", "Scene opacity"],
-    ["ts-scene-glass", "场景玻璃透明度", "Scene glass"],
-    ["ts-scene-leaves", "动态落叶", "Falling leaves", "枫叶 秋天 motion"],
-    ["theme-seg", "主题模式", "Theme mode", "浅色 深色 跟随系统 明亮 暗色 dark light auto"],
-    ["ts-dark-grid", "深色主题", "Dark presets"],
-    ["ts-light-grid", "浅色主题", "Light presets"],
-    ["ts-atm-grid", "动态氛围", "Atmosphere"],
+    ["ts-scenes", "全窗场景", "Window scenes", "换肤 皮肤 背景 壁纸 主题 秋叶 落叶 风景 skin theme background wallpaper scene"],
+    ["ts-scene-opacity", "场景背景不透明度", "Scene opacity", "背景 透明度 opacity"],
+    ["ts-scene-glass", "场景玻璃透明度", "Scene glass", "毛玻璃 玻璃 透明度 glass"],
+    ["ts-scene-leaves", "动态落叶", "Falling leaves", "枫叶 秋天 动效 motion"],
+    ["theme-seg", "主题模式", "Theme mode", "换肤 皮肤 外观 配色 浅色 深色 跟随系统 明亮 暗色 夜间 日间 skin theme dark light auto"],
+    ["ts-dark-grid", "深色主题", "Dark presets", "换肤 皮肤 暗黑 配色 skin dark palette"],
+    ["ts-light-grid", "浅色主题", "Light presets", "换肤 皮肤 亮色 配色 skin light palette"],
+    ["ts-atm-grid", "动态氛围", "Atmosphere", "氛围 背景 特效 background"],
     ["ts-atm-int", "氛围强度", "Atmosphere intensity"],
-    ["ts-glass", "玻璃透明度", "Glass transparency"],
+    ["ts-glass", "玻璃透明度", "Glass transparency", "毛玻璃 透明"],
     ["ts-glass-blur", "玻璃模糊", "Glass blur"],
     ["ts-lbl-glass-scope", "玻璃作用范围", "Glass scope", "工作区 全窗口 workspace"],
-    ["ts-accents", "强调色", "Accent color", "颜色 配色"],
-    ["ts-custom-acc", "自定义强调色", "Custom accent", "hex"],
-    ["ts-term-theme", "终端主题", "Terminal theme"],
+    ["ts-accents", "强调色", "Accent color", "换肤 皮肤 主题色 颜色 配色 skin accent color"],
+    ["ts-custom-acc", "自定义强调色", "Custom accent", "hex 颜色 主题色"],
+    ["ts-term-theme", "终端主题", "Terminal theme", "换肤 皮肤 终端配色"],
     ["ts-log-transparency", "传输日志透明度", "Transfer log transparency", "串口 输出 底色 终端 背景 通透度 serial terminal opacity background"],
-    ["ts-bg-enable", "背景图片与壁纸", "Background wallpaper", "自定义 图片 开启"],
-    ["ts-bg-src-seg", "背景来源", "Wallpaper source", "单张图片 文件夹 file folder"],
-    ["ts-bg-file", "选择背景图片文件", "Wallpaper file"],
-    ["ts-bg-folder", "壁纸文件夹与重新扫描", "Wallpaper folder and rescan"],
-    ["ts-bg-order", "壁纸轮播顺序", "Wallpaper order", "随机 shuffle"],
-    ["ts-bg-interval", "壁纸切换间隔", "Wallpaper interval"],
-    ["ts-bg-op", "壁纸不透明度", "Wallpaper opacity"],
-    ["ts-bg-blur", "壁纸模糊", "Wallpaper blur"],
-    ["ts-bg-dim", "壁纸暗化", "Wallpaper dimming", "遮罩 亮度"],
-    ["ts-bg-scope", "壁纸作用范围", "Wallpaper scope"],
-    ["ts-bg-fit", "壁纸填充方式", "Wallpaper fit", "平铺 缩放 裁切"],
-    ["ts-anchor-grid", "壁纸位置", "Wallpaper anchor", "对齐"],
-    ["ui-font-scale", "字号", "Font size", "文字大小"],
-    ["ui-zoom", "界面缩放", "UI scale", "zoom dpi 显示比例"],
-    ["ui-font", "字体", "Font", "界面字体 font family"],
+    ["ts-bg-enable", "背景图片与壁纸", "Background wallpaper", "背景 壁纸 背景图 换肤 皮肤 自定义 图片 开启 background wallpaper image"],
+    ["ts-bg-src-seg", "背景来源", "Wallpaper source", "背景 壁纸 单张图片 文件夹 file folder"],
+    ["ts-bg-file", "选择背景图片文件", "Wallpaper file", "背景 壁纸 图片"],
+    ["ts-bg-folder", "壁纸文件夹与重新扫描", "Wallpaper folder and rescan", "背景 壁纸 文件夹"],
+    ["ts-bg-order", "壁纸轮播顺序", "Wallpaper order", "背景 壁纸 随机 shuffle"],
+    ["ts-bg-interval", "壁纸切换间隔", "Wallpaper interval", "背景 壁纸 轮播"],
+    ["ts-bg-op", "壁纸不透明度", "Wallpaper opacity", "背景 壁纸 透明度"],
+    ["ts-bg-blur", "壁纸模糊", "Wallpaper blur", "背景 壁纸 模糊"],
+    ["ts-bg-dim", "壁纸暗化", "Wallpaper dimming", "背景 壁纸 遮罩 亮度"],
+    ["ts-bg-scope", "壁纸作用范围", "Wallpaper scope", "背景 壁纸"],
+    ["ts-bg-fit", "壁纸填充方式", "Wallpaper fit", "背景 壁纸 平铺 缩放 裁切"],
+    ["ts-anchor-grid", "壁纸位置", "Wallpaper anchor", "背景 壁纸 对齐"],
+    ["ui-font-scale", "字号", "Font size", "字体大小 文字大小 字号大小 字体 放大 缩小 font size text size"],
+    ["ui-zoom", "界面缩放", "UI scale", "缩放 比例 放大 缩小 zoom scale dpi 显示比例"],
+    ["ui-font", "字体", "Font", "界面字体 字体大小 font family"],
     ["ui-font-custom", "自定义字体", "Custom font"],
     ["ui-font-reset", "恢复默认字体", "Reset font"],
   ],
@@ -142,6 +142,49 @@ const cache = {
   mcp:["MCP 服务配置","MCP servers"], commands:["指令表配置","Command groups"], workspaces:["工作区列表","Workspaces"],
   "workspace-files":["工作区文件","Workspace files"], speed:["出字速度统计","Throughput stats"], "context-log":["上下文压缩诊断日志","Context compression log"],
 };
+
+export function detectModifiedSettings(storage = () => localStorage, doc = document) {
+  const modified = new Set();
+  const get = (k) => {
+    try { return storage().getItem(k); } catch { return null; }
+  };
+  const elOf = (id) => (doc && typeof doc.getElementById === "function" ? doc.getElementById(id) : null);
+  const checked = (id) => Boolean(elOf(id)?.checked);
+  const val = (id) => String(elOf(id)?.value || "").trim();
+  if (get("kdock_lang") && get("kdock_lang") !== "zh") modified.add("#set-lang-zh");
+  if (get("kdock_save_dir") || val("set-output-dir")) modified.add("#set-output-dir");
+  if (get("kdock_tray") === "1" || checked("opt-tray")) modified.add("#opt-tray");
+  if (checked("opt-autostart")) modified.add("#opt-autostart");
+  // Auto-reconnect defaults to ON (localStorage.getItem("kdock_reconnect") !== "0").
+  const rcRaw = get("kdock_reconnect");
+  const rcEl = elOf("opt-reconnect");
+  if (rcRaw === "0" || (rcRaw == null && rcEl && rcEl.checked === false)) modified.add("#opt-reconnect");
+  if (get("kdock_ascii_default") === "1" || checked("opt-ascii-default")) modified.add("#opt-ascii-default");
+  const theme = get("kdock_theme");
+  if (theme && theme !== "dark") modified.add("#theme-seg");
+  const fontScale = get("kdock_font_scale");
+  if (fontScale && fontScale !== "normal") modified.add("#ui-font-scale");
+  const zoom = get("kdock_ui_zoom");
+  if (zoom && Number(zoom) !== 1) modified.add("#ui-zoom");
+  // UI font defaults to "system" (reset writes "system").
+  const uiFont = get("kdock_ui_font");
+  if (uiFont && uiFont !== "system") modified.add("#ui-font");
+  const shortcuts = get("kdock_shortcuts");
+  if (shortcuts && shortcuts !== "{}") modified.add("#set-shortcuts");
+  const studioRaw = get("kdock_theme_studio");
+  if (studioRaw) {
+    try {
+      const s = JSON.parse(studioRaw);
+      if (s?.scene?.id && s.scene.id !== "none") modified.add("#ts-scenes");
+      if (s?.bg?.enabled) modified.add("#ts-bg-enable");
+      if (s?.accent && s.accent !== "default") modified.add("#ts-accents");
+      // Theme Studio stores terminal theme under `terminalTheme` with default "follow".
+      if (s?.terminalTheme && s.terminalTheme !== "follow") modified.add("#ts-term-theme");
+    } catch {}
+  }
+  if (get("kdock_browser_home")) modified.add("#set-kb-home");
+  return modified;
+}
 
 export function settingsIndex(api, tabs) {
   const entries = [];

@@ -1,4 +1,4 @@
-import { settingsIndex, extraSettings } from "./settings-index.js";
+import { detectModifiedSettings, settingsIndex, extraSettings } from "./settings-index.js";
 import { bindSearchView } from "./search-view.js";
 import { splitQuery, score, logMatches, agentTargets, conversationTitles, conversationRows, reveal, jumpContent } from "./search-content.js";
 
@@ -71,7 +71,7 @@ async function jumpSetting(api, row) {
   return false;
 }
 
-function makeFinder(api, tabs, publish, leave) {
+function makeFinder(api, tabs, publish, leave, { modifiedOnlyRef } = {}) {
   let query = "", nextId = 0;
   // Keep log nodes, history pointers, provider details and navigation in main.
   const ids = new WeakMap();
@@ -90,12 +90,14 @@ function makeFinder(api, tabs, publish, leave) {
     clearTimeout(timer);
     rows = groups = settings = extras = null;
     query = "";
+    if (modifiedOnlyRef) modifiedOnlyRef.set(false);
     publish(null);
   };
   const rank = entries => entries.map(row => [row,score(row,terms)]).filter(([,s])=>s>=0)
     .sort((a,b)=>b[1]-a[1]).map(([row])=>row);
   function paint(keep = false, select) {
-    const filters = Object.keys(kinds).map(kind => {
+    const isModifiedOnly = Boolean(modifiedOnlyRef?.get());
+    const filters = isModifiedOnly ? [] : Object.keys(kinds).map(kind => {
       const count = groups[kind]?.length;
       return {kind, label:name(kind) + (count ? "  " + count + (kind === "agent" && more ? "+" : "") : "")};
     });
@@ -108,19 +110,22 @@ function makeFinder(api, tabs, publish, leave) {
         rows.push({kind,more:true,label:pick("查看更多","Show more") + " · " + name(kind) + " (" + group.length + (kind === "agent" && more ? "+" : "") + ")"});
       }
     }
-    const status = warning || (pending ? pick("正在搜索…","Searching…") : (!rows.length ? api.en("未找到匹配结果") : ""));
+    const emptyMsg = isModifiedOnly
+      ? pick("当前没有已修改的设置项", "No modified settings")
+      : api.en("未找到匹配结果");
+    const status = warning || (pending ? pick("正在搜索…","Searching…") : (!rows.length ? emptyMsg : ""));
     const results = rows.map(row => {
       const {label, kind, more} = row;
       const tab = tabs.get(row.section);
       const id = idFor(row);
-      if (!terms.length) return {id, label, kind, section:row.section, path:row.detail,
+      if (!terms.length && !isModifiedOnly) return {id, label, kind, section:row.section, path:row.detail,
         icon:tab.querySelector("use").getAttribute("href")};
       const path = more ? "" : kind === "settings"
         ? [tab.querySelector("b").textContent, row.category ? row.detail : row.hint].filter(Boolean).join(" › ")
         : row.source;
       return {id, label, kind, more, section:row.category ? row.section : undefined, category:row.project ? pick("工作区","Project") : kind === "agent" ? pick("对话","Chat") : name(kind), path};
     });
-    publish({terms, filters, scope, rows:results, keep, select, status});
+    publish({terms: isModifiedOnly && !terms.length ? [" "] : terms, filters, scope, rows:results, keep, select, status});
   }
 
   async function history(seq) {
@@ -143,6 +148,14 @@ function makeFinder(api, tabs, publish, leave) {
     groups = {settings:[], logs:[], agent:[]};
     offset = 0; more = false; pending = false; warning = "";
     limit = { settings:scope === "all" ? 12 : 60, logs:scope === "all" ? 8 : 60, agent:60 };
+    if (modifiedOnlyRef?.get()) {
+      const modified = detectModifiedSettings();
+      const filtered = settings.filter(r => !r.category && modified.has(r.selector));
+      groups.settings = terms.length ? rank(filtered) : filtered;
+      scope = "settings";
+      paint();
+      return;
+    }
     if (!terms.length) {
       scope = "all";
       groups.settings = settings.filter(r=>r.category);
@@ -226,14 +239,78 @@ function makeFinder(api, tabs, publish, leave) {
       render();
     } else if (event.type === "choose") {
       void choose(rows.findIndex(row => idFor(row) === event.id));
+    } else if (event.type === "refresh") {
+      if (!active) begin();
+      else render();
     }
   };
 }
 
 export function bindFinder(api) {
   const tabs = new Map([...document.querySelectorAll("#settings-modal .modaltab")].map(tab=>[tab.dataset.set,tab]));
+  let modifiedOnly = false;
+  const modBtn = $("settings-modified-btn");
+  const modifiedOnlyRef = {
+    get: () => modifiedOnly,
+    set: (next) => {
+      modifiedOnly = Boolean(next);
+      if (modBtn) modBtn.setAttribute("aria-pressed", String(modifiedOnly));
+    },
+  };
   const settings = bindSearchView("settings", event => local(event));
-  const local = makeFinder(api, tabs, settings.paint, () => settings.input.blur());
+  const local = makeFinder(api, tabs, settings.paint, () => settings.input.blur(), { modifiedOnlyRef });
+  if (modBtn) {
+    modBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    modBtn.onclick = () => {
+      modifiedOnlyRef.set(!modifiedOnly);
+      if (modifiedOnly) {
+        settings.input.focus();
+        local({ type: "refresh" });
+      } else {
+        local({ type: "refresh" });
+      }
+    };
+  }
+  const panes = find(".settings-panes");
+  const statusEl = $("settings-save-status");
+  let statusTimer = null;
+  const flashSaveStatus = (zh, en, kind = "saved") => {
+    if (!statusEl) return;
+    clearTimeout(statusTimer);
+    statusEl.textContent = api.english() ? en : zh;
+    statusEl.dataset.state = kind;
+    statusEl.style.color = kind === "error" ? "hsl(var(--destructive))" : "";
+    const duration = kind === "pending" ? 0 : kind === "error" ? 4200 : 2400;
+    if (duration > 0) {
+      statusTimer = setTimeout(() => {
+        if (statusEl.dataset.state === kind) {
+          statusEl.textContent = "";
+          delete statusEl.dataset.state;
+          statusEl.style.color = "";
+        }
+      }, duration);
+    }
+  };
+  if (panes && statusEl) {
+    const onControlMutation = (event, fromInput = false) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const mode = classifySettingsControl(target);
+      if (mode === "ignore" || mode === "async") return;
+      if (mode === "pending") {
+        flashSaveStatus("有未保存修改", "Unsaved edits", "pending");
+      } else if (!fromInput) {
+        flashSaveStatus("已自动保存", "Auto-saved", "saved");
+      }
+    };
+    panes.addEventListener("change", (event) => onControlMutation(event, false));
+    panes.addEventListener("input", (event) => onControlMutation(event, true));
+    window.addEventListener("kdock:settings-save-status", (event) => {
+      const detail = event?.detail;
+      if (!detail) return;
+      flashSaveStatus(detail.zh || "已自动保存", detail.en || "Auto-saved", detail.state || "saved");
+    });
+  }
   let host;
   return {
     async open(query, mode) {
@@ -243,4 +320,30 @@ export function bindFinder(api) {
       await (await host)(query, mode);
     },
   };
+}
+
+/**
+ * Classifies settings controls so save feedback never claims "auto-saved"
+ * for manual-save forms (e.g. browser homepage) or async IPC toggles (e.g. autostart).
+ */
+export function classifySettingsControl(target) {
+  if (!target) return "ignore";
+  const id = String(target.id || "");
+  const matchesClosest = (sel) => (typeof target.closest === "function" ? Boolean(target.closest(sel)) : false);
+  if (
+    ["settings-search", "set-tool-filter", "sk-search"].includes(id) ||
+    matchesClosest("#settings-search, .sc-search, #set-tool-filter, #sk-search, .sms-search")
+  ) {
+    return "ignore";
+  }
+  if (
+    id === "set-kb-home" ||
+    matchesClosest("#ag-prov-step-form, #mcp-studio-root, #skills-studio-root, #set-kb-home")
+  ) {
+    return "pending";
+  }
+  if (["opt-autostart", "opt-tray", "opt-reconnect"].includes(id)) {
+    return "async";
+  }
+  return "auto";
 }

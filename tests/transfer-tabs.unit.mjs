@@ -856,4 +856,171 @@ import {
   assert.equal(diskNames.byKey["COM7#2"], "被测板");
 }
 
-console.log(JSON.stringify({ ok: true, tests: 10 }));
+// 11) Display compare text extraction preserves genuine blank lines without repeating timestamps per row,
+//     and background slot helpers cleanly target the originating slot.
+{
+  const leftTab = {
+    asciiMode: false,
+    prefs: { showTs: true, showDir: true, rxOnly: false, rxMode: "text" },
+    rxBuffer: [{ dir: "RX", ts_ms: 1, text: "A\n\nB\n" }],
+    rxPending: [],
+  };
+  const rightTab = {
+    asciiMode: false,
+    prefs: { showTs: true, showDir: true, rxOnly: false, rxMode: "text" },
+    rxBuffer: [{ dir: "RX", ts_ms: 1, text: "A\nB\n" }],
+    rxPending: [],
+  };
+  const leftOut = await formatTabVisibleText(leftTab, { fmtTs: () => "10:00:00.000" });
+  const rightOut = await formatTabVisibleText(rightTab, { fmtTs: () => "10:00:00.000" });
+  assert.equal(leftOut, "[10:00:00.000 RX] A\n\nB", "display compare must preserve genuine blank line and stamp timestamp only on frame head");
+  assert.equal(rightOut, "[10:00:00.000 RX] A\nB", "continuation lines must not duplicate frame timestamp");
+  assert.notEqual(leftOut, rightOut, "A\\n\\nB and A\\nB must never compare equal in display mode");
+}
+
+// 12) Phase 2A R3:
+//     - Startup directly restoring non-1 slot (#2) passes explicit tab.id=2 to onAfterRestoreTab;
+//     - Background paused slot with pre-existing tail "HE" -> switch to B -> A receives "HELLO\r\n" + tail "WO"
+//       -> switch back to A and flush -> ONLY ["HELLO\r\n", "WO"], then "WORLD\r\n" replaces "WO" cleanly.
+{
+  const { completeTransferTail, flushPausedTransferQueue, updateTransferTail } = await import("../src/transfer-log.js");
+  const makeEl = (id = "") => {
+    const el = {
+      id,
+      value: "",
+      textContent: "",
+      className: "",
+      hidden: false,
+      checked: false,
+      disabled: false,
+      dataset: {},
+      style: {},
+      children: [],
+      options: [],
+      classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+      setAttribute() {},
+      removeAttribute() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      appendChild(c) { this.children.push(c); return c; },
+      insertBefore(c) { this.children.push(c); return c; },
+      remove() {},
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    return el;
+  };
+  const els = new Map([
+    ["xfer-tabbar", makeEl("xfer-tabbar")],
+    ["xfer-tabs", makeEl("xfer-tabs")],
+    ["xfer-tab-add", makeEl("xfer-tab-add")],
+    ["xfer-tab-compare", makeEl("xfer-tab-compare")],
+    ["xfer-terminal-host", makeEl("xfer-terminal-host")],
+    ["xfer-compare-host", makeEl("xfer-compare-host")],
+  ]);
+  const doc = {
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    body: makeEl("body"),
+    getElementById: (id) => els.get(id) || null,
+    createElement: (tag) => makeEl(tag),
+    addEventListener() {},
+    removeEventListener() {},
+  };
+  const store = new Map([[
+    "kdock_transfer_tabs",
+    JSON.stringify({
+      version: 1,
+      nextId: 3,
+      activeId: 2,
+      tabs: [
+        { id: 1, kind: "link", prefs: { mode: "serial", port: "COM1" } },
+        { id: 2, kind: "link", prefs: { mode: "serial", port: "COM2" } },
+      ],
+    }),
+  ]]);
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+
+  const restoredIds = [];
+  let rxBuffer = [];
+  let rxPending = [];
+  let rxPausedQueue = [];
+  let rxPausedCompletedTail = false;
+  let rxPausedTail = null;
+  let tailEntry = null;
+  let rxEntryNo = 0;
+  let rxPaused = false;
+
+  const bridge = await createTransferTabsBridge({
+    invoke: async () => null,
+    prefsMod: {
+      readStoredTransferPrefs: () => null,
+      captureTransferPrefsFromDom: () => ({ mode: "serial" }),
+      applyTransferPrefsToDom: () => {},
+    },
+    doc,
+    storage,
+    en: (s) => s,
+    getBaud: () => 115200,
+    getMode: () => "serial",
+    getRxMode: () => "text",
+    fmtTs: () => "00:00:00.000",
+    applyHooks: () => ({ switchMode() {}, setBaud() {}, setRxMode() {}, setShowNo() {}, setEncoding() {}, setRxOnly() {}, redrawRx() {} }),
+    captureRuntime: () => ({
+      rxBuffer, rxPending, rxPausedQueue, rxPausedCompletedTail, rxPausedTail,
+      tailEntry, rxEntryNo, clearFenceMs: 0, history: [], txDraft: "", sshPassDraft: "", rxPaused, asciiMode: false,
+    }),
+    restoreRuntime: (tab) => {
+      rxBuffer = tab.rxBuffer || (tab.rxBuffer = []);
+      rxPending = tab.rxPending || (tab.rxPending = []);
+      rxPausedQueue = tab.rxPausedQueue || (tab.rxPausedQueue = []);
+      rxPausedCompletedTail = !!tab.rxPausedCompletedTail;
+      rxPausedTail = tab.rxPausedTail || null;
+      tailEntry = tab.tailEntry || null;
+      rxEntryNo = tab.rxEntryNo || 0;
+      rxPaused = !!tab.rxPaused;
+    },
+    onAfterRestoreTab: (tab) => { restoredIds.push(tab?.id); },
+    ensureMissingPort: () => {},
+    onRefreshStats: async () => {},
+  });
+
+  // Startup directly restored slot #2 -> onAfterRestoreTab MUST receive explicit tab.id = 2!
+  assert.equal(bridge.manager.activeLinkId, 2);
+  assert.deepEqual(restoredIds, [2], "startup directly restoring non-1 slot must pass tab.id=2 to onAfterRestoreTab");
+
+  // Switch to slot A (#1), stage tail "HE", pause slot A, switch to slot B (#2)
+  await bridge.switchTo("link:1");
+  tailEntry = updateTransferTail({ pending: rxPending, buffer: rxBuffer, tail: null, partial: { ts_ms: 10, text: "HE" }, nextNo: () => ++rxEntryNo });
+  rxBuffer.push(...rxPending.splice(0));
+  rxPaused = true;
+  await bridge.switchTo("link:2");
+
+  // While slot B is active, paused background slot A receives complete "HELLO\r\n" and next tail "WO"
+  bridge.pushBgEntry(1, { dir: "RX", ts_ms: 20, text: "HELLO\r\n" }, { completeTail: completeTransferTail });
+  bridge.pushBgTail(1, { ts_ms: 30, text: "WO" }, updateTransferTail);
+
+  // Switch back to slot A and resume display -> MUST see ONLY ["HELLO\r\n", "WO"] (no stale "HE")!
+  await bridge.switchTo("link:1");
+  const flushed = flushPausedTransferQueue({
+    buffer: rxBuffer,
+    pending: rxPending,
+    pausedQueue: rxPausedQueue,
+    tail: tailEntry,
+    completedTail: rxPausedCompletedTail,
+    pausedTail: rxPausedTail,
+    nextNo: () => ++rxEntryNo,
+    maxRx: 2000,
+  });
+  tailEntry = flushed.tail;
+  assert.deepEqual(rxBuffer.map((e) => e.text), ["HELLO\r\n", "WO"], "resuming background-paused slot must replace pre-pause HE with HELLO and keep live WO tail");
+
+  // Subsequent "WORLD\r\n" replaces live "WO" tail cleanly
+  completeTransferTail({ pending: rxPending, buffer: rxBuffer, tail: tailEntry, entry: { dir: "RX", ts_ms: 40, text: "WORLD\r\n" } });
+  assert.deepEqual(rxBuffer.map((e) => e.text), ["HELLO\r\n", "WORLD\r\n"]);
+}
+
+console.log(JSON.stringify({ ok: true, tests: 12 }));

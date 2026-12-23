@@ -420,11 +420,43 @@ function renderAll() { renderWave(); renderLabels(); renderReadout(); renderDecL
 
 function cv() { return $id("la-canvas"); }
 
+/**
+ * Computes synchronized content height and row height shared by #la-labels and #la-stage
+ * so narrow/short viewports (e.g. 854x480) scroll both labels and waveforms cleanly in lockstep.
+ */
+export function computeLogicContentLayout({ rows, rowScale = 1, viewportHeight = 0, axis = 28, pad = 6 }) {
+  const safeRows = Math.max(1, Number(rows) || 1);
+  const scale = Number(rowScale) > 0 ? Number(rowScale) : 1;
+  const minRow = Math.round(22 * scale);
+  const maxRow = Math.round(38 * scale);
+  const avail = Math.max(0, Math.round(Number(viewportHeight) || 0));
+  const fitted = Math.floor((avail - axis - pad) / safeRows);
+  const rowH = Math.max(minRow, Math.min(maxRow, fitted));
+  const contentH = Math.max(avail, axis + safeRows * rowH + pad);
+  return { axis, pad, rows: safeRows, rowH, contentH };
+}
+
+function ensureLaStage() {
+  const wrap = $id("la-wrap");
+  if (!wrap) return null;
+  let stage = $id("la-stage");
+  if (!stage) {
+    stage = document.createElement("div");
+    stage.id = "la-stage";
+    stage.className = "lastage";
+    const children = [...wrap.childNodes];
+    wrap.appendChild(stage);
+    for (const child of children) stage.appendChild(child);
+  }
+  return stage;
+}
+
 /** 以未缩放 CSS 布局像素返回波形区精确整数尺寸（避免 --ui-scale 缩放时 viewBox 被压缩发糊）。 */
 function laSize() {
+  const stage = $id("la-stage") || ensureLaStage();
   const c = cv();
   const wrap = $id("la-wrap");
-  const target = c || wrap;
+  const target = stage || c || wrap;
   if (!target) return { W: 0, H: 0 };
   return { W: Math.round(target.clientWidth), H: Math.round(target.clientHeight) };
 }
@@ -432,13 +464,13 @@ function laSize() {
 function ensureHtmlLayer(id, cls) {
   let node = $id(id);
   if (node) return node;
-  const wrap = $id("la-wrap");
-  if (!wrap) return null;
+  const stage = ensureLaStage() || $id("la-wrap");
+  if (!stage) return null;
   node = document.createElement("div");
   node.id = id;
   node.className = cls;
   node.setAttribute("aria-hidden", "true");
-  wrap.insertBefore(node, cv());
+  stage.insertBefore(node, cv());
   return node;
 }
 
@@ -448,12 +480,14 @@ function svgEsc(s) {
     .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 }
 
-/** 波形与左侧通道列共用这一套整数行高，确保 100%~200% 缩放下逐像素对齐。 */
+/** 波形与左侧通道列共用这一套整数行高，确保 100%~200% 缩放与 480p~4K 滚动下逐像素对齐。 */
 function laGeom(H) {
   const rows = Math.max(1, rowsOut().rows);
-  const AXIS = 28, PAD = 6;
-  const minRow = Math.round(22 * LA.rowScale), maxRow = Math.round(38 * LA.rowScale);
-  const rowH = Math.floor(Math.max(minRow, Math.min(maxRow, (H - AXIS - PAD) / rows)));
+  const { axis: AXIS, pad: PAD, rowH } = computeLogicContentLayout({
+    rows,
+    rowScale: LA.rowScale,
+    viewportHeight: H,
+  });
   return { AXIS, PAD, rows, rowH };
 }
 function renderWave() {
@@ -462,20 +496,27 @@ function renderWave() {
   const base = $id("la-wave-svg");
   const overlay = $id("la-overlay-svg");
   if (!c || !wrap || !base || !overlay) return;
+  const stage = ensureLaStage();
   const textLayer = ensureHtmlLayer("la-text-layer", "latextlayer");
   const curLayer = ensureHtmlLayer("la-cur-layer", "latextlayer lawave-overlay");
-  // 行多了（10 路 + 一堆解码器）就别硬挤：把下限同步给外层 .lagrid，让整页滚而不是下溢压住光标栏
-  const rowsWant = LA.chans.length + LA.dec.filter((d) => d.on !== false).length;
-  const minH = Math.max(260, Math.round(rowsWant * 26 * LA.rowScale + 44));
-  const grid = wrap.parentElement;
-  if (grid && grid.style.getPropertyValue("--la-min-height") !== minH + "px") grid.style.setProperty("--la-min-height", minH + "px");
-  if (wrap.style.minHeight !== minH + "px") wrap.style.minHeight = minH + "px";
+  const { rows } = rowsOut();
+  const availH = wrap.clientHeight || (wrap.parentElement ? wrap.parentElement.clientHeight : 0);
+  const layout = computeLogicContentLayout({
+    rows,
+    rowScale: LA.rowScale,
+    viewportHeight: availH,
+  });
+  const targetH = Math.max(120, layout.contentH);
+  if (stage && stage.style.height !== targetH + "px") {
+    stage.style.height = targetH + "px";
+  }
   const { W, H } = laSize();
   if (W < 4 || H < 4) return;          // 还没布局好（隐藏中）就别画，否则画布被压成 0×0
   // 画布现在只负责接收鼠标/键盘事件；波形由 1:1 SVG 绘制，文本由原生 HTML 层渲染以保持 ClearType 锐利度。
   if (c.width !== 1 || c.height !== 1) { c.width = 1; c.height = 1; }
   const isLight = laIsLight();
-  const { AXIS, rowH } = laGeom(H);
+  const AXIS = layout.axis;
+  const rowH = layout.rowH;
   const { dec } = rowsOut();
   const x2t = (x) => LA.view.t0 + (x / W) * LA.view.span;
   const t2x = (t) => (t - LA.view.t0) / LA.view.span * W;
@@ -488,6 +529,7 @@ function renderWave() {
   ].join("~");
   if (LA.renderKey !== key) {
     const out = [];
+    const tickHtml = [];
     const textHtml = [];
     // 时间轴表头底色
     out.push(`<rect x="0" y="0" width="${W}" height="${AXIS}" fill="hsl(var(--foreground))" fill-opacity="${isLight ? 0.035 : 0.04}"/>`);
@@ -502,7 +544,7 @@ function renderWave() {
       const sepY = AXIS + LA.chans.length * rowH - 0.5;
       out.push(`<line x1="0" y1="${sepY}" x2="${W}" y2="${sepY}" stroke="var(--surface-line)" stroke-opacity="0.95" shape-rendering="crispEdges"/>`);
     }
-    // 时间轴刻度 + 虚线网格 + 原生清晰刻度文字
+    // 时间轴刻度 + 虚线网格 + 原生清晰刻度文字（置入粘性标尺层，通道滚动时保持置顶可见）
     const step = niceStep(LA.view.span, Math.max(2, Math.round(W / 110)));
     const first = Math.ceil(LA.view.t0 / step) * step;
     let lastTickRight = -Infinity;
@@ -516,7 +558,7 @@ function renderWave() {
       const estW = txt.length * 7 + 8;
       const lx = Math.max(4, Math.min(W - estW, xi + 5));
       if (lx >= lastTickRight + 6) {
-        textHtml.push(`<span class="la-tick" style="left:${lx}px">${svgEsc(txt)}</span>`);
+        tickHtml.push(`<span class="la-tick" style="left:${lx}px">${svgEsc(txt)}</span>`);
         lastTickRight = lx + estW;
       }
     }
@@ -601,7 +643,9 @@ function renderWave() {
     base.setAttribute("width", String(W));
     base.setAttribute("height", String(H));
     base.innerHTML = out.join("");
-    if (textLayer) textLayer.innerHTML = textHtml.join("");
+    if (textLayer) {
+      textLayer.innerHTML = `<div class="la-ruler-bar" style="height:${AXIS}px">${tickHtml.join("")}</div>` + textHtml.join("");
+    }
     LA.renderKey = key;
   }
   renderOverlay(overlay, curLayer, textLayer, W, H, AXIS, t2x);
@@ -661,11 +705,26 @@ function renderOverlay(svg, curLayer, textLayer, W, H, AXIS, t2x) {
 function renderLabels() {
   const box = $id("la-labels");
   if (!box) return;
-  const { dec } = rowsOut();
-  const { H } = laSize();
-  const { AXIS, rowH } = laGeom(H || 300);
+  const { rows, dec } = rowsOut();
+  const wrap = $id("la-wrap");
+  const availH = wrap ? wrap.clientHeight : 300;
+  const { axis: AXIS, pad: PAD, rowH } = computeLogicContentLayout({
+    rows,
+    rowScale: LA.rowScale,
+    viewportHeight: availH || 300,
+  });
   box.textContent = "";
-  const pad = el("div", "lalabel-h"); pad.style.height = AXIS + "px"; pad.textContent = T("通道");
+  const pad = el("div", "lalabel-h"); pad.style.height = AXIS + "px";
+  pad.appendChild(el("span", "", T("通道")));
+  if (LA.chans.some((c2) => !c2.on)) {
+    // Keep "Show all channels" inside the fixed-height sticky header so left/right
+    // scroll heights stay strictly identical even when channels are hidden.
+    const showAll = el("button", "btn tiny lalabel-showall", T("显示全部"));
+    showAll.type = "button";
+    showAll.title = T("显示全部通道");
+    showAll.onclick = () => { LA.chans.forEach((c2) => { c2.on = true; }); renderAll(); };
+    pad.appendChild(showAll);
+  }
   box.appendChild(pad);
   LA.chans.forEach((ch, i) => {
     const r = el("div", "lalabel" + (i === LA.sel ? " sel" : "") + (ch.on ? "" : " off"));
@@ -693,11 +752,10 @@ function renderLabels() {
     r.append(del, el("span", "laname", spec ? T(spec.name) : String(d.kind)));
     box.appendChild(r);
   });
-  if (LA.chans.some((c2) => !c2.on)) {
-    const b = el("button", "btn tiny", T("显示全部通道"));
-    b.style.margin = "4px 6px";
-    b.onclick = () => { LA.chans.forEach((c2) => { c2.on = true; }); renderAll(); };
-    box.appendChild(b);
+  if (PAD > 0) {
+    const tail = el("div", "lalabel-pad");
+    tail.style.height = PAD + "px";
+    box.appendChild(tail);
   }
 }
 
@@ -936,10 +994,39 @@ function updateCursorDom() {
 
 /* ============================ 交互 ============================ */
 
+export function isPointInsideDecodeHit(x, y, hit) {
+  return Boolean(hit && x >= hit.x0 && x <= hit.x1 && y >= hit.y0 && y <= hit.y1);
+}
+
+export function shouldApplyDecodeClick(drag, releaseX, releaseY) {
+  if (!drag || drag.kind !== "dec" || drag.moved) return false;
+  if (Math.hypot(releaseX - drag.x, releaseY - drag.y) > 4) return false;
+  return isPointInsideDecodeHit(releaseX, releaseY, drag.hit);
+}
+
 function bindInteract() {
   const c = cv();
   if (!c || c.__bound) return;
   c.__bound = true;
+  ensureLaStage();
+  const labels = $id("la-labels");
+  const wrap = $id("la-wrap");
+  if (labels && wrap && !wrap.__laScrollSynced) {
+    wrap.__laScrollSynced = true;
+    let syncing = false;
+    labels.addEventListener("scroll", () => {
+      if (syncing) return;
+      syncing = true;
+      wrap.scrollTop = labels.scrollTop;
+      syncing = false;
+    }, { passive: true });
+    wrap.addEventListener("scroll", () => {
+      if (syncing) return;
+      syncing = true;
+      labels.scrollTop = wrap.scrollTop;
+      syncing = false;
+    }, { passive: true });
+  }
   const x2t = (x) => { const W = Math.max(1, laSize().W); return LA.view.t0 + (x / W) * LA.view.span; };
   c.addEventListener("wheel", (e) => {
     e.preventDefault();
@@ -959,21 +1046,21 @@ function bindInteract() {
     const ck = cursorAt(e.offsetX, W);
     const mi = markerAt(e.offsetX, W);
     if (ck) {
-      LA.drag = { kind: "cur", key: ck, x: e.offsetX, moved: false };
+      LA.drag = { kind: "cur", key: ck, x: e.offsetX, y: e.offsetY, moved: false };
     } else if (mi >= 0) {
       LA.activeMark = mi;
-      LA.drag = { kind: "mark", index: mi, x: e.offsetX, moved: false };
+      LA.drag = { kind: "mark", index: mi, x: e.offsetX, y: e.offsetY, moved: false };
     } else {
-      const hit = LA.decHits.find((h) => e.offsetX >= h.x0 && e.offsetX <= h.x1 && e.offsetY >= h.y0 && e.offsetY <= h.y1);
+      const hit = LA.decHits.find((h) => isPointInsideDecodeHit(e.offsetX, e.offsetY, h));
       LA.drag = hit
-        ? { kind: "dec", hit, x: e.offsetX, moved: false }
-        : { kind: "pan", x: e.offsetX, t0: LA.view.t0, moved: false };
+        ? { kind: "dec", hit, x: e.offsetX, y: e.offsetY, moved: false }
+        : { kind: "pan", x: e.offsetX, y: e.offsetY, t0: LA.view.t0, moved: false };
     }
-    c.setPointerCapture(e.pointerId);
+    try { c.setPointerCapture(e.pointerId); } catch (_) {}
   });
   c.addEventListener("pointermove", (e) => {
     LA.hover = x2t(e.offsetX);
-    const hit = LA.decHits.find((h) => e.offsetX >= h.x0 && e.offsetX <= h.x1 && e.offsetY >= h.y0 && e.offsetY <= h.y1);
+    const hit = LA.decHits.find((h) => isPointInsideDecodeHit(e.offsetX, e.offsetY, h));
     LA.hoverDec = hit || null;
     const W = Math.max(1, laSize().W);
     const onLine = !!cursorAt(e.offsetX, W) || markerAt(e.offsetX, W) >= 0;
@@ -992,6 +1079,11 @@ function bindInteract() {
       const markEl = $id("la-marks") && $id("la-marks").children[LA.drag.index];
       const markT = markEl && markEl.querySelector(".lamark-t");
       if (markT) markT.textContent = fmtT(LA.marks[LA.drag.index].t, LA.view.span);
+    } else if (LA.drag && LA.drag.kind === "dec") {
+      if (Math.hypot(e.offsetX - LA.drag.x, e.offsetY - LA.drag.y) > 4 || !isPointInsideDecodeHit(e.offsetX, e.offsetY, LA.drag.hit)) {
+        LA.drag.moved = true;
+      }
+      renderWave(); updateHoverDom();
     } else if (LA.drag && LA.drag.kind === "pan") {
       const dt = -((e.offsetX - LA.drag.x) / W) * LA.view.span;
       if (Math.abs(e.offsetX - LA.drag.x) > 2) LA.drag.moved = true;
@@ -1001,17 +1093,26 @@ function bindInteract() {
       renderWave(); updateHoverDom();
     }
   });
+  const cancelDrag = () => {
+    if (!LA.drag) return;
+    LA.drag = null;
+    c.style.cursor = "";
+    renderWave();
+    updateHoverDom();
+  };
   c.addEventListener("pointerup", (e) => {
     if (LA.drag && LA.drag.kind === "cur") {
       renderAll();
     } else if (LA.drag && LA.drag.kind === "mark") {
       LA.activeMark = LA.drag.index;
       renderAll();
-    } else if (LA.drag && LA.drag.kind === "dec" && !LA.drag.moved) {
-      const it = LA.drag.hit.it;
-      LA.cur.a = it.i0 / LA.rate;
-      LA.cur.b = it.i1 / LA.rate;
-      renderAll();
+    } else if (LA.drag && LA.drag.kind === "dec") {
+      if (shouldApplyDecodeClick(LA.drag, e.offsetX, e.offsetY)) {
+        const it = LA.drag.hit.it;
+        LA.cur.a = it.i0 / LA.rate;
+        LA.cur.b = it.i1 / LA.rate;
+        renderAll();
+      }
     } else if (LA.drag && LA.drag.kind === "pan" && !LA.drag.moved) {
       const t = x2t(e.offsetX);
       if (e.altKey) addMark(t);
@@ -1021,6 +1122,8 @@ function bindInteract() {
     }
     LA.drag = null;
   });
+  c.addEventListener("pointercancel", cancelDrag);
+  c.addEventListener("lostpointercapture", cancelDrag);
   c.addEventListener("pointerleave", () => {
     LA.hover = null; LA.hoverDec = null;
     if ($id("la-msg")) $id("la-msg").textContent = LA.msgText || "";
@@ -1299,7 +1402,15 @@ export function initLogic() {
     if (r > 0) { LA.rate = r; LA.ctx = mkCtx(r, LA.chans); LA.decCache.clear(); clampView(); renderAll(); msg(T("采样率已改为 ") + fmtHz(r)); }
     else renderAll();
   };
-  // 真机采集：设备 / 采样率 / 点数 / 通道 / 采集
+  // 真机采集：抽屉按需展开 + 设备 / 采样率 / 点数 / 通道 / 采集
+  btn("la-dev-toggle", () => {
+    const drawer = $id("la-dev-drawer");
+    const toggle = $id("la-dev-toggle");
+    if (!drawer) return;
+    drawer.hidden = !drawer.hidden;
+    if (toggle) toggle.setAttribute("aria-expanded", String(!drawer.hidden));
+    requestAnimationFrame(() => renderAll());
+  });
   btn("la-dev-refresh", () => laDevRefresh(false));
   if ($id("la-dev")) $id("la-dev").onchange = () => laDevPick();
   btn("la-dev-start", () => laDevCapture());

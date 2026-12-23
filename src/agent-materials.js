@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { readFile, stat, writeFile } from "@tauri-apps/plugin-fs";
+import { showNativeDialog } from "./dialog-focus.js";
 import "./agent-materials.css";
 
 export const tr = (zh,en) => document.documentElement.dataset.lang === "en" ? en : zh;
@@ -22,13 +23,15 @@ export function btn(label,action,css="btn small") {
   return b;
 }
 export function panel(title) {
+  const opener = document.activeElement;
   const d=el("dialog","","ag-paper");
   const head=el("header");
-  head.append(el("strong",title),btn(tr("关闭","Close"),()=>d.close()));
+  const closeBtn = btn(tr("关闭","Close"),()=>d.close());
+  head.append(el("strong",title),closeBtn);
   d.append(head);
   document.body.append(d);
-  d.onclose=()=>d.remove();
-  d.showModal();
+  d.addEventListener("close",()=>d.remove());
+  showNativeDialog(d, { opener, initialFocus: closeBtn });
   return d;
 }
 function issue(e) {

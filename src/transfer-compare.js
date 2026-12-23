@@ -45,6 +45,82 @@ function looksLikeTimestampTag(inner) {
   return false;
 }
 
+/**
+ * Split leading timestamp and direction token separately so ignoring/hiding timestamps
+ * NEVER flattens local TX vs remote RX differences.
+ * Supports `[HH:MM:SS.mmm RX]`, `[HH:MM:SS.mmm] [RX]`, `[HH:MM:SS.mmm] RX`, `[HH:MM:SS.mmm]`,
+ * and bare `HH:MM:SS.mmm `.
+ */
+export function parseTimestampAndDirection(line) {
+  const s = String(line || "");
+  if (s.startsWith("[")) {
+    const close = s.indexOf("]");
+    if (close > 1) {
+      const inner = s.slice(1, close).trim();
+      if (looksLikeTimestamp(inner)) {
+        let after = close + 1;
+        while (after < s.length && (s[after] === " " || s[after] === "\t")) after++;
+        const timePrefix = s.slice(0, after);
+        const tail = s.slice(after);
+        const dirBracket = tail.match(/^(\[(RX|TX|SYS)(?:\s+·)?\][ \t]*)/);
+        if (dirBracket) {
+          return {
+            hasTs: true,
+            timePrefix,
+            dir: dirBracket[2],
+            dirWrap: dirBracket[1],
+            rest: tail.slice(dirBracket[1].length),
+          };
+        }
+        const dirBare = tail.match(/^((RX|TX|SYS)[ \t]+)/);
+        if (dirBare) {
+          return {
+            hasTs: true,
+            timePrefix,
+            dir: dirBare[2],
+            dirWrap: dirBare[1],
+            rest: tail.slice(dirBare[1].length),
+          };
+        }
+        return { hasTs: true, timePrefix, dir: "", dirWrap: "", rest: tail };
+      }
+      for (const sfx of [" RX", " TX", " SYS"]) {
+        if (inner.endsWith(sfx) && looksLikeTimestamp(inner.slice(0, -sfx.length).trimEnd())) {
+          const dir = sfx.trim();
+          const dirPos = s.lastIndexOf(dir, close);
+          let after = close + 1;
+          while (after < s.length && (s[after] === " " || s[after] === "\t")) after++;
+          return {
+            hasTs: true,
+            timePrefix: s.slice(0, dirPos),
+            dir,
+            dirWrap: s.slice(dirPos, after),
+            rest: s.slice(after),
+          };
+        }
+      }
+    }
+  }
+  const bare = s.match(/^(\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[ \t]+)/);
+  if (bare) {
+    return {
+      hasTs: true,
+      timePrefix: bare[1],
+      dir: "",
+      dirWrap: "",
+      rest: s.slice(bare[1].length),
+    };
+  }
+  return { hasTs: false, timePrefix: "", dir: "", dirWrap: "", rest: s };
+}
+
+export function stripTimestampKeepDirection(line) {
+  const parsed = parseTimestampAndDirection(line);
+  if (!parsed.hasTs) return String(line || "");
+  if (parsed.dir) return `[${parsed.dir}] ${parsed.rest}`;
+  return parsed.rest;
+}
+
 export function stripLeadingTimestamp(line) {
   const s = String(line || "");
   if (s.startsWith("[")) {
@@ -64,11 +140,11 @@ export function stripLeadingTimestamp(line) {
 
 function stripAllTimestamps(text) {
   if (!text) return "";
-  return splitLines(text).map((line) => stripLeadingTimestamp(line).rest).join("\n");
+  return splitLines(text).map((line) => stripTimestampKeepDirection(line)).join("\n");
 }
 
 function normalizeLine(line, opts) {
-  let s = opts.ignoreTimestamps ? stripLeadingTimestamp(line).rest : line;
+  let s = opts.ignoreTimestamps ? stripTimestampKeepDirection(line) : line;
   if (opts.ignoreWhitespace) s = s.trim().replace(/\s+/g, " ");
   if (opts.ignoreCase) s = s.toLowerCase();
   return s;
@@ -231,12 +307,12 @@ function wordSegmentsJs(oldText, newText, opts) {
   let oldBody = oldText;
   let newBody = newText;
   if (opts.ignoreTimestamps) {
-    const o = stripLeadingTimestamp(oldText);
-    const n = stripLeadingTimestamp(newText);
-    pushSegment(left, o.prefix, false);
-    pushSegment(right, n.prefix, false);
-    oldBody = o.rest;
-    newBody = n.rest;
+    const o = parseTimestampAndDirection(oldText);
+    const n = parseTimestampAndDirection(newText);
+    pushSegment(left, o.timePrefix, false);
+    pushSegment(right, n.timePrefix, false);
+    oldBody = o.dirWrap + o.rest;
+    newBody = n.dirWrap + n.rest;
   }
   const oldToks = tokenizeWords(oldBody);
   const newToks = tokenizeWords(newBody);
@@ -605,6 +681,8 @@ export function createTransferCompareController({
   en = (s) => s,
   getLinkTabs,
   getLogText,
+  getRawPacketText = null,
+  getTabRev = null,
   getTabMeta,
   onPairChange,
 }) {
@@ -612,10 +690,17 @@ export function createTransferCompareController({
   let activeTab = null;
   let reqSeq = 0;
 
+  function fmtSnapClock(date) {
+    const d = date instanceof Date ? date : new Date();
+    const p2 = (n) => String(n).padStart(2, "0");
+    return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+  }
+
   function ensureState(tab) {
     let st = states.get(tab.key);
     if (!st) {
       st = {
+        compareMode: "display",
         wrap: true,
         ignoreCase: false,
         ignoreWhitespace: false,
@@ -626,6 +711,7 @@ export function createTransferCompareController({
         activeHunk: 0,
         focusedDisplayIdx: null,
         snapshot: null,
+        stale: false,
         diff: null,
         scrollTop: 0,
       };
@@ -637,9 +723,11 @@ export function createTransferCompareController({
   async function captureSnapshot(tab) {
     const leftMeta = getTabMeta(tab.leftId);
     const rightMeta = getTabMeta(tab.rightId);
-    const [leftText, rightText] = await Promise.all([
+    const [leftText, rightText, leftRawText, rightRawText] = await Promise.all([
       leftMeta.alive ? Promise.resolve(getLogText(tab.leftId)) : Promise.resolve(""),
       rightMeta.alive ? Promise.resolve(getLogText(tab.rightId)) : Promise.resolve(""),
+      leftMeta.alive && getRawPacketText ? Promise.resolve(getRawPacketText(tab.leftId)) : Promise.resolve(""),
+      rightMeta.alive && getRawPacketText ? Promise.resolve(getRawPacketText(tab.rightId)) : Promise.resolve(""),
     ]);
     return {
       leftId: tab.leftId,
@@ -652,8 +740,16 @@ export function createTransferCompareController({
       rightAlive: rightMeta.alive,
       leftText: String(leftText || ""),
       rightText: String(rightText || ""),
+      leftRawText: String(leftRawText || ""),
+      rightRawText: String(rightRawText || ""),
+      leftRev: Number(getTabRev?.(tab.leftId) || 0),
+      rightRev: Number(getTabRev?.(tab.rightId) || 0),
       capturedAt: new Date(),
     };
+  }
+
+  function hasEmbeddedDirTimestamp(text) {
+    return /\[\d{2}:\d{2}:\d{2}[^\]]*\s(?:RX|TX|SYS)\]/.test(text);
   }
 
   async function computeDiff(leftText, rightText, st) {
@@ -665,7 +761,14 @@ export function createTransferCompareController({
       ignoreTimestamps: st.ignoreTimestamps || st.hideTimestamps,
       contextLines: 3,
     };
-    if (typeof invoke === "function") {
+    // When ignoring timestamps on lines carrying direction inside `[ts RX/TX/SYS]`,
+    // use the JS engine that splits time & direction fields so TX vs RX is never flattened.
+    const needsJsDirSafe = args.ignoreTimestamps && (
+      st.compareMode === "raw" ||
+      hasEmbeddedDirTimestamp(leftText) ||
+      hasEmbeddedDirTimestamp(rightText)
+    );
+    if (!needsJsDirSafe && typeof invoke === "function") {
       try {
         const res = await invoke("compare_texts", args);
         if (res && Array.isArray(res.blocks)) return res;
@@ -687,19 +790,24 @@ export function createTransferCompareController({
       // 若某一侧主连接刚被关闭，尽量保留之前快照避免变空
       if (!next.leftAlive && prev && prev.leftId === tab.leftId) {
         next.leftText = prev.leftText;
+        next.leftRawText = prev.leftRawText;
         next.leftLabel = prev.leftLabel;
         next.leftSub = prev.leftSub;
       }
       if (!next.rightAlive && prev && prev.rightId === tab.rightId) {
         next.rightText = prev.rightText;
+        next.rightRawText = prev.rightRawText;
         next.rightLabel = prev.rightLabel;
         next.rightSub = prev.rightSub;
       }
       st.snapshot = next;
+      st.stale = false;
     }
 
-    const effLeft = st.hideTimestamps ? stripAllTimestamps(st.snapshot.leftText) : st.snapshot.leftText;
-    const effRight = st.hideTimestamps ? stripAllTimestamps(st.snapshot.rightText) : st.snapshot.rightText;
+    const srcLeft = st.compareMode === "raw" ? st.snapshot.leftRawText : st.snapshot.leftText;
+    const srcRight = st.compareMode === "raw" ? st.snapshot.rightRawText : st.snapshot.rightText;
+    const effLeft = st.hideTimestamps ? stripAllTimestamps(srcLeft) : srcLeft;
+    const effRight = st.hideTimestamps ? stripAllTimestamps(srcRight) : srcRight;
     st.displayLeftText = effLeft;
     st.displayRightText = effRight;
     const diff = await computeDiff(effLeft, effRight, st);
@@ -709,6 +817,41 @@ export function createTransferCompareController({
     st.activeHunk = diff.hunkCount > 0 ? Math.min(st.activeHunk, diff.hunkCount - 1) : 0;
     st.focusedDisplayIdx = null;
     renderUi(tab, st);
+  }
+
+  function syncRefreshBadge(st) {
+    const btn = hostEl?.querySelector('.cmp-btn[data-cmp-act="refresh"]');
+    if (!btn) return;
+    btn.classList.toggle("cmp-refresh-dirty", !!st.stale);
+    let dot = btn.querySelector(".cmp-dirty-dot");
+    if (st.stale && !dot) {
+      dot = doc.createElement("span");
+      dot.className = "cmp-dirty-dot";
+      dot.setAttribute("aria-hidden", "true");
+      btn.appendChild(dot);
+    } else if (!st.stale && dot) {
+      dot.remove();
+    }
+    btn.title = st.stale
+      ? en("源标签页有新数据，点击刷新快照")
+      : en("重新读取两侧标签页内容并对比");
+  }
+
+  function markSourceUpdated(slotId) {
+    const id = Number(slotId);
+    for (const [key, st] of states.entries()) {
+      const snap = st.snapshot;
+      if (!snap) continue;
+      if (snap.leftId !== id && snap.rightId !== id) continue;
+      const dirty = (
+        (snap.leftId === id && Number(getTabRev?.(id) || 0) !== snap.leftRev) ||
+        (snap.rightId === id && Number(getTabRev?.(id) || 0) !== snap.rightRev)
+      );
+      if (dirty && !st.stale) {
+        st.stale = true;
+        if (activeTab?.key === key) syncRefreshBadge(st);
+      }
+    }
   }
 
   function navigateHunk(direction) {
@@ -837,17 +980,25 @@ export function createTransferCompareController({
 
     const refreshBtn = doc.createElement("button");
     refreshBtn.type = "button";
-    refreshBtn.className = "cmp-btn";
+    refreshBtn.className = "cmp-btn" + (st.stale ? " cmp-refresh-dirty" : "");
     refreshBtn.textContent = `↻ ${en("刷新")}`;
-    refreshBtn.title = en("重新读取两侧标签页内容并对比");
+    if (st.stale) {
+      const dot = doc.createElement("span");
+      dot.className = "cmp-dirty-dot";
+      dot.setAttribute("aria-hidden", "true");
+      refreshBtn.appendChild(dot);
+    }
+    refreshBtn.title = st.stale
+      ? en("源标签页有新数据，点击刷新快照")
+      : en("重新读取两侧标签页内容并对比");
     refreshBtn.dataset.cmpAct = "refresh";
     refreshBtn.onclick = () => { void recomputeAndRender(tab, { refreshSnapshot: true }); };
     bar1.appendChild(refreshBtn);
 
     const roBadge = doc.createElement("span");
     roBadge.className = "cmp-ro-badge";
-    roBadge.textContent = en("只读");
-    roBadge.title = en("仅用于并排文本比对，不支持修改");
+    roBadge.textContent = `${en("只读快照")} · ${fmtSnapClock(snap.capturedAt)}`;
+    roBadge.title = en("仅用于并排文本比对，不支持修改；源有新数据时刷新按钮会亮微标");
     bar1.appendChild(roBadge);
 
     const spacer = doc.createElement("span");
@@ -922,9 +1073,33 @@ export function createTransferCompareController({
     bar1.appendChild(navEl);
     root.appendChild(bar1);
 
-    // ── 工具栏第二行：对比选项（忽略时间戳/空白/大小写、软换行、展开/折叠上下文） ──
+    // ── 工具栏第二行：对比模式（按显示 / 原始报文）+ 对比选项（忽略时间戳/空白/大小写、软换行、展开/折叠上下文） ──
     const bar2 = doc.createElement("div");
     bar2.className = "cmp-opts";
+
+    if (getRawPacketText) {
+      const modeSeg = doc.createElement("div");
+      modeSeg.className = "cmp-mode-seg";
+      for (const [mVal, mLbl, mTip] of [
+        ["display", en("按显示比对"), en("按当前标签页界面可见内容比对")],
+        ["raw", en("原始报文比对"), en("保留空行、CR/LF、原始 HEX 与 TX/RX 方向，软折行不影响差异数")],
+      ]) {
+        const mb = doc.createElement("button");
+        mb.type = "button";
+        mb.className = "cmp-pill" + (st.compareMode === mVal ? " active" : "");
+        mb.setAttribute("aria-pressed", st.compareMode === mVal ? "true" : "false");
+        mb.dataset.cmpMode = mVal;
+        mb.textContent = mLbl;
+        mb.title = mTip;
+        mb.onclick = () => {
+          if (st.compareMode === mVal) return;
+          st.compareMode = mVal;
+          void recomputeAndRender(tab, { refreshSnapshot: false });
+        };
+        modeSeg.appendChild(mb);
+      }
+      bar2.appendChild(modeSeg);
+    }
 
     const addToggle = (label, key, { recompute = true, act } = {}) => {
       const btn = doc.createElement("button");
@@ -1231,6 +1406,7 @@ export function createTransferCompareController({
     async renderTab(tab, opts) {
       await recomputeAndRender(tab, opts);
     },
+    markSourceUpdated,
     removeTab(key) {
       states.delete(key);
       if (activeTab?.key === key) activeTab = null;

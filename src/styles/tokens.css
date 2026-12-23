@@ -1,0 +1,218 @@
+/* ==========================================================================
+   KDock Design Tokens — Single Source of Truth
+   Visual ethos: Precision desktop instrument × minimalist workbench
+   (low visual noise, hairline dividers, 4-tier radii, 3-tier heights, layered z-index).
+   Note: src/theme-palettes.css stays at its original path and is imported right
+   after this file so all 16 presets + 8 scenes override palette surfaces cleanly.
+   ========================================================================== */
+
+:root {
+  /* Typography */
+  --font-ui: "MiSans", "HarmonyOS Sans SC", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --mono: var(--font-mono);
+
+  /* 4-tier radius scale (+ 0px flush panes & pill) */
+  --radius-0: 0px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+  --radius-pill: 999px;
+  --radius: 1.1rem;
+  --panel-radius: var(--radius-lg);   /* 12px — cards & floating panels */
+  --row-radius: var(--radius-md);     /* 8px  — list items, nav active, Agent corners */
+  --dialog-radius: var(--radius-xl);  /* 16px — unified modal & dialog shells */
+
+  /* 3-tier control height scale */
+  --ctl-h-sm: 28px;
+  --ctl-h-md: 32px;
+  --ctl-h-lg: 36px;
+
+  /* Unified z-index layering scale */
+  --z-sticky: 10;
+  --z-popover: 900;
+  --z-dropdown: 1200;
+  --z-modal: 1500;
+  --z-modal-dropdown: 1600;
+  --z-overlay-modal: 2100;
+  --z-toast: 2200;
+  --z-tooltip: 2300;
+
+  /* Icon scale (verified by settings-ui guard) */
+  --icon-xs: 13px;
+  --icon-sm: 15px;
+  --icon-md: 18px;
+  --icon-lg: 20px;
+  --icon-xl: 24px;
+
+  /* Safe defaults for JS-driven runtime tokens */
+  --ui-scale: 1;
+  --app-vw: 1vw;
+  --app-vh: 1vh;
+  --atm-intensity: 0.68;
+  --scene-opacity: 0.86;
+  --log-opacity: 100%;
+  --log-halo: 0;
+  --glass-blur: 12px;
+  --glass-sat: 1.45;
+  --glass-chrome: 74%;
+  --glass-surf: 66%;
+  --glass-work: 60%;
+  --glass-card: 64%;
+  --glass-content: 58%;
+  --glass-input: 66%;
+  --glass-input-focus: 76%;
+  --glass-modal: 86%;
+  --glass-edge-a: 0.14;
+  --param-w: 330px;
+  --param-max: 30cqh;
+  --rt-params-height: 25%;
+  --xfer-params-height: auto;
+  --agent-input-height: auto;
+  --la-col: 150px;
+  --la-min-height: 128px;
+  --lamark: hsl(var(--primary));
+  --cmp-left: 50%;
+  --rx-no-w: 36px;
+  --kdn-dur: 3200ms;
+  --update-pct: 0%;
+
+  /* Base dark palette fallback (before preset/theme-palettes.css activates) */
+  --scheme-h: 205;
+  --scheme-sd: 72%;
+  --scheme-sl: 74%;
+  --scheme-ll: 40%;
+  --background: var(--scheme-h) 24% 10%;
+  --foreground: 214 38% 96%;
+  --card: var(--scheme-h) 22% 13.5%;
+  --card-foreground: 214 38% 96%;
+  --primary: var(--scheme-h) var(--scheme-sd) 72%;
+  --primary-foreground: 226 30% 14%;
+  --secondary: 223 20% 20%;
+  --secondary-foreground: 214 38% 96%;
+  --muted: 223 18% 18%;
+  --muted-foreground: 217 16% 72%;
+  --accent: var(--scheme-h) 20% 20%;
+  --accent-foreground: 214 38% 96%;
+  --info: var(--primary);
+  --destructive: 0 82% 68%;
+  --destructive-foreground: 0 0% 100%;
+  --success: 149 48% 54%;
+  --success-foreground: 0 0% 100%;
+  --warning: 42 96% 66%;
+  --warning-foreground: 226 30% 14%;
+  --border: 224 14% 28%;
+  --input: var(--border);
+  --ring: var(--primary);
+
+  --tint-h: 224;
+  --surface-0: hsl(var(--background));
+  --surface-1: hsl(var(--tint-h) 20% 14.5%);
+  --surface-2: hsl(var(--tint-h) 18% 18%);
+  --surface-3: hsl(var(--tint-h) 16% 22.5%);
+  --surface-line: hsl(var(--tint-h) 17% 27%);
+  --surface-line-soft: hsl(var(--tint-h) 17% 24% / 0.75);
+  --bar-bg: hsl(var(--tint-h) 30% 17.5%);
+  --bar-fg: hsl(var(--tint-h) 35% 88%);
+  --bar-line: hsl(var(--tint-h) 24% 24%);
+  --bottombar-bg: hsl(var(--tint-h) 32% 6%);
+  --bottombar-fg: hsl(var(--tint-h) 32% 78%);
+  --surface-overlay: hsl(var(--card));
+  --shadow-1: 0 10px 28px rgba(0, 0, 0, 0.24);
+  --shadow-2: 0 20px 48px rgba(0, 0, 0, 0.32);
+  --bg-spot-1: rgba(120, 160, 255, 0.16);
+  --bg-spot-2: rgba(90, 200, 190, 0.12);
+  --toolbar-chip-bg: rgba(35, 43, 61, 0.85);
+}
+
+/* Base light fallback (both data-resolved-theme and pre-JS data-theme/auto) */
+:root[data-resolved-theme="light"],
+:root[data-theme="light"]:not([data-resolved-theme="dark"]) {
+  --background: 220 43% 97%;
+  --foreground: 228 18% 18%;
+  --card: 0 0% 100%;
+  --card-foreground: 228 18% 18%;
+  --primary: var(--scheme-h) var(--scheme-sl) var(--scheme-ll);
+  --primary-foreground: 0 0% 100%;
+  --secondary: 217 40% 93%;
+  --secondary-foreground: 226 20% 24%;
+  --muted: 220 32% 92%;
+  --muted-foreground: 222 15% 38%;
+  --accent: var(--scheme-h) 60% 92%;
+  --accent-foreground: 225 28% 22%;
+  --info: var(--primary);
+  --destructive: 0 72% 52%;
+  --destructive-foreground: 0 0% 100%;
+  --success: 150 55% 38%;
+  --success-foreground: 0 0% 100%;
+  --warning: 38 92% 46%;
+  --warning-foreground: 28 92% 12%;
+  --border: 220 26% 84%;
+  --input: var(--border);
+  --ring: var(--primary);
+
+  --tint-h: 220;
+  --surface-0: hsl(var(--tint-h) 55% 96%);
+  --surface-1: hsl(var(--tint-h) 52% 97.6%);
+  --surface-2: hsl(var(--tint-h) 48% 98.8%);
+  --surface-3: hsl(var(--tint-h) 42% 94.5%);
+  --surface-line: hsl(var(--tint-h) 32% 86%);
+  --surface-line-soft: hsl(var(--tint-h) 32% 89%);
+  --bar-bg: hsl(var(--tint-h) 52% 94.5%);
+  --bar-fg: hsl(var(--tint-h) 45% 20%);
+  --bar-line: hsl(var(--tint-h) 38% 84%);
+  --bottombar-bg: var(--bar-bg);
+  --bottombar-fg: hsl(var(--tint-h) 35% 24%);
+  --surface-overlay: hsl(var(--card));
+  --shadow-1: 0 8px 24px rgba(57, 75, 119, 0.10);
+  --shadow-2: 0 18px 44px rgba(57, 75, 119, 0.14);
+  --bg-spot-1: rgba(140, 181, 255, 0.22);
+  --bg-spot-2: rgba(132, 219, 200, 0.18);
+  --toolbar-chip-bg: rgba(255, 255, 255, 0.82);
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme="auto"]:not([data-resolved-theme="dark"]) {
+    --background: 220 43% 97%;
+    --foreground: 228 18% 18%;
+    --card: 0 0% 100%;
+    --card-foreground: 228 18% 18%;
+    --primary: var(--scheme-h) var(--scheme-sl) var(--scheme-ll);
+    --primary-foreground: 0 0% 100%;
+    --secondary: 217 40% 93%;
+    --secondary-foreground: 226 20% 24%;
+    --muted: 220 32% 92%;
+    --muted-foreground: 222 15% 38%;
+    --accent: var(--scheme-h) 60% 92%;
+    --accent-foreground: 225 28% 22%;
+    --info: var(--primary);
+    --destructive: 0 72% 52%;
+    --destructive-foreground: 0 0% 100%;
+    --success: 150 55% 38%;
+    --success-foreground: 0 0% 100%;
+    --warning: 38 92% 46%;
+    --warning-foreground: 28 92% 12%;
+    --border: 220 26% 84%;
+    --input: var(--border);
+    --ring: var(--primary);
+    --tint-h: 220;
+    --surface-0: hsl(var(--background));
+    --surface-1: hsl(var(--tint-h) 45% 99.6%);
+    --surface-2: hsl(0 0% 100%);
+    --surface-3: hsl(var(--tint-h) 42% 96.5%);
+    --surface-line: hsl(var(--tint-h) 28% 88%);
+    --surface-line-soft: hsl(var(--tint-h) 28% 90% / 0.8);
+    --bar-bg: hsl(var(--tint-h) 52% 94.5%);
+    --bar-fg: hsl(var(--tint-h) 45% 20%);
+    --bar-line: hsl(var(--tint-h) 38% 84%);
+    --bottombar-bg: var(--bar-bg);
+    --bottombar-fg: hsl(var(--tint-h) 35% 24%);
+    --surface-overlay: hsl(var(--card));
+    --shadow-1: 0 8px 24px rgba(57, 75, 119, 0.10);
+    --shadow-2: 0 18px 44px rgba(57, 75, 119, 0.14);
+    --bg-spot-1: rgba(140, 181, 255, 0.22);
+    --bg-spot-2: rgba(132, 219, 200, 0.18);
+    --toolbar-chip-bg: rgba(255, 255, 255, 0.82);
+  }
+}

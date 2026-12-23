@@ -17,54 +17,118 @@ function writeSaved(key, value) {
   } catch {}
 }
 
-const savedMode = readSaved("kdock_rx_framing");
-const savedGap = Number(readSaved("kdock_rx_gap"));
-let mode = MODES.includes(savedMode) ? savedMode : "auto";
-let gap = GAPS.includes(savedGap) ? savedGap : 20;
-let transportMode = "serial";
-let syncedToBackend = false;
+function normalizeMode(v, fallback = "auto") {
+  return MODES.includes(v) ? v : fallback;
+}
+
+function normalizeGap(v, fallback = 20) {
+  const n = Number(v);
+  return GAPS.includes(n) ? n : fallback;
+}
+
+const defaultMode = normalizeMode(readSaved("kdock_rx_framing"), "auto");
+const defaultGap = normalizeGap(readSaved("kdock_rx_gap"), 20);
+
+const slotStates = new Map();
+let activeSlotId = 1;
+let activeTransport = "serial";
+let changeListener = null;
+
+function stateOf(slotId) {
+  const id = Number(slotId) || 1;
+  let st = slotStates.get(id);
+  if (!st) {
+    st = { mode: defaultMode, gap: defaultGap, synced: false };
+    slotStates.set(id, st);
+  }
+  return st;
+}
 
 function controls() {
+  if (typeof document === "undefined") return [null, null];
   return [document.getElementById("rx-framing"), document.getElementById("rx-gap")];
 }
 
 function handleChange() {
   const [framing, gapSelect] = controls();
   if (!framing || !gapSelect) return;
-  mode = MODES.includes(framing.value) ? framing.value : "auto";
-  const nextGap = Number(gapSelect.value);
-  gap = GAPS.includes(nextGap) ? nextGap : 20;
-  void rxFramingSync(transportMode, true);
+  const st = stateOf(activeSlotId);
+  st.mode = normalizeMode(framing.value, st.mode);
+  st.gap = normalizeGap(gapSelect.value, st.gap);
+  void rxFramingSync(activeTransport, true, activeSlotId);
+  changeListener?.(activeSlotId, { mode: st.mode, gap: st.gap });
 }
 
-export function rxFramingSync(nextTransport = transportMode, save = false, slotId = null) {
-  transportMode = nextTransport || transportMode;
+export function getSlotFraming(slotId = activeSlotId) {
+  const st = stateOf(slotId);
+  return { mode: st.mode, gap: st.gap };
+}
+
+export function setSlotFraming(slotId, nextMode, nextGap, { push = false, transport = activeTransport } = {}) {
+  const id = Number(slotId) || 1;
+  const st = stateOf(id);
+  const prevMode = st.mode;
+  const prevGap = st.gap;
+  if (nextMode != null) st.mode = normalizeMode(nextMode, st.mode);
+  if (nextGap != null) st.gap = normalizeGap(nextGap, st.gap);
+  if (st.mode !== prevMode || st.gap !== prevGap) st.synced = false;
+  if (id === activeSlotId) {
+    const [framing, gapSelect] = controls();
+    if (framing) framing.value = st.mode;
+    if (gapSelect) gapSelect.value = String(st.gap);
+    if (framing && gapSelect) {
+      const configurable = transport === "serial" || transport.startsWith("tcp_");
+      framing.disabled = !configurable;
+      gapSelect.disabled = !configurable || st.mode === "line";
+    }
+  }
+  if (push) return rxFramingSync(transport, true, id);
+  return Promise.resolve();
+}
+
+export function clearSlotFraming(slotId) {
+  const id = Number(slotId);
+  if (Number.isFinite(id)) slotStates.delete(id);
+}
+
+export function onRxFramingChanged(fn) {
+  changeListener = typeof fn === "function" ? fn : null;
+}
+
+export function rxFramingSync(nextTransport = activeTransport, save = false, slotId = null) {
+  const id = Number(slotId) || activeSlotId || 1;
+  activeSlotId = id;
+  activeTransport = nextTransport || activeTransport;
+  const st = stateOf(id);
   const [framing, gapSelect] = controls();
-  if (!framing || !gapSelect) return Promise.resolve();
 
-  if (MODES.includes(framing.value) && save) mode = framing.value;
-  if (GAPS.includes(Number(gapSelect.value)) && save) gap = Number(gapSelect.value);
-  framing.value = mode;
-  gapSelect.value = String(gap);
-  const configurable = transportMode === "serial" || transportMode.startsWith("tcp_");
-  framing.disabled = !configurable;
-  gapSelect.disabled = !configurable || mode === "line";
+  if (framing && gapSelect) {
+    if (save) {
+      if (MODES.includes(framing.value)) st.mode = framing.value;
+      if (GAPS.includes(Number(gapSelect.value))) st.gap = Number(gapSelect.value);
+    }
+    framing.value = st.mode;
+    gapSelect.value = String(st.gap);
+    const configurable = activeTransport === "serial" || activeTransport.startsWith("tcp_");
+    framing.disabled = !configurable;
+    gapSelect.disabled = !configurable || st.mode === "line";
 
-  if (!framing.dataset.rxFramingBound) {
-    framing.dataset.rxFramingBound = "1";
-    framing.addEventListener("change", handleChange);
-    gapSelect.addEventListener("change", handleChange);
+    if (!framing.dataset.rxFramingBound) {
+      framing.dataset.rxFramingBound = "1";
+      framing.addEventListener("change", handleChange);
+      gapSelect.addEventListener("change", handleChange);
+    }
   }
 
-  const shouldPush = save || !syncedToBackend;
+  const shouldPush = save || !st.synced;
   if (!shouldPush) return Promise.resolve();
   if (save) {
-    writeSaved("kdock_rx_framing", mode);
-    writeSaved("kdock_rx_gap", String(gap));
+    writeSaved("kdock_rx_framing", st.mode);
+    writeSaved("kdock_rx_gap", String(st.gap));
   }
-  syncedToBackend = true;
-  const args = slotId ? { mode, gapMs: gap, slotId } : { mode, gapMs: gap };
+  st.synced = true;
+  const args = { mode: st.mode, gapMs: st.gap, slotId: id };
   return invoke("set_rx_framing", args).catch(() => {
-    syncedToBackend = false;
+    st.synced = false;
   });
 }

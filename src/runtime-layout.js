@@ -3,7 +3,7 @@ import { clamp, verticalGrip } from "./vertical-grip.js";
 
 const $ = id => document.getElementById(id);
 
-export function bindRuntimeLayout(translate) {
+export function bindRuntimeLayout(translate, shouldExpandLog = () => true) {
   const log=$("rt-log"), box=$("rt-logbox"), grip=$("rt-log-grip"), toggle=$("rt-log-toggle");
   const work=box.parentElement;
   const compact=38, minimum=90;
@@ -15,7 +15,8 @@ export function bindRuntimeLayout(translate) {
       work.firstElementChild.offsetHeight+work.querySelector(".rtfilter").offsetHeight;
     const free=work.clientHeight-reserved;
     const max=Math.max(minimum,free-120);
-    const initial=free<210 ? compact : clamp(free*.2,minimum,154);
+    const idleCollapsed = !shouldExpandLog();
+    const initial=(free<210 || idleCollapsed) ? compact : clamp(free*.16,minimum,128);
     return {min:compact,max,initial,snap:minimum};
   }
   const resize=verticalGrip(grip,work,limits, height=>{
@@ -30,7 +31,7 @@ export function bindRuntimeLayout(translate) {
   resize.observer.observe(work.querySelector(".rtfilter"));
   toggle.onclick=()=>{
     if(log.hidden) {
-      resize.set(Math.max(minimum,lastOpen || limits().initial));
+      resize.set(Math.max(minimum,lastOpen || clamp(work.clientHeight * 0.18, minimum, 128)));
       log.scrollTop=log.scrollHeight;
     } else {
       lastOpen=resize.height();
@@ -58,4 +59,5 @@ export function bindRuntimeLayout(translate) {
   };
   sync();
   window.kdockOnLang?.(sync);
+  return { refresh: () => resize.refresh() };
 }

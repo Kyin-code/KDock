@@ -286,11 +286,14 @@
           <header class="settings-section-head">
             <h2 id="set-section-title">通用</h2>
             <span id="set-section-detail" class="modal-subtitle"></span>
+            <span id="settings-save-status" class="settings-save-pill" role="status" aria-live="polite"></span>
           </header>
           <span class="grow"></span>
+          <button type="button" id="settings-modified-btn" class="btn small settings-mod-btn" aria-pressed="false" title="仅显示与默认值不同的已修改设置" data-en="Modified">已修改</button>
           <div class="settings-finder">
             <svg class="tbs-svg" aria-hidden="true"><use href="#ni-search"></use></svg>
             <input id="settings-search" disabled type="search" autocomplete="off" placeholder="查找设置" data-en-ph="Find settings" aria-label="查找设置" role="combobox" aria-controls="settings-results" aria-expanded="false" aria-autocomplete="list" />
+            <button type="button" id="settings-search-clear" class="settings-search-clear" aria-label="清空搜索" hidden>×</button>
             <div class="search-popup"><div id="settings-results" role="listbox" aria-labelledby="settings-title" hidden></div></div>
           </div>
           <button id="settings-close" class="tb-wbtn" aria-label="关闭">×</button>
@@ -890,9 +893,6 @@
             <button class="navitem" data-tab="datacalc" title="文件校验 / 哈希、浮点、进制字节序、AES / RSA"><svg class="navico" aria-hidden="true"><use href="#ni-hash"></use></svg><span>数据计算</span></button>
           </div>
         </div>
-        <div class="navfoot">
-          <button id="nav-settings" class="navitem" title="配色与设置"><svg class="navico" aria-hidden="true"><use href="#ni-settings"></use></svg><span>设置</span></button>
-        </div>
       </nav>
       <div class="gutter" id="gutter" title="拖动调整左栏宽度（双击复位）"></div>
 
@@ -914,17 +914,16 @@
               </button>
             </div>
             <button type="button" id="xfer-tab-add" class="xfer-tab-add" title="新建主连接标签页（多串口并行）">＋</button>
+            <button type="button" id="xfer-tab-compare" class="xfer-tab-cmp" hidden title="对比两个主连接标签页" data-en="Compare">对比</button>
           </div>
           <div class="xfer-terminal-host" id="xfer-terminal-host">
           <div class="outhead">
             <div id="upgrade-summary" hidden></div>
             <button id="out-dir" class="outdir" title="打开输出目录">
-              <span class="ofi">📁</span>
+              <svg class="ofi" aria-hidden="true"><use href="#ni-files"></use></svg>
               <span class="crumbs" id="out-crumbs"></span>
             </button>
             <span class="grow"></span>
-            <!-- ASCII 交互开着时才亮的小标：以前是给整块输出区挂个 title，
-                 没开也提示"可以打字"，看着就像"这里现在是 ASCII 模式"，容易误解 -->
             <button type="button" id="rx-hint" class="outchip" hidden
                     title="退出 ASCII 交互">ASCII 交互</button>
             <span class="outclock" id="out-clock" title="当前时间">--:--:--</span>
@@ -932,32 +931,39 @@
           <div class="outpane">
             <pre id="rx" data-help-context="help-transfer-receive" class="rx lognum" tabindex="0" spellcheck="false"></pre>
             <button id="rx-jump" class="jump" hidden title="跳到最新">↓ 最新</button>
-            <!-- 拖这个小角手手改下面输入区的高度（放在**输出框**的右下角，
-                 不要放输入框里，否则跟文本框自带的 resize 一样误导） -->
-            <div id="rx-grip" class="rxgrip" title="拖动调整输入区高度"></div>
           </div>
+          <div id="rx-grip" class="xfer-splitter" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="rx tx" title="拖动调整输入区高度，双击复位"></div>
 
           <div class="toolbar">
-            <div class="xfer-edge" id="rx-edge" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="rx tx"></div>
-            <div class="trow">
-              <span class="lb">显示</span>
-              <div class="seg">
-                <label><input type="radio" name="rx-mode" value="text" checked /> 文本</label>
-                <label><input type="radio" name="rx-mode" value="hex" /> HEX</label>
+            <div class="trow xfer-toolbar-main">
+              <div class="seg xfer-mode-seg" id="xfer-work-mode" title="在调试表单发送与终端直接键入之间切换">
+                <label><input type="radio" name="xfer-work-mode" value="debug" checked /> <span data-en="Debug Send">调试发送</span></label>
+                <label><input type="radio" name="xfer-work-mode" value="terminal" /> <span data-en="Terminal">终端直连</span></label>
               </div>
-              <span class="sep"></span>
+              <span class="sep xfer-rxmode-sep"></span>
+              <div class="xfer-rxmode-group">
+                <span class="lb" data-en="View">显示</span>
+                <div class="seg">
+                  <label><input type="radio" name="rx-mode" value="text" checked /> <span data-en="Text">文本</span></label>
+                  <label><input type="radio" name="rx-mode" value="hex" /> HEX</label>
+                </div>
+              </div>
+              <span class="sep xfer-hist-sep"></span>
               <select id="history" class="tight"><option value="" data-en="History…">历史记录…</option></select>
               <button id="clear" class="btn small">清屏</button>
+              <div id="xfer-pills" class="xfer-pills" aria-label="当前生效状态"></div>
               <span class="grow"></span>
               <details class="more" id="more-panel" data-popover>
                 <summary class="btn small" title="传输设置">更多 ⋯</summary>
                 <div class="morebox panelbox">
                   <section class="msec">
                     <div class="msec-h" data-help-topic="help-transfer-receive"><span class="help-label">显示</span></div>
-                    <div class="mline">
+                    <div class="mline xfer-log-only-opt">
                       <label class="chk" title="显示时间戳"><input type="checkbox" id="show-ts" checked /> 时间戳</label>
+                      <label class="chk" title="显示相邻帧时间间隔"><input type="checkbox" id="show-delta" /> <span data-en="Delta Δt">帧间隔 Δt</span></label>
                       <label class="chk" title="显示行号"><input type="checkbox" id="show-no" /> 序号</label>
                       <label class="chk" title="显示 RX/TX 方向"><input type="checkbox" id="show-dir" /> 方向标记</label>
+                      <label class="chk" title="显示真实空行及 CR/LF 等控制字符"><input type="checkbox" id="show-ctrl" /> <span data-en="Blank/Ctrl">空行/控制符</span></label>
                     </div>
                     <div class="mline">
                       <label class="lb" for="encoding">编码</label>
@@ -981,7 +987,7 @@
                     </div>
                     <div class="mline">
                       <label class="chk" title="新数据自动滚到底部"><input type="checkbox" id="autoscroll" checked /> 自动滚动</label>
-                      <label class="chk" title="暂停刷新，后台继续接收"><input type="checkbox" id="pause" /> 暂停接收</label>
+                      <label class="chk" title="暂停界面刷新，后台继续接收并在恢复后自动补看"><input type="checkbox" id="pause" /> <span data-en="Pause display">暂停显示</span></label>
                       <label class="chk" title="只显示 RX"><input type="checkbox" id="rx-only" /> 仅 RX</label>
                     </div>
                   </section>
@@ -1041,9 +1047,45 @@
           </div>
 
           <div class="inpane txpane">
-            <div class="xfer-edge" id="tx-edge" tabindex="0" role="separator" aria-orientation="horizontal" aria-controls="rx tx"></div>
-            <textarea id="tx" data-help-context="help-transfer-receive" rows="3" placeholder="输入文本；HEX 示例：41 54 0D 0A"></textarea>
-            <button id="send" class="btn send-inline" title="发送输入框内容">发送</button>
+            <div class="tx-bar" id="tx-bar">
+              <span class="lb" data-en="Send">发送</span>
+              <div class="seg tx-mode-seg" aria-label="发送编码">
+                <label><input type="radio" name="tx-mode" value="text" checked /> <span data-en="Text">文本</span></label>
+                <label><input type="radio" name="tx-mode" value="hex" /> HEX</label>
+              </div>
+              <select id="tx-eol" class="tight tx-eol" title="发送行尾（与终端直连回车策略独立）">
+                <option value="crlf">\r\n</option>
+                <option value="lf">\n</option>
+                <option value="cr">\r</option>
+                <option value="none" data-en="None">无</option>
+              </select>
+              <label class="chk tx-link-chk" title="开启后切换接收显示模式时同步切换发送编码">
+                <input type="checkbox" id="tx-link-rx" /> <span data-en="Sync view">跟随显示</span>
+              </label>
+              <span id="tx-meta" class="tx-meta">0 B</span>
+              <div id="tx-loop-bar" class="tx-loop-bar" hidden>
+                <span id="tx-loop-txt" class="tx-loop-txt"></span>
+                <button type="button" id="tx-loop-apply" class="btn tiny primary" hidden data-en="Apply">应用更改</button>
+                <button type="button" id="tx-loop-stop" class="btn tiny danger" data-en="Stop">停止</button>
+              </div>
+            </div>
+            <div class="tx-row">
+              <textarea id="tx" data-help-context="help-transfer-receive" rows="3" placeholder="输入文本"></textarea>
+              <button id="send" class="btn send-inline" title="发送输入框内容">发送</button>
+            </div>
+          </div>
+          <div id="xfer-term-bar" class="term-bar" hidden>
+            <span class="term-live-dot" aria-hidden="true"></span>
+            <span class="term-bar-title" data-en="Direct terminal: click log and type">终端直连中：焦点在输出区可直接键入</span>
+            <span class="term-bar-hints" data-en="↑↓ remote · Ctrl+↑↓ slot history · Ctrl+C break / copy">↑↓ 远端 · Ctrl+↑↓ 本槽历史 · Ctrl+C 中断 / 选区复制</span>
+            <span class="grow"></span>
+            <label class="lb term-eol-lb" for="term-eol" data-en="Enter">终端回车</label>
+            <select id="term-eol" class="tight term-eol" title="终端直连回车策略（与表单发送行尾独立）">
+              <option value="cr">\r</option>
+              <option value="crlf">\r\n</option>
+              <option value="lf">\n</option>
+            </select>
+            <button type="button" id="term-back-debug" class="btn tiny" data-en="Debug Send">切回调试发送</button>
           </div>
           <div class="outfoot"></div>
           </div>
@@ -1123,7 +1165,7 @@
             <button id="ag-stop-all" class="btn small" hidden title="停止当前会话创建的全部子任务">⏹ 子任务</button>
             <button id="ag-stop" class="btn small" hidden>⏹ 停止</button>
             <div class="aghistwrap">
-              <button id="ag-more" class="btn small" title="更多">⋮</button>
+              <button id="ag-more" class="btn small" title="更多" aria-haspopup="menu" aria-expanded="false" aria-controls="ag-more-pop">⋮</button>
               <div id="ag-more-pop" class="agpop agmorepop" hidden>
                 <div class="agentlist">
                   <div class="row info" id="ag-m-ws"><span class="nm">工作区：<b id="ag-m-wsname"></b></span></div>
@@ -1147,8 +1189,6 @@
           <div class="vsplit" id="ag-chat-grip" title="拖动调整对话区高度（双击复位）"></div>
           <div class="inpane">
             <div class="trow agcomposer-meta">
-              <span class="lb agcomposer-title">给 Agent</span>
-              <span class="grow"></span>
               <span id="ag-usage" class="lb" title="上一轮的 token 用量"></span>
             </div>
             <div id="ag-goal-card" class="aggoalcard" hidden>
@@ -1165,6 +1205,7 @@
             </div>
             <div id="ag-attachments" hidden></div>
             <div id="ag-pending" class="agpending" hidden></div>
+            <div id="ag-send-fail" class="agsendfail" hidden role="alert"></div>
             <div class="aginputwrap">
               <textarea id="ag-input" rows="3" placeholder="说明目标、现象或贴一段日志；Enter 发送，Shift+Enter 换行"></textarea>
               <div id="ag-cmd-hint" class="agcmdpop" role="listbox" hidden></div>
@@ -1774,8 +1815,8 @@
         <!-- 运行结构：main 调用树 / 中断外挂 / 库函数折叠 / 自动分层布局 -->
         <div class="workpane rtwork" data-work="runtime" hidden>
           <div class="trow">
-            <span class="lb" data-en="Firmware">固件</span>
             <button id="rt-file" class="btn small primary" data-en="Select ELF / BIN…"><svg class="btn-ico" aria-hidden="true"><use href="#ni-file-binary"></use></svg>选择 ELF / BIN…</button>
+            <button id="rt-run" class="btn small primary" data-en="Analyze" disabled>分析</button>
             <span id="rt-file-name" class="lb rtfile" data-en="No firmware selected">还没有选择固件</span>
             <span class="grow"></span>
             <div class="rtsearchbox">
@@ -1893,20 +1934,28 @@
               <span id="sc-model" class="scopemodel"></span>
             </div>
             <span class="grow"></span>
+            <button id="sc-run" class="btn small primary">RUN</button>
+            <button id="sc-stop" class="btn small">STOP</button>
+            <button id="sc-wave" class="btn small primary">读波形</button>
+            <button id="sc-aut" class="btn small" title="让示波器自己找档位和时基（:AUT）" data-en="Autoset">自动设置</button>
+            <span class="sep"></span>
             <button id="sc-view-wave" class="btn small primary">波形</button>
-            <button id="sc-view-shot" class="btn small">截屏</button>
+            <button id="sc-view-shot" class="btn small" data-en="Screen">截屏视图</button>
+            <button id="sc-shot-btn" class="btn small" title="从示波器抓取当前屏幕截图" data-en="Capture">抓屏</button>
             <span class="sep"></span>
             <select id="sc-wave-points" class="tight" title="点数：1200 = 屏幕上的数据（快）；更大的走深存储（慢）">
               <option value="1200">屏幕 1200 点</option>
               <option value="12000">深存储 12k</option>
               <option value="120000">深存储 120k</option>
             </select>
-            <label class="chk" title="每 2 秒自动重读一次"><input type="checkbox" id="sc-wave-auto" /> 自动刷新</label>
-            <button id="sc-wave" class="btn small primary">读波形</button>
+            <label class="chk" title="每 2 秒自动重读一次（查看截屏时仅后台更新，不强行切页）"><input type="checkbox" id="sc-wave-auto" /> 自动刷新</label>
           </div>
           <div class="scopestage grow">
             <div class="scopestagehead">
-              <div><b data-en="Waveform view">波形视图</b><span id="sc-wave-state" class="scopestatus"></span></div>
+              <div>
+                <span id="sc-wave-state" class="scopestatus"></span>
+                <button type="button" id="sc-wave-new" class="btn tiny primary scopenewbadge" hidden data-en="New waveform · View">有新波形 · 查看</button>
+              </div>
               <span id="sc-stage-status" class="scopelive">未连接</span>
             </div>
             <div id="sc-plot-wrap" class="scopeplotwrap grow">
@@ -2130,19 +2179,24 @@
           </div>
         </div>
 
-        <!-- 逻辑分析仪（先留空） -->
+        <!-- 逻辑分析仪 -->
         <div class="workpane" data-work="logic" hidden>
-          <div class="trow">
-            <span class="lb">逻辑分析仪</span>
-            <span id="la-info" class="lb"></span>
+          <div class="trow latopbar">
+            <button id="la-import" class="btn small primary">导入 VCD / CSV…</button>
+            <button id="la-dev-toggle" class="btn small" aria-expanded="false" aria-controls="la-dev-drawer">真机采集</button>
+            <span class="sep"></span>
+            <button id="la-zout" class="btn small" title="缩小">−</button>
+            <button id="la-zin" class="btn small" title="放大">＋</button>
+            <button id="la-fit" class="btn small">适应窗口</button>
+            <button id="la-row-dec" class="btn small" title="降低行高，多看几路">行 −</button>
+            <button id="la-row-inc" class="btn small" title="增大行高，波形更清楚">行 ＋</button>
+            <span id="la-span" class="lb"></span>
             <span class="grow"></span>
+            <button id="la-bin" class="btn small" title="导入原始二进制（1 字节 = 8 通道）">原始二进制…</button>
             <select id="la-scn" class="tight" title="示例场景"></select>
-            <button id="la-demo" class="btn small primary">载入示例</button>
-            <button id="la-import" class="btn small">导入 VCD / CSV…</button>
-            <button id="la-bin" class="btn small">原始二进制…</button>
+            <button id="la-demo" class="btn small" title="载入内置示例波形">载入示例</button>
           </div>
-          <details class="adv ladevdetails">
-            <summary data-help-topic="help-logic-source"><span class="help-label">真机采集（sigrok）</span></summary>
+          <div id="la-dev-drawer" class="ladevdrawer" hidden>
             <div class="trow ladevbar">
               <span class="lb">真机</span>
               <select id="la-dev" class="tight" title="sigrok 看到的设备（fx2lafw / Saleae / DSLogic…）"></select>
@@ -2157,18 +2211,6 @@
               <span id="la-dev-state" class="lb"></span>
               <span id="la-dev-bw" class="lb" title="DSLogic 的采样率是所有已启用通道共享的"></span>
             </div>
-          </details>
-          <div class="trow laviewbar">
-            <span class="lb">视图</span>
-            <button id="la-zout" class="btn small" title="缩小">−</button>
-            <button id="la-zin" class="btn small" title="放大">＋</button>
-            <button id="la-fit" class="btn small">适应窗口</button>
-            <button id="la-row-dec" class="btn small" title="降低行高，多看几路">行 −</button>
-            <button id="la-row-inc" class="btn small" title="增大行高，波形更清楚">行 ＋</button>
-            <span id="la-span" class="lb"></span>
-            <span id="la-zoomspan" class="lb"></span>
-            <span class="grow"></span>
-            <span id="la-src" class="lb"></span>
           </div>
           <div class="lagrid grow">
             <div class="lalabels" id="la-labels"></div>
@@ -2192,6 +2234,9 @@
             <button id="la-clr-cur" class="btn tiny">清光标</button>
             <div id="la-marks" class="lamarks"></div>
             <span class="grow"></span>
+            <span id="la-zoomspan" class="lb"></span>
+            <span id="la-info" class="lb"></span>
+            <span id="la-src" class="lb"></span>
             <span id="la-msg" class="lb"></span>
           </div>
         </div>
@@ -2208,8 +2253,8 @@
             <button type="button" class="agptab" data-agp="browser" title="浏览器" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-globe"></use></svg><span data-en="Browser">浏览器</span></button>
             <button type="button" class="agptab" data-agp="editor" title="编辑器" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-edit"></use></svg><span data-en="Editor">编辑器</span></button>
             <button type="button" class="agptab" data-agp="git" title="Git 比对" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-git"></use></svg><span data-en="Git diff">Git 比对</span></button>
-            <button type="button" class="agptab" data-agp="preview" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-files"></use></svg><span data-en="Preview">预览</span></button>
-            <button type="button" class="agptab" data-agp="monitor" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-chart"></use></svg><span data-en="Signals">信号</span></button>
+            <button type="button" class="agptab" data-agp="preview" title="预览" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-files"></use></svg><span data-en="Preview">预览</span></button>
+            <button type="button" class="agptab" data-agp="monitor" title="信号" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-chart"></use></svg><span data-en="Signals">信号</span></button>
             <button type="button" id="ag-pin" aria-pressed="false" title="固定当前视图"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 3l6 6-2 2-2-1-4 5v3l-1 1-7-7 1-1h3l5-4-1-2zM8.5 15.5 3 21"/></svg></button>
           </div>
           <div class="dock-actions" id="dock-wake" hidden>
@@ -2344,7 +2389,7 @@
             <div class="field"><label for="dbg-gdb-args">附加参数</label>
               <input id="dbg-gdb-args" placeholder="可留空；例：-ex &quot;target extended-remote :3333&quot;" /></div>
             <div class="btnrow">
-              <button id="dbg-gdb-start" class="btn primary">启动 gdb</button>
+              <button id="dbg-gdb-start" class="btn primary" disabled>启动 gdb</button>
               <button id="dbg-gdb-stop" class="btn">关闭 gdb</button>
             </div>
             <div class="cardtitle" data-help-topic="help-debug-server"><span class="help-label">GDB Server（openocd / J-Link）</span></div>
@@ -2353,7 +2398,7 @@
             <div class="field"><label for="dbg-server-args">参数</label>
               <input id="dbg-server-args" placeholder="-f interface/cmsis-dap.cfg -f target/stm32h7x.cfg" /></div>
             <div class="btnrow">
-              <button id="dbg-server-start" class="btn primary">启动 Server</button>
+              <button id="dbg-server-start" class="btn primary" disabled>启动 Server</button>
               <button id="dbg-server-stop" class="btn">停 Server</button>
             </div>
             <div class="cardtitle" data-help-topic="help-debug-firmware"><span class="help-label">固件 / 运行控制</span></div>
@@ -2956,10 +3001,6 @@
               <div class="field"><label data-en="Vector table">向量表</label><input id="rt-vector-base" placeholder="自动发现，可覆盖" data-en-ph="Auto-detected; can override" /></div>
               <p class="hint">BIN 没有符号表时无法可靠找到 main。优先使用 ELF；只有 BIN 时请在符号表中按地址查看 CFG。</p>
             </details>
-            <div class="rt-actions">
-              <button id="rt-pick-side" class="btn small" data-en="Select firmware">选择固件</button>
-              <button id="rt-run" class="btn primary" data-en="Analyze runtime" disabled>分析运行结构</button>
-            </div>
           </details>
           <details class="rt-section" id="rt-selected" hidden>
             <summary data-help-topic="help-runtime-chain"><span class="help-label" data-en="Selected function">选中函数</span><b id="rt-selected-label"></b></summary>
@@ -3234,15 +3275,8 @@
               <input id="sc-trig-lev" class="num" type="number" step="0.1" />
               <button id="sc-trig-apply" class="btn small">应用</button>
             </div>
-            <div class="trow">
-              <button id="sc-run" class="btn small primary">RUN</button>
-              <button id="sc-stop" class="btn small">STOP</button>
-              <span class="grow"></span>
-              <button id="sc-aut" class="btn small" title="让示波器自己找档位和时基（:AUT）" data-en="Autoset">自动设置</button>
-            </div>
             <div class="btnrow">
               <button id="sc-idn" class="btn small">*IDN?</button>
-              <button id="sc-shot-btn" class="btn small">截屏</button>
             </div>
           </details>
 

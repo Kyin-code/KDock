@@ -1,0 +1,751 @@
+/**
+ * 示波器页：SCPI（Rigol DS1000Z 等）懒加载模块，首次进入示波器页时初始化。
+ */
+
+/**
+ * Pure generation, serialized connection queue, busy-token & view-switch guard for Scope async I/O:
+ * - Bumping generation on manual disconnect invalidates in-flight reads,
+ *   forbids auto-reconnect after user disconnect, and serializes open/close/reconnect
+ *   so a stale close can never tear down a newer connection B.
+ * - Per-generation busy tokens ensure a stuck request from generation 1 never
+ *   blocks or clears busy state for generation 2.
+ * - Background auto-refresh never hijacks screenshot view; it flags a gentle
+ *   new-waveform badge instead.
+ */
+export function createScopeSessionGuard() {
+  let gen = 0;
+  let connected = false;
+  let manualDisconnect = false;
+  const busyByKind = new Map();
+  let connQueue = Promise.resolve();
+  return {
+    generation: () => gen,
+    beginConnect() {
+      gen += 1;
+      connected = false;
+      manualDisconnect = false;
+      return gen;
+    },
+    confirmConnected(token) {
+      if (token !== gen || manualDisconnect) return false;
+      connected = true;
+      return true;
+    },
+    beginManualDisconnect() {
+      gen += 1;
+      connected = false;
+      manualDisconnect = true;
+      return gen;
+    },
+    isCurrent: (token) => token === gen,
+    isActive: (token) => token === gen && !manualDisconnect,
+    canAutoReconnect: (token) => token === gen && !manualDisconnect,
+    isConnected: () => connected && !manualDisconnect,
+    beginBusy(kind, token) {
+      if (token !== gen || manualDisconnect) return false;
+      if (busyByKind.get(kind) === token) return false;
+      busyByKind.set(kind, token);
+      return true;
+    },
+    endBusy(kind, token) {
+      if (busyByKind.get(kind) === token) busyByKind.delete(kind);
+    },
+    isBusy(kind, token = gen) {
+      return busyByKind.get(kind) === token;
+    },
+    enqueueConn(task) {
+      const next = connQueue.then(task, task);
+      connQueue = next.catch(() => {});
+      return next;
+    },
+    shouldSwitchToWaveView({ currentView, isAuto }) {
+      return !isAuto || currentView === "wave";
+    },
+  };
+}
+
+/**
+ * Coordinates async `scDraw()` runs across connection generations:
+ * - Same-generation overlapping calls coalesce via a `dirty` redraw pass.
+ * - Cross-generation calls start a fresh promise for the newer epoch so a stuck
+ *   older epoch never blocks the new epoch or clears the new epoch in `finally`.
+ */
+export function createScopeDrawCoordinator(guard) {
+  let active = null;
+  return {
+    currentToken: () => (active ? active.token : null),
+    hasActive: () => active !== null,
+    schedule(drawToken, drawOnce) {
+      if (!guard.isActive(drawToken)) return Promise.resolve();
+      if (active && active.token === drawToken) {
+        active.dirty = true;
+        return active.promise;
+      }
+      const state = { token: drawToken, dirty: false, promise: null };
+      active = state;
+      state.promise = (async () => {
+        do {
+          state.dirty = false;
+          await drawOnce(drawToken);
+        } while (state.dirty && active === state && guard.isActive(drawToken));
+      })().finally(() => {
+        if (active === state) active = null;
+      });
+      return state.promise;
+    },
+  };
+}
+
+export function createScopePage({
+  $,
+  invoke,
+  toast,
+  notify,
+  en,
+  dlgSave,
+  devHistRemember,
+  ensureUPlot,
+  lazyPageError,
+}) {
+  const guard = createScopeSessionGuard();
+  const drawCoord = createScopeDrawCoordinator(guard);
+  let scPlot = null;
+  let scWaves = {};           // ch -> { x: [], y: [] }
+  let scInfo = null;          // scope_info 的结果
+  let scShotData = null;      // 最近一次截屏 { path, dataUrl, bytes }
+  let scMeasTimer = null;
+  let scWaveTimer = null;
+  let scView = "wave";
+  let scWaveDirty = false;
+  let scReconnecting = false;
+  let scLogLines = [];
+
+  const SC_COLORS = { 1: "#ffc857", 2: "#4f8cff", 3: "#3ddc97", 4: "#ff6b6b" };
+  const SC_SCALES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10];
+  const SC_TB = [1e-9, 2e-9, 5e-9, 1e-8, 2e-8, 5e-8, 1e-7, 2e-7, 5e-7, 1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5,
+                 1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 0.1, 0.2, 0.5, 1];
+  const SC_MEAS_ITEMS = [["FREQ", "频率"], ["PER", "周期"], ["VPP", "峰峰值"], ["VMAX", "最大值"],
+                         ["VMIN", "最小值"], ["VAVG", "平均值"], ["VRMS", "有效值"], ["VTOP", "顶电平"],
+                         ["VBASE", "底电平"], ["RTIM", "上升时间"], ["FTIM", "下降时间"],
+                         ["PDUT", "正占空"], ["NDUT", "负占空"]];
+
+  function scFmtTime(v) {
+    if (!Number.isFinite(v)) return "—";
+    const a = Math.abs(v);
+    if (a >= 1) return v.toFixed(4) + " s";
+    if (a >= 1e-3) return (v * 1e3).toFixed(4) + " ms";
+    if (a >= 1e-6) return (v * 1e6).toFixed(4) + " µs";
+    return (v * 1e9).toFixed(1) + " ns";
+  }
+
+  function scFmtV(v) {
+    if (!Number.isFinite(v)) return "—";
+    const a = Math.abs(v);
+    if (a >= 1) return (v === Math.round(v) ? v.toFixed(0) : v.toFixed(2)) + " V";
+    return (v * 1e3).toFixed(0) + " mV";
+  }
+
+  function scMeasValue(item, v) {
+    if (v == null) return "—";
+    switch (item) {
+      case "FREQ": return v >= 1000 ? (v / 1e3).toFixed(4) + " kHz" : v.toFixed(4) + " Hz";
+      case "PER": case "RTIM": case "FTIM": return scFmtTime(v);
+      case "PDUT": case "NDUT": return v.toFixed(2) + " %";
+      default: return v.toFixed(4) + " V";
+    }
+  }
+
+  function scPaneVisible() {
+    const p = document.querySelector('[data-work="scope"]');
+    return !!p && !p.hidden;
+  }
+
+  function scRow(k, v, cls) {
+    const r = document.createElement("div");
+    r.className = "row";
+    const a = document.createElement("span");
+    a.className = "k"; a.textContent = k;
+    const b = document.createElement("span");
+    b.className = "v" + (cls ? " " + cls : "");
+    b.textContent = v;
+    r.append(a, b);
+    return r;
+  }
+
+  function scStatus(t, cls) {
+    const el = $("sc-state");
+    if (el) {
+      el.textContent = t;
+      el.className = "dot" + (cls ? " " + cls : "");
+    }
+    const stage = $("sc-stage-status");
+    if (stage) {
+      stage.textContent = t;
+      stage.className = "scopelive" + (cls ? " " + cls : "");
+    }
+  }
+
+  function scLog(line) {
+    scLogLines.push(line);
+    if (scLogLines.length > 80) scLogLines = scLogLines.slice(-80);
+    const box = $("sc-log");
+    if (!box) return;
+    box.textContent = scLogLines.join("\n");
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function scChannelNumbers() {
+    const chs = (scInfo && scInfo.channels) || [];
+    return chs.length ? chs.map((c) => c.n) : [1, 2];
+  }
+
+  function scFillSelects() {
+    const chans = scChannelNumbers();
+    const meas = $("sc-meas-ch");
+    if (meas && scInfo) {
+      const old = Number(meas.value) || 0;
+      meas.innerHTML = "";
+      for (const n of chans) {
+        const o = document.createElement("option");
+        o.value = String(n);
+        o.textContent = "CH" + n;
+        meas.appendChild(o);
+      }
+      const opened = (scInfo.channels || []).filter((c) => c.display).map((c) => c.n);
+      const want = chans.includes(old) ? old : (opened[0] || chans[0]);
+      meas.value = String(want);
+    }
+    const src = $("sc-trig-src");
+    if (src && scInfo) {
+      src.innerHTML = "";
+      for (const n of chans) {
+        const o = document.createElement("option");
+        o.value = "CHAN" + n;
+        o.textContent = "CH" + n;
+        src.appendChild(o);
+      }
+      const cur = (scInfo.trigger && scInfo.trigger.source) || "";
+      if (cur) src.value = cur;
+    }
+    const tb = $("sc-tb");
+    if (tb && !tb.options.length) {
+      for (const v of SC_TB) {
+        const o = document.createElement("option");
+        o.value = String(v);
+        o.textContent = scFmtTime(v) + "/div";
+        tb.appendChild(o);
+      }
+    }
+    if (tb && scInfo && scInfo.timebase) {
+      let best = null, bestD = Infinity;
+      for (const o of tb.options) {
+        const d = Math.abs(Math.log(Number(o.value) / scInfo.timebase));
+        if (d < bestD) { bestD = d; best = o; }
+      }
+      if (best) tb.value = best.value;
+    }
+    const lev = $("sc-trig-lev");
+    if (lev && scInfo && scInfo.trigger && scInfo.trigger.level != null && document.activeElement !== lev) {
+      lev.value = String(Number(scInfo.trigger.level.toFixed(3)));
+    }
+  }
+
+  function scRenderInfo() {
+    const box = $("sc-info");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!scInfo) {
+      box.appendChild(scRow(en("状态"), en("还没连上（点上面的「连接」）"), "warn"));
+      if ($("sc-model")) $("sc-model").textContent = "";
+      return;
+    }
+    if ($("sc-model")) $("sc-model").textContent = scInfo.model || "";
+    box.appendChild(scRow(en("型号"), scInfo.idn || "?"));
+    box.appendChild(scRow(en("时基"), scFmtTime(scInfo.timebase) + " /div"));
+    box.appendChild(scRow(en("采样率"), scInfo.sample_rate ? scInfo.sample_rate.toExponential(3) + " Sa/s" : "—"));
+    if (scInfo.memory_depth && String(scInfo.memory_depth).trim()) {
+      box.appendChild(scRow(en("存储深度"), String(scInfo.memory_depth).trim()));
+    }
+    const t = scInfo.trigger || {};
+    box.appendChild(scRow(en("触发"),
+      `${t.source || "?"} · ${t.level != null ? t.level.toFixed(3) + " V" : "—"} · ${t.sweep || "?"} · ${t.status || "?"}`));
+  }
+
+  function scRenderChannels() {
+    const box = $("sc-channels");
+    if (!box) return;
+    box.innerHTML = "";
+    if (!scInfo) {
+      box.innerHTML = '<p class="hint">' + en("连上之后这里会列出通道。") + "</p>";
+      return;
+    }
+    for (const c of scInfo.channels) {
+      const card = document.createElement("div");
+      card.className = "scchan" + (c.display ? "" : " off");
+      const head = document.createElement("div");
+      head.className = "scchan-head";
+      const nm = document.createElement("b");
+      nm.textContent = "CH" + c.n;
+      nm.style.color = SC_COLORS[c.n] || "";
+      const state = document.createElement("span");
+      state.className = "lb";
+      state.textContent = c.display ? en("开") : en("关");
+      const sp = document.createElement("span");
+      sp.className = "grow";
+      const cbx = document.createElement("input");
+      cbx.type = "checkbox";
+      cbx.checked = !!c.display;
+      const lbl = document.createElement("label");
+      lbl.className = "chk";
+      lbl.append(cbx, document.createTextNode(en("显示")));
+      head.append(nm, state, sp, lbl);
+      card.appendChild(head);
+
+      const row = document.createElement("div");
+      row.className = "trow";
+      const sel = document.createElement("select");
+      sel.className = "tight grow";
+      for (const v of SC_SCALES) {
+        const o = document.createElement("option");
+        o.value = String(v);
+        o.textContent = scFmtV(v) + "/div";
+        sel.appendChild(o);
+      }
+      if (c.scale) {
+        sel.value = String(SC_SCALES.reduce((a, b) => (Math.abs(b - c.scale) < Math.abs(a - c.scale) ? b : a)));
+      }
+      const off = document.createElement("input");
+      off.type = "number";
+      off.className = "num";
+      off.step = "0.1";
+      off.style.width = "76px";
+      off.value = c.offset != null ? c.offset : 0;
+      off.title = en("垂直偏移（V）");
+      const ap = document.createElement("button");
+      ap.className = "btn small";
+      ap.textContent = en("应用");
+      row.append(sel, off, ap);
+      card.appendChild(row);
+      if (c.coupling || c.probe) {
+        const extra = document.createElement("div");
+        extra.className = "lb";
+        extra.textContent = `${c.coupling || ""}${c.probe ? " · " + en("探头") + " " + c.probe.toFixed(0) + "x" : ""}`;
+        card.appendChild(extra);
+      }
+      const apply = async () => {
+        try {
+          await invoke("scope_control", {
+            args: { channel: c.n, display: cbx.checked, scale: Number(sel.value), offset: Number(off.value) },
+          });
+          await scRefreshInfo(true);
+        } catch (e) { toast(String(e)); }
+      };
+      ap.onclick = apply;
+      cbx.onchange = apply;
+      box.appendChild(card);
+    }
+  }
+
+  function scSetNewWaveBadge(visible) {
+    const b = $("sc-wave-new");
+    if (b) b.hidden = !visible;
+  }
+
+  async function scRefreshInfo(silent, token = guard.generation()) {
+    if (!guard.isActive(token)) return;
+    if (!silent) scStatus(en("读取状态…"));
+    try {
+      const info = await invoke("scope_info");
+      if (!guard.isActive(token)) return;
+      scInfo = info;
+      scStatus(scInfo.model || en("已连接"), "ok");
+      scRenderInfo();
+      scRenderChannels();
+      scFillSelects();
+    } catch (e) {
+      if (!guard.isActive(token)) return;
+      scStatus(en("读不到状态"), "err");
+      scLog(String(e));
+      if (!silent) toast(String(e));
+    }
+  }
+
+  async function scAutoReconnect(token) {
+    if (!guard.canAutoReconnect(token) || !guard.beginBusy("reconnect", token)) return false;
+    try {
+      return await guard.enqueueConn(async () => {
+        if (!guard.canAutoReconnect(token)) return false;
+        const host = ($("sc-host").value || "").trim() || "192.168.1.100";
+        const port = Number($("sc-port").value) || 5555;
+        const idn = await invoke("scope_open", { host, port });
+        if (!guard.confirmConnected(token)) return false;
+        scLog(`自动重连 ${host}:${port} → ${idn}`);
+        scStatus(idn || en("已连接"), "ok");
+        return true;
+      });
+    } catch (e) {
+      if (guard.isActive(token)) scLog("自动重连失败：" + String(e));
+      return false;
+    } finally {
+      guard.endBusy("reconnect", token);
+    }
+  }
+
+  async function scRetryOnDrop(token, e, again) {
+    if (!guard.canAutoReconnect(token)) return false;
+    if (!/还没连接|没连接/.test(String(e))) return false;
+    if (!(await scAutoReconnect(token))) return false;
+    if (!guard.isActive(token)) return false;
+    try { await again(); return true; } catch (e2) { if (guard.isActive(token)) toast(String(e2)); return false; }
+  }
+
+  async function scMeasureNow(token = guard.generation()) {
+    const box = $("sc-meas-out");
+    if (!box || !guard.beginBusy("meas", token)) return;
+    const ch = Number($("sc-meas-ch").value) || 1;
+    try {
+      await scMeasureNow2(token, ch, box);
+    } catch (e) {
+      if (!guard.isActive(token)) return;
+      if (!(await scRetryOnDrop(token, e, () => scMeasureNow2(token, ch, box)))) {
+        if (!guard.isActive(token)) return;
+        box.innerHTML = "";
+        box.appendChild(scRow(en("出错"), String(e), "bad"));
+      }
+    } finally {
+      guard.endBusy("meas", token);
+    }
+  }
+
+  async function scMeasureNow2(token, ch, box) {
+    const items = SC_MEAS_ITEMS.map(([k]) => k);
+    const r = await invoke("scope_measure", { channel: ch, items });
+    if (!guard.isActive(token)) return;
+    const m = (r && r.items) || {};
+    box.innerHTML = "";
+    for (const [k, name] of SC_MEAS_ITEMS) {
+      const key = k === "RTIM" ? "RIS" : k === "FTIM" ? "FALL" : k;
+      const v = m[key];
+      box.appendChild(scRow(en(name), scMeasValue(k, v == null ? null : Number(v)), v == null ? "" : "ok"));
+    }
+  }
+
+  async function scReadWave({ auto = false, token = guard.generation() } = {}) {
+    const st = $("sc-wave-state");
+    if (!guard.beginBusy("wave", token)) return;
+    const points = Number($("sc-wave-points").value) || 1200;
+    const mode = points > 1200 ? "RAW" : "NORM";
+    const chans = scInfo && scInfo.channels ? scInfo.channels.filter((c) => c.display).map((c) => c.n) : [1];
+    if (!chans.length) { guard.endBusy("wave", token); if (!auto) toast(en("示波器上现在没有打开的通道")); return; }
+    if (st && (!auto || scView === "wave")) st.textContent = en("读取中…");
+    try {
+      await scReadWave2(token, chans, points, mode, st, auto);
+    } catch (e) {
+      if (!guard.isActive(token)) return;
+      if (!(await scRetryOnDrop(token, e, () => scReadWave2(token, chans, points, mode, st, auto)))) {
+        if (!guard.isActive(token)) return;
+        if (st) st.textContent = "";
+        if (!auto) toast(String(e));
+      }
+      if (guard.isActive(token) && points > 1200) $("sc-wave-points").value = "1200";
+    } finally {
+      guard.endBusy("wave", token);
+    }
+  }
+
+  async function scReadWave2(token, chans, points, mode, st, auto) {
+    const t0 = Date.now();
+    const next = {};
+    for (const n of chans) {
+      const d = await invoke("scope_waveform", { channel: n, points, mode });
+      if (!guard.isActive(token)) return;
+      next[n] = { x: d.x || [], y: d.y || [], acquired: d.acquired, stride: d.stride };
+    }
+    if (!guard.isActive(token)) return;
+    scWaves = next;
+    const first = next[chans[0]] || { y: [] };
+    const acq = first.acquired || first.y.length;
+    if (st) st.textContent = `${acq} ${en("点")} · ${Date.now() - t0} ms`;
+    if (guard.shouldSwitchToWaveView({ currentView: scView, isAuto: auto })) {
+      scWaveDirty = false;
+      scSetNewWaveBadge(false);
+      scSetView("wave");
+      void scDraw(token);
+    } else {
+      // User is inspecting a screenshot: update waveform buffer in background & show gentle badge.
+      scWaveDirty = true;
+      scSetNewWaveBadge(true);
+    }
+    if (!auto && mode === "RAW" && acq < points) {
+      toast(`${en("示波器只给了")} ${acq} ${en("点（存储深度 AUTO）；想真深存储：先在示波器上按 STOP，把存储深度调大")}`);
+    }
+  }
+
+  function scResizePlot() {
+    const box = $("sc-plot");
+    if (!scPlot || !box) return;
+    scPlot.setSize({ width: box.clientWidth || 600, height: box.clientHeight || 300 });
+  }
+
+  function scDraw(drawToken = guard.generation()) {
+    return drawCoord.schedule(drawToken, async (token) => {
+      try {
+        const box = $("sc-plot");
+        if (!box || !guard.isActive(token)) return;
+        const initNums = Object.keys(scWaves).map(Number).sort((a, b) => a - b);
+        const empty = $("sc-empty");
+        if (empty) empty.hidden = initNums.length > 0;
+        if (!initNums.length) return;
+        let Plot;
+        try {
+          Plot = await ensureUPlot();
+        } catch (error) {
+          lazyPageError("scope", error);
+          return;
+        }
+        // Re-verify generation and re-read waveform channels after async uPlot load
+        // so disconnecting mid-load never reads undefined base.x or revives a stale plot.
+        if (!guard.isActive(token)) return;
+        const nums = Object.keys(scWaves).map(Number).sort((a, b) => a - b);
+        const base = nums.length ? scWaves[nums[0]] : null;
+        if (empty) empty.hidden = nums.length > 0;
+        if (!base || !Array.isArray(base.x)) return;
+        const w = box.clientWidth || 600, h = box.clientHeight || 300;
+        const data = [base.x];
+        const series = [{ label: "t", value: (u, v) => (v == null ? "—" : scFmtTime(v)) }];
+        for (const n of nums) {
+          const d = scWaves[n];
+          const ys = (d && Array.isArray(d.y)) ? d.y : [];
+          const y = new Array(base.x.length);
+          for (let i = 0; i < base.x.length; i++) y[i] = ys[i] == null ? null : ys[i];
+          data.push(y);
+          series.push({
+            label: "CH" + n,
+            stroke: SC_COLORS[n] || "#4f8cff",
+            width: 1.6,
+            value: (u, v) => (v == null ? "—" : v.toFixed(4) + " V"),
+          });
+        }
+        if (scPlot) scPlot.destroy();
+        scPlot = new Plot({
+          width: w, height: h, series,
+          axes: [
+            { stroke: "#8b98a8", grid: { stroke: "rgba(139,152,168,.15)" }, values: (u, sp) => sp.map(scFmtTime) },
+            { stroke: "#8b98a8", grid: { stroke: "rgba(139,152,168,.15)" }, size: 56,
+              values: (u, sp) => sp.map((v) => v.toFixed(3)) },
+          ],
+          legend: { show: true, live: true },
+          cursor: { points: { size: 6 } },
+        }, data, box);
+      } catch (error) {
+        lazyPageError("scope", error);
+      }
+    });
+  }
+
+  function scSetView(name) {
+    scView = name;
+    if ($("sc-plot-wrap")) $("sc-plot-wrap").hidden = name !== "wave";
+    if ($("sc-plot")) $("sc-plot").hidden = name !== "wave";
+    if ($("sc-shot")) $("sc-shot").hidden = name !== "shot";
+    if ($("sc-shot-bar")) $("sc-shot-bar").hidden = name !== "shot" || !scShotData;
+    if ($("sc-empty")) $("sc-empty").hidden = name !== "wave" || Object.keys(scWaves).length > 0;
+    if ($("sc-view-wave")) $("sc-view-wave").classList.toggle("primary", name === "wave");
+    if ($("sc-view-shot")) $("sc-view-shot").classList.toggle("primary", name === "shot");
+    if (name === "wave") {
+      scSetNewWaveBadge(false);
+      if (scWaveDirty) {
+        scWaveDirty = false;
+        void scDraw();
+      } else {
+        scResizePlot();
+      }
+    }
+  }
+
+  async function scShotGo() {
+    const token = guard.generation();
+    try {
+      const r = await invoke("scope_screenshot", {});
+      if (!guard.isActive(token)) return;
+      scShotData = r;
+      const img = $("sc-shot");
+      img.src = r.dataUrl;
+      img.hidden = false;
+      const short = String(r.path || "").split(/[\\/]/).pop() || "(截图)";
+      $("sc-shot-info").textContent = `${short} · ${(r.bytes / 1024).toFixed(1)} KB`;
+      $("sc-shot-info").title = r.path || "";
+      scSetView("shot");
+      scLog(`截屏 → ${r.path}`);
+    } catch (e) { if (guard.isActive(token)) toast(String(e)); }
+  }
+
+  async function scShotSave() {
+    if (!scShotData) return;
+    try {
+      const p = await dlgSave({
+        title: en("保存示波器截屏"), defaultPath: "scope.png",
+        filters: [{ name: "PNG", extensions: ["png"] }],
+      });
+      if (!p) return;
+      const saved = await invoke("scope_save_png", {
+        path: typeof p === "string" ? p : p.path, dataUrl: scShotData.dataUrl,
+      });
+      toast(en("已保存：") + saved);
+    } catch (e) { toast(String(e)); }
+  }
+
+  async function scAsk(cmd) {
+    const r = await invoke("scope_cmd", { cmd });
+    scLog(`${cmd} -> ${r || "(无回复)"}`);
+    return r;
+  }
+
+  function bindScope() {
+    $("sc-open").onclick = async () => {
+      const token = guard.beginConnect();
+      const host = $("sc-host").value.trim();
+      const port = Number($("sc-port").value) || 5555;
+      scStatus(en("连接中…"));
+      try {
+        const opened = await guard.enqueueConn(async () => {
+          if (!guard.isCurrent(token)) return null;
+          const idn = await invoke("scope_open", { host, port });
+          if (!guard.confirmConnected(token)) return null;
+          return idn;
+        });
+        if (opened === null || !guard.isActive(token)) return;
+        const idn = opened;
+        scStatus(idn || en("已连接"), "ok");
+        scLog(`已连接 ${host}:${port} → ${idn}`);
+        void notify({ level: "success", title: en("示波器"), message: idn || `${host}:${port}`, duration: 3200, dedupeKey: "scope-link" });
+        devHistRemember("sc-host", host);
+        devHistRemember("sc-port", String(port));
+        await new Promise((r) => setTimeout(r, 150));
+        if (!guard.isActive(token)) return;
+        await scRefreshInfo(true, token);
+        if (!guard.isActive(token)) return;
+        if (!scInfo) {
+          await new Promise((r) => setTimeout(r, 500));
+          if (!guard.isActive(token)) return;
+          await scRefreshInfo(true, token);
+        }
+        if (!guard.isActive(token)) return;
+        if (!scInfo) toast(en("连上了，但状态没读到（示波器在忙？再点一次「连接」）"));
+        await scMeasureNow(token);
+      } catch (e) {
+        if (!guard.isCurrent(token)) return;
+        scStatus(en("连接失败"), "err");
+        toast(String(e), true);
+        scLog(String(e));
+      }
+    };
+    $("sc-close").onclick = async () => {
+      const token = guard.beginManualDisconnect();
+      if (scMeasTimer) { clearInterval(scMeasTimer); scMeasTimer = null; }
+      if (scWaveTimer) { clearInterval(scWaveTimer); scWaveTimer = null; }
+      if ($("sc-meas-auto")) $("sc-meas-auto").checked = false;
+      if ($("sc-wave-auto")) $("sc-wave-auto").checked = false;
+      scWaveDirty = false;
+      scSetNewWaveBadge(false);
+      scStatus(en("未连接"));
+      scInfo = null;
+      scWaves = {};
+      if ($("sc-wave-state")) $("sc-wave-state").textContent = "";
+      if (scPlot) { scPlot.destroy(); scPlot = null; }
+      if ($("sc-empty")) $("sc-empty").hidden = scView !== "wave";
+      scRenderInfo();
+      scRenderChannels();
+      await guard.enqueueConn(async () => {
+        // Serialized ahead of any later sc-open B, so this closes the prior link cleanly
+        // and can never race with or tear down connection B.
+        await invoke("scope_close").catch(() => {});
+      });
+      if (!guard.isCurrent(token)) return;
+      scStatus(en("未连接"));
+    };
+    $("sc-idn").onclick = () => scAsk("*IDN?").catch((e) => toast(String(e)));
+    $("sc-send").onclick = () => {
+      const c = $("sc-cmd").value.trim();
+      if (c) scAsk(c).catch((e) => { toast(String(e)); scLog(String(e)); });
+    };
+    $("sc-meas").onclick = () => scMeasureNow();
+    $("sc-meas-auto").onchange = (e) => {
+      if (scMeasTimer) { clearInterval(scMeasTimer); scMeasTimer = null; }
+      if (e.target.checked) scMeasTimer = setInterval(() => { if (scPaneVisible()) scMeasureNow(); }, 2000);
+    };
+    $("sc-meas-ch").onchange = () => { if ($("sc-meas-auto").checked) scMeasureNow(); };
+    $("sc-wave").onclick = () => scReadWave({ auto: false });
+    $("sc-wave-auto").onchange = (e) => {
+      if (scWaveTimer) { clearInterval(scWaveTimer); scWaveTimer = null; }
+      if (e.target.checked) scWaveTimer = setInterval(() => { if (scPaneVisible()) scReadWave({ auto: true }); }, 2000);
+    };
+    $("sc-wave-points").onchange = () => { if (scWaveTimer) scReadWave({ auto: true }); };
+    $("sc-view-wave").onclick = () => scSetView("wave");
+    if ($("sc-wave-new")) $("sc-wave-new").onclick = () => scSetView("wave");
+    $("sc-view-shot").onclick = () => {
+      if (scShotData) scSetView("shot");
+      else void scShotGo();
+    };
+    $("sc-shot-btn").onclick = () => scShotGo();
+    $("sc-shot-save").onclick = () => scShotSave();
+    $("sc-tb-apply").onclick = async () => {
+      const token = guard.generation();
+      try {
+        await invoke("scope_control", { args: { timebase: Number($("sc-tb").value) } });
+        if (!guard.isActive(token)) return;
+        toast(en("时基已改"));
+        await scRefreshInfo(true, token);
+      } catch (e) { if (guard.isActive(token)) toast(String(e)); }
+    };
+    $("sc-trig-apply").onclick = async () => {
+      const token = guard.generation();
+      try {
+        await invoke("scope_control", {
+          args: { trigger_source: $("sc-trig-src").value, trigger_level: Number($("sc-trig-lev").value) },
+        });
+        if (!guard.isActive(token)) return;
+        toast(en("触发已改"));
+        await scRefreshInfo(true, token);
+      } catch (e) { if (guard.isActive(token)) toast(String(e)); }
+    };
+    $("sc-run").onclick = () => {
+      const token = guard.generation();
+      invoke("scope_control", { args: { run: true } })
+        .then(() => { if (!guard.isActive(token)) return; toast("RUN"); return scRefreshInfo(true, token); })
+        .catch((e) => { if (guard.isActive(token)) toast(String(e)); });
+    };
+    $("sc-stop").onclick = () => {
+      const token = guard.generation();
+      invoke("scope_control", { args: { run: false } })
+        .then(() => { if (!guard.isActive(token)) return; toast("STOP"); return scRefreshInfo(true, token); })
+        .catch((e) => { if (guard.isActive(token)) toast(String(e)); });
+    };
+    $("sc-aut").onclick = async () => {
+      const token = guard.generation();
+      try {
+        toast(en("自动设置中…（示波器要几秒）"));
+        await invoke("scope_control", { args: { autoset: true } });
+        if (!guard.isActive(token)) return;
+        await scRefreshInfo(true, token);
+        if (!guard.isActive(token)) return;
+        await scReadWave({ auto: false, token });
+        if (!guard.isActive(token)) return;
+        await scMeasureNow(token);
+      } catch (e) { if (guard.isActive(token)) toast(String(e)); }
+    };
+    scRenderInfo();
+    scRenderChannels();
+  }
+
+  bindScope();
+  window.addEventListener("resize", () => { if (scPaneVisible()) scResizePlot(); });
+
+  return {
+    onShow() {
+      scSetView(scView);
+      scResizePlot();
+    },
+    resizePlot: scResizePlot,
+  };
+}

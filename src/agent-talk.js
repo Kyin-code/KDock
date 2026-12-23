@@ -8,6 +8,17 @@ import {departureTarget} from "./agent-talk-departure.js";
 import {mountCoordination} from "./agent-talk-coordination.js";
 import {mentionPicker,recipients,hasUnresolvedMention} from "./agent-talk-mentions.js";
 
+// Auto-size the Talk message textarea across 480p..4K viewports:
+// expands smoothly with content lines and caps to a viewport-proportional max height.
+export function computeTalkTextareaHeight({ scrollHeight, minHeight = 32, stageHeight = 600 }) {
+  const minH = Math.max(24, Math.round(Number(minHeight) || 32));
+  const stage = Math.max(200, Math.round(Number(stageHeight) || 600));
+  const maxH = Math.max(minH + 48, Math.min(320, Math.round(stage * 0.32)));
+  const content = Math.max(minH, Math.ceil(Number(scrollHeight) || minH));
+  const height = Math.max(minH, Math.min(maxH, content));
+  return { height, maxHeight: maxH, scrollable: content > maxH };
+}
+
 function node(tag, cls, text) {
   const el = document.createElement(tag);
   el.className = cls;
@@ -266,7 +277,11 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
           </form>
           <form id="talk-compose">
             <div id="talk-options" role="listbox" aria-label="${t("提及成员","Mention someone")}" hidden></div>
-            <textarea id="talk-message" aria-autocomplete="list" aria-controls="talk-options" rows="3" maxlength="4000" aria-label="${t("发言","Message")}" placeholder="${t("输入 @ 提及成员，Shift + Enter 换行","Type @ to mention someone. Shift + Enter for a new line")}"></textarea>
+            <div id="talk-dest" class="talk-dest" aria-live="polite">
+              <span id="talk-dest-badge" class="talk-dest-badge"></span>
+              <span id="talk-dest-note" class="talk-dest-note"></span>
+            </div>
+            <textarea id="talk-message" aria-autocomplete="list" aria-controls="talk-options" rows="1" maxlength="4000" aria-label="${t("发言","Message")}" placeholder="${t("输入 @ 提及成员，Shift + Enter 换行","Type @ to mention someone. Shift + Enter for a new line")}"></textarea>
             <div id="talk-attachment" hidden><img id="talk-file-thumb" alt="" hidden><span id="talk-file-name"></span>
               <button type="button" class="talk-tool" id="talk-file-clear" aria-label="${t("移除附件","Remove attachment")}">×</button></div>
             <input id="talk-file" type="file" hidden>
@@ -282,48 +297,56 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
           </form>
         </section>
         <aside id="talk-side">
-          <details id="talk-notebook">
-            <summary id="talk-memory-title"></summary>
-            <small id="talk-memory-scope"></small>
-            <textarea id="talk-memory" rows="5" maxlength="8000" aria-label="${t("已确认的记忆","Confirmed notes")}" placeholder="${t("已确认的决策、接口约定、开发规范…","Confirmed decisions, APIs and conventions…")}"></textarea>
-            <div id="talk-memory-conflict" hidden>
-              <strong>${t("记忆已更新，请核对最新内容","Memory changed. Review the latest version.")}</strong>
-              <pre id="talk-memory-latest"></pre>
-              <button id="talk-load-latest" class="btn small">${t("采用最新","Use latest")}</button>
-              <button id="talk-keep-draft" class="btn small">${t("保留草稿","Keep draft")}</button>
-            </div>
-            <div class="talk-note-actions">
-              <button id="talk-save-memory" class="btn small primary">${t("确认保存","Confirm and save")}</button>
-              <button id="talk-reset-memory" class="btn small">${t("撤销编辑","Discard edits")}</button>
-            </div>
-          </details>
-          <details id="talk-assignments" hidden>
-            <summary>${t("成员分工与工作树","Roles and worktrees")}</summary>
-            <select id="talk-note-member" aria-label="${t("选择成员","Select member")}"></select>
-            <textarea id="talk-note" maxlength="500" rows="3" aria-label="${t("分工备注","Responsibilities")}" placeholder="${t("职责、独立工作树与分支…","Role, worktree and branch…")}"></textarea>
-            <small>${t("仅与该成员共享备注，不会创建工作树。","Shared only with this agent. Does not create worktrees.")}</small>
-            <button id="talk-save-note" class="btn small">${t("保存分工","Save assignment")}</button>
-          </details>
-          <h3 id="talk-count"></h3>
-          <div id="talk-list"></div>
-          <div id="talk-removals" role="status" hidden></div>
-          <small id="talk-restore-help" hidden>${t("离线成员需要专属恢复邀请。重发会使旧凭据失效，仅发给本人。中断的任务请重新派发。常驻 CLI 成员（汇报人除外）可在启动时粘贴直连恢复邀请末行的地址。","Send a private reconnect invite to each offline agent. It revokes old credentials. Reassign interrupted work. CLI workers other than the reporter can paste the last URL from a direct reconnect invite at startup.")}</small>
-          <section id="talk-coord" hidden>
-            <small id="talk-checkout-warning" hidden>${t("此目录可能是独立工作树。不同项目路径的房间不会共享写锁，请核对协调项目。","Linked checkout detected. Rooms using different project paths do not share locks.")}</small>
-            <label for="talk-reporter">${t("项目汇报人","Project reporter")}</label>
-            <select id="talk-reporter"></select>
-            <small>${t("汇报人负责汇总并回答未点名的问题。所有成员的发言仍然可见。","The reporter summarizes and answers general questions. All posts stay visible.")}</small>
-            <details id="talk-scopes">
-              <summary>${t("消息范围与代码审查","Message scope and code review")}</summary>
-              <div id="talk-scope-list"></div>
-              <small>${t("默认仅接收相关消息。汇报人、CR 和开放讨论成员可读全组消息。CR 只读，不能申请写锁。空闲时不应查看项目文件。","On demand filters unrelated messages. Reporters, reviewers and open participants see full chat. Reviewers cannot claim writes. No file browsing while idle.")}</small>
+          <section class="talk-tier" data-tier="members">
+            <h3 id="talk-count"></h3>
+            <div id="talk-list"></div>
+            <div id="talk-removals" role="status" hidden></div>
+            <small id="talk-restore-help" hidden>${t("离线成员需要专属恢复邀请。重发会使旧凭据失效，仅发给本人。中断的任务请重新派发。常驻 CLI 成员（汇报人除外）可在启动时粘贴直连恢复邀请末行的地址。","Send a private reconnect invite to each offline agent. It revokes old credentials. Reassign interrupted work. CLI workers other than the reporter can paste the last URL from a direct reconnect invite at startup.")}</small>
+          </section>
+          <section class="talk-tier" data-tier="work">
+            <div class="talk-tier-label">${t("任务与写锁","Tasks & Write Locks")}</div>
+            <section id="talk-coord" hidden>
+              <small id="talk-checkout-warning" hidden>${t("此目录可能是独立工作树。不同项目路径的房间不会共享写锁，请核对协调项目。","Linked checkout detected. Rooms using different project paths do not share locks.")}</small>
+              <details id="talk-locks" hidden><summary id="talk-lock-title"></summary><div id="talk-lock-list"></div></details>
+              <label for="talk-reporter">${t("项目汇报人","Project reporter")}</label>
+              <select id="talk-reporter"></select>
+              <small>${t("汇报人负责汇总并回答未点名的问题。所有成员的发言仍然可见。","The reporter summarizes and answers general questions. All posts stay visible.")}</small>
+              <details id="talk-scopes">
+                <summary>${t("消息范围与代码审查","Message scope and code review")}</summary>
+                <div id="talk-scope-list"></div>
+                <small>${t("默认仅接收相关消息。汇报人、CR 和开放讨论成员可读全组消息。CR 只读，不能申请写锁。空闲时不应查看项目文件。","On demand filters unrelated messages. Reporters, reviewers and open participants see full chat. Reviewers cannot claim writes. No file browsing while idle.")}</small>
+              </details>
+              <details id="talk-isolation">
+                <summary>${t("外部 Agent · Git Worktree 隔离","External agents · Git worktree isolation")}</summary>
+                <p id="talk-isolation-text"></p>
+                <button id="talk-copy-isolation" type="button" class="btn small">${t("复制协作约定","Copy collaboration rules")}</button>
+              </details>
+            </section>
+            <details id="talk-assignments" hidden>
+              <summary>${t("成员分工与工作树","Roles and worktrees")}</summary>
+              <select id="talk-note-member" aria-label="${t("选择成员","Select member")}"></select>
+              <textarea id="talk-note" maxlength="500" rows="3" aria-label="${t("分工备注","Responsibilities")}" placeholder="${t("职责、独立工作树与分支…","Role, worktree and branch…")}"></textarea>
+              <small>${t("仅与该成员共享备注，不会创建工作树。","Shared only with this agent. Does not create worktrees.")}</small>
+              <button id="talk-save-note" class="btn small">${t("保存分工","Save assignment")}</button>
             </details>
-            <details id="talk-isolation">
-              <summary>${t("外部 Agent · Git Worktree 隔离","External agents · Git worktree isolation")}</summary>
-              <p id="talk-isolation-text"></p>
-              <button id="talk-copy-isolation" type="button" class="btn small">${t("复制协作约定","Copy collaboration rules")}</button>
+          </section>
+          <section class="talk-tier" data-tier="memory">
+            <div class="talk-tier-label">${t("项目记忆","Project Memory")}</div>
+            <details id="talk-notebook">
+              <summary id="talk-memory-title"></summary>
+              <small id="talk-memory-scope"></small>
+              <textarea id="talk-memory" rows="5" maxlength="8000" aria-label="${t("已确认的记忆","Confirmed notes")}" placeholder="${t("已确认的决策、接口约定、开发规范…","Confirmed decisions, APIs and conventions…")}"></textarea>
+              <div id="talk-memory-conflict" hidden>
+                <strong>${t("记忆已更新，请核对最新内容","Memory changed. Review the latest version.")}</strong>
+                <pre id="talk-memory-latest"></pre>
+                <button id="talk-load-latest" class="btn small">${t("采用最新","Use latest")}</button>
+                <button id="talk-keep-draft" class="btn small">${t("保留草稿","Keep draft")}</button>
+              </div>
+              <div class="talk-note-actions">
+                <button id="talk-save-memory" class="btn small primary">${t("确认保存","Confirm and save")}</button>
+                <button id="talk-reset-memory" class="btn small">${t("撤销编辑","Discard edits")}</button>
+              </div>
             </details>
-            <details id="talk-locks" hidden><summary id="talk-lock-title"></summary><div id="talk-lock-list"></div></details>
           </section>
           <section class="talk-direct" id="talk-direct">
             <h3>${t("邀请正在对话的 Agent","Invite an active agent")}</h3>
@@ -370,7 +393,26 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         </aside>
       </div>`;
     $("name").value = localStorage.getItem("kdock_talk_name") || t("主持人","Host");
+    const syncMessageHeight=()=>{
+      const ta=$("message");
+      if(!ta)return;
+      const stage=root.querySelector(".talk-stage");
+      const cs=getComputedStyle(ta);
+      const minH=parseFloat(cs.minHeight)||32;
+      const stageH=stage?.clientHeight||window.innerHeight||600;
+      ta.style.height="0px";
+      const next=computeTalkTextareaHeight({scrollHeight:ta.scrollHeight,minHeight:minH,stageHeight:stageH});
+      ta.style.maxHeight=next.maxHeight+"px";
+      ta.style.height=next.height+"px";
+      ta.style.overflowY=next.scrollable?"auto":"hidden";
+    };
     $("message").value=draft?.message||"";
+    $("message").addEventListener("input",syncMessageHeight);
+    if(typeof ResizeObserver==="function"){
+      const stageEl=root.querySelector(".talk-stage");
+      if(stageEl)new ResizeObserver(syncMessageHeight).observe(stageEl);
+    }
+    requestAnimationFrame(syncMessageHeight);
     $("name").value=draft?.name||$("name").value;
     $("topic").value=draft?.topic||"";
     $("project").value=draft?.project||"";
@@ -391,7 +433,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     };
     coordination=mountCoordination({$,t,node,act,confirm,getState:()=>state});
     resources=mountResources({$,t,node,request,toast,draft});
-    views=mountTalkViews({$,t,node,act,confirm,resources,draft,getState:()=>state,notify:()=>picker.close()});
+    views=mountTalkViews({$,t,node,act,confirm,resources,draft,getState:()=>state,notify:()=>picker.close(),onDraftChange:syncMessageHeight});
     picker=mentionPicker({
       input:$("message"),menu:$("options"),trigger:$("at"),caption,avatar,
       people:()=>views.available(),
@@ -421,20 +463,21 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       const text=$("message").value.trim(),ticket=state.goal?.ticket;
       if(!text||resources.take())return toast(t("请在输入框写明新的目标约束，不附文件。","Enter a new goal constraint without an attachment."));
       if(!await confirm(t("这会清除已有提案和认可，并通知本轮所有参与人。","This resets the proposal and approvals for all participants."),t("补充目标约束？","Amend goal?"),false,t("确认","Confirm")))return;
-      if(await act("goalConstraint",{text,ticket})&&$("message").value.trim()===text)$("message").value="";
+      if(await act("goalConstraint",{text,ticket})&&$("message").value.trim()===text){$("message").value="";syncMessageHeight();}
     };
     let retry;
     $("compose").onsubmit = async e => {
       e.preventDefault();
       const input=$("message"), text=input.value, file=resources.take(), group=views.group();
       if((!text.trim()&&!file)||$("send").disabled||group?.archived||$("compose").inert)return;
+      $("compose").dataset.sending="1";
       $("send").disabled=true;
       views.update();
       picker.close();
       try{
         const departing=!file&&!group&&departureTarget(text,state.members);
         if(departing){
-          if(await removeMember(departing) && input.value===text)input.value="";
+          if(await removeMember(departing) && input.value===text){input.value="";syncMessageHeight();}
           return;
         }
         if(!await views.checkDraft())return;
@@ -451,7 +494,11 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
           t("汇报人已离线，其他按需成员不会收到这个问题。可以先改派汇报人或直接 @ 在线成员。","Your reporter is offline. On-demand peers will miss this message. Choose another reporter or mention a member."),
           t("留给离线汇报人？","Leave for offline reporter?"),false,t("留言","Leave message")))return;
         if(file){
-          if(!await confirm(file.name+"\n"+(group?t("仅组内 · ","Group only · ")+group.name:t("主群 · 汇报人、开放成员、CR 和访客也可能有权下载。","Main room. Reporters, open members, reviewers and guests may download."))+
+          const scopeNames=scope.map(m=>m.name).join(t("、",", "));
+          const targetLine=group
+            ? t("目标频道：#","Target channel: #")+group.name+"（"+t("仅组内 · ","Group only · ")+t(scope.length+" 人",scope.length+" members")+(scopeNames?"："+scopeNames:"")+"）"
+            : t("目标频道：主群（","Target channel: Main room (")+t(scope.length+" 人",scope.length+" members")+t(" · 汇报人、开放成员、CR 和访客也可能有权下载）","; reporters, open members, reviewers and guests may download)");
+          if(!await confirm(file.name+"\n"+targetLine+
             t("\n仅共享本地快照。接收者可另存或交给外部模型。","\nSharing a local snapshot. Recipients may save it or send it to an external model."),
             t("确认发送附件","Share attachment?"),false,t("发送","Send")))return;
           const payload=await resources.payload(file);
@@ -475,9 +522,11 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         if(ok && models.length && !askModels)toast(t("已发送。当前有任务或讨论进行中，未额外调用模型。","Sent. A task or round is running, so no extra model call was made."));
       }catch{warn("resource");}
       finally{
+        delete $("compose").dataset.sending;
         $("send").disabled=false;
         views.update();
-        input.focus();
+        syncMessageHeight();
+        if(!$("compose").inert)input.focus();
       }
     };
     $("add").onsubmit = async e => {
@@ -648,7 +697,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       const owners=Array.from($("targets").querySelectorAll("input:checked"),el=>Number(el.value));
       const files=$("files").value.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
       if(await act("publish",{text,targets:owners,files})){
-        if($("message").value.trim()===text)$("message").value="";
+        if($("message").value.trim()===text){$("message").value="";syncMessageHeight();}
         $("brief").value=$("files").value="";
         dismissTask();
         $("progress").open=false;
