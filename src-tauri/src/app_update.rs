@@ -300,7 +300,7 @@ fn update_available(
 }
 
 fn parse_manifest(raw: &str) -> Result<Manifest, String> {
-    let manifest: Manifest =
+    let mut manifest: Manifest =
         serde_json::from_str(raw).map_err(|e| format!("更新清单格式错误：{e}"))?;
     if manifest.schema != 1 {
         return Err(format!("不支持的更新清单版本：{}", manifest.schema));
@@ -309,9 +309,10 @@ fn parse_manifest(raw: &str) -> Result<Manifest, String> {
     if !valid_release_url(&manifest.installer_url, true) {
         return Err("更新清单的安装包地址不属于 KDock Release".into());
     }
-    if !manifest.sha256.is_empty() && !valid_sha256(&manifest.sha256) {
-        return Err("更新清单的安装包 SHA-256 格式无效".into());
+    if !valid_sha256(&manifest.sha256) {
+        return Err("更新清单缺少有效的 64 位十六进制 SHA-256".into());
     }
+    manifest.sha256.make_ascii_lowercase();
     if !valid_release_url(&manifest.release_url, false) {
         return Err("更新清单的 Release 地址无效".into());
     }
@@ -691,6 +692,10 @@ fn chunk_bounds(idx: usize, chunk_size: u64, total: u64) -> (u64, u64) {
 fn hash_file_sha256(path: &Path) -> Result<(u64, String), String> {
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("读取安装包失败：{e}"))?;
+    hash_installer(&mut file)
+}
+
+fn hash_installer(file: &mut std::fs::File) -> Result<(u64, String), String> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; IO_BUF_BYTES];
     let mut bytes = 0u64;
@@ -712,12 +717,11 @@ fn load_resume_state(
     part_path: &Path,
     url: &str,
     expected: &str,
-    etag: &str,
     total: u64,
     chunk_size: u64,
     chunk_count: usize,
 ) -> Option<DownloadState> {
-    if expected.is_empty() && etag.is_empty() {
+    if !valid_sha256(expected) {
         return None;
     }
     let part_len = part_path.metadata().ok()?.len();
@@ -726,11 +730,9 @@ fn load_resume_state(
     }
     let raw = std::fs::read_to_string(state_path).ok()?;
     let state: DownloadState = serde_json::from_str(&raw).ok()?;
-    let identity_ok = (!expected.is_empty() && state.expected_sha256 == expected)
-        || (expected.is_empty() && !etag.is_empty() && state.etag == etag);
     if state.version != 1
         || state.url != url
-        || !identity_ok
+        || state.expected_sha256 != expected
         || state.total != total
         || state.chunk_size != chunk_size
         || state.completed.len() != chunk_count
@@ -836,7 +838,7 @@ where
     }
     progress("verify", 100, received, total);
     let actual = sha256_hex(hasher);
-    if !expected.is_empty() && actual != expected {
+    if actual != expected {
         std::fs::remove_file(part).ok();
         return Err(format!(
             "安装包 SHA-256 校验失败：期望 {expected}，实际 {actual}"
@@ -866,7 +868,6 @@ where
         part,
         original_url,
         expected,
-        etag,
         total,
         chunk_size,
         chunk_count,
@@ -1166,7 +1167,7 @@ where
         std::fs::remove_file(state_path).ok();
         return Err(format!("下载不完整：收到 {bytes} 字节，应为 {total} 字节"));
     }
-    if !expected.is_empty() && actual != expected {
+    if actual != expected {
         std::fs::remove_file(part).ok();
         std::fs::remove_file(state_path).ok();
         return Err(format!(
@@ -1199,11 +1200,11 @@ fn download_to_path_with_config<F>(
 where
     F: FnMut(&str, i64, u64, u64) + Send,
 {
-    let expected = expected_sha256.trim().to_ascii_lowercase();
-    if !expected.is_empty() && !valid_sha256(&expected) {
+    if !valid_sha256(expected_sha256) {
         return Err("安装包 SHA-256 格式无效".into());
     }
-    if dst.is_file() && !expected.is_empty() {
+    let expected = expected_sha256.to_ascii_lowercase();
+    if dst.is_file() {
         let (bytes, actual) = hash_file_sha256(dst)?;
         if actual == expected {
             progress("verify", 100, bytes, bytes);
@@ -1298,10 +1299,10 @@ pub async fn app_update_download(
     if !valid_release_url(&url, true) {
         return Err("更新地址不属于 KDock Release".into());
     }
-    let expected = sha256.trim().to_ascii_lowercase();
-    if !expected.is_empty() && !valid_sha256(&expected) {
+    if !valid_sha256(&sha256) {
         return Err("安装包 SHA-256 格式无效".into());
     }
+    let expected = sha256.to_ascii_lowercase();
     match DOWNLOAD_HUB.begin_or_join(&url, &expected)? {
         DownloadTicket::Joined { status, done } => {
             // 页面刷新后前端重连进行中的后台下载：立刻回放当前进度快照并共享同一次下载结果，
@@ -1346,31 +1347,35 @@ pub async fn app_update_download(
                     id,
                     finished: false,
                 };
-                let res = download_to_path(&url, &dst, &expected, |phase, pct, got, total| {
-                    let (mono_pct, mono_got) =
-                        DOWNLOAD_HUB.update_progress(id, phase, pct, got, total);
-                    let _ = task_app.emit(
-                        "app-update://progress",
-                        serde_json::json!({
-                            "phase": phase,
-                            "pct": mono_pct,
-                            "received": mono_got,
-                            "total": total,
-                            "url": url_for_event,
-                            "downloadId": id,
-                        }),
-                    );
-                })
-                .map(|(bytes, actual)| DownloadedUpdate {
-                    path: dst.to_string_lossy().to_string(),
-                    sha256: actual,
-                    bytes,
-                    verified: !expected.is_empty(),
-                    silent_update: install_dir.is_some(),
-                    install_dir: install_dir
-                        .map(|path| path.to_string_lossy().to_string())
-                        .unwrap_or_default(),
-                });
+                let res = fetch_manifest()
+                    .and_then(|raw| authorize_download(&raw, &url, &expected))
+                    .and_then(|_| {
+                        download_to_path(&url, &dst, &expected, |phase, pct, got, total| {
+                            let (mono_pct, mono_got) =
+                                DOWNLOAD_HUB.update_progress(id, phase, pct, got, total);
+                            let _ = task_app.emit(
+                                "app-update://progress",
+                                serde_json::json!({
+                                    "phase": phase,
+                                    "pct": mono_pct,
+                                    "received": mono_got,
+                                    "total": total,
+                                    "url": url_for_event,
+                                    "downloadId": id,
+                                }),
+                            );
+                        })
+                    })
+                    .map(|(bytes, actual)| DownloadedUpdate {
+                        path: dst.to_string_lossy().to_string(),
+                        sha256: actual,
+                        bytes,
+                        verified: true,
+                        silent_update: install_dir.is_some(),
+                        install_dir: install_dir
+                            .map(|path| path.to_string_lossy().to_string())
+                            .unwrap_or_default(),
+                    });
                 guard.complete(res, |info| {
                     let _ = app.emit(
                         "app-update://progress",
@@ -1391,33 +1396,82 @@ pub async fn app_update_download(
     }
 }
 
+// The IPC request and restored ready state are not sources of trust.
+// Bind both the URL and its digest to the current fixed Release manifest.
+fn authorize_download(raw: &str, url: &str, expected: &str) -> Result<(), String> {
+    let manifest = parse_manifest(raw)?;
+    if url != manifest.installer_url || !manifest.sha256.eq_ignore_ascii_case(expected) {
+        return Err("安装包地址或 SHA-256 与当前更新清单不一致，请重新检查更新".into());
+    }
+    Ok(())
+}
+
+struct VerifiedInstaller {
+    path: PathBuf,
+    // On Windows, block writes and replacement until process creation returns.
+    _file: std::fs::File,
+}
+
+fn verify_installer(base: &Path, requested: &Path, raw: &str) -> Result<VerifiedInstaller, String> {
+    let manifest = parse_manifest(raw)?;
+    let expected_name = installer_file_name(&manifest.installer_url)?;
+    let base = base
+        .canonicalize()
+        .map_err(|e| format!("解析更新目录失败：{e}"))?;
+    let path = requested
+        .canonicalize()
+        .map_err(|e| format!("安装包不存在或无法访问：{e}"))?;
+    if path.parent() != Some(base.as_path()) || !path.is_file() || requested.is_symlink() {
+        return Err("拒绝启动非更新目录内的常规文件".into());
+    }
+    if !path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case(&expected_name))
+    {
+        return Err("安装包文件名与当前更新清单不一致，请重新下载".into());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // FILE_SHARE_READ
+    }
+    let mut file = options
+        .open(&path)
+        .map_err(|e| format!("打开安装包失败：{e}"))?;
+    let (bytes, actual) = hash_installer(&mut file)?;
+    if bytes == 0 || actual != manifest.sha256 {
+        return Err("安装包 SHA-256 校验失败，请重新下载".into());
+    }
+    Ok(VerifiedInstaller { path, _file: file })
+}
+
+// This command remains the only launch path, invoked after the user's
+// explicit confirmation. Neither check, download nor state recovery runs it.
 #[tauri::command]
-pub fn app_update_launch(
+pub async fn app_update_launch(
     app: AppHandle,
     path: String,
     silent: Option<bool>,
 ) -> Result<(), String> {
-    let base = update_dir(&app)?
-        .canonicalize()
-        .map_err(|e| format!("解析更新目录失败：{e}"))?;
-    let file = PathBuf::from(path)
-        .canonicalize()
-        .map_err(|e| format!("安装包不存在或无法访问：{e}"))?;
-    if !file.starts_with(&base) || !file.is_file() {
-        return Err("拒绝启动更新目录之外的文件".into());
-    }
-    let name = file
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    if !name.starts_with("kdock_") || !name.ends_with("_x64-setup.exe") {
-        return Err("拒绝启动不是 KDock 安装包的文件".into());
-    }
-    let mut command = std::process::Command::new(&file);
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = update_dir(&app)?;
+        let verified = verify_installer(&base, Path::new(&path), &fetch_manifest()?)?;
+        launch_verified(&verified, silent.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| format!("更新安装任务失败：{e}"))?
+}
+
+fn launch_verified(verified: &VerifiedInstaller, silent: bool) -> Result<(), String> {
+    let file = &verified.path;
+    let mut command = std::process::Command::new(file);
     if let Some(parent) = file.parent() {
         command.current_dir(parent);
     }
-    if silent.unwrap_or(false) {
+    if silent {
         if installed_app_dir().is_none() {
             return Err("未检测到 KDock 安装版，请使用手动安装".into());
         }
@@ -1491,15 +1545,80 @@ mod tests {
     }
 
     #[test]
-    fn update_manifest_validates_optional_sha256() {
+    fn update_manifest_requires_exact_sha256_for_download_and_launch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("KDock_0.3.1_x64-setup.exe");
+        std::fs::write(&file, b"test fixture").unwrap();
+        let base = manifest("0.3.1", "bbbb");
+        let url = parse_manifest(&base).unwrap().installer_url;
+        for sha in [
+            None,
+            Some(String::new()),
+            Some("a".repeat(63)),
+            Some("g".repeat(64)),
+            Some("a".repeat(65)),
+            Some(format!("{} ", "a".repeat(64))),
+        ] {
+            let mut value: serde_json::Value = serde_json::from_str(&base).unwrap();
+            if let Some(ref digest) = sha {
+                value["sha256"] = serde_json::json!(digest);
+            } else {
+                value.as_object_mut().unwrap().remove("sha256");
+            }
+            let raw = value.to_string();
+            assert!(check_manifest("0.3.0", "old", &raw).is_err());
+            assert!(authorize_download(&raw, &url, &"a".repeat(64)).is_err());
+            assert!(verify_installer(tmp.path(), &file, &raw).is_err());
+            let err = download_to_path(
+                "invalid",
+                &file,
+                sha.as_deref().unwrap_or(""),
+                |_, _, _, _| panic!("no download expected"),
+            )
+            .unwrap_err();
+            assert!(err.contains("SHA-256"));
+            assert_eq!(std::fs::read(&file).unwrap(), b"test fixture");
+        }
+    }
+
+    #[test]
+    fn download_binds_the_request_to_the_current_release() {
+        let raw = manifest("0.3.1", "bbbb");
+        let url = parse_manifest(&raw).unwrap().installer_url;
+        assert!(authorize_download(&raw, &url, &"A".repeat(64)).is_ok());
+        assert!(authorize_download(&raw, &url, &"b".repeat(64)).is_err());
+        assert!(authorize_download(&raw, &url.replace("0.3.1", "0.3.0"), &"a".repeat(64)).is_err());
+        assert!(authorize_download(&raw, &url, "").is_err());
+    }
+
+    #[test]
+    fn launch_rehashes_ready_file_and_rejects_tampering_and_old_manifests() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("updates");
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("KDock_0.3.1_x64-setup.exe");
+        let body = b"local installer fixture";
+        std::fs::write(&file, body).unwrap();
         let mut value: serde_json::Value =
             serde_json::from_str(&manifest("0.3.1", "bbbb")).unwrap();
-        value["sha256"] = serde_json::json!("not-a-hash");
-        let err = parse_manifest(&value.to_string()).unwrap_err();
-        assert!(err.contains("SHA-256"));
-
-        value.as_object_mut().unwrap().remove("sha256");
-        assert!(parse_manifest(&value.to_string()).is_ok());
+        let sha = format!("{:X}", Sha256::digest(body));
+        assert_eq!(sha.len(), 64);
+        value["sha256"] = serde_json::json!(sha);
+        let raw = value.to_string();
+        let checked = verify_installer(&dir, &file, &raw).unwrap();
+        assert_eq!(checked.path, file.canonicalize().unwrap());
+        #[cfg(windows)]
+        assert!(std::fs::write(&file, b"replacement").is_err());
+        drop(checked);
+        assert!(verify_installer(&dir, &file, &manifest("0.3.1", "later")).is_err());
+        let outside = tmp.path().join(file.file_name().unwrap());
+        std::fs::write(&outside, body).unwrap();
+        assert!(verify_installer(&dir, &outside, &raw).is_err());
+        let wrong = dir.join("KDock_0.3.0_x64-setup.exe");
+        std::fs::write(&wrong, body).unwrap();
+        assert!(verify_installer(&dir, &wrong, &raw).is_err());
+        std::fs::write(&file, b"edited after download").unwrap();
+        assert!(verify_installer(&dir, &file, &raw).is_err());
     }
 
     #[test]
@@ -1945,10 +2064,15 @@ mod tests {
     fn download_done_observer_sees_committed_snapshot_and_skips_errors() {
         let hub = DownloadHub::new();
         let start = || {
-            let DownloadTicket::Owner { id } = hub.begin_or_join("test", "").unwrap() else {
+            let DownloadTicket::Owner { id } = hub.begin_or_join("test", &"a".repeat(64)).unwrap()
+            else {
                 panic!("previous download still active");
             };
-            DownloadGuard { hub: &hub, id, finished: false }
+            DownloadGuard {
+                hub: &hub,
+                id,
+                finished: false,
+            }
         };
         let info = DownloadedUpdate {
             path: "test.exe".into(),
