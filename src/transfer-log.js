@@ -380,7 +380,8 @@ export function formatRawPacketLines(entries, {
     const lines = splitTransferFrameLines(rawText);
     if (!lines.length) {
       const suffix = hex ? ` | HEX: ${hex}` : "";
-      out.push(`${head}(empty)${suffix}`);
+      // A literal "(empty)" is payload, so a zero-byte frame has only the direction prefix.
+      out.push(head + suffix);
       continue;
     }
     lines.forEach((seg, idx) => {

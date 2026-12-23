@@ -84,7 +84,9 @@ function btFormat(lines, kind) {
   return lines.join("\n");
 }
 
+const batchPreviews = new Map();
 function btRender() {
+  for (const view of batchPreviews.values()) view.close();
   btLineNumbersSoon();
   const lines = btLines();
   btWords = lines;
@@ -168,6 +170,7 @@ async function btImportFile(path0) {
     if (!path) return;
     const r = await invoke("file_read_text", { path });
     const ta = $id("bt-in");
+    ta.dataset.filename = String(path).split(/[\\/]/).pop();
     ta.value = r.text;
     try { ta.setSelectionRange(0, 0); } catch (_) { /* 忽略 */ }
     ta.scrollTop = 0;
@@ -999,6 +1002,10 @@ function toolLabels(entries) {
 }
 
 function batchLabels() {
+  for (const key of ["bt-in-code","bt-out-code"]) {
+    const trigger = $id(key);
+    if (trigger) trigger.textContent = uiText("代码","Code");
+  }
   toolLabels([
     ["bt-in", "批量文本输入", "Batch input"], ["bt-out", "处理结果", "Processed text"],
     ["bt-find", "查找内容", "Find text"], ["bt-replace", "替换内容", "Replacement text"],
@@ -1019,6 +1026,25 @@ export function initBatch(opts) {
   const box = $id("bt-in");
   if (!box || box.__bound) return;
   box.__bound = true;
+  for (const [id, anchor] of [["bt-in","bt-import"],["bt-out","bt-copy"]]) {
+    const editor = $id(id);
+    const trigger = document.createElement("button");
+    trigger.type = "button";
+    trigger.id = id + "-code";
+    trigger.className = "btn small";
+    trigger.setAttribute("aria-expanded","false");
+    $id(anchor).before(trigger);
+    trigger.onclick = async () => {
+      trigger.disabled = true;
+      try {
+        const {bindCodePreview} = await import("./code-outline.js");
+        batchPreviews.set(id,bindCodePreview({editor,trigger,source:editor.closest(".bted"),batch:true,
+          name:() => box.dataset.filename || "",english:() => document.documentElement.dataset.lang === "en"}));
+        trigger.onclick();
+      } catch (e) { btMsg(String(e),true); }
+      finally { trigger.disabled = false; }
+    };
+  }
   batchLabels();
   $id("bt-msg")?.setAttribute("role", "status");
   $id("bt-gap").setAttribute("aria-describedby", "bt-msg");
@@ -1078,7 +1104,7 @@ export function initBatch(opts) {
   };
 
   // 清空 / 复制 / 另存为 / 发送
-  $id("bt-clear").onclick = () => { box.value = ""; $id("bt-out").value = ""; btEol = ""; btRender(); };
+  $id("bt-clear").onclick = () => { delete box.dataset.filename; box.value = ""; $id("bt-out").value = ""; btEol = ""; btRender(); };
   $id("bt-copy").onclick = async () => {
     try { await navigator.clipboard.writeText($id("bt-out").value); $id("bt-state").textContent = T("已复制"); }
     catch (e) { $id("bt-state").textContent = T("复制失败：") + String(e).slice(0, 40); }
@@ -1120,6 +1146,7 @@ export function initBatch(opts) {
   // 导入 / 示例（导入也能直接把文件拖到左边那个框上）
   $id("bt-import").onclick = () => btImportFile("");
   $id("bt-sample").onclick = () => {
+    delete box.dataset.filename;
     box.value = ["AT", "AT+NAME=KDock", "AT+BAUD=115200", "AT+SAVE", "AT+RESET"].join("\n");
     btRender();
     btMsg(T("已填入示例（一行一条，像 AT 指令那样）"));
