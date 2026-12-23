@@ -1,13 +1,15 @@
-//! MCP（Model Context Protocol）最小客户端：stdio + 换行分隔的 JSON-RPC 2.0。
-//!
-//! 支持本地 stdio 与远程 Streamable HTTP 两种 transport。
-//! 两者都只实现 initialize / tools/list / tools/call；连接按 server 复用，
-//! 配置变化时主动清理。
+//! MCP client for stdio, legacy HTTP+SSE and Streamable HTTP.
+mod http;
+#[cfg(test)]
+#[path = "mcp/tests.rs"]
+mod transport_tests;
+use http::HttpTransport;
+const MAX_MESSAGE: u64 = 16 * 1024 * 1024;
 
 use std::collections::{BTreeMap, VecDeque};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,9 +27,25 @@ pub const PROTOCOL_VERSION: &str = "2024-11-05";
 static EXTRA_ROOTS: LazyLock<Mutex<Vec<String>>> = LazyLock::new(|| Mutex::new(Vec::new()));
 
 pub fn set_extra_roots(roots: Vec<String>) {
-    if let Ok(mut g) = EXTRA_ROOTS.lock() {
-        *g = roots;
+    let Ok(mut pool) = CLIENTS.lock() else { return };
+    let Ok(mut current) = EXTRA_ROOTS.lock() else {
+        return;
+    };
+    if *current == roots {
+        return;
     }
+    *current = roots;
+    drop(current);
+    pool.generation = pool.generation.wrapping_add(1);
+    let keys: Vec<_> = pool
+        .clients
+        .iter()
+        .filter(|(_, e)| e.roots.is_some())
+        .map(|(k, _)| k.clone())
+        .collect();
+    let old: Vec<_> = keys.iter().filter_map(|k| pool.clients.remove(k)).collect();
+    drop(pool);
+    drop(old);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -106,7 +124,11 @@ impl From<RawMcp> for McpServer {
         args.extend(r.args);
         McpServer {
             id: r.id,
-            name: if r.name.trim().is_empty() { String::new() } else { r.name },
+            name: if r.name.trim().is_empty() {
+                String::new()
+            } else {
+                r.name
+            },
             command,
             args,
             env: r.env,
@@ -127,7 +149,12 @@ fn cmd_quote(s: &str) -> String {
     if s.is_empty() {
         return "\"\"".to_string();
     }
-    let special = |c: char| matches!(c, ' ' | '\t' | '&' | '|' | '<' | '>' | '^' | '"' | '(' | ')');
+    let special = |c: char| {
+        matches!(
+            c,
+            ' ' | '\t' | '&' | '|' | '<' | '>' | '^' | '"' | '(' | ')'
+        )
+    };
     if !s.chars().any(special) {
         return s.to_string();
     }
@@ -163,47 +190,128 @@ pub fn find(app: &AppHandle, id: &str) -> Option<McpServer> {
     load(app).into_iter().find(|s| s.id == id)
 }
 
-#[derive(Debug)]
+type WriteRequest = (Vec<u8>, std::sync::mpsc::SyncSender<Result<(), String>>);
+
+struct ServerProcess {
+    child: Child,
+    #[cfg(windows)]
+    job: Option<std::os::windows::io::OwnedHandle>,
+}
+
+impl Drop for ServerProcess {
+    fn drop(&mut self) {
+        // The launcher may already be gone while a descendant still holds our pipes.
+        #[cfg(windows)]
+        drop(self.job.take());
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            crate::process_guard::terminate_tree(&mut self.child);
+        }
+    }
+}
+
 struct StdioTransport {
-    child: Arc<Mutex<Child>>,
-    stdin: Arc<Mutex<ChildStdin>>,
-    rx: Arc<Mutex<std::sync::mpsc::Receiver<String>>>,
+    _process: Option<ServerProcess>,
+    tx: std::sync::mpsc::SyncSender<WriteRequest>,
+    rx: std::sync::mpsc::Receiver<String>,
 }
 
-#[derive(Debug, Clone)]
-struct HttpTransport {
-    url: String,
-    headers: BTreeMap<String, String>,
-    session_id: String,
-    authenticated: bool,
+impl StdioTransport {
+    fn new(
+        process: Option<ServerProcess>,
+        mut writer: impl Write + Send + 'static,
+        rx: std::sync::mpsc::Receiver<String>,
+    ) -> Result<Self, String> {
+        let (tx, writes) = std::sync::mpsc::sync_channel::<WriteRequest>(1);
+        std::thread::Builder::new()
+            .name("mcp-stdin".into())
+            .spawn(move || {
+                for (buf, reply) in writes {
+                    let written = writer
+                        .write_all(&buf)
+                        .and_then(|_| writer.flush())
+                        .map_err(|e| format!("写给 MCP 失败: {e}"));
+                    let failed = written.is_err();
+                    if reply.send(written).is_err() || failed {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self {
+            _process: process,
+            tx,
+            rx,
+        })
+    }
+
+    fn send(&self, msg: &Value, until: Instant) -> Result<(), String> {
+        let mut buf = serde_json::to_vec(msg).map_err(|e| e.to_string())?;
+        buf.push(b'\n');
+        let (reply, rx) = std::sync::mpsc::sync_channel(1);
+        if crate::agent::stop_requested() || Instant::now() >= until {
+            return Err("MCP 写入超时或已停止".into());
+        }
+        self.tx
+            .try_send((buf, reply))
+            .map_err(|_| "MCP 输入管道繁忙或已关闭")?;
+        receive(&rx, until)?
+    }
 }
 
-#[derive(Debug)]
+fn receive<T>(rx: &std::sync::mpsc::Receiver<T>, until: Instant) -> Result<T, String> {
+    loop {
+        if crate::agent::stop_requested() {
+            return Err("用户停止了这次 MCP 调用".into());
+        }
+        let remaining = until
+            .checked_duration_since(Instant::now())
+            .ok_or("MCP 超时")?;
+        match rx.recv_timeout(remaining.min(Duration::from_millis(100))) {
+            Ok(item) => return Ok(item),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("MCP 进程提前退出".into())
+            }
+        }
+    }
+}
+
+fn matches_reply(v: &Value, id: u64) -> bool {
+    let Some(got) = v.get("id") else { return false };
+    (got.as_u64() == Some(id) || got.as_str().is_some_and(|s| s == id.to_string()))
+        && v.get("method").is_none()
+        && (v.get("result").is_some() ^ v.get("error").is_some())
+}
+
+fn rpc_result(reply: Value) -> Result<Value, String> {
+    if let Some(e) = reply.get("error") {
+        return Err(format!("MCP 报错: {e}"));
+    }
+    Ok(reply["result"].clone())
+}
+
 enum Transport {
     Stdio(StdioTransport),
     Http(HttpTransport),
 }
 
 struct Client {
+    failed: bool,
     transport: Transport,
     next_id: u64,
     info: Value,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
 }
 
-impl Drop for StdioTransport {
-    fn drop(&mut self) {
-        if let Ok(mut child) = self.child.lock() {
-            crate::process_guard::terminate_tree(&mut child);
-        }
-    }
-}
-
 impl Client {
-    fn spawn_stdio(srv: &McpServer) -> Result<Self, String> {
+    fn spawn_stdio(srv: &McpServer, extra: &[String]) -> Result<Self, String> {
+        #[cfg(windows)]
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if srv.command.trim().is_empty() {
-            return Err(format!("「{}」没写 command（本地 stdio 类型必须有要启动的命令）", srv.id));
+            return Err(format!(
+                "「{}」没写 command（本地 stdio 类型必须有要启动的命令）",
+                srv.id
+            ));
         }
         // npx/npm/pnpm/yarn 这类在 Windows 上是 .cmd 脚本，必须借 cmd.exe 起（直接 CreateProcess 会失败）
         #[cfg(windows)]
@@ -219,21 +327,6 @@ impl Client {
         };
         #[cfg(not(windows))]
         let needs_shell = false;
-
-        // filesystem 这类 server：把 agent 当前工作区也当成可访问目录加进去
-        let is_fs_server = srv.command.to_lowercase().contains("server-filesystem")
-            || srv.args.iter().any(|a| a.to_lowercase().contains("server-filesystem"));
-        let mut extra: Vec<String> = Vec::new();
-        if is_fs_server {
-            if let Ok(g) = EXTRA_ROOTS.lock() {
-                for r in g.iter() {
-                    let r = r.trim();
-                    if !r.is_empty() && !srv.args.iter().any(|a| a.trim().eq_ignore_ascii_case(r)) {
-                        extra.push(r.to_string());
-                    }
-                }
-            }
-        }
 
         let mut cmd = if needs_shell {
             #[cfg(windows)]
@@ -253,7 +346,7 @@ impl Client {
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
-                cmd.arg("/C");
+                cmd.args(["/D", "/V:OFF", "/C"]);
                 cmd.raw_arg(format!("\"{line}\""));
             }
             #[cfg(not(windows))]
@@ -264,7 +357,7 @@ impl Client {
         }
         if !needs_shell {
             cmd.args(&srv.args);
-            cmd.args(&extra);
+            cmd.args(extra);
         }
         for (k, v) in &srv.env {
             cmd.env(k, v);
@@ -277,16 +370,34 @@ impl Client {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let mut child = crate::process_guard::spawn(&mut cmd)
+        let child = crate::process_guard::spawn(&mut cmd)
             .map_err(|e| format!("起 {} 失败: {e}", srv.command))?;
-        let stdin = child.stdin.take().ok_or("拿不到 stdin")?;
-        let stdout = child.stdout.take().ok_or("拿不到 stdout")?;
-        let stderr = child.stderr.take();
-        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        #[cfg(windows)]
+        let job = {
+            use std::os::windows::io::AsRawHandle;
+            crate::process_guard::interactive_job(child.as_raw_handle()).ok()
+        };
+        let mut process = ServerProcess {
+            child,
+            #[cfg(windows)]
+            job,
+        };
+        let stdin = process.child.stdin.take().ok_or("拿不到 stdin")?;
+        let stdout = process.child.stdout.take().ok_or("拿不到 stdout")?;
+        let stderr = process.child.stderr.take();
+        let (tx, rx) = std::sync::mpsc::sync_channel::<String>(16);
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut buf = Vec::new();
-            while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+            while Read::by_ref(&mut reader)
+                .take(MAX_MESSAGE + 1)
+                .read_until(b'\n', &mut buf)
+                .unwrap_or(0)
+                > 0
+            {
+                if buf.len() as u64 > MAX_MESSAGE {
+                    break;
+                }
                 let line = crate::shell::decode(&buf)
                     .trim_end_matches(['\r', '\n'])
                     .to_string();
@@ -302,24 +413,28 @@ impl Client {
             std::thread::spawn(move || {
                 let mut reader = BufReader::new(stderr);
                 let mut buf = Vec::new();
-                while reader.read_until(b'\n', &mut buf).unwrap_or(0) > 0 {
+                while Read::by_ref(&mut reader)
+                    .take(4096)
+                    .read_until(b'\n', &mut buf)
+                    .unwrap_or(0)
+                    > 0
+                {
                     let line = crate::shell::decode(&buf)
                         .trim_end_matches(['\r', '\n'])
                         .to_string();
                     buf.clear();
                     if let Ok(mut q) = tail.lock() {
-                        if q.len() >= 40 { q.pop_front(); }
+                        if q.len() >= 40 {
+                            q.pop_front();
+                        }
                         q.push_back(line);
                     }
                 }
             });
         }
         Ok(Self {
-            transport: Transport::Stdio(StdioTransport {
-                child: Arc::new(Mutex::new(child)),
-                stdin: Arc::new(Mutex::new(stdin)),
-                rx: Arc::new(Mutex::new(rx)),
-            }),
+            transport: Transport::Stdio(StdioTransport::new(Some(process), stdin, rx)?),
+            failed: false,
             next_id: 1,
             info: Value::Null,
             stderr_tail,
@@ -327,33 +442,13 @@ impl Client {
     }
 
     fn spawn_http(srv: &McpServer) -> Result<Self, String> {
-        let url = srv.url.as_deref().unwrap_or("").trim();
-        if url.is_empty() {
-            return Err(format!("「{}」既没有 command，也没有 url", srv.id));
-        }
-        let mut headers = srv.headers.clone();
-        if !headers.keys().any(|k| k.eq_ignore_ascii_case("accept")) {
-            headers.insert("Accept".into(), "application/json, text/event-stream".into());
-        }
         Ok(Self {
-            transport: Transport::Http(HttpTransport {
-                url: url.to_string(),
-                headers,
-                session_id: String::new(),
-                authenticated: false,
-            }),
+            transport: Transport::Http(HttpTransport::new(srv)?),
+            failed: false,
             next_id: 1,
             info: Value::Null,
             stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
         })
-    }
-
-    fn spawn(srv: &McpServer) -> Result<Self, String> {
-        if !srv.command.trim().is_empty() {
-            Self::spawn_stdio(srv)
-        } else {
-            Self::spawn_http(srv)
-        }
     }
 
     fn stderr_tail_text(&self) -> String {
@@ -362,302 +457,368 @@ impl Client {
             .lock()
             .map(|q| q.iter().cloned().collect::<Vec<_>>().join("\n"))
             .unwrap_or_default();
-        if lines.trim().is_empty() { String::new() } else { format!("\nMCP stderr:\n{lines}") }
-    }
-
-    fn send_stdio(&mut self, msg: &Value) -> Result<(), String> {
-        let Transport::Stdio(t) = &self.transport else { return Err("不是 stdio transport".into()); };
-        let mut line = serde_json::to_string(msg).map_err(|e| e.to_string())?;
-        line.push('\n');
-        let mut stdin = t.stdin.lock().map_err(|_| "MCP stdin mutex".to_string())?;
-        stdin.write_all(line.as_bytes()).map_err(|e| format!("写给 MCP 失败: {e}"))?;
-        stdin.flush().map_err(|e| format!("flush 失败: {e}"))
-    }
-
-    fn post_http(&mut self, msg: &Value) -> Result<String, String> {
-        let (url, headers, session_id) = match &self.transport {
-            Transport::Http(t) => (t.url.clone(), t.headers.clone(), t.session_id.clone()),
-            _ => return Err("不是 HTTP transport".into()),
-        };
-        let body = serde_json::to_string(msg).map_err(|e| e.to_string())?;
-        let mut req = ureq::post(&url)
-            .timeout(Duration::from_secs(120))
-            .set("Content-Type", "application/json");
-        for (k, v) in headers {
-            req = req.set(&k, &v);
-        }
-        if !session_id.is_empty() {
-            req = req.set("Mcp-Session-Id", &session_id);
-        }
-        let resp = req.send_string(&body).map_err(|e| {
-            match e {
-                ureq::Error::Status(code, r) => {
-                    let text = r.into_string().unwrap_or_default();
-                    format!("MCP HTTP {code}: {}", text.chars().take(600).collect::<String>())
-                }
-                other => format!("MCP HTTP 请求失败: {other}"),
-            }
-        })?;
-        if let Some(sid) = resp.header("Mcp-Session-Id") {
-            if let Transport::Http(t) = &mut self.transport {
-                t.session_id = sid.to_string();
-            }
-        }
-        resp.into_string().map_err(|e| format!("读 MCP HTTP 响应失败: {e}"))
-    }
-
-    fn read_sse_messages(text: &str, want_id: u64) -> Result<Value, String> {
-        let mut data: Vec<String> = Vec::new();
-        let mut last_json = Value::Null;
-        let consume = |data: &mut Vec<String>| -> Option<Value> {
-            if data.is_empty() { return None; }
-            let payload = data.drain(..).collect::<Vec<_>>().join("\n");
-            serde_json::from_str::<Value>(&payload)
-                .ok()
-                .and_then(|v| { if v.get("id").and_then(|x| x.as_u64()) == Some(want_id) { Some(v) } else { None } })
-        };
-        for line in text.lines() {
-            if let Some(rest) = line.strip_prefix("data:") {
-                data.push(rest.trim_start().to_string());
-            } else if line.trim().is_empty() {
-                if let Some(v) = consume(&mut data) { return Ok(v); }
-            }
-        }
-        if let Some(v) = consume(&mut data) { return Ok(v); }
-        if let Ok(v) = serde_json::from_str::<Value>(text.trim()) {
-            if v.get("id").and_then(|x| x.as_u64()) == Some(want_id) { return Ok(v); }
-            last_json = v;
-        }
-        if last_json.is_null() {
-            Err("MCP HTTP 响应里没有 JSON-RPC 消息".into())
+        if lines.trim().is_empty() {
+            String::new()
         } else {
-            Ok(last_json)
+            format!("\nMCP stderr:\n{lines}")
         }
     }
 
-    fn request_http(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+    // Keep protocol errors in the reply. Only transport failures invalidate a
+    // connection, and neither kind of error should cause a tools/call replay.
+    fn request(&mut self, method: &str, params: Value, until: Instant) -> Result<Value, String> {
+        if self.failed {
+            return Err("MCP 连接已失效".into());
+        }
         let id = self.next_id;
         self.next_id += 1;
         let msg = json!({"jsonrpc":"2.0","id":id,"method":method,"params":params});
-        let text = self.post_http(&msg)?;
-        let _ = timeout;
-        let reply = Self::read_sse_messages(&text, id)?;
-        if let Some(err) = reply.get("error") { return Err(format!("MCP 报错: {err}")); }
-        Ok(reply.get("result").cloned().unwrap_or(Value::Null))
-    }
-
-    fn request_stdio(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send_stdio(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))?;
-        let start = Instant::now();
-        loop {
-            let left = timeout.saturating_sub(start.elapsed());
-            if left.is_zero() { return Err(format!("{method} 超时{}", self.stderr_tail_text())); }
-            if crate::agent::stop_requested() {
-                return Err("用户停止了这次 MCP 调用".into());
-            }
-            let Transport::Stdio(t) = &self.transport else { return Err("不是 stdio transport".into()); };
-            let line = {
-                let rx = t.rx.lock().map_err(|_| "MCP stdout mutex".to_string())?;
-                match rx.recv_timeout(left.min(Duration::from_millis(100))) {
-                    Ok(line) => line,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                        return Err(format!("MCP 进程提前退出{}", self.stderr_tail_text()))
+        match &mut self.transport {
+            Transport::Http(t) => t.exchange(msg, Some(id), until),
+            Transport::Stdio(t) => {
+                t.send(&msg, until)?;
+                loop {
+                    let line = receive(&t.rx, until);
+                    let line = match line {
+                        Ok(line) => line,
+                        Err(e) => return Err(format!("{method} {e}{}", self.stderr_tail_text())),
+                    };
+                    if let Ok(v) = serde_json::from_str::<Value>(line.trim()) {
+                        if matches_reply(&v, id) {
+                            return Ok(v);
+                        }
                     }
                 }
-            };
-            let t = line.trim();
-            if t.is_empty() { continue; }
-            if let Ok(v) = serde_json::from_str::<Value>(t) {
-                if v.get("id").and_then(|x| x.as_u64()) != Some(id) { continue; }
-                if let Some(err) = v.get("error") { return Err(format!("MCP 报错: {err}")); }
-                return Ok(v.get("result").cloned().unwrap_or(Value::Null));
             }
         }
     }
 
-    fn request(&mut self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+    #[cfg(test)]
+    fn handshake(&mut self) -> Result<Value, String> {
+        self.handshake_until(Instant::now() + PROBE_TIMEOUT)
+    }
+
+    fn handshake_until(&mut self, until: Instant) -> Result<Value, String> {
+        let version = match self.transport {
+            Transport::Http(_) => "2025-11-25",
+            Transport::Stdio(_) => PROTOCOL_VERSION,
+        };
+        let info=rpc_result(self.request(
+            "initialize",
+            json!({"protocolVersion":version,"capabilities":{},"clientInfo":{"name":"KDock","version":env!("CARGO_PKG_VERSION")}}),
+            until,
+        )?)?;
+        if !info.is_object() {
+            return Err("MCP initialize 响应无效".into());
+        }
+        let notify = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        match &mut self.transport {
+            Transport::Http(t) => {
+                t.negotiated(&info)?;
+                t.exchange(notify, None, until)?;
+            }
+            Transport::Stdio(t) => t.send(&notify, until)?,
+        }
+        Ok(info)
+    }
+
+    #[cfg(test)]
+    fn tools(&mut self) -> Result<Vec<Value>, String> {
+        self.tools_until(Instant::now() + PROBE_TIMEOUT)
+            .map(|list| list.tools)
+    }
+
+    fn tools_until(&mut self, until: Instant) -> Result<ToolList, String> {
+        let mut params = json!({});
+        let mut tools = ToolList::default();
+        let mut cursors = std::collections::HashSet::new();
+        loop {
+            let page = rpc_result(self.request("tools/list", params, until)?)?;
+            let items = page["tools"]
+                .as_array()
+                .ok_or("MCP tools/list 缺少工具数组")?;
+            tools.extend(items);
+            if page["nextCursor"].is_null() {
+                return Ok(tools);
+            }
+            let cursor = page["nextCursor"].as_str().ok_or("MCP 分页标记无效")?;
+            if cursor.is_empty() {
+                return Ok(tools);
+            }
+            if cursors.len() >= 100 || !cursors.insert(cursor.to_owned()) {
+                return Err("MCP 工具分页过多或重复".into());
+            }
+            params = json!({"cursor":cursor});
+        }
+    }
+}
+
+fn valid_tool(t: &Value) -> bool {
+    let schema = &t["inputSchema"];
+    t["name"].as_str().is_some_and(|n| !n.trim().is_empty())
+        && schema.is_object()
+        && schema["type"] == "object"
+        && schema.get("properties").is_none_or(Value::is_object)
+        && schema.get("required").is_none_or(|r| {
+            r.as_array()
+                .is_some_and(|names| names.iter().all(Value::is_string))
+        })
+}
+
+#[derive(Clone, Debug, Default)]
+struct ToolList {
+    tools: Vec<Value>,
+    rejected: usize,
+}
+
+impl ToolList {
+    fn extend(&mut self, items: &[Value]) {
+        for item in items {
+            if valid_tool(item) {
+                self.tools.push(item.clone());
+            } else {
+                self.rejected += 1;
+            }
+        }
+    }
+}
+
+const PROBE_TIMEOUT: Duration = Duration::from_secs(20);
+const CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+// Waiting for another request must not start a fresh timeout or cause a
+// second call after the original waiter's deadline has passed.
+fn lock_until<T>(mutex: &Mutex<T>, until: Instant) -> Result<std::sync::MutexGuard<'_, T>, String> {
+    loop {
         if crate::agent::stop_requested() {
             return Err("用户停止了这次 MCP 调用".into());
         }
-        match self.transport {
-            Transport::Http(_) => self.request_http(method, params, timeout),
-            Transport::Stdio(_) => self.request_stdio(method, params, timeout),
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("MCP 等待连接锁超时，未发送请求".into());
         }
-    }
-
-    fn notify_http_initialized(&mut self) -> Result<(), String> {
-        let text = self.post_http(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
-        let _ = text;
-        Ok(())
-    }
-
-    fn notify_stdio_initialized(&mut self) -> Result<(), String> {
-        self.send_stdio(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}))
-    }
-
-    fn handshake(&mut self) -> Result<Value, String> {
-        let r = self.request(
-            "initialize",
-            json!({
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "KDock", "version": "0.1.0"}
-            }),
-            Duration::from_secs(20),
-        )?;
-        match self.transport {
-            Transport::Http(_) => {
-                if let Transport::Http(t) = &mut self.transport { t.authenticated = true; }
-                let _ = self.notify_http_initialized();
+        match mutex.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err("MCP 连接锁不可用".into()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(remaining.min(Duration::from_millis(10)))
             }
-            Transport::Stdio(_) => { let _ = self.notify_stdio_initialized(); }
         }
-        Ok(r)
-    }
-
-    fn tools(&mut self) -> Result<Vec<Value>, String> {
-        let r = self.request("tools/list", json!({}), Duration::from_secs(20))?;
-        Ok(r.get("tools").and_then(|t| t.as_array()).cloned().unwrap_or_default())
     }
 }
-/// 常驻 MCP 进程池：server 配置 + filesystem extra roots 作为 key。
-static CLIENTS: LazyLock<Mutex<std::collections::HashMap<String, std::sync::Arc<Mutex<Client>>>>> =
-    LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+type SharedClient = Arc<Mutex<Client>>;
+
+struct Entry {
+    client: SharedClient,
+    roots: Option<Vec<String>>,
+}
+
+#[derive(Default)]
+struct Pool {
+    clients: std::collections::HashMap<String, Entry>,
+    generation: u64,
+}
+
+static CLIENTS: LazyLock<Mutex<Pool>> = LazyLock::new(|| Mutex::new(Pool::default()));
 
 fn client_key(srv: &McpServer) -> String {
-    let roots = EXTRA_ROOTS
-        .lock()
-        .map(|g| g.join("|"))
-        .unwrap_or_default();
-    // 远程 HTTP 的 tools/list 可能每次探测都会变；连接池只按真正影响进程/端点的字段建 key，
-    // 否则一次探测失败会把刚建好的会话丢掉。
-    let endpoint = if srv.command.trim().is_empty() { srv.url.clone().unwrap_or_default() } else { format!("{} {:?}", srv.command, srv.args) };
-    format!("{}|{}|roots={roots}|headers={:?}|env={:?}", srv.id, endpoint, srv.headers, srv.env)
+    // A workspace switch replaces the filesystem process in this slot.
+    // Environment variables, headers and arguments still isolate distinct servers.
+    serde_json::to_string(&(
+        &srv.id,
+        &srv.command,
+        &srv.args,
+        &srv.url,
+        &srv.headers,
+        &srv.env,
+    ))
+    .expect("serializing plain MCP config")
 }
 
-fn client_for(srv: &McpServer) -> Result<std::sync::Arc<Mutex<Client>>, String> {
+fn filesystem_roots(srv: &McpServer, workspace: Option<&std::path::Path>) -> Option<Vec<String>> {
+    if srv.command.trim().is_empty()
+        || !std::iter::once(&srv.command)
+            .chain(&srv.args)
+            .any(|s| s.to_ascii_lowercase().contains("server-filesystem"))
+    {
+        return None;
+    }
+    let dirs = workspace
+        .map(|p| vec![p.to_string_lossy().into_owned()])
+        .unwrap_or_else(|| EXTRA_ROOTS.lock().map(|g| g.clone()).unwrap_or_default());
+    Some(
+        dirs.into_iter()
+            .filter(|r| {
+                !r.trim().is_empty()
+                    && !srv
+                        .args
+                        .iter()
+                        .any(|a| a.trim().eq_ignore_ascii_case(r.trim()))
+            })
+            .collect(),
+    )
+}
+
+fn client_for(
+    srv: &McpServer,
+    workspace: Option<&std::path::Path>,
+    until: Instant,
+) -> Result<SharedClient, String> {
     let key = client_key(srv);
-    if let Ok(g) = CLIENTS.lock() {
-        if let Some(c) = g.get(&key) {
-            return Ok(c.clone());
+    let (generation, roots, old) = {
+        let mut pool = lock_until(&CLIENTS, until)?;
+        let roots = filesystem_roots(srv, workspace);
+        if let Some(e) = pool.clients.get(&key) {
+            if e.roots == roots {
+                return Ok(e.client.clone());
+            }
+        }
+        (pool.generation, roots, pool.clients.remove(&key))
+    };
+    drop(old);
+    let mut client = if srv.command.trim().is_empty() {
+        Client::spawn_http(srv)?
+    } else {
+        Client::spawn_stdio(srv, roots.as_deref().unwrap_or_default())?
+    };
+    client.info = client.handshake_until(until.min(Instant::now() + PROBE_TIMEOUT))?;
+    let client = Arc::new(Mutex::new(client));
+    let mut pool = lock_until(&CLIENTS, until)?;
+    if generation == pool.generation {
+        let e = pool.clients.entry(key).or_insert_with(|| Entry {
+            client: client.clone(),
+            roots: roots.clone(),
+        });
+        if e.roots == roots {
+            return Ok(e.client.clone());
         }
     }
-    let mut c = Client::spawn(srv)?;
-    let info = c.handshake()?;
-    c.info = info;
-    let arc = std::sync::Arc::new(Mutex::new(c));
-    if let Ok(mut g) = CLIENTS.lock() {
-        g.insert(key, arc.clone());
-    }
-    Ok(arc)
+    // An in-flight call can finish in its own workspace without repopulating
+    // the pool with stale configuration after a switch or shutdown.
+    Ok(client)
 }
 
-fn drop_client(srv: &McpServer) {
-    if let Ok(mut g) = CLIENTS.lock() {
-        g.remove(&client_key(srv));
+fn drop_client(srv: &McpServer, client: &SharedClient) {
+    let key = client_key(srv);
+    if let Ok(mut pool) = CLIENTS.lock() {
+        if pool
+            .clients
+            .get(&key)
+            .is_some_and(|e| Arc::ptr_eq(&e.client, client))
+        {
+            pool.clients.remove(&key);
+        }
     }
 }
 
 pub fn shutdown_all() {
-    if let Ok(mut g) = CLIENTS.lock() {
-        g.clear(); // Drop 会 kill + wait 子进程
+    if let Ok(mut pool) = CLIENTS.lock() {
+        pool.generation = pool.generation.wrapping_add(1);
+        let old = std::mem::take(&mut pool.clients);
+        drop(pool);
+        drop(old);
     }
 }
 
-/// 连一次，返回 (serverInfo, tools)
 pub fn probe(srv: &McpServer) -> Result<(Value, Vec<Value>), String> {
-    let c = client_for(srv)?;
-    let mut g = c.lock().map_err(|_| "MCP client mutex".to_string())?;
-    let info = g.info.clone();
-    let tools = g.tools()?;
-    Ok((info, tools))
-}
-
-/// 调一个工具，把 content 拼成文本
-pub fn call_tool(srv: &McpServer, tool: &str, args: &Value) -> Result<String, String> {
-    call_with_workspace(srv,tool,args,None)
-}
-
-fn call_with_workspace(srv:&McpServer,tool:&str,args:&Value,workspace:Option<&std::path::Path>)->Result<String,String>{
-    enum CallOutcome {
-        Ok(String),
-        ToolErr(String),
-        TransportErr(String),
+    let (info, list) = probe_until(srv, Instant::now() + PROBE_TIMEOUT)?;
+    if list.tools.is_empty() && list.rejected != 0 {
+        return Err("MCP 工具清单缺少有效名称或合法 inputSchema".into());
     }
-    let call = |c: std::sync::Arc<Mutex<Client>>| -> CallOutcome {
-        let Ok(mut g) = c.lock() else {
-            return CallOutcome::TransportErr("MCP client mutex".to_string());
-        };
-        match g.request(
-            "tools/call",
-            json!({"name": tool, "arguments": args}),
-            Duration::from_secs(120),
-        ) {
-            Ok(r) => {
-                let text = render_content(&r,workspace);
-                if r.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) {
-                    CallOutcome::ToolErr(text)
-                } else {
-                    CallOutcome::Ok(text)
-                }
-            }
-            Err(e) => {
-                if e.starts_with("MCP 错误") {
-                    CallOutcome::ToolErr(e)
-                } else {
-                    CallOutcome::TransportErr(e)
-                }
-            }
+    Ok((info, list.tools))
+}
+
+fn probe_until(srv: &McpServer, until: Instant) -> Result<(Value, ToolList), String> {
+    let c = client_for(srv, None, until)?;
+    let mut client = lock_until(&c, until)?;
+    match client.tools_until(until) {
+        Ok(list) => Ok((client.info.clone(), list)),
+        Err(e) => {
+            client.failed = true;
+            drop_client(srv, &c);
+            Err(e)
+        }
+    }
+}
+
+pub fn call_tool(srv: &McpServer, tool: &str, args: &Value) -> Result<String, String> {
+    call_with_workspace(srv, tool, args, None)
+}
+
+fn call_with_workspace(
+    srv: &McpServer,
+    tool: &str,
+    args: &Value,
+    workspace: Option<&std::path::Path>,
+) -> Result<String, String> {
+    call_until(srv, tool, args, workspace, Instant::now() + CALL_TIMEOUT)
+}
+
+fn call_until(
+    srv: &McpServer,
+    tool: &str,
+    args: &Value,
+    workspace: Option<&std::path::Path>,
+    until: Instant,
+) -> Result<String, String> {
+    let c = client_for(srv, workspace, until)?;
+    let mut client = lock_until(&c, until)?;
+    let reply = client.request("tools/call", json!({"name":tool,"arguments":args}), until);
+    let reply = match reply {
+        Ok(v) => v,
+        Err(e) => {
+            client.failed = true;
+            drop_client(srv, &c);
+            return Err(format!("{e}。工具执行结果不确定，未自动重发"));
         }
     };
-    let c = client_for(srv)?;
-    match call(c) {
-        CallOutcome::Ok(v) => Ok(v),
-        CallOutcome::ToolErr(e) => Err(e),
-        CallOutcome::TransportErr(e) => {
-            if crate::agent::stop_requested() {
-                return Err(e);
-            }
-            // 仅在传输/会话断开时丢弃旧连接并重连一次，避免对非幂等工具的正常业务报错重复执行。
-            drop_client(srv);
-            let c = client_for(srv)?;
-            match call(c) {
-                CallOutcome::Ok(v) => Ok(v),
-                CallOutcome::ToolErr(e2) | CallOutcome::TransportErr(e2) => {
-                    Err(format!("{e}；重连后仍失败：{e2}"))
-                }
-            }
-        }
+    drop(client);
+    let r = rpc_result(reply)?;
+    let text = render_content(&r, workspace);
+    if r.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+        Err(text)
+    } else {
+        Ok(text)
     }
 }
 
-fn render_content(result: &Value, workspace:Option<&std::path::Path>) -> String {
+fn render_content(result: &Value, workspace: Option<&std::path::Path>) -> String {
     if let Some(arr) = result.get("content").and_then(|c| c.as_array()) {
         let mut out = Vec::new();
         for item in arr {
             match item.get("type").and_then(|t| t.as_str()) {
-                Some("text") => out.push(item.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string()),
+                Some("text") => out.push(
+                    item.get("text")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                ),
                 Some("image") if workspace.is_some() => {
                     use base64::Engine;
-                    let img=item["data"].as_str().filter(|s|s.len()<=12_000_000)
-                        .and_then(|s|base64::engine::general_purpose::STANDARD.decode(s).ok());
-                    let path=img.and_then(|bytes|{
-                        let name=match image::guess_format(&bytes).ok()? {
-                            image::ImageFormat::Png=>"mcp.png",
-                            image::ImageFormat::Jpeg=>"mcp.jpg",
-                            _=>return None
+                    let img = item["data"]
+                        .as_str()
+                        .filter(|s| s.len() <= 12_000_000)
+                        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok());
+                    let path = img.and_then(|bytes| {
+                        let name = match image::guess_format(&bytes).ok()? {
+                            image::ImageFormat::Png => "mcp.png",
+                            image::ImageFormat::Jpeg => "mcp.jpg",
+                            _ => return None,
                         };
-                        super::materials::attach(workspace?,name,&bytes).ok()
+                        super::materials::attach(workspace?, name, &bytes).ok()
                     });
                     out.push(match path {
                         Some(p)=>format!("MCP 图片已保存，可调用 image_ocr 读取文字，或让用户确认视觉输入 [{p}#p1]"),
                         None=>"MCP image is invalid, unsupported or too large".into(),
                     });
                 }
-                Some("resource") if item["resource"]["text"].is_string()=>out.push(item["resource"]["text"].as_str().unwrap_or_default().to_string()),
+                Some("resource") if item["resource"]["text"].is_string() => out.push(
+                    item["resource"]["text"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                ),
                 Some(other) => out.push(format!("[{other} 内容]")),
                 None => out.push(item.to_string()),
             }
@@ -676,7 +837,17 @@ static TOOL_NAME_MAP: LazyLock<Mutex<BTreeMap<String, (String, String)>>> =
 
 /// 给模型用的工具名：mcp__<server>__<tool>（跟别处一样用双下划线分段）
 pub fn tool_full_name(server_id: &str, tool: &str) -> String {
-    let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect::<String>();
+    let clean = |s: &str| {
+        s.chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect::<String>()
+    };
     let full = format!("mcp__{}__{}", clean(server_id), clean(tool));
     if let Ok(mut map) = TOOL_NAME_MAP.lock() {
         map.insert(full.clone(), (server_id.to_string(), tool.to_string()));
@@ -702,7 +873,10 @@ pub fn tool_schemas(srv: &McpServer, tools: &[Value]) -> Vec<Value> {
         .filter_map(|t| {
             let name = t.get("name").and_then(|v| v.as_str())?;
             let desc = t.get("description").and_then(|v| v.as_str()).unwrap_or("");
-            let schema = t.get("inputSchema").cloned().unwrap_or(json!({"type":"object","properties":{}}));
+            if !valid_tool(t) {
+                return None;
+            }
+            let schema = &t["inputSchema"];
             Some(json!({"type":"function","function":{
                 "name": tool_full_name(&srv.id, name),
                 "description": format!("[MCP:{}] {desc}", srv.name),
@@ -724,16 +898,22 @@ mod tests {
             "serverUrl": "https://mcp.exa.ai/mcp",
             "headers": {"Authorization": "Bearer test"},
             "enabled": true
-        })).unwrap();
+        }))
+        .unwrap();
         assert_eq!(srv.url.as_deref(), Some("https://mcp.exa.ai/mcp"));
-        assert_eq!(srv.headers.get("Authorization").map(String::as_str), Some("Bearer test"));
+        assert_eq!(
+            srv.headers.get("Authorization").map(String::as_str),
+            Some("Bearer test")
+        );
         assert!(srv.command.is_empty());
     }
 
     #[test]
     fn parses_sse_jsonrpc_data_frame() {
-        let text = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n\n";
-        let v = Client::read_sse_messages(text, 2).unwrap();
+        let text =
+            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[]}}\n\n";
+        let v = http::stream_reply(text.as_bytes(), 2, Instant::now() + Duration::from_secs(1))
+            .unwrap();
         assert_eq!(v["id"], 2);
         assert!(v["result"]["tools"].as_array().unwrap().is_empty());
     }
@@ -741,23 +921,40 @@ mod tests {
     #[test]
     fn remote_url_is_not_a_local_command() {
         let srv = McpServer {
-            id: "remote".into(), name: "Remote".into(), command: String::new(),
-            args: Vec::new(), env: BTreeMap::new(),
+            id: "remote".into(),
+            name: "Remote".into(),
+            command: String::new(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
             url: Some("https://example.invalid/mcp".into()),
-            headers: BTreeMap::new(), enabled: true,
+            headers: BTreeMap::new(),
+            enabled: true,
         };
         assert!(srv.command.is_empty() && srv.url.is_some());
     }
 }
-/// 当前所有启用 server 的工具（带缓存到内存的意图：调用方自己管缓存）
-pub fn all_tool_schemas(app: &AppHandle) -> Vec<Value> {
+fn collect_schemas(
+    servers: &[McpServer],
+    mut list: impl FnMut(&McpServer) -> Result<ToolList, String>,
+) -> (Vec<Value>, bool) {
     let mut out = Vec::new();
-    for srv in load(app).into_iter().filter(|s| s.enabled) {
-        if let Ok((_info, tools)) = probe(&srv) {
-            out.extend(tool_schemas(&srv, &tools));
+    let mut complete = true;
+    for srv in servers.iter().filter(|s| s.enabled) {
+        match list(srv) {
+            Ok(list) if !list.tools.is_empty() => {
+                let current = tool_schemas(srv, &list.tools);
+                complete &= list.rejected == 0 && current.len() == list.tools.len();
+                out.extend(current);
+            }
+            _ => complete = false,
         }
     }
-    out
+    let cacheable = complete && !out.is_empty();
+    (out, cacheable)
+}
+
+fn list_tools(srv: &McpServer) -> Result<ToolList, String> {
+    probe_until(srv, Instant::now() + PROBE_TIMEOUT).map(|(_, list)| list)
 }
 
 /// MCP 工具清单缓存：(配置指纹, 写入时间, 工具 schema)
@@ -778,9 +975,10 @@ pub fn invalidate_cache() {
 ///   1. 每轮都 spawn 一遍 MCP 服务太贵 —— `npx` 那种握手要好几秒，直接拖慢每一轮；
 ///   2. 更要紧的是**前缀缓存命中率**：tools 定义在 prompt 的**前缀**里，
 ///      只要有一处字段/顺序不同，DeepSeek 的自动前缀缓存就从这里开始全部失效。
-///      所以按"配置内容指纹 + 10 分钟"复用同一份，顺序也排死（按工具名排序）。
+///      所以按"配置内容指纹 + 60 分钟"复用同一份，顺序也排死（按工具名排序）。
 pub fn all_tool_schemas_cached(app: &AppHandle) -> (Vec<Value>, bool) {
-    let key = serde_json::to_string(&load(app)).unwrap_or_default();
+    let servers = load(app);
+    let key = serde_json::to_string(&servers).unwrap_or_default();
     if let Ok(g) = TOOLS_CACHE.lock() {
         if let Some((k, at, v)) = g.as_ref() {
             // 10 分钟 → 60 分钟：工具清单在 prompt 前缀里，刷新一次整段前缀缓存就作废，
@@ -791,7 +989,7 @@ pub fn all_tool_schemas_cached(app: &AppHandle) -> (Vec<Value>, bool) {
             }
         }
     }
-    let mut v = all_tool_schemas(app);
+    let (mut v, cacheable) = collect_schemas(&servers, list_tools);
     // 顺序排死：两次请求的工具顺序不同 = 前缀缓存全废
     v.sort_by_key(|t| {
         t.get("function")
@@ -800,8 +998,10 @@ pub fn all_tool_schemas_cached(app: &AppHandle) -> (Vec<Value>, bool) {
             .unwrap_or("")
             .to_string()
     });
-    if let Ok(mut g) = TOOLS_CACHE.lock() {
-        *g = Some((key, Instant::now(), v.clone()));
+    if cacheable {
+        if let Ok(mut g) = TOOLS_CACHE.lock() {
+            *g = Some((key, Instant::now(), v.clone()));
+        }
     }
     (v, true)
 }
@@ -825,15 +1025,22 @@ pub fn describe(app: &AppHandle, id: &str) -> Result<String, String> {
 }
 
 /// 让 agent 调用的入口：`mcp__<server>__<tool>`
-pub fn call_by_full_name(app: &AppHandle, full: &str, args: &Value, workspace:&std::path::Path) -> Result<String, String> {
+pub fn call_by_full_name(
+    app: &AppHandle,
+    full: &str,
+    args: &Value,
+    workspace: &std::path::Path,
+) -> Result<String, String> {
     let (sid, tool) = parse_tool_name(full).ok_or_else(|| format!("不是 MCP 工具名: {full}"))?;
     let srv = find(app, &sid).ok_or_else(|| format!("没有配置 MCP 服务 {sid}"))?;
-    call_with_workspace(&srv, &tool, args,Some(workspace))
+    call_with_workspace(&srv, &tool, args, Some(workspace))
 }
 
 /// 让前端知道 MCP 配置目录在哪
 pub fn dir_hint(app: &AppHandle) -> String {
-    mcp_path(app).map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+    mcp_path(app)
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 #[test]
@@ -845,6 +1052,12 @@ fn image_result_is_local_and_not_in_prompt() {
     let result = json!({"content":[{"type":"image","data":data},{"type":"resource","resource":{"text":"caption"}}]});
     let output = render_content(&result, Some(dir.path()));
     assert!(output.contains("caption") && !output.contains(&data));
-    let path = output.split_once('[').unwrap().1.split_once("#p1]").unwrap().0;
-    assert_eq!(std::fs::read(dir.path().join(path)).unwrap(),image);
+    let path = output
+        .split_once('[')
+        .unwrap()
+        .1
+        .split_once("#p1]")
+        .unwrap()
+        .0;
+    assert_eq!(std::fs::read(dir.path().join(path)).unwrap(), image);
 }
