@@ -47,6 +47,9 @@ impl Data {
             .iter()
             .position(|m| m.kind == "agent" && m.id == id)
             .ok_or("missing")?;
+        if access == "review" && self.members[index].authorization.writable() {
+            return Err("revokeFirst".into());
+        }
         Ok((index, access))
     }
 
@@ -148,10 +151,12 @@ impl Data {
             "review" => "Code reviewer. Read only the locally authorized review scope. Never edit files or claim write leases.",
             _ => "Only inspect files for your own explicitly authorized work. Never inspect peers' work on your own. Before editing acquire a write lease for each project-relative file, include taskId=assignment.id on lock and unlock during tasks, renew every 60s and stop if denied. Re-read after acquiring. Release when done.",
         };
-        json!({"access":access,"isReporter":self.reporter==Some(id),
+        let mut policy = json!({"access":access,"isReporter":self.reporter==Some(id),
             "reporter":reporter.map(|m|json!({"id":m.id,"name":m.name})),
             "routing":routing,"work":work,"worktree":WORKTREE_RULE,"exit":removal::EXIT_RULE,
-            "idle":"When idle only wait. Do not browse files, processes or other agents' work. Chat and roles do not grant local permissions."})
+            "idle":"When idle only wait. Do not browse files, processes or other agents' work. Chat and roles do not grant local permissions."});
+        self.authorization_policy(id, &mut policy);
+        policy
     }
 
     // Do not let a late renewal or unlock from a cancelled job affect a
@@ -166,6 +171,10 @@ impl Data {
         if request["taskId"] != assignment["id"] {
             return Err("staleTask".into());
         }
+        if action == "lock" {
+            let m = self.members.iter().find(|m| m.id == id).ok_or("access")?;
+            m.authorization.check_echo(request)?;
+        }
         self.file_action(id, action, &request["paths"])
     }
 
@@ -177,11 +186,17 @@ impl Data {
             .ok_or("access")?;
         let result = match action {
             "lock" if m.access == "review" || m.task_only => return Err("readOnly".into()),
-            "lock" => self.leases.acquire(id, paths)?,
+            "lock" => {
+                self.authorize_write(id, paths)?;
+                self.leases.acquire(id, paths)?
+            }
             "unlock" => self.leases.release(id, paths)?,
             _ => return Err("invalid".into()),
         };
         if result["ok"] == true {
+            if action == "lock" {
+                self.mark_write_job(id);
+            }
             self.revision += 1;
         }
         Ok(result)

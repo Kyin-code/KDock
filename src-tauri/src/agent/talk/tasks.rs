@@ -7,6 +7,7 @@ pub(super) struct Job {
     name: String,
     brief: String,
     files: Value,
+    writing: bool,
     pub(super) status: &'static str,
     updated: Option<Instant>,
     stop: Arc<AtomicBool>,
@@ -32,6 +33,7 @@ impl Job {
             name: field(v, "name").to_owned(),
             brief: field(v, "brief").to_owned(),
             files: v["files"].clone(),
+            writing: false,
             status,
             updated: None,
             stop: Arc::new(AtomicBool::new(false)),
@@ -115,6 +117,7 @@ impl Data {
             if ids.len() != 1 || !writer || self.has_work(owner) {
                 return Err("writer".into());
             }
+            self.authorize_write(owner, files)?;
             let lock = self.leases.reserve(owner, files)?;
             if lock["ok"] != true {
                 return Err("conflict".into());
@@ -146,6 +149,7 @@ impl Data {
                 name: agent.name.clone(),
                 brief: brief.into(),
                 files: files.clone(),
+                writing: files.as_array().is_some_and(|v| !v.is_empty()),
                 status: "queued",
                 updated: None,
                 stop: Arc::new(AtomicBool::new(false)),
@@ -236,6 +240,33 @@ impl Data {
             }
         }
     }
+    pub(super) fn mark_write_job(&mut self, owner: u64) {
+        if let Some(job) = self
+            .jobs
+            .iter_mut()
+            .find(|j| j.owner == owner && j.active())
+        {
+            job.writing = true;
+        }
+    }
+
+    pub(super) fn has_write_job(&self, owner: u64) -> bool {
+        self.jobs
+            .iter()
+            .any(|j| j.owner == owner && j.active() && j.writing)
+    }
+
+    pub(super) fn cancel_writes(&mut self, owner: u64) {
+        // Only the active head can have a reservation or a temporary lease.
+        // A queued read-only successor must not be cancelled with its writer.
+        if let Some(job) = self.jobs.iter().find(|j| j.owner == owner && j.active()) {
+            if job.writing || self.leases.has_owner(owner) {
+                self.cancel_jobs(Some(owner), Some(job.id), "cancelled");
+            }
+        }
+        self.leases.drop_owner(owner);
+    }
+
     pub(super) fn touch(&mut self, id: u64) {
         if let Some(m) = self.members.iter_mut().find(|m| m.id == id) {
             m.seen = Instant::now();
@@ -269,6 +300,8 @@ impl Data {
                 self.revision += 1;
             }
         }
+        self.expire_invitations();
+        self.expire_authorizations();
         // Only expire the first job in each external queue. A queued successor
         // gets its own lease when it becomes eligible.
         for m in self.members.iter().filter(|m| m.kind == "agent" && m.tasks) {

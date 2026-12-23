@@ -328,83 +328,166 @@ pub fn adb_packages(serial: String, filter: Option<String>) -> Result<Vec<String
 static MIR_STOP: LazyLock<Mutex<Option<Arc<AtomicBool>>>> = LazyLock::new(|| Mutex::new(None));
 static MIR_SESSION: AtomicU64 = AtomicU64::new(0);
 
+fn wait_capture(
+    timeout: Duration,
+    stop: Option<&AtomicBool>,
+    mut finished: impl FnMut() -> Result<bool, String>,
+) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err("投屏已停止".into());
+        }
+        if start.elapsed() >= timeout {
+            return Err("截图超时，请检查设备连接".into());
+        }
+        if finished()? {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn capture_pipe(r: impl Read, limit: u64) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    r.take(limit + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > limit {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "ADB 输出超过大小限制",
+        ));
+    }
+    Ok(buf)
+}
+
+fn read_capture(
+    mut child: std::process::Child,
+    timeout: Duration,
+    stop: Option<&AtomicBool>,
+) -> Result<Vec<u8>, String> {
+    // Each pipe can block independently, including after the other reaches EOF.
+    // Never wait on a pipe reader until it and the child have both finished.
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        crate::process_guard::terminate_tree(&mut child);
+        return Err("拿不到 adb 输出".into());
+    };
+    let out = std::thread::spawn(move || capture_pipe(stdout, 64 * 1024 * 1024));
+    let err = std::thread::spawn(move || capture_pipe(stderr, 64 * 1024));
+    let mut status = None;
+    let result = wait_capture(timeout, stop, || {
+        if status.is_none() {
+            status = child
+                .try_wait()
+                .map_err(|e| format!("等待 adb 失败: {e}"))?;
+        }
+        Ok(status.is_some() && out.is_finished() && err.is_finished())
+    });
+    if let Err(reason) = result {
+        if status.is_none() {
+            crate::process_guard::terminate_tree(&mut child);
+        }
+        return Err(reason);
+    }
+    let png = out
+        .join()
+        .map_err(|_| "截图读取线程异常")?
+        .map_err(|e| format!("读截图失败: {e}"))?;
+    let error = err
+        .join()
+        .map_err(|_| "截图错误读取线程异常")?
+        .map_err(|e| format!("读 adb 错误输出失败: {e}"))?;
+    if !status.is_some_and(|s| s.success()) || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(format!(
+            "截图失败，未收到有效 PNG。{}",
+            String::from_utf8_lossy(&error).trim()
+        ));
+    }
+    Ok(png)
+}
+
+fn replace_mirror(active: &mut Option<Arc<AtomicBool>>, stop: Arc<AtomicBool>) {
+    if let Some(previous) = active.replace(stop) {
+        previous.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(windows)]
+fn begin_mirror(serial: &str) -> Result<(u64, Arc<AtomicBool>), String> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let session = {
+        let mut active = MIR_STOP.lock().expect("mirror mutex");
+        replace_mirror(&mut active, stop.clone());
+        MIR_SESSION.fetch_add(1, Ordering::Relaxed) + 1
+    };
+    // Register before the probe so stop or another start also cancels a
+    // pending probe. A late failure cannot clear the new owner's flag.
+    if let Err(e) = screencap(serial, 20_000, Some(&stop)) {
+        let mut active = MIR_STOP.lock().expect("mirror mutex");
+        if active.as_ref().is_some_and(|s| Arc::ptr_eq(s, &stop)) {
+            active.take();
+        }
+        return Err(e);
+    }
+    if stop.load(Ordering::Acquire) {
+        return Err("投屏已停止".into());
+    }
+    Ok((session, stop))
+}
+
 /// 抓一帧（PNG 字节）
-fn screencap(serial: &str, timeout_ms: u64) -> Result<Vec<u8>, String> {
+fn screencap(serial: &str, timeout_ms: u64, stop: Option<&AtomicBool>) -> Result<Vec<u8>, String> {
     let exe = adb_path()?;
     let mut c = std::process::Command::new(exe);
     let mut args = sdev(serial);
     args.extend(["exec-out".into(), "screencap -p".into()]);
-    c.args(&args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    c.args(&args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000);
     }
-    let mut child = crate::process_guard::spawn(&mut c).map_err(|e| format!("起 adb 失败: {e}"))?;
-    let mut so = child.stdout.take().ok_or("拿不到 adb 输出")?;
-    let mut se = child.stderr.take().ok_or("拿不到 adb 错误输出")?;
-    let h = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = se.read_to_end(&mut b);
-        b
-    });
-    let mut buf = Vec::with_capacity(1 << 20);
-    let t0 = Instant::now();
-    let mut tmp = [0u8; 65536];
-    loop {
-        match so.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => {
-                buf.extend_from_slice(&tmp[..n]);
-                if buf.len() > 64 * 1024 * 1024 {
-                    crate::process_guard::terminate_tree(&mut child);
-                    return Err("截图太大（超过 64 MB），放弃".into());
-                }
-            }
-            Err(e) => return Err(format!("读截图失败: {e}")),
-        }
-        if t0.elapsed().as_millis() as u64 > timeout_ms {
-            crate::process_guard::terminate_tree(&mut child);
-            return Err("截图超时（设备没反应？）".into());
-        }
-    }
-    let _ = child.wait();
-    let err = h.join().unwrap_or_default();
-    if buf.is_empty() {
-        return Err(format!("截图为空：{}", String::from_utf8_lossy(&err).trim()));
-    }
-    Ok(buf)
+    let child = crate::process_guard::spawn(&mut c).map_err(|e| format!("起 adb 失败: {e}"))?;
+    read_capture(child, Duration::from_millis(timeout_ms), stop)
 }
 
 /// 抓一帧存成 PNG（另存为…）
 #[tauri::command]
 pub fn adb_screenshot(serial: String, save_to: String) -> Result<Value, String> {
-    let png = screencap(&serial, 20_000)?;
+    let png = screencap(&serial, 20_000, None)?;
     std::fs::write(&save_to, &png).map_err(|e| format!("写 {} 失败: {e}", save_to))?;
     Ok(json!({ "bytes": png.len(), "path": save_to }))
 }
 
 #[cfg(windows)]
 #[tauri::command]
-pub fn adb_mirror_start(app: AppHandle, serial: String, fps: u32, quality: u8, scale: f32) -> Result<u64, String> {
-    adb_mirror_stop();
-    // 先确认设备在：错误早点给，别让用户对着黑屏等
-    let _ = screencap(&serial, 20_000)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    *MIR_STOP.lock().expect("mirror mutex") = Some(stop.clone());
-    let session = MIR_SESSION.fetch_add(1, Ordering::Relaxed) + 1;
+pub fn adb_mirror_start(
+    app: AppHandle,
+    serial: String,
+    fps: u32,
+    quality: u8,
+    scale: f32,
+) -> Result<u64, String> {
+    let (session, stop) = begin_mirror(&serial)?;
     let app2 = app.clone();
     let fps = fps.clamp(1, 30);
     let frame_ms = (1000 / fps.max(1)) as u64;
     let quality = quality.clamp(20, 95);
-    let scale = if scale <= 0.0 { 1.0 } else { scale.clamp(0.1, 1.0) };
+    let scale = if scale <= 0.0 {
+        1.0
+    } else {
+        scale.clamp(0.1, 1.0)
+    };
     std::thread::spawn(move || {
         loop {
-            if stop.load(Ordering::Relaxed) {
+            if stop.load(Ordering::Acquire) {
                 break;
             }
             let t0 = Instant::now();
-            match screencap(&serial, 20_000) {
+            match screencap(&serial, 20_000, Some(&stop)) {
+                _ if stop.load(Ordering::Acquire) => break,
                 Ok(png) => {
                     let img = image::load_from_memory_with_format(&png, image::ImageFormat::Png);
                     match img {
@@ -416,14 +499,21 @@ pub fn adb_mirror_start(app: AppHandle, serial: String, fps: u32, quality: u8, s
                             let rgb = if (w, h) == (fw, fh) {
                                 full
                             } else {
-                                image::imageops::resize(&full, w, h, image::imageops::FilterType::Triangle)
+                                image::imageops::resize(
+                                    &full,
+                                    w,
+                                    h,
+                                    image::imageops::FilterType::Triangle,
+                                )
                             };
                             let mut buf: Vec<u8> = Vec::with_capacity(256 * 1024);
                             use image::ImageEncoder;
-                            let ok = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality)
-                                .write_image(rgb.as_raw(), w, h, image::ColorType::Rgb8.into())
-                                .is_ok();
-                            if ok {
+                            let ok = image::codecs::jpeg::JpegEncoder::new_with_quality(
+                                &mut buf, quality,
+                            )
+                            .write_image(rgb.as_raw(), w, h, image::ColorType::Rgb8.into())
+                            .is_ok();
+                            if ok && !stop.load(Ordering::Acquire) {
                                 let _ = app2.emit(
                                     "adb://frame",
                                     json!({
@@ -433,8 +523,12 @@ pub fn adb_mirror_start(app: AppHandle, serial: String, fps: u32, quality: u8, s
                                 );
                             }
                         }
+                        Err(_) if stop.load(Ordering::Acquire) => break,
                         Err(e) => {
-                            let _ = app2.emit("adb://error", json!({ "session": session, "msg": format!("解码 PNG 失败: {e}") }));
+                            let _ = app2.emit(
+                                "adb://error",
+                                json!({ "session": session, "msg": format!("解码 PNG 失败: {e}") }),
+                            );
                         }
                     }
                 }
@@ -462,7 +556,7 @@ pub fn adb_mirror_start(_app: AppHandle, _serial: String, _fps: u32, _quality: u
 #[tauri::command]
 pub fn adb_mirror_stop() {
     if let Some(s) = MIR_STOP.lock().expect("mirror mutex").take() {
-        s.store(true, Ordering::Relaxed);
+        s.store(true, Ordering::Release);
     }
 }
 
@@ -473,12 +567,66 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+fn adb_key(value: &str) -> Result<String, String> {
+    if (1..=3).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(value.to_owned());
+    }
+    let name = value.strip_prefix("KEYCODE_").unwrap_or(value);
+    if matches!(
+        name,
+        "BACK"
+            | "HOME"
+            | "APP_SWITCH"
+            | "POWER"
+            | "VOLUME_UP"
+            | "VOLUME_DOWN"
+            | "VOLUME_MUTE"
+            | "ENTER"
+            | "DEL"
+            | "FORWARD_DEL"
+            | "SPACE"
+            | "TAB"
+            | "MENU"
+            | "ESCAPE"
+            | "DPAD_UP"
+            | "DPAD_DOWN"
+            | "DPAD_LEFT"
+            | "DPAD_RIGHT"
+            | "DPAD_CENTER"
+            | "CAMERA"
+            | "SEARCH"
+            | "WAKEUP"
+            | "SLEEP"
+            | "MEDIA_PLAY_PAUSE"
+            | "MEDIA_NEXT"
+            | "MEDIA_PREVIOUS"
+            | "MEDIA_STOP"
+    ) || (name.len() == 1 && name.as_bytes()[0].is_ascii_uppercase())
+    {
+        return Ok(format!("KEYCODE_{name}"));
+    }
+    Err("请使用已支持的 Android 按键名或 1 至 3 位数字键码".into())
+}
+
 /// 触摸 / 按键：点在投屏画面上就是它。
 /// kind: tap | swipe | key | text
 #[tauri::command]
-pub fn adb_input(serial: String, kind: String, a: Option<f64>, b: Option<f64>, c: Option<f64>, d: Option<f64>, text: Option<String>, duration: Option<u64>) -> Result<Value, String> {
+pub fn adb_input(
+    serial: String,
+    kind: String,
+    a: Option<f64>,
+    b: Option<f64>,
+    c: Option<f64>,
+    d: Option<f64>,
+    text: Option<String>,
+    duration: Option<u64>,
+) -> Result<Value, String> {
     let cmd = match kind.as_str() {
-        "tap" => format!("input tap {} {}", a.unwrap_or(0.0) as i64, b.unwrap_or(0.0) as i64),
+        "tap" => format!(
+            "input tap {} {}",
+            a.unwrap_or(0.0) as i64,
+            b.unwrap_or(0.0) as i64
+        ),
         "swipe" => format!(
             "input swipe {} {} {} {} {}",
             a.unwrap_or(0.0) as i64,
@@ -487,13 +635,17 @@ pub fn adb_input(serial: String, kind: String, a: Option<f64>, b: Option<f64>, c
             d.unwrap_or(0.0) as i64,
             duration.unwrap_or(200)
         ),
-        "key" => format!("input keyevent {}", text.unwrap_or_default()),
+        "key" => format!("input keyevent {}", adb_key(text.as_deref().unwrap_or(""))?),
         "text" => {
             // 空格在 input text 里要写成 %s，其余特殊字符让 shell 别解释
             let t = text.unwrap_or_default().replace(' ', "%s");
             format!("input text {}", sh_quote(&t))
         }
-        other => return Err(format!("不认识的输入类型：{other}（tap / swipe / key / text）")),
+        other => {
+            return Err(format!(
+                "不认识的输入类型：{other}（tap / swipe / key / text）"
+            ))
+        }
     };
     let mut args = sdev(&serial);
     args.push("shell".into());
@@ -525,15 +677,22 @@ pub fn adb_scrcpy_run(serial: String, args: Option<String>) -> Result<Value, Str
     }
     let child = crate::process_guard::spawn(&mut c).map_err(|e| format!("起 scrcpy 失败: {e}"))?;
     let pid = child.id();
-    *SCRCPY.lock().expect("scrcpy mutex") = Some(child);
+    let previous = SCRCPY.lock().expect("scrcpy mutex").replace(child);
+    if let Some(mut child) = previous {
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            crate::process_guard::terminate_tree(&mut child);
+        }
+    }
     Ok(json!({ "pid": pid, "exe": exe.to_string_lossy() }))
 }
 
 #[tauri::command]
 pub fn adb_scrcpy_stop() {
-    if let Some(mut c) = SCRCPY.lock().expect("scrcpy mutex").take() {
-        let _ = c.kill();
-        let _ = c.wait();
+    let current = SCRCPY.lock().expect("scrcpy mutex").take();
+    if let Some(mut child) = current {
+        if !matches!(child.try_wait(), Ok(Some(_))) {
+            crate::process_guard::terminate_tree(&mut child);
+        }
     }
 }
 
@@ -550,6 +709,64 @@ pub fn adb_scrcpy_state() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_stops_only_the_previous_mirror() {
+        let first = Arc::new(AtomicBool::new(false));
+        let second = Arc::new(AtomicBool::new(false));
+        let mut current = Some(first.clone());
+        replace_mirror(&mut current, second.clone());
+        assert!(first.load(Ordering::Acquire));
+        assert!(!second.load(Ordering::Acquire));
+        assert!(Arc::ptr_eq(current.as_ref().unwrap(), &second));
+    }
+
+    #[test]
+    fn capture_timeout_does_not_wait_for_a_silent_pipe() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let writer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let reader = listener.accept().unwrap().0;
+        reader
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let blocked = std::thread::spawn(move || capture_pipe(reader, 32));
+        let start = Instant::now();
+        let result = wait_capture(
+            Duration::from_millis(60),
+            None,
+            || Ok(blocked.is_finished()),
+        );
+        assert!(result.unwrap_err().contains("超时"));
+        assert!(start.elapsed() < Duration::from_secs(2));
+        drop(writer);
+        blocked.join().unwrap().unwrap();
+        let stop = AtomicBool::new(true);
+        assert!(wait_capture(Duration::from_secs(3), Some(&stop), || panic!("cancelled")).is_err());
+        assert!(capture_pipe(&b"12345"[..], 4).is_err());
+        assert_eq!(capture_pipe(&b"1234"[..], 4).unwrap(), b"1234");
+    }
+
+    #[test]
+    fn key_events_accept_only_one_known_name_or_decimal_code() {
+        for key in ["3", "4", "187", "26", "KEYCODE_HOME", "DPAD_LEFT", "A"] {
+            assert!(adb_key(key).is_ok());
+        }
+        for key in [
+            "",
+            "HOME BACK",
+            "4\r",
+            "4\n",
+            "4;",
+            "-1",
+            "1234",
+            "４",
+            "KEYCODE_",
+            "UNKNOWN_KEY",
+            " HOME",
+        ] {
+            assert!(adb_key(key).is_err());
+        }
+    }
 
     #[test]
     fn shell_quoting_survives_single_quotes() {

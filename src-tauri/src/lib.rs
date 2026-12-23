@@ -239,21 +239,15 @@ fn spawn_reconnect(
                         break;
                     }
                     let stop = Arc::new(AtomicBool::new(false));
-                    // Clear the guard before spawning the reader: an immediate
-                    // disconnect may legitimately start the next retry cycle.
-                    st.reconnecting.store(false, Ordering::SeqCst);
-                    if start_reader(app.clone(), st.clone(), conn, session, stop, None).is_ok() {
+                    if start_reader(
+                        app.clone(), st.clone(), conn, session, stop,
+                        Some(ReaderStart::Reconnected(i)),
+                    ).is_ok() {
+                        // The new reader may already have disconnected. Its
+                        // retry state and events belong to the next cycle.
                         connected = true;
-                        st.reconnect_attempt.store(0, Ordering::SeqCst);
-                        let _ = app.emit(
-                            "link://reconnected",
-                            serde_json::json!({ "slot_id": st.slot_id, "attempt": i }),
-                        );
                         drop(guard);
                         break;
-                    }
-                    if st.link_session.load(Ordering::SeqCst) == session {
-                        st.reconnecting.store(true, Ordering::SeqCst);
                     }
                     drop(guard);
                 }
@@ -2312,6 +2306,8 @@ pub struct Stats {
 #[derive(Debug, Clone, Serialize)]
 pub struct MainSlotSummary {
     pub id: u32,
+    #[serde(rename = "connectionId")]
+    pub connection_id: Option<String>,
     pub connected: bool,
     pub listening: bool,
     pub reconnecting: bool,
@@ -2345,6 +2341,8 @@ pub struct WriteAck {
 // ── 应用状态 ──────────────────────────────────────────────────
 
 pub struct AppState {
+    // A removed tab may be recreated with the same id and generation counters.
+    instance: u64,
     /// 稳定的主连接槽位编号（主连接#1, #2, ...；关闭其他槽位永不重排）。
     slot_id: u32,
     /// Serializes connection ownership changes. Reader shutdown, close and
@@ -2380,6 +2378,8 @@ pub struct AppState {
     char_counts: Mutex<(u64, u64)>,
     /// 串口/TCP 的 RX 消息分帧。UDP 始终按数据报，SSH 始终按终端。
     rx_framing: Mutex<RxFramingConfig>,
+    /// The reader and manual close drain the same tail, never a preview copy.
+    rx_framer: Mutex<RxFramer>,
     /// 前端是否处于 ASCII 交互模式：开启时 reader 切到低延迟尾包直推，消除敲字回显卡顿。
     ascii_mode: AtomicBool,
 }
@@ -2392,7 +2392,9 @@ impl Default for AppState {
 
 impl AppState {
     pub fn new(slot_id: u32) -> Self {
+        static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
         Self {
+            instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
             slot_id: slot_id.max(1),
             lifecycle: Mutex::new(()),
             op_lock: Mutex::new(()),
@@ -2413,28 +2415,101 @@ impl AppState {
             counters: Mutex::new((0, 0)),
             char_counts: Mutex::new((0, 0)),
             rx_framing: Mutex::new(RxFramingConfig::default()),
+            rx_framer: Mutex::new(RxFramer::default()),
             ascii_mode: AtomicBool::new(false),
         }
+    }
+
+    // Recheck ownership *after* locking. Close invalidates both generations,
+    // then drains under this lock, so no late read can affect another session.
+    fn reader_framer(
+        &self,
+        session: u64,
+        reader_id: u64,
+    ) -> Option<std::sync::MutexGuard<'_, RxFramer>> {
+        let framer = self.rx_framer.lock().expect("rx framer mutex");
+        (self.link_session.load(Ordering::SeqCst) == session
+            && self.reader_seq.load(Ordering::SeqCst) == reader_id)
+            .then_some(framer)
+    }
+
+    fn take_rx_tail(&self) -> Option<RxRecord> {
+        let mut framer = self.rx_framer.lock().expect("rx framer mutex");
+        (!framer.pending.is_empty()).then(|| framer.take_all())
+    }
+
+    /// Caller holds lifecycle. Never wait for a blocking socket read here.
+    fn invalidate_and_drain_reader(&self) -> Option<RxRecord> {
+        self.link_session.fetch_add(1, Ordering::SeqCst);
+        self.reader_seq.fetch_add(1, Ordering::SeqCst);
+        self.take_rx_tail()
+    }
+
+    // A listener keeps its session across peers. Keep lifecycle until the old
+    // peer's final event is queued, or skip it if the reader has been replaced.
+    fn reader_exit_guard(
+        &self,
+        session: u64,
+        reader_id: u64,
+    ) -> Option<std::sync::MutexGuard<'_, ()>> {
+        let guard = self.lifecycle.lock().expect("lifecycle mutex");
+        (self.link_session.load(Ordering::SeqCst) == session
+            && self.reader_seq.load(Ordering::SeqCst) == reader_id)
+            .then_some(guard)
+    }
+
+    fn clear_log_and_tail(&self, clear_preview: impl FnOnce()) {
+        // Serialize against natural/manual close and the next RX event. Preserve
+        // the connection's framing mode, byte counters and character counts.
+        let _lifecycle = self.lifecycle.lock().expect("lifecycle mutex");
+        let mut framer = self.rx_framer.lock().expect("rx framer mutex");
+        framer.pending.clear();
+        {
+            let _order = self.log_order.lock().expect("log order mutex");
+            self.log.lock().expect("log mutex").clear();
+        }
+        clear_preview();
     }
 
     fn is_busy(&self) -> bool {
         self.link.lock().expect("link mutex").is_some()
             || self.listener.lock().expect("listener mutex").is_some()
             || self.reconnecting.load(Ordering::Relaxed)
-            || self.closing.load(Ordering::Relaxed)
+            || self.closing.load(Ordering::Acquire)
+    }
+
+    fn connection_id(&self) -> String {
+        format!(
+            "{}-{}-{}-{}",
+            self.slot_id,
+            self.instance,
+            self.link_session.load(Ordering::SeqCst),
+            self.reader_seq.load(Ordering::SeqCst)
+        )
     }
 
     fn summary(&self) -> MainSlotSummary {
+        // A busy lifecycle can still be displayed, but cannot be confirmed
+        // for an upgrade until the UI obtains a consistent snapshot.
+        let lifecycle = self.lifecycle.try_lock().ok();
         let connected = match self.link.try_lock() {
             Ok(g) => g.is_some(),
             Err(_) => self.endpoint.lock().map(|e| e.is_some()).unwrap_or(false),
         };
         let listening = self.listener.lock().expect("listener mutex").is_some();
         let endpoint = self.endpoint.lock().expect("endpoint mutex").clone();
+        let connection_id = (lifecycle.is_some()
+            && connected
+            && endpoint.is_some()
+            && !self.closing.load(Ordering::Acquire)
+            && !self.reconnecting.load(Ordering::SeqCst))
+        .then(|| self.connection_id());
+        drop(lifecycle);
         let (tx_bytes, rx_bytes) = *self.counters.lock().expect("counters mutex");
         let log_lines = self.log.lock().expect("log mutex").len();
         MainSlotSummary {
             id: self.slot_id,
+            connection_id,
             connected,
             listening,
             reconnecting: self.reconnecting.load(Ordering::SeqCst),
@@ -2583,6 +2658,41 @@ struct RxRecord {
     ts_ms: i64,
 }
 
+/// Count the lossy UTF-8 stream, independently of framing and read boundaries.
+/// A trailing partial scalar already counts as one replacement. Re-evaluate
+/// just those 1..=3 bytes with the next read and subtract that provisional one.
+#[derive(Default)]
+struct RxCharCounter {
+    suffix: Vec<u8>,
+}
+
+impl RxCharCounter {
+    fn add(&mut self, bytes: &[u8], datagram: bool) -> u64 {
+        if datagram {
+            return String::from_utf8_lossy(bytes).chars().count() as u64;
+        }
+        let mut joined = std::mem::take(&mut self.suffix);
+        let previous = u64::from(!joined.is_empty());
+        let input = if joined.is_empty() {
+            bytes
+        } else {
+            joined.extend_from_slice(bytes);
+            &joined[..]
+        };
+        let mut count = 0;
+        let mut last_invalid = &[][..];
+        for chunk in input.utf8_chunks() {
+            count += chunk.valid().chars().count() as u64;
+            last_invalid = chunk.invalid();
+            count += u64::from(!last_invalid.is_empty());
+        }
+        if std::str::from_utf8(last_invalid).is_err_and(|e| e.error_len().is_none()) {
+            self.suffix.extend_from_slice(last_invalid);
+        }
+        count - previous
+    }
+}
+
 /// Accumulates stream bytes into RX messages without letting TX timing decide
 /// where a response starts or ends.
 #[derive(Debug, Default)]
@@ -2596,6 +2706,13 @@ struct RxFramer {
 }
 
 impl RxFramer {
+    fn set_interactive(&mut self) {
+        // SSH / ASCII prompts may have no newline. Keep splitting on lines
+        // even after an idle flush, including when switching modes mid-read.
+        self.auto_idle = false;
+        self.auto_saw_line = true;
+    }
+
     fn push(&mut self, chunk: &[u8], ts_ms: i64, mode: RxFramingMode) -> Vec<RxRecord> {
         if chunk.is_empty() {
             return Vec::new();
@@ -2748,13 +2865,71 @@ fn emit_rx_tail(app: &AppHandle, slot_id: u32, framer: &RxFramer) {
     );
 }
 
+enum ReaderStart<'a> {
+    Open(String),
+    Accepted(&'a str),
+    Reconnected(u32),
+}
+
+impl AppState {
+    /// Install the writer and publish the new connection under lifecycle.
+    /// Only after this returns can the read thread publish EOF or an error.
+    fn install_reader(
+        &self,
+        conn: Conn,
+        session: u64,
+        stop: Arc<AtomicBool>,
+        interactive: bool,
+        startup: Option<ReaderStart<'_>>,
+        mut emit: impl FnMut(&str, serde_json::Value),
+    ) -> Result<u64, String> {
+        let _lifecycle = self.lifecycle.lock().expect("lifecycle mutex");
+        if self.link_session.load(Ordering::SeqCst) != session || self.closing.load(Ordering::Acquire) {
+            return Err("连接已取消或已切换".into());
+        }
+        let mut link = self.link.lock().expect("link mutex");
+        if link.is_some() {
+            return Err("已有一个连接，请先断开".into());
+        }
+        let reader_id = self.reader_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.rx_framer.lock().expect("rx framer mutex") = RxFramer {
+            auto_saw_line: interactive,
+            ..RxFramer::default()
+        };
+        *self.reader_stop.lock().expect("stop mutex") = Some(stop);
+        *link = Some(conn);
+        drop(link);
+
+        let log_start = |line: String| {
+            let _order = self.log_order.lock().expect("log order mutex");
+            self.log.lock().expect("log mutex")
+                .push(now_ms(), Direction::Sys, line.into_bytes());
+        };
+        match startup {
+            Some(ReaderStart::Open(line)) => log_start(line),
+            Some(ReaderStart::Accepted(addr)) => {
+                log_start(format!("客户端接入 {addr}"));
+                emit("srv-client", format!("接入 {addr}").into());
+                emit("link://state", serde_json::json!({ "slot_id": self.slot_id, "state": "connected" }));
+            }
+            Some(ReaderStart::Reconnected(attempt)) => {
+                self.reconnect_attempt.store(0, Ordering::SeqCst);
+                self.reconnecting.store(false, Ordering::SeqCst);
+                emit("link://reconnected", serde_json::json!({ "slot_id": self.slot_id, "attempt": attempt }));
+            }
+            None => {}
+        }
+        Ok(reader_id)
+    }
+}
+
 fn start_reader(
     app: AppHandle,
     st: Arc<AppState>,
     conn: Conn,
     session: u64,
     stop: Arc<AtomicBool>,
-    startup_log: Option<String>,
+    startup: Option<ReaderStart<'_>>,
 ) -> Result<(), String> {
     let mut reader = conn.try_clone()?;
     let is_datagram = !conn.is_stream();
@@ -2771,30 +2946,10 @@ fn start_reader(
     reader
         .set_read_timeout(initial_poll)
         .map_err(|e| format!("设置读超时失败: {e}"))?;
-    let reader_id;
-    {
-        let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
-        if st.link_session.load(Ordering::SeqCst) != session {
-            return Err("连接已取消或已切换".into());
-        }
-        let mut link = st.link.lock().expect("link mutex");
-        if link.is_some() {
-            return Err("已有一个连接，请先断开".into());
-        }
-        reader_id = st.reader_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        *st.reader_stop.lock().expect("stop mutex") = Some(stop.clone());
-        *link = Some(conn);
-        drop(link);
-        // The reader is not spawned yet, so this startup line always precedes
-        // its first RX event. Keep lifecycle locked so close cannot interleave.
-        if let Some(line) = startup_log {
-            let _order = st.log_order.lock().expect("log order mutex");
-            st.log
-                .lock()
-                .expect("log mutex")
-                .push(now_ms(), Direction::Sys, line.into_bytes());
-        }
-    }
+    let reader_id = st.install_reader(
+        conn, session, stop.clone(), initial_interactive, startup,
+        |event, payload| { let _ = app.emit(event, payload); },
+    )?;
 
     let ep_for_reconnect = st.endpoint.lock().expect("endpoint mutex").clone();
     std::thread::spawn(move || {
@@ -2807,12 +2962,7 @@ fn start_reader(
         const MAX_PENDING: usize = 64 * 1024;
         // UDP 数据报最大 65,507 B；用 4096 B 缓冲会导致 Windows 下收到 >4KB 报文直接报 WSAEMSGSIZE 断线
         let mut buf = vec![0u8; if is_datagram { 65_535 } else { READ_CHUNK }];
-        let mut framer = RxFramer::default();
-        if initial_interactive {
-            // SSH / ASCII 交互保持按行切分，同时允许无换行提示符（如 `root@dev:~# `）在空闲时落盘与推送 link://data，
-            // 让序列器 expect 与 Agent port_read 都能读到终端提示符。
-            framer.auto_saw_line = true;
-        }
+        let mut chars = RxCharCounter::default();
         let is_serial = reader.is_serial();
         let mut last_rx = Instant::now();
         let mut last_tail_at = Instant::now();
@@ -2829,10 +2979,6 @@ fn start_reader(
             }
             let framing = *st.rx_framing.lock().expect("rx framing mutex");
             let interactive = is_terminal || st.ascii_mode.load(Ordering::Relaxed);
-            if interactive {
-                framer.auto_idle = false;
-                framer.auto_saw_line = true;
-            }
             let mode = if interactive {
                 RxFramingMode::Auto
             } else {
@@ -2860,19 +3006,17 @@ fn start_reader(
                 }
                 Ok(n) => {
                     fast_idle_streak = 0;
-                    if st.link_session.load(Ordering::SeqCst) != session
-                        || st.reader_seq.load(Ordering::SeqCst) != reader_id
-                    {
-                        break;
-                    }
                     // The timestamp belongs to the read that completed the line,
                     // not an older byte still waiting in `pending`. Otherwise a
                     // fresh response can inherit a timestamp from minutes ago.
                     let read_ts = now_ms();
+                    let Some(mut framer) = st.reader_framer(session, reader_id) else { break; };
+                    if interactive {
+                        framer.set_interactive();
+                    }
                     // 统计按"实际收到的字节"算，跟后面怎么分行无关
                     st.counters.lock().expect("counters mutex").1 += n as u64;
-                    st.char_counts.lock().expect("chars mutex").1 +=
-                        String::from_utf8_lossy(&buf[..n]).chars().count() as u64;
+                    st.char_counts.lock().expect("chars mutex").1 += chars.add(&buf[..n], is_datagram);
                     last_rx = Instant::now();
                     if is_datagram {
                         // UDP is already message-framed by the socket.
@@ -2935,6 +3079,10 @@ fn start_reader(
                         Duration::from_millis(framing.gap_ms)
                     };
                     let tail_interval = if interactive { INTERACTIVE_TAIL } else { FLUSH_IDLE };
+                    let Some(mut framer) = st.reader_framer(session, reader_id) else { break; };
+                    if interactive {
+                        framer.set_interactive();
+                    }
                     if let Some(record) = framer.take_idle(mode, last_rx.elapsed(), gap) {
                         log_rx(&app, &st, &record.data, record.ts_ms);
                         emit_rx_tail(&app, st.slot_id, &framer);
@@ -2963,43 +3111,35 @@ fn start_reader(
                 }
             }
         }
-        let (disconnected, will_reconnect) = {
-            let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
-            if st.link_session.load(Ordering::SeqCst) != session
-                || st.reader_seq.load(Ordering::SeqCst) != reader_id
-            {
-                (None, false)
-            } else {
-                if !framer.pending.is_empty() {
-                    let record = framer.take_all();
-                    log_rx(&app, &st, &record.data, record.ts_ms);
-                    emit_rx_tail(&app, st.slot_id, &framer);
-                }
-                let will_reconnect = AUTO_RECONNECT.load(Ordering::Relaxed)
-                    && matches!(ep_for_reconnect, Some(Endpoint::TcpClient { .. }));
-                let still_listening = st.listener.lock().expect("listener mutex").is_some();
-                if will_reconnect {
-                    // 在 lifecycle 锁内即刻置位 reconnecting，消除 is_busy() 瞬时为 false 的窗口
-                    st.reconnecting.store(true, Ordering::SeqCst);
-                } else if !still_listening {
-                    *st.endpoint.lock().expect("endpoint mutex") = None;
-                    *st.opened_at.lock().expect("opened mutex") = None;
-                }
-                (st.link.lock().expect("link mutex").take(), will_reconnect)
+        let (_disconnected, will_reconnect) = {
+            let Some(_lifecycle) = st.reader_exit_guard(session, reader_id) else {
+                return;
+            };
+            if let Some(record) = st.take_rx_tail() {
+                log_rx(&app, &st, &record.data, record.ts_ms);
+                emit_link_tail_clear(&app, st.slot_id);
             }
+            let will_reconnect = AUTO_RECONNECT.load(Ordering::Relaxed)
+                && matches!(ep_for_reconnect, Some(Endpoint::TcpClient { .. }));
+            let still_listening = st.listener.lock().expect("listener mutex").is_some();
+            if will_reconnect {
+                // Set before removing the link so is_busy cannot briefly report idle.
+                st.reconnecting.store(true, Ordering::SeqCst);
+            } else if !still_listening {
+                *st.endpoint.lock().expect("endpoint mutex") = None;
+                *st.opened_at.lock().expect("opened mutex") = None;
+            }
+            let Some(disconnected) = st.link.lock().expect("link mutex").take() else {
+                return;
+            };
+            // start_reader needs lifecycle to publish the next peer's connected.
+            if let Some(error) = read_error {
+                emit_link_error(&app, st.slot_id, format!("读取失败: {error}"));
+            } else {
+                emit_link_state(&app, st.slot_id, "closed");
+            }
+            (disconnected, will_reconnect)
         };
-        let Some(_) = disconnected else {
-            return;
-        };
-
-        if st.link_session.load(Ordering::SeqCst) != session {
-            return;
-        }
-        if let Some(error) = read_error {
-            emit_link_error(&app, st.slot_id, format!("读取失败: {error}"));
-        } else {
-            emit_link_state(&app, st.slot_id, "closed");
-        }
         if will_reconnect {
             if let Some(ep @ Endpoint::TcpClient { .. }) = ep_for_reconnect {
                 spawn_reconnect(app, st, ep, session, true);
@@ -3147,14 +3287,15 @@ fn open_main_inner(
                     .peer_addr()
                     .map(|a| a.to_string())
                     .unwrap_or_else(|_| "?".to_string());
-                // 先启动 reader 放入 st2.link，成功后再广播 connected，避免前端竞态读到 connected=false
+                // Publish connected after installing the link but before even
+                // a peer that closes immediately can publish its final event.
                 if let Err(e) = start_reader(
                     handle.clone(),
                     st2.clone(),
                     Conn::Tcp(stream),
                     session,
                     stop.clone(),
-                    Some(format!("客户端接入 {addr}")),
+                    Some(ReaderStart::Accepted(&addr)),
                 ) {
                     if !stop.load(Ordering::Relaxed)
                         && st2.link_session.load(Ordering::SeqCst) == session
@@ -3163,8 +3304,6 @@ fn open_main_inner(
                     }
                     continue;
                 }
-                let _ = handle.emit("srv-client", format!("接入 {addr}"));
-                emit_link_state(&handle, st2.slot_id, "connected");
                 // 等这条连接结束（reader 会在断开时把 link 清掉）；短轮询确保断开时及时释放监听 socket
                 while st2.link.lock().expect("link mutex").is_some()
                     && !stop.load(Ordering::Relaxed)
@@ -3220,7 +3359,7 @@ fn open_main_inner(
         conn,
         session,
         stop,
-        Some(format!("open {}{}", endpoint.label(), local_hint)),
+        Some(ReaderStart::Open(format!("open {}{}", endpoint.label(), local_hint))),
     ) {
         let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
         if st.link_session.load(Ordering::SeqCst) == session {
@@ -3299,8 +3438,10 @@ fn close_main_state(app: &AppHandle, st: Arc<AppState>) -> Result<String, String
         let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
         // Invalidate readers and reconnect loops first. A stale reader must not
         // clear or revive a connection after the user asked to disconnect.
-        st.link_session.fetch_add(1, Ordering::SeqCst);
-        st.reader_seq.fetch_add(1, Ordering::SeqCst);
+        if let Some(record) = st.invalidate_and_drain_reader() {
+            log_rx(app, &st, &record.data, record.ts_ms);
+        }
+        emit_link_tail_clear(app, st.slot_id);
         st.reconnecting.store(false, Ordering::SeqCst);
         st.reconnect_attempt.store(0, Ordering::SeqCst);
         if let Some(flag) = st.reader_stop.lock().expect("stop mutex").take() {
@@ -3337,19 +3478,19 @@ fn close_main_state(app: &AppHandle, st: Arc<AppState>) -> Result<String, String
         // OS handle before another open attempt can race the same COM/socket.
         std::thread::sleep(std::time::Duration::from_millis(70));
     }
-    st.closing.store(false, Ordering::SeqCst);
-
     if !had_connection {
+        st.closing.store(false, Ordering::SeqCst);
         return Err("当前没有连接".into());
     }
     let label = label.unwrap_or_else(|| "?".into());
-    emit_link_tail_clear(app, st.slot_id);
     let _order = st.log_order.lock().expect("log order mutex");
     st.log.lock().expect("log mutex").push(
         now_ms(),
         Direction::Sys,
         format!("close {label}").into_bytes(),
     );
+    // Keep reopen blocked until the old preview is cleared and the log closed.
+    st.closing.store(false, Ordering::SeqCst);
     Ok(format!("已断开 {label}"))
 }
 
@@ -3364,8 +3505,11 @@ async fn write_data(
     slot_id: Option<u32>,
 ) -> Result<WriteAck, String> {
     let is_raw = raw.unwrap_or(false);
+    // Bind before queueing: resolving the active slot in the worker could
+    // redirect a pending keystroke to a different tab or TCP peer.
+    let target = WriteTarget::capture(resolve_main_slot(&app, slot_id));
     tauri::async_runtime::spawn_blocking(move || {
-        write_main_slot(&app, slot_id, &payload, &mode, &line_ending, is_raw)
+        write_to_target(target, &payload, &mode, &line_ending, is_raw)
     })
     .await
     .map_err(|e| format!("发送任务异常: {e}"))?
@@ -3381,7 +3525,62 @@ pub(crate) fn write_main_slot(
     line_ending: &str,
     raw: bool,
 ) -> Result<WriteAck, String> {
-    let state = resolve_main_slot(app, slot_id);
+    let target = WriteTarget::capture(resolve_main_slot(app, slot_id));
+    write_to_target(target, payload, mode, line_ending, raw)
+}
+
+struct WriteTarget {
+    state: Arc<AppState>,
+    session: u64,
+    reader_id: u64,
+}
+
+impl WriteTarget {
+    fn capture(state: Arc<AppState>) -> Self {
+        // reader_seq changes on every new peer, even when the listening
+        // session survives. Sampling it first makes an intervening swap stale.
+        let reader_id = state.reader_seq.load(Ordering::SeqCst);
+        let session = state.link_session.load(Ordering::SeqCst);
+        Self { state, session, reader_id }
+    }
+
+    fn current(&self) -> bool {
+        !self.state.closing.load(Ordering::Acquire)
+            && self.state.link_session.load(Ordering::SeqCst) == self.session
+            && self.state.reader_seq.load(Ordering::SeqCst) == self.reader_id
+    }
+
+    fn record(&self, bytes: &[u8], raw: bool) -> Result<(), String> {
+        let state = &self.state;
+        let chars = String::from_utf8_lossy(bytes).chars().count() as u64;
+        // Hold lifecycle only for the commit, never for blocking transport I/O.
+        let _lifecycle = state.lifecycle.lock().expect("lifecycle mutex");
+        if !self.current() || state.link.lock().expect("link mutex").is_none() {
+            return Err("连接已断开或已切换，本次发送未写入日志".into());
+        }
+        let _order = state.log_order.lock().expect("log order mutex");
+        {
+            let mut log = state.log.lock().expect("log mutex");
+            if raw {
+                log.push_tx_coalesced(now_ms(), bytes.to_vec());
+            } else {
+                log.push(now_ms(), Direction::Tx, bytes.to_vec());
+            }
+        }
+        state.counters.lock().expect("counters mutex").0 += bytes.len() as u64;
+        state.char_counts.lock().expect("chars mutex").0 += chars;
+        Ok(())
+    }
+}
+
+fn write_to_target(
+    target: WriteTarget,
+    payload: &str,
+    mode: &str,
+    line_ending: &str,
+    raw: bool,
+) -> Result<WriteAck, String> {
+    let state = &target.state;
     // `raw = true`：ASCII 交互(终端)模式专用 —— 一个字符都不加工，原样写出去。
     // 关键是"不剥末尾换行"：终端里敲回车本来就只发一个 "\r"，
     // 如果交给 `LineEnding::encode`，它会把末尾换行当成"用户多打的回车"剥掉，
@@ -3393,6 +3592,9 @@ pub(crate) fn write_main_slot(
     }
 
     let _write_guard = state.write_lock.lock().expect("write mutex");
+    if !target.current() {
+        return Err("连接已切换，本次发送已取消".into());
+    }
     // 仅短探本槽位 op_lock（立即释放）：有独占升级/文件操作时不抢写，也不阻塞其他标签页连接。
     {
         let _op_probe = state
@@ -3400,14 +3602,13 @@ pub(crate) fn write_main_slot(
             .try_lock()
             .map_err(|_| "当前有独占连接的操作正在进行，请等待完成".to_string())?;
     }
-    let session = state.link_session.load(Ordering::SeqCst);
     // 先短暂持有 state.link 克隆写句柄后立刻释放，绝不跨阻塞写 I/O 持有 state.link 或 log_order：
     // 1) 避免 TCP 全双工收发时 log_rx 被 log_order 卡住导致死锁；
     // 2) 避免串口慢写期间阻塞读线程引发高波特率 RX 丢字节；
     // 3) 避免 SSH/TCP 写卡死时 close_main 拿不到 state.link 而无法 shutdown/kill。
     let mut writer = {
         let guard = state.link.lock().expect("link mutex");
-        if state.link_session.load(Ordering::SeqCst) != session {
+        if !target.current() {
             return Err("连接已切换，本次发送已取消".into());
         }
         let conn = guard
@@ -3415,7 +3616,7 @@ pub(crate) fn write_main_slot(
             .ok_or("还没有连接（TCP Server 需要先等客户端接入）")?;
         conn.try_clone()?
     };
-    let cancel = || state.link_session.load(Ordering::SeqCst) != session;
+    let cancel = || !target.current();
     if raw {
         writer.write_interactive_until(&bytes, cancel)
     } else {
@@ -3423,23 +3624,7 @@ pub(crate) fn write_main_slot(
     }
     .map_err(|e| format!("发送失败: {e}"))?;
     drop(writer);
-
-    let _order = state.log_order.lock().expect("log order mutex");
-    if state.link_session.load(Ordering::SeqCst) != session {
-        return Err("连接已断开，本次发送未写入日志".into());
-    }
-
-    {
-        let mut log = state.log.lock().expect("log mutex");
-        if raw {
-            log.push_tx_coalesced(now_ms(), bytes.clone());
-        } else {
-            log.push(now_ms(), Direction::Tx, bytes.clone());
-        }
-    }
-    state.counters.lock().expect("counters mutex").0 += bytes.len() as u64;
-    state.char_counts.lock().expect("chars mutex").0 +=
-        String::from_utf8_lossy(&bytes).chars().count() as u64;
+    target.record(&bytes, raw)?;
 
     Ok(WriteAck {
         bytes: bytes.len(),
@@ -3736,8 +3921,9 @@ fn local_hms(ts_ms: i64) -> Option<(u16, u16, u16, u16)> {
 }
 
 #[tauri::command]
-fn clear_log(pool: State<'_, Arc<MainLinks>>, slot_id: Option<u32>) {
-    pool.slot(slot_id).log.lock().expect("log mutex").clear();
+fn clear_log(app: AppHandle, pool: State<'_, Arc<MainLinks>>, slot_id: Option<u32>) {
+    let slot = pool.slot(slot_id);
+    slot.clear_log_and_tail(|| emit_link_tail_clear(&app, slot.slot_id));
 }
 
 #[tauri::command]
@@ -3976,6 +4162,124 @@ struct UpgState {
     running: bool,
     percent: f64,
     text: String,
+    round: u64,
+    cleanup: Option<Arc<CleanupPlan>>,
+    cleaning: bool,
+}
+
+struct CleanupPlan {
+    slot_id: u32,
+    connection_id: String,
+    current_file: String,
+    candidates: Vec<String>,
+}
+
+impl CleanupPlan {
+    fn new(slot_id: u32, connection_id: String, check: &upgrade::UpgradeCheck) -> Self {
+        Self {
+            slot_id,
+            connection_id,
+            current_file: check.current_file.clone(),
+            candidates: check
+                .old_firmwares
+                .iter()
+                .filter(|item| !item.is_dir)
+                .map(|item| item.name.clone())
+                .collect(),
+        }
+    }
+
+    fn selected(&self, names: Vec<String>, keep: Option<&str>) -> Result<Vec<String>, String> {
+        // The device's result owns both sides of the allow-list. keepFile is
+        // only a consistency check and can never override the protected name.
+        if self.current_file.is_empty() || keep.is_some_and(|name| name != self.current_file) {
+            return Err("当前固件已变更，请重新确认清理清单".into());
+        }
+        let mut selected: Vec<String> = Vec::new();
+        for name in names {
+            upgrade::validate_firmware_filename(&name)?;
+            if name.eq_ignore_ascii_case(&self.current_file) || !self.candidates.contains(&name) {
+                return Err("只能删除本轮清单内的旧固件，请重新确认".into());
+            }
+            if !selected.iter().any(|item| item.eq_ignore_ascii_case(&name)) {
+                selected.push(name);
+            }
+        }
+        Ok(selected)
+    }
+}
+
+impl UpgState {
+    fn begin_upgrade(&mut self) -> Result<(), String> {
+        if self.running || self.cleaning {
+            return Err("上一次升级或清理还没结束".into());
+        }
+        self.round = self.round.saturating_add(1);
+        self.cleanup = None;
+        self.running = true;
+        self.percent = 0.0;
+        self.text = "准备升级 ...".into();
+        Ok(())
+    }
+
+    fn cleanup_binding(
+        &self,
+        slot_id: Option<u32>,
+        connection_id: Option<&str>,
+        keep: Option<&str>,
+        active: u32,
+    ) -> Result<Arc<CleanupPlan>, String> {
+        if self.running || self.cleaning {
+            return Err("当前正在升级或清理，请等待操作完成".into());
+        }
+        let plan = self
+            .cleanup
+            .as_ref()
+            .ok_or("清理请求已失效，请重新确认设备")?;
+        // Old dialogs carry only keepFile. Even identical names and firmware
+        // lists cannot disambiguate two upgrades, possibly on different tabs.
+        let matches = match (slot_id, connection_id) {
+            (Some(id), Some(conn)) => id == plan.slot_id && conn == plan.connection_id,
+            (None, None) => {
+                self.round == 1
+                    && active == plan.slot_id
+                    && keep == Some(plan.current_file.as_str())
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err("无法确认清理请求属于本轮升级，请重新确认设备与固件清单".into());
+        }
+        Ok(plan.clone())
+    }
+}
+
+// Recheck after waiting for the slot. Consume the exact plan once and
+// exclude a new upgrade until the exclusive connection has been returned.
+struct CleanupRun<'a>(&'a Mutex<UpgState>);
+
+impl<'a> CleanupRun<'a> {
+    fn claim(state: &'a Mutex<UpgState>, plan: &Arc<CleanupPlan>) -> Result<Self, String> {
+        let mut status = state.lock().expect("upg mutex");
+        if status.running
+            || status.cleaning
+            || !status
+                .cleanup
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, plan))
+        {
+            return Err("清理清单已失效，请重新确认设备".into());
+        }
+        status.cleanup = None;
+        status.cleaning = true;
+        Ok(Self(state))
+    }
+}
+
+impl Drop for CleanupRun<'_> {
+    fn drop(&mut self) {
+        self.0.lock().expect("upg mutex").cleaning = false;
+    }
 }
 
 static UPG: LazyLock<Mutex<UpgState>> = LazyLock::new(|| Mutex::new(UpgState::default()));
@@ -4094,6 +4398,16 @@ fn with_link<T>(
             .take()
             .ok_or_else(|| "还没有连接：先在这页(或【传输】页)连上设备".to_string())?
     };
+    with_taken_link(app, st, session, conn, f)
+}
+
+fn with_taken_link<T>(
+    app: &AppHandle,
+    st: &Arc<AppState>,
+    session: u64,
+    conn: Conn,
+    f: impl FnOnce(Conn) -> (Result<T, String>, Conn),
+) -> Result<T, String> {
     let (res, back) = f(conn);
     std::thread::sleep(std::time::Duration::from_millis(100));
     if st.link_session.load(Ordering::SeqCst) == session {
@@ -4598,6 +4912,94 @@ fn server_fw_list(url: String) -> Result<Vec<upgrade::ServerItem>, String> {
     upgrade::fetch_server_items(&u)
 }
 
+impl MainLinks {
+    fn contains_slot(&self, state: &Arc<AppState>) -> bool {
+        self.slots
+            .lock()
+            .expect("main slots mutex")
+            .get(&state.slot_id)
+            .is_some_and(|slot| Arc::ptr_eq(slot, state))
+    }
+
+    fn upgrade_target(
+        &self,
+        slot_id: Option<u32>,
+        connection_id: Option<&str>,
+    ) -> Result<(WriteTarget, Endpoint), String> {
+        // Never auto-create an explicit target or redirect it to the active tab.
+        let id = slot_id.unwrap_or_else(|| self.active_id());
+        let st = self
+            .slots
+            .lock()
+            .expect("main slots mutex")
+            .get(&id)
+            .cloned()
+            .ok_or("升级目标槽位不存在，请重新确认设备")?;
+        let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
+        let target = WriteTarget::capture(st.clone());
+        if !target.current()
+            || st.reconnecting.load(Ordering::SeqCst)
+            || connection_id.is_some_and(|value| value != st.connection_id())
+        {
+            return Err("升级目标连接已变化，请重新确认设备".into());
+        }
+        let endpoint = st.endpoint.lock().expect("endpoint mutex").clone();
+        let link = st.link.lock().expect("link mutex");
+        match (endpoint, link.as_ref()) {
+            (Some(ep @ Endpoint::Serial { .. }), Some(Conn::Serial(_)))
+            | (Some(ep @ Endpoint::TcpClient { .. }), Some(Conn::Tcp(_)))
+            | (Some(ep @ Endpoint::Udp { .. }), Some(Conn::Udp(_))) => Ok((target, ep)),
+            _ => Err("请先连接升级目标，支持串口、TCP Client 或 UDP".into()),
+        }
+    }
+
+    // The caller holds op_lock. Reject a new reader even when the logical
+    // session survived an automatic reconnect during firmware preparation.
+    fn take_upgrade_link(&self, target: &WriteTarget) -> Result<Conn, String> {
+        let st = &target.state;
+        let stopped = {
+            let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
+            if !self.contains_slot(st)
+                || !target.current()
+                || st.reconnecting.load(Ordering::SeqCst)
+                || st.link.lock().expect("link mutex").is_none()
+            {
+                return Err("升级目标已断开或切换，升级已取消".into());
+            }
+            let stopped = st.reader_seq.fetch_add(1, Ordering::SeqCst) + 1;
+            if let Some(stop) = st.reader_stop.lock().expect("stop mutex").take() {
+                stop.store(true, Ordering::SeqCst);
+            }
+            stopped
+        };
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
+        if !self.contains_slot(st)
+            || st.closing.load(Ordering::Acquire)
+            || st.link_session.load(Ordering::SeqCst) != target.session
+            || st.reader_seq.load(Ordering::SeqCst) != stopped
+        {
+            return Err("升级目标已断开或切换，升级已取消".into());
+        }
+        st.link
+            .lock()
+            .expect("link mutex")
+            .take()
+            .ok_or_else(|| "升级目标已断开，升级已取消".into())
+    }
+}
+
+fn upgrade_log_for(app: &AppHandle, st: &AppState, text: &str) {
+    {
+        let _order = st.log_order.lock().expect("log order mutex");
+        st.log
+            .lock()
+            .expect("log mutex")
+            .push(now_ms(), Direction::Sys, text.as_bytes().to_vec());
+    }
+    let _ = app.emit("upgrade://log", text.to_string());
+}
+
 /// 点【升级】: 按当前连接方式自动选串口 / 网口
 #[tauri::command]
 fn start_upgrade(
@@ -4607,22 +5009,14 @@ fn start_upgrade(
     url: String,
     name: String,
     data: Vec<u8>,
+    slot_id: Option<u32>,
+    connection_id: Option<String>,
 ) -> Result<(), String> {
-    if UPG.lock().expect("upg mutex").running {
-        return Err("上一次升级还没结束".into());
-    }
-    let st = pool.slot(None);
-    let (endpoint, session) = {
-        let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
-        let endpoint = st
-            .endpoint
-            .lock()
-            .expect("endpoint mutex")
-            .clone()
-            .ok_or_else(|| "请先连接设备: 串口选 COM 口, 网口用 TCP Client 连 设备IP:6666".to_string())?;
-        (endpoint, st.link_session.load(Ordering::SeqCst))
-    };
-    upg_set(true, 0.0, "准备升级 ...");
+    let pool = pool.inner().clone();
+    let (target, endpoint) = pool.upgrade_target(slot_id, connection_id.as_deref())?;
+    let st = target.state.clone();
+    let session = target.session;
+    UPG.lock().expect("upg mutex").begin_upgrade()?;
     let _ = app.emit(
         "upgrade://state",
         serde_json::json!({"running": true, "percent": 0.0, "text": "准备升级 ..."}),
@@ -4631,7 +5025,8 @@ fn start_upgrade(
     std::thread::spawn(move || {
         let _serial = st.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         let a1 = app.clone();
-        let mut log = move |s: &str| upg_log(&a1, s);
+        let log_slot = st.clone();
+        let mut log = move |s: &str| upgrade_log_for(&a1, &log_slot, s);
         let a2 = app.clone();
         let mut prog = move |p: f64| {
             let t = if p >= 100.0 {
@@ -4656,9 +5051,9 @@ fn start_upgrade(
             let (fw_name, bytes) = if source == "server" {
                 let url = upgrade::normalize_server_url(&url);
                 // 前端把"版本下拉框选中的那一个"排在第一位；地址直接是 .fw 就单开一条
-                let mut items = if url.to_ascii_lowercase().ends_with(".fw") {
+                let items = if url.to_ascii_lowercase().ends_with(".fw") {
                     let name = upgrade::url_basename(&url);
-                    upg_log(&app, &format!("[升级] 直接下载: {}\n", url));
+                    upgrade_log_for(&app, &st, &format!("[升级] 直接下载: {}\n", url));
                     vec![upgrade::ServerItem {
                         version: String::new(),
                         name,
@@ -4669,16 +5064,16 @@ fn start_upgrade(
                         board: String::new(),
                     }]
                 } else {
-                    upg_log(&app, &format!("[升级] 服务器清单: {}\n", url));
+                    upgrade_log_for(&app, &st, &format!("[升级] 服务器清单: {}\n", url));
                     upgrade::fetch_server_items(&url)?
                 };
-                let it = items.remove(0);
+                let it = items.into_iter().next().ok_or("服务器没有提供固件")?;
                 let ver = if it.version.is_empty() {
                     "(包内版本)".to_string()
                 } else {
                     format!("v{}", it.version)
                 };
-                upg_log(&app, &format!("[升级] 选中 {} {}\n", it.name, ver));
+                upgrade_log_for(&app, &st, &format!("[升级] 选中 {} {}\n", it.name, ver));
                 let d = upgrade::download_fw(&mut ctx, &it)?;
                 (it.name.clone(), d)
             } else {
@@ -4693,8 +5088,9 @@ fn start_upgrade(
                 (nm, data)
             };
             let info = upgrade::parse_fw(&bytes, &fw_name)?;
-            upg_log(
+            upgrade_log_for(
                 &app,
+                &st,
                 &format!(
                     "[升级] 包: {}  v{}  payload {} B  crc32={:08X}\n",
                     info.name, info.version, info.payload_size, info.payload_crc32
@@ -4704,47 +5100,21 @@ fn start_upgrade(
             // 2) 按当前连接方式升级。两种方式都要独占"当前连接":
             //    串口 -> 停 reader 拿串口; 网口 -> 停 reader 复用那条 TCP
             //    (F4 只有一条服务 socket, 再开第二条会被静默丢掉)
-            let mut take_link = |st: &Arc<AppState>| -> Result<Option<Conn>, String> {
-                {
-                    let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
-                    if st.link_session.load(Ordering::SeqCst) != session {
-                        return Err("连接已断开，升级已取消".into());
-                    }
-                    st.reader_seq.fetch_add(1, Ordering::SeqCst);
-                    if let Some(stop) = st.reader_stop.lock().expect("stop mutex").take() {
-                        stop.store(true, Ordering::SeqCst);
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(200));
-                let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
-                if st.link_session.load(Ordering::SeqCst) != session {
-                    return Err("连接已断开，升级已取消".into());
-                }
+            let mut take_link = || {
+                let conn = pool.take_upgrade_link(&target)?;
                 link_taken = true;
-                Ok(st.link.lock().expect("link mutex").take())
+                Ok::<Conn, String>(conn)
             };
 
-            match endpoint.clone() {
+            match endpoint {
                 Endpoint::TcpClient { host, port, .. } => {
-                    if host.trim().is_empty() {
-                        return Err("TCP Client 没填目标 IP".into());
+                    if host.trim().is_empty() || port == 0 {
+                        return Err("请填写 TCP 升级目标 IP 和端口".into());
                     }
-                    let conn = take_link(&st)?;
-                    let r = match conn {
-                        Some(c) if matches!(c, Conn::Tcp(_)) => {
-                            upg_log(&app, "[升级] 复用已经连好的那条网络连接\n");
-                            let svc = upgrade::Svc::from_conn(c);
-                            upgrade::net_upgrade_conn_checked(&mut ctx, svc, &host, port, &fw_name, &bytes)
-                        }
-                        other => {
-                            drop(other);
-                            upgrade::net_upgrade_checked(&mut ctx, &host, port, &fw_name, &bytes)
-                        }
-                    };
-                    r
+                    let svc = upgrade::Svc::from_conn(take_link()?);
+                    upgrade::net_upgrade_conn_checked(&mut ctx, svc, &host, port, &fw_name, &bytes)
                 }
                 Endpoint::Udp {
-                    local_addr,
                     remote_host,
                     remote_port,
                     ..
@@ -4752,33 +5122,18 @@ fn start_upgrade(
                     if remote_host.trim().is_empty() || remote_port == 0 {
                         return Err("UDP 升级要填目标 IP 和端口".into());
                     }
-                    let conn = take_link(&st)?;
-                    let r = match conn {
-                        Some(c) if matches!(c, Conn::Udp(_)) => {
-                            upg_log(&app, "[升级] 复用已经连好的 UDP 连接\n");
-                            let svc = upgrade::Svc::from_conn(c);
-                            upgrade::net_upgrade_conn_checked(&mut ctx, svc, &remote_host, remote_port, &fw_name, &bytes)
-                        }
-                        other => {
-                            drop(other);
-                            upgrade::net_upgrade_udp_checked(
-                                &mut ctx,
-                                local_addr.as_deref(),
-                                &remote_host,
-                                remote_port,
-                                &fw_name,
-                                &bytes,
-                            )
-                        }
-                    };
-                    r
+                    let svc = upgrade::Svc::from_conn(take_link()?);
+                    upgrade::net_upgrade_conn_checked(
+                        &mut ctx,
+                        svc,
+                        &remote_host,
+                        remote_port,
+                        &fw_name,
+                        &bytes,
+                    )
                 }
                 Endpoint::Serial { .. } => {
-                    let conn = take_link(&st)?;
-                    let mut conn = match conn {
-                        Some(c) => c,
-                        None => return Err("请先在左边点【连接】再升级".into()),
-                    };
+                    let mut conn = take_link()?;
                     upgrade::serial_upgrade_checked(&mut ctx, &mut conn, &fw_name, &bytes)
                 }
                 other => Err(format!(
@@ -4797,7 +5152,7 @@ fn start_upgrade(
             };
             // User disconnected or switched during upgrade: do not revive the
             // old endpoint, but still finish the upgrade status normally.
-            if st.link_session.load(Ordering::SeqCst) == session {
+            if pool.contains_slot(&st) && st.link_session.load(Ordering::SeqCst) == session {
                 if let Some(ep) = ep {
                     std::thread::sleep(std::time::Duration::from_millis(400));
                     let restored = match transport::open_endpoint(&ep) {
@@ -4806,15 +5161,26 @@ fn start_upgrade(
                             match start_reader(app.clone(), st.clone(), conn, session, stop, None) {
                                 Ok(()) => true,
                                 Err(e) => {
-                                    upg_log(&app, &format!("[升级] 提示: 升级后自动重连失败({}), 请手动连接\n", e));
+                                    upgrade_log_for(
+                                        &app,
+                                        &st,
+                                        &format!(
+                                            "[升级] 提示: 升级后自动重连失败({}), 请手动连接\n",
+                                            e
+                                        ),
+                                    );
                                     false
                                 }
                             }
                         }
                         Err(e) => {
-                            upg_log(
+                            upgrade_log_for(
                                 &app,
-                                &format!("[升级] 提示: 升级后自动重连失败({}), 请手动点【连接】\n", e),
+                                &st,
+                                &format!(
+                                    "[升级] 提示: 升级后自动重连失败({}), 请手动点【连接】\n",
+                                    e
+                                ),
                             );
                             false
                         }
@@ -4843,21 +5209,37 @@ fn start_upgrade(
 
         match result {
             Ok(check) => {
-                // 注意：这里必须用 upg_set(false,..) 而不是 upg_progress(..)。
-                // 后者会把 running 又置回 true，界面就会一直卡在"升级中 100%"
-                // （按钮 disabled 不放，下一次升级还会被"上一次还没结束"挡住）。
-                upg_set(false, 100.0, "升级成功");
-                upg_log(&app, "\n[升级] 升级成功\n");
+                // Only the reader installed by our own restore is eligible for
+                // cleanup. Taking the link and restoring it each advance the id.
+                let cleanup = if check.old_firmwares.is_empty() {
+                    None
+                } else {
+                    let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
+                    (pool.contains_slot(&st)
+                        && st.link_session.load(Ordering::SeqCst) == session
+                        && st.reader_seq.load(Ordering::SeqCst) == target.reader_id + 2
+                        && st.link.lock().expect("link mutex").is_some()
+                        && !st.closing.load(Ordering::Acquire))
+                    .then(|| Arc::new(CleanupPlan::new(st.slot_id, st.connection_id(), &check)))
+                };
+                {
+                    let mut status = UPG.lock().expect("upg mutex");
+                    status.running = false;
+                    status.percent = 100.0;
+                    status.text = "升级成功".into();
+                    status.cleanup = cleanup.clone();
+                }
+                upgrade_log_for(&app, &st, "\n[升级] 升级成功\n");
                 let _ = app.emit(
                     "upgrade://state",
                     serde_json::json!({"running": false, "percent": 100.0, "text": "升级成功"}),
                 );
-                if !check.old_firmwares.is_empty()
-                    && st.link_session.load(Ordering::SeqCst) == session
-                {
+                if let Some(plan) = cleanup {
                     let _ = app.emit(
                         "upgrade://cleanup",
                         serde_json::json!({
+                            "slotId": plan.slot_id,
+                            "connectionId": plan.connection_id,
                             "current_file": check.current_file,
                             "current_version": check.current_version,
                             "entries": check.old_firmwares,
@@ -4867,7 +5249,7 @@ fn start_upgrade(
             }
             Err(e) => {
                 upg_set(false, 0.0, format!("升级失败: {}", e));
-                upg_log(&app, &format!("\n[升级] 失败: {}\n", e));
+                upgrade_log_for(&app, &st, &format!("\n[升级] 失败: {}\n", e));
                 let _ = app.emit(
                     "upgrade://state",
                     serde_json::json!({"running": false, "percent": 0.0,"text": format!("升级失败: {}", e)}),
@@ -4885,47 +5267,49 @@ async fn upgrade_delete_firmwares(
     pool: State<'_, Arc<MainLinks>>,
     names: Vec<String>,
     keep_file: Option<String>,
+    slot_id: Option<u32>,
+    connection_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    if UPG.lock().expect("upg mutex").running {
-        return Err("当前正在升级，请等待升级完成后再清理".into());
-    }
-    let keep = keep_file.unwrap_or_default();
-    let mut clean_names: Vec<String> = Vec::new();
-    for raw in names {
-        upgrade::validate_firmware_filename(&raw)?;
-        if !keep.is_empty() && raw.eq_ignore_ascii_case(&keep) {
-            return Err(format!("不允许删除当前刚升级的版本: {}", raw));
-        }
-        if !clean_names.iter().any(|x| x.eq_ignore_ascii_case(&raw)) {
-            clean_names.push(raw);
-        }
-    }
-    if clean_names.is_empty() {
+    if names.is_empty() {
         return Ok(serde_json::json!({ "deleted": [], "failed": [] }));
     }
-    let st = pool.slot(None);
-    let ep = st
-        .endpoint
-        .lock()
-        .expect("endpoint mutex")
-        .clone()
-        .ok_or_else(|| "还没有连接：请先连上设备后再清理旧固件".to_string())?;
+    let pool = pool.inner().clone();
+    let plan = UPG.lock().expect("upg mutex").cleanup_binding(
+        slot_id,
+        connection_id.as_deref(),
+        keep_file.as_deref(),
+        pool.active_id(),
+    )?;
+    let clean_names = plan.selected(names, keep_file.as_deref())?;
+    let (target, ep) = pool.upgrade_target(Some(plan.slot_id), Some(&plan.connection_id))?;
     tauri::async_runtime::spawn_blocking(move || {
+        let st = target.state.clone();
+        let _serial = st.op_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _run = CleanupRun::claim(&UPG, &plan)?;
+        let conn = pool.take_upgrade_link(&target)?;
         let mut deleted: Vec<String> = Vec::new();
         let mut failed: Vec<serde_json::Value> = Vec::new();
         match ep {
             Endpoint::TcpClient { .. } | Endpoint::Udp { .. } => {
-                with_link(&app, &st, |conn| {
+                with_taken_link(&app, &st, target.session, conn, |conn| {
                     let mut svc = upgrade::Svc::from_conn(conn);
                     for name in &clean_names {
                         let remote = format!("/firmware/{}", name);
                         match svc.delete_file(&remote) {
                             Ok(()) => {
-                                upg_log(&app, &format!("[升级] 已删除旧固件: {}\n", remote));
+                                upgrade_log_for(
+                                    &app,
+                                    &st,
+                                    &format!("[升级] 已删除旧固件: {}\n", remote),
+                                );
                                 deleted.push(name.clone());
                             }
                             Err(err) => {
-                                upg_log(&app, &format!("[升级] 删除旧固件失败 {}: {}\n", remote, err));
+                                upgrade_log_for(
+                                    &app,
+                                    &st,
+                                    &format!("[升级] 删除旧固件失败 {}: {}\n", remote, err),
+                                );
                                 failed.push(serde_json::json!({ "name": name, "error": err }));
                             }
                         }
@@ -4934,16 +5318,24 @@ async fn upgrade_delete_firmwares(
                 })?;
             }
             Endpoint::Serial { .. } => {
-                with_link(&app, &st, |mut conn| {
+                with_taken_link(&app, &st, target.session, conn, |mut conn| {
                     for name in &clean_names {
                         let remote = format!("/firmware/{}", name);
                         match upgrade::serial_delete(&mut conn, &remote) {
                             Ok(()) => {
-                                upg_log(&app, &format!("[升级] 已删除旧固件: {}\n", remote));
+                                upgrade_log_for(
+                                    &app,
+                                    &st,
+                                    &format!("[升级] 已删除旧固件: {}\n", remote),
+                                );
                                 deleted.push(name.clone());
                             }
                             Err(err) => {
-                                upg_log(&app, &format!("[升级] 删除旧固件失败 {}: {}\n", remote, err));
+                                upgrade_log_for(
+                                    &app,
+                                    &st,
+                                    &format!("[升级] 删除旧固件失败 {}: {}\n", remote, err),
+                                );
                                 failed.push(serde_json::json!({ "name": name, "error": err }));
                             }
                         }
@@ -5289,6 +5681,409 @@ mod tests {
         // 换个色相也要跟着走（森林绿：hsl(128 24% 10%)）
         let forest = hsl_to_rgb(128.0, 24.0, 10.0);
         assert!(forest.1 > forest.0 && forest.1 > forest.2);
+    }
+
+    #[test]
+    fn clear_log_discards_only_the_selected_slots_tail_before_close() {
+        let slot = super::AppState::new(1);
+        let other = super::AppState::new(2);
+        slot.log.lock().unwrap().push(10, Direction::Rx, b"previous".to_vec());
+        slot.reader_framer(0, 0).unwrap().push(b"A", 20, RxFramingMode::Line);
+        other.reader_framer(0, 0).unwrap().push(b"other", 30, RxFramingMode::Line);
+        let mut cleared = false;
+        slot.clear_log_and_tail(|| {
+            assert!(slot.lifecycle.try_lock().is_err());
+            assert!(slot.rx_framer.try_lock().is_err());
+            assert_eq!(slot.log.lock().unwrap().len(), 0);
+            cleared = true;
+        });
+        assert!(cleared);
+        assert!(slot.invalidate_and_drain_reader().is_none());
+        assert_eq!(other.take_rx_tail().unwrap().data, b"other");
+    }
+
+    #[test]
+    fn clear_log_does_not_prefix_the_next_line_with_old_bytes() {
+        let slot = super::AppState::new(1);
+        let line = RxFramingMode::Line;
+        slot.reader_framer(0, 0).unwrap().push(b"A", 10, line);
+        slot.clear_log_and_tail(|| {});
+        let rows = slot.reader_framer(0, 0).unwrap().push(b"B\n", 20, line);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].data, b"B\n");
+        assert!(slot.invalidate_and_drain_reader().is_none());
+    }
+
+    #[test]
+    fn queued_tx_is_cancelled_on_same_slot_reopen() {
+        check_queued_tx_after_swap(true);
+    }
+
+    #[test]
+    fn queued_tx_is_cancelled_on_listener_peer_replacement() {
+        check_queued_tx_after_swap(false);
+    }
+
+    fn loopback_pair(listener: &std::net::TcpListener) -> (super::Conn, std::net::TcpStream) {
+        let peer = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let (conn, _) = listener.accept().unwrap();
+        (super::Conn::Tcp(conn), peer)
+    }
+
+    fn upgrade_test_slot(pool: &MainLinks, id: u32) -> std::net::TcpStream {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (conn, peer) = loopback_pair(&listener);
+        let slot = pool.slot(Some(id));
+        *slot.endpoint.lock().unwrap() = Some(super::Endpoint::TcpClient {
+            host: "127.0.0.1".into(),
+            port: listener.local_addr().unwrap().port(),
+            local_addr: None,
+        });
+        let session = slot.link_session.load(super::Ordering::SeqCst);
+        slot.install_reader(
+            conn,
+            session,
+            super::Arc::new(super::AtomicBool::new(false)),
+            false,
+            None,
+            |_, _| {},
+        )
+        .unwrap();
+        peer
+    }
+
+    #[test]
+    fn upgrade_uses_confirmed_slot_even_when_another_tab_is_active() {
+        let pool = MainLinks::new();
+        let _a = upgrade_test_slot(&pool, 1);
+        let _b = upgrade_test_slot(&pool, 2);
+        let id = pool.slot(Some(1)).summary().connection_id.unwrap();
+        let other = pool.activate(2);
+        let (target, _) = pool.upgrade_target(Some(1), Some(&id)).unwrap();
+        assert_eq!(target.state.slot_id, 1);
+        assert_eq!(pool.upgrade_target(None, None).unwrap().0.state.slot_id, 2);
+        assert!(pool.upgrade_target(Some(2), Some(&id)).is_err());
+        assert!(pool.upgrade_target(Some(0), None).is_err());
+        assert!(pool.upgrade_target(Some(99), None).is_err());
+        assert_eq!(pool.list_summaries().len(), 2);
+        assert!(matches!(
+            pool.take_upgrade_link(&target),
+            Ok(super::Conn::Tcp(_))
+        ));
+        assert!(other.link.lock().unwrap().is_some());
+    }
+
+    #[test]
+    fn upgrade_rejects_reconnect_and_same_number_recreation() {
+        let pool = MainLinks::new();
+        let _a = upgrade_test_slot(&pool, 1);
+        let (target, _) = pool.upgrade_target(Some(1), None).unwrap();
+        let slot = &target.state;
+        let id = slot.summary().connection_id.unwrap();
+        slot.link.lock().unwrap().take();
+        assert!(pool.upgrade_target(Some(1), Some(&id)).is_err());
+        let _b = upgrade_test_slot(&pool, 1);
+        assert!(pool.upgrade_target(Some(1), Some(&id)).is_err());
+        assert!(pool.take_upgrade_link(&target).is_err());
+        assert!(slot.link.lock().unwrap().is_some());
+        let (replaced, _) = pool.upgrade_target(Some(1), None).unwrap();
+        pool.remove(1);
+        let _c = upgrade_test_slot(&pool, 1);
+        assert!(pool.upgrade_target(Some(1), Some(&id)).is_err());
+        assert!(pool.take_upgrade_link(&replaced).is_err());
+        assert!(pool.slot(Some(1)).link.lock().unwrap().is_some());
+    }
+
+    fn cleanup_plan(slot: u32, connection: &str) -> super::Arc<super::CleanupPlan> {
+        super::Arc::new(super::CleanupPlan {
+            slot_id: slot,
+            connection_id: connection.into(),
+            current_file: "active.fw".into(),
+            candidates: vec!["old.fw".into(), "other.fw".into(), "active.fw".into()],
+        })
+    }
+    fn finished_upgrade(status: &mut super::UpgState, slot: u32, connection: &str) {
+        status.begin_upgrade().unwrap();
+        status.running = false;
+        status.cleanup = Some(cleanup_plan(slot, connection));
+    }
+
+    #[test]
+    fn cleanup_is_bound_to_the_post_upgrade_connection() {
+        let mut status = super::UpgState::default();
+        let keep = Some("active.fw");
+        assert!(status.cleanup_binding(None, None, keep, 2).is_err());
+        finished_upgrade(&mut status, 2, "restored");
+        assert!(status.cleanup_binding(None, None, keep, 2).is_ok());
+        assert!(status.cleanup_binding(None, None, None, 2).is_err());
+        assert!(status.cleanup_binding(None, None, keep, 1).is_err());
+        assert!(status.cleanup_binding(Some(2), None, keep, 2).is_err());
+        assert!(status
+            .cleanup_binding(Some(1), Some("restored"), keep, 2)
+            .is_err());
+        assert!(status
+            .cleanup_binding(Some(2), Some("original"), keep, 2)
+            .is_err());
+        assert!(status
+            .cleanup_binding(Some(2), Some("restored"), keep, 1)
+            .is_ok());
+        status.running = true;
+        assert!(status
+            .cleanup_binding(Some(2), Some("restored"), keep, 2)
+            .is_err());
+    }
+
+    #[test]
+    fn delayed_cleanup_cannot_move_from_a_to_b_with_identical_names() {
+        let mut status = super::UpgState::default();
+        let keep = Some("active.fw");
+        finished_upgrade(&mut status, 1, "a");
+        let queued = status.cleanup_binding(None, None, keep, 1).unwrap();
+        finished_upgrade(&mut status, 2, "b");
+        let mut deleted = Vec::new();
+        for (slot, conn) in [(None, None), (Some(1), Some("a")), (Some(2), Some("a"))] {
+            if let Ok(plan) = status.cleanup_binding(slot, conn, keep, 2) {
+                deleted.extend(plan.selected(vec!["old.fw".into()], keep).unwrap());
+            }
+        }
+        assert!(deleted.is_empty());
+        let state = super::Mutex::new(status);
+        assert!(super::CleanupRun::claim(&state, &queued).is_err());
+        let valid = state
+            .lock()
+            .unwrap()
+            .cleanup_binding(Some(2), Some("b"), keep, 2)
+            .unwrap();
+        let run = super::CleanupRun::claim(&state, &valid).unwrap();
+        assert!(state.lock().unwrap().begin_upgrade().is_err());
+        assert!(super::CleanupRun::claim(&state, &valid).is_err());
+        drop(run);
+        assert!(super::CleanupRun::claim(&state, &valid).is_err());
+        state.lock().unwrap().begin_upgrade().unwrap();
+    }
+
+    #[test]
+    fn cleanup_rejects_a_reopened_or_recreated_slot_before_deletion() {
+        let pool = MainLinks::new();
+        let _a = upgrade_test_slot(&pool, 1);
+        let slot = pool.slot(Some(1));
+        let mut status = super::UpgState::default();
+        let first = slot.connection_id();
+        finished_upgrade(&mut status, 1, &first);
+        slot.link.lock().unwrap().take();
+        slot.link_session.fetch_add(1, super::Ordering::SeqCst);
+        let _b = upgrade_test_slot(&pool, 1);
+        let mut deleted = Vec::new();
+        let mut attempt = |status: &super::UpgState| {
+            for (id, conn) in [(None, None), (Some(1), Some(first.as_str()))] {
+                if let Ok(plan) = status.cleanup_binding(id, conn, Some("active.fw"), 1) {
+                    if pool
+                        .upgrade_target(Some(plan.slot_id), Some(&plan.connection_id))
+                        .is_ok()
+                    {
+                        deleted.extend(plan.selected(vec!["old.fw".into()], None).unwrap());
+                    }
+                }
+            }
+        };
+        attempt(&status);
+        pool.remove(1);
+        let _c = upgrade_test_slot(&pool, 1);
+        attempt(&status);
+        let new_id = pool.slot(Some(1)).connection_id();
+        finished_upgrade(&mut status, 1, &new_id);
+        attempt(&status);
+        assert!(deleted.is_empty());
+        assert!(status
+            .cleanup_binding(Some(1), Some(&new_id), None, 1)
+            .is_ok());
+    }
+
+    #[test]
+    fn cleanup_validates_the_entire_selection_before_deleting_any_file() {
+        let plan = cleanup_plan(1, "a");
+        let mut deleted = Vec::new();
+        for (name, keep) in [
+            ("active.fw", None),
+            ("ACTIVE.FW", Some("active.fw")),
+            ("missing.fw", None),
+            ("other.fw", Some("fake.fw")),
+            ("../old.fw", None),
+        ] {
+            if let Ok(approved) = plan.selected(vec!["old.fw".into(), name.into()], keep) {
+                deleted.extend(approved);
+            }
+        }
+        assert!(deleted.is_empty());
+        deleted.extend(
+            plan.selected(
+                vec!["other.fw".into(), "old.fw".into(), "old.fw".into()],
+                Some("active.fw"),
+            )
+            .unwrap(),
+        );
+        assert_eq!(deleted, vec!["other.fw", "old.fw"]);
+    }
+
+    fn check_queued_tx_after_swap(reopen: bool) {
+        use super::{write_to_target, AppState, Arc, AtomicBool, Ordering, WriteTarget};
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let slot = Arc::new(AppState::new(1));
+        let install = |session| {
+            let (conn, peer) = loopback_pair(&listener);
+            slot.install_reader(
+                conn, session, Arc::new(AtomicBool::new(false)), false, None, |_, _| {},
+            ).unwrap();
+            peer
+        };
+        let _peer_a = install(0);
+        let stale_completion = WriteTarget::capture(slot.clone());
+        let mut peer_b = std::thread::scope(|scope| {
+            let guard = slot.write_lock.lock().unwrap();
+            let (queued, ready) = std::sync::mpsc::sync_channel(0);
+            let original = slot.clone();
+            let request = scope.spawn(move || {
+                let target = WriteTarget::capture(original);
+                queued.send(()).unwrap();
+                write_to_target(target, "A", "text", "none", true)
+            });
+            ready.recv().unwrap();
+            {
+                let _life = slot.lifecycle.lock().unwrap();
+                if reopen {
+                    slot.invalidate_and_drain_reader();
+                    slot.link_session.fetch_add(1, Ordering::SeqCst);
+                }
+                slot.link.lock().unwrap().take();
+            }
+            let peer = install(slot.link_session.load(Ordering::SeqCst));
+            drop(guard);
+            let error = request.join().unwrap().err().expect("stale write accepted");
+            assert!(error.contains("取消"));
+            peer
+        });
+        assert!(stale_completion.record(b"A", true).is_err());
+        assert_eq!(slot.log.lock().unwrap().len(), 0);
+        assert_eq!(*slot.counters.lock().unwrap(), (0, 0));
+        // Positive control and EOF let us check every byte without a timing race.
+        write_to_target(WriteTarget::capture(slot.clone()), "42", "hex", "none", false).unwrap();
+        slot.link.lock().unwrap().take();
+        let mut received = Vec::new();
+        peer_b.read_to_end(&mut received).unwrap();
+        assert_eq!(received, b"B");
+        assert_eq!(slot.counters.lock().unwrap().0, 1);
+    }
+
+    #[test]
+    fn reconnected_is_published_before_immediate_peer_eof() {
+        use super::{AppState, Arc, AtomicBool, Ordering, ReaderStart};
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (conn, peer) = loopback_pair(&listener);
+        let mut reader = conn.try_clone().unwrap();
+        reader.set_read_timeout(Duration::from_secs(3)).unwrap();
+        peer.shutdown(std::net::Shutdown::Both).unwrap();
+        let slot = AppState::new(7);
+        slot.reconnecting.store(true, Ordering::SeqCst);
+        slot.reconnect_attempt.store(3, Ordering::SeqCst);
+        let mut events = Vec::new();
+        let id = slot.install_reader(
+            conn, 0, Arc::new(AtomicBool::new(false)), false,
+            Some(ReaderStart::Reconnected(3)),
+            |name, payload| {
+                assert!(slot.lifecycle.try_lock().is_err());
+                assert!(slot.link.lock().unwrap().is_some());
+                assert!(!slot.reconnecting.load(Ordering::SeqCst));
+                assert_eq!(slot.reconnect_attempt.load(Ordering::SeqCst), 0);
+                assert_eq!(payload, serde_json::json!({"slot_id": 7, "attempt": 3}));
+                events.push(name.to_string());
+            },
+        ).unwrap();
+        assert_eq!(reader.read(&mut [0; 1]).unwrap(), 0);
+        let _exit = slot.reader_exit_guard(0, id).unwrap();
+        events.push("closed".into());
+        assert_eq!(events, ["link://reconnected", "closed"]);
+    }
+
+    #[test]
+    fn tcp_listener_serializes_peer_exit_and_rejects_late_closed() {
+        let slot = super::AppState::new(1);
+        let session = 0;
+        let mut events = vec!["connected A"];
+        {
+            let _exit = slot.reader_exit_guard(session, 0).unwrap();
+            // A second peer cannot enter start_reader's critical section yet.
+            assert!(slot.lifecycle.try_lock().is_err());
+            events.push("closed A");
+        }
+        {
+            let _start = slot.lifecycle.lock().unwrap();
+            slot.reader_seq.fetch_add(1, super::Ordering::SeqCst);
+            events.push("connected B");
+        }
+        if slot.reader_exit_guard(session, 0).is_some() {
+            events.push("late closed A");
+        }
+        assert!(slot.reader_exit_guard(session, 1).is_some());
+        assert_eq!(events, ["connected A", "closed A", "connected B"]);
+    }
+
+    #[test]
+    fn manual_close_drains_once_and_rejects_readers_after_reconnect() {
+        use super::AppState;
+        let first = AppState::new(1);
+        let other = AppState::new(2);
+        let line = RxFramingMode::Line;
+        other.reader_framer(0, 0).unwrap().push(b"other", 30, line);
+        let records = first.reader_framer(0, 0).unwrap().push(b"ok\npartial", 40, line);
+        assert_eq!(records[0].data, b"ok\n");
+        let tail = first.invalidate_and_drain_reader().unwrap();
+        assert_eq!((tail.data.as_slice(), tail.ts_ms), (&b"partial"[..], 40));
+        assert!(first.take_rx_tail().is_none());
+        first.reader_framer(1, 1).unwrap().push(b"new", 50, line);
+        assert!(first.reader_framer(0, 1).is_none());
+        assert!(first.reader_framer(1, 0).is_none());
+        assert_eq!(first.take_rx_tail().unwrap().data, b"new");
+        assert_eq!(other.take_rx_tail().unwrap().data, b"other");
+    }
+
+    #[test]
+    fn close_collects_in_flight_bytes_but_never_replays_complete_lines() {
+        let slot = super::AppState::new(1);
+        std::thread::scope(|scope| {
+            let mut reader = slot.reader_framer(0, 0).unwrap();
+            let close = scope.spawn(|| {
+                let _lifecycle = slot.lifecycle.lock().unwrap();
+                slot.invalidate_and_drain_reader()
+            });
+            reader.push(b"pending", 10, RxFramingMode::Line);
+            drop(reader);
+            assert_eq!(close.join().unwrap().unwrap().data, b"pending");
+        });
+        let lines = slot.reader_framer(1, 1).unwrap().push(b"done\n", 20, RxFramingMode::Line);
+        assert_eq!(lines.len(), 1);
+        assert!(slot.invalidate_and_drain_reader().is_none());
+    }
+
+    #[test]
+    fn rx_char_count_matches_whole_stream_for_every_split() {
+        let data = b"A\xe4\xb8\xad\xf0\x9f\x90\x89\xff\xe2\x82Z\xf0\x90";
+        for width in 1..=data.len() {
+            let mut counter = super::RxCharCounter::default();
+            let mut count = 0;
+            let mut end = 0;
+            for chunk in data.chunks(width) {
+                count += counter.add(chunk, false);
+                end += chunk.len();
+                let expected = String::from_utf8_lossy(&data[..end]).chars().count() as u64;
+                assert_eq!(count, expected, "width {width}, end {end}");
+                assert!(counter.suffix.len() <= 3);
+            }
+        }
+        let mut udp = super::RxCharCounter::default();
+        assert_eq!(udp.add(b"\xe4\xb8", true), 1);
+        assert_eq!(udp.add(b"\xad", true), 1);
     }
 
     #[test]

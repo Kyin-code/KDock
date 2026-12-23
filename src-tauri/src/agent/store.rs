@@ -725,6 +725,42 @@ fn session_meta(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     Ok(sessions_dir(app)?.join(format!("{}.meta.json", safe_id(id))))
 }
 
+// One short critical section per metadata path. The registry is never held
+// during file I/O. Weak entries let long-running apps discard inactive IDs.
+fn with_session_lock<T>(meta: &Path, action: impl FnOnce() -> T) -> T {
+    use std::collections::HashMap;
+    use std::sync::{Arc, LazyLock, Mutex, Weak};
+    type Locks = HashMap<std::ffi::OsString, Weak<Mutex<()>>>;
+    static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    let key = meta.as_os_str().to_ascii_lowercase();
+    let lock = {
+        let mut locks = LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+            lock
+        } else {
+            locks.retain(|_, lock| lock.strong_count() != 0);
+            let lock = Arc::new(Mutex::new(()));
+            locks.insert(key, Arc::downgrade(&lock));
+            lock
+        }
+    };
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    action()
+}
+
+fn with_live_session<T>(
+    meta: &Path,
+    action: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    with_session_lock(meta, || {
+        if !meta.is_file() {
+            return Err("会话已删除".into());
+        }
+        action()
+    })
+}
+
 fn session_tools_schema(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
     Ok(sessions_dir(app)?.join(format!("{}.tools.json", safe_id(id))))
 }
@@ -739,16 +775,17 @@ pub fn session_tool_schemas_get(app: &AppHandle, id: &str) -> Vec<serde_json::Va
 }
 
 pub fn session_tool_schemas_save(app: &AppHandle, id: &str, schemas: &[serde_json::Value]) -> Result<(), String> {
-    write_json(&session_tools_schema(app, id)?, &schemas)
+    let path = session_tools_schema(app, id)?;
+    with_live_session(&session_meta(app, id)?, || write_json(&path, &schemas))
 }
 
 pub fn session_tool_schemas_clear(app: &AppHandle, id: &str) -> Result<(), String> {
     let path = session_tools_schema(app, id)?;
-    match std::fs::remove_file(path) {
+    with_session_lock(&session_meta(app, id)?, || match std::fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(format!("清除工具 schema 快照失败：{e}")),
-    }
+    })
 }
 
 /// 只允许字母数字和 `-_.`，防止拿 id 拼路径时跑到外面去
@@ -894,51 +931,70 @@ pub fn session_new(app: &AppHandle, title: &str, workspace: &str) -> Result<Sess
         agent_role: default_agent_role(),
         task_summary: String::new(),
     };
-    std::fs::File::create(session_jsonl(app, &meta.id)?).map_err(|e| e.to_string())?;
-    write_json(&session_meta(app, &meta.id)?, &meta)?;
+    let path = session_meta(app, &meta.id)?;
+    let events = session_jsonl(app, &meta.id)?;
+    with_session_lock(&path, || {
+        std::fs::File::create(events).map_err(|e| e.to_string())?;
+        write_json(&path, &meta)
+    })?;
     Ok(meta)
 }
 
 pub fn session_update_meta(app: &AppHandle, meta: &SessionMeta) -> Result<(), String> {
-    write_json(&session_meta(app, &meta.id)?, meta)
+    let path = session_meta(app, &meta.id)?;
+    with_live_session(&path, || write_json(&path, meta))
 }
 
 pub fn session_meta_of(app: &AppHandle, id: &str) -> Option<SessionMeta> {
     let path = session_meta(app, id).ok()?;
-    let mut meta: SessionMeta = read_json(&path)?;
+    read_meta(&path, id)
+}
+
+fn read_meta(path: &Path, id: &str) -> Option<SessionMeta> {
+    let mut meta: SessionMeta = read_json(path)?;
     if meta.id.is_empty() { meta.id = id.to_string(); }
     Some(meta)
 }
 
 pub fn session_touch(app: &AppHandle, id: &str) -> Option<SessionMeta> {
-    let mut meta = session_meta_of(app, id)?;
-    meta.updated = now_ms();
     // A "turn" follows user messages, not model/tool round-trips. Counting the
     // event stream also keeps queued supplements and legacy sessions correct.
-    meta.turns = session_read(app, id)
+    let turns = session_read(app, id)
         .iter()
         .filter(|event| matches!(event, Event::User { .. }))
         .count() as u32;
-    let _ = session_update_meta(app, &meta);
-    Some(meta)
+    touch_meta(&session_meta(app, id).ok()?, id, turns)
+}
+
+fn touch_meta(path: &Path, id: &str, turns: u32) -> Option<SessionMeta> {
+    // Re-read after counting, under the same lock as delete. A stale turn
+    // cannot recreate metadata or undo a rename that finished meanwhile.
+    with_session_lock(path, || {
+        let mut meta = read_meta(path, id)?;
+        meta.updated = now_ms();
+        meta.turns = turns;
+        write_json(path, &meta).ok()?;
+        Some(meta)
+    })
 }
 
 /// 追加一条事件（一行 JSON）。**每次打开追加**，所以掉电最多丢最后一行。
 pub fn session_append(app: &AppHandle, id: &str, event: &Event) -> Result<(), String> {
-    if !session_meta(app, id)?.is_file() {
-        return Err("会话已删除".into());
-    }
     let path = session_jsonl(app, id)?;
     let mut line = serde_json::to_string(&event.clone().stamp()).map_err(|e| e.to_string())?;
     line.push('\n');
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("打开会话文件失败: {e}"))?;
-    f.write_all(line.as_bytes()).map_err(|e| format!("写会话失败: {e}"))?;
-    let _ = f.flush();
-    Ok(())
+    append_line(&session_meta(app, id)?, &path, line.as_bytes())
+}
+
+fn append_line(meta: &Path, path: &Path, line: &[u8]) -> Result<(), String> {
+    with_live_session(meta, || {
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+            .map_err(|e| format!("打开会话文件失败: {e}"))?;
+        f.write_all(line).and_then(|_| f.flush()).map_err(|e| format!("写会话失败: {e}"))
+    })
 }
 
 /// 原始 JSONL 文本（**包含已经被摘要覆盖的那部分**）—— history_search 用
@@ -958,13 +1014,70 @@ pub fn session_read(app: &AppHandle, id: &str) -> Vec<Event> {
         .collect()
 }
 
+pub(super) fn session_snapshot(app: &AppHandle, id: &str) -> Result<serde_json::Value, String> {
+    load_snapshot(&session_meta(app, id)?, id, || session_read(app, id))
+}
+
+fn load_snapshot(
+    path: &Path,
+    id: &str,
+    read_events: impl FnOnce() -> Vec<Event>,
+) -> Result<serde_json::Value, String> {
+    if !path.is_file() {
+        return Err("找不到这个会话".into());
+    }
+    // Let deletion proceed during the expensive history read and conversion.
+    // Check again and attach fresh metadata only when the payload is ready.
+    let mut snapshot = serde_json::json!({ "events": read_events() });
+    with_live_session(path, || {
+        let meta = read_meta(path, id).ok_or("找不到这个会话")?;
+        snapshot["meta"] = serde_json::json!(meta);
+        Ok(snapshot)
+    })
+}
+
 pub fn session_delete(app: &AppHandle, id: &str) -> Result<(), String> {
-    // Remove meta first: a finishing run that races with deletion will fail the
-    // meta check in session_append instead of recreating an orphan JSONL file.
-    let _ = std::fs::remove_file(session_meta(app, id)?);
-    let _ = std::fs::remove_file(session_jsonl(app, id)?);
-    let _ = std::fs::remove_file(session_tools_schema(app, id)?);
-    Ok(())
+    session_delete_with_cleanup(app, id, || {})
+}
+
+pub(super) fn session_delete_with_cleanup(
+    app: &AppHandle,
+    id: &str,
+    on_removed: impl FnOnce(),
+) -> Result<(), String> {
+    remove_session_files(
+        &session_meta(app, id)?,
+        &session_jsonl(app, id)?,
+        &session_tools_schema(app, id)?,
+        on_removed,
+    )
+}
+
+fn remove_session_files(
+    meta: &Path,
+    events: &Path,
+    schema: &Path,
+    on_removed: impl FnOnce(),
+) -> Result<(), String> {
+    fn remove(path: &Path, what: &str) -> Result<(), String> {
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(format!("删除会话{what}失败: {e}")),
+        }
+    }
+    // Metadata removal commits the deletion. Leave a failed session usable.
+    // Never run link, terminal or task teardown while holding the file lock.
+    let (events, schema) = with_session_lock(meta, || -> Result<_, String> {
+        remove(meta, "元数据")?;
+        Ok((remove(events, "记录"), remove(schema, "工具快照")))
+    })?;
+    on_removed();
+    match (events, schema) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(a), Err(b)) => Err(format!("会话已删除，{a}，{b}")),
+        (Err(e), _) | (_, Err(e)) => Err(format!("会话已删除，{e}")),
+    }
 }
 
 /// 压缩：**只追加**一条 summary 事件，标记"第 upto 条之前的内容已经被它顶替了"。
@@ -2008,6 +2121,139 @@ pub fn resolve_read_path(root: &Path, requested: &str) -> Result<PathBuf, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_session(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let meta = dir.join("s.meta.json");
+        let events = dir.join("s.jsonl");
+        let schema = dir.join("s.tools.json");
+        let value = serde_json::json!({"id":"s","title":"test","created":1,"updated":1});
+        write_json(&meta, &value).unwrap();
+        std::fs::write(&events, b"").unwrap();
+        (meta, events, schema)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn denied_meta_delete_preserves_live_session_until_retry() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (meta, events, schema) = test_session(dir.path());
+        let state = crate::agent::AgentState::default();
+        let remove = || remove_session_files(&meta, &events, &schema, || {
+            state.link_close_session("s");
+        });
+        // Allow reads and writes while withholding FILE_SHARE_DELETE.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(3).open(&meta).unwrap();
+        assert!(remove().unwrap_err().contains("元数据"));
+        assert!(state.link_for("s").is_ok());
+        append_line(&meta, &events, b"{}\n").unwrap();
+        assert!(load_snapshot(&meta, "s", Vec::new).is_ok());
+        drop(held);
+        remove().unwrap();
+        assert!(state.link_for("s").is_err());
+        assert!(!meta.exists() && !events.exists());
+    }
+
+    #[test]
+    fn partial_delete_runs_cleanup_and_reports_both_file_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let (meta, events, schema) = test_session(dir.path());
+        std::fs::remove_file(&events).unwrap();
+        std::fs::create_dir(&events).unwrap();
+        std::fs::create_dir(&schema).unwrap();
+        let mut closed = false;
+        let error = remove_session_files(&meta, &events, &schema, || closed = true).unwrap_err();
+        assert!(!meta.exists() && closed);
+        assert!(error.contains("会话已删除"));
+        assert!(error.contains("记录") && error.contains("工具快照"));
+    }
+
+    #[test]
+    fn deletion_during_history_read_never_returns_a_stale_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let (meta, events, schema) = test_session(dir.path());
+        let result = load_snapshot(&meta, "s", || {
+            // Delete exactly between the initial check and payload publication.
+            remove_session_files(&meta, &events, &schema, || {}).unwrap();
+            Vec::new()
+        });
+        assert_eq!(result.unwrap_err(), "会话已删除");
+    }
+
+    #[test]
+    fn delayed_touch_append_and_metadata_update_cannot_recreate_deleted_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let (meta, events, schema) = test_session(dir.path());
+        let before = touch_meta(&meta, "s", 1).unwrap();
+        assert_eq!(before.turns, 1);
+        std::thread::scope(|scope| {
+            // Pause the old turn after reading the history, before writing.
+            let (resume, paused) = std::sync::mpsc::channel();
+            let path = &meta;
+            let log = &events;
+            let writer = scope.spawn(move || {
+                paused.recv().unwrap();
+                assert!(touch_meta(path, "s", 2).is_none());
+                assert!(append_line(path, log, b"late\n").is_err());
+                assert!(with_live_session(path, || write_json(path, &before)).is_err());
+            });
+            remove_session_files(&meta, &events, &schema, || {}).unwrap();
+            resume.send(()).unwrap();
+            writer.join().unwrap();
+        });
+        assert!(!meta.exists() && !events.exists() && !schema.exists());
+    }
+
+    #[test]
+    fn delete_waits_for_an_in_flight_session_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (meta, events, schema) = test_session(dir.path());
+        std::thread::scope(|scope| {
+            let (opened, start) = std::sync::mpsc::channel();
+            let path = &meta;
+            let log = &events;
+            let writer = scope.spawn(move || {
+                with_live_session(path, || {
+                    opened.send(()).unwrap();
+                    std::fs::write(log, b"in flight\n").map_err(|e| e.to_string())
+                }).unwrap()
+            });
+            start.recv().unwrap();
+            remove_session_files(&meta, &events, &schema, || {}).unwrap();
+            writer.join().unwrap();
+        });
+        assert!(!meta.exists() && !events.exists());
+    }
+
+    #[test]
+    fn session_delete_is_idempotent_and_reports_partial_failures() {
+        let dir = tempfile::tempdir().unwrap();
+        let meta = dir.path().join("test.meta.json");
+        let events = dir.path().join("test.jsonl");
+        let schema = dir.path().join("test.tools.json");
+        let cleanups = std::cell::Cell::new(0);
+        let remove = || remove_session_files(&meta, &events, &schema, || {
+            cleanups.set(cleanups.get() + 1);
+        });
+        std::fs::create_dir(&meta).unwrap(); // deterministic remove_file error
+        std::fs::write(&events, b"history").unwrap();
+        assert!(remove().unwrap_err().contains("元数据"));
+        assert_eq!(cleanups.get(), 0);
+        assert_eq!(std::fs::read(&events).unwrap(), b"history");
+        std::fs::remove_dir(&meta).unwrap();
+        std::fs::write(&meta, b"{}").unwrap();
+        std::fs::create_dir(&schema).unwrap();
+        assert!(remove().unwrap_err().contains("工具快照"));
+        assert_eq!(cleanups.get(), 1);
+        assert!(!meta.exists() && !events.exists());
+        std::fs::remove_dir(&schema).unwrap();
+        std::fs::create_dir(&events).unwrap();
+        std::fs::write(&schema, b"[]").unwrap();
+        assert!(remove().unwrap_err().contains("记录"));
+        assert!(!schema.exists());
+        std::fs::remove_dir(&events).unwrap();
+        remove().unwrap();
+    }
 
     #[test]
     fn session_ids_are_unique_within_the_same_millisecond() {

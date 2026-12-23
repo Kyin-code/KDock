@@ -1078,21 +1078,22 @@ pub fn agent_session_new(
 }
 
 #[tauri::command]
-pub fn agent_session_load(app: AppHandle, id: String) -> Result<Value, String> {
-    let meta = store::session_meta_of(&app, &id).ok_or("找不到这个会话")?;
-    let events = store::session_read(&app, &id);
-    Ok(json!({ "meta": meta, "events": events }))
+pub async fn agent_session_load(app: AppHandle, id: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || store::session_snapshot(&app, &id))
+        .await
+        .map_err(|e| format!("读取会话任务失败: {e}"))?
 }
 
 #[tauri::command]
 pub fn agent_session_delete(app: AppHandle, id: String) -> Result<Value, String> {
-    let _ = agent_stop(app.clone(), Some(id.clone()));
-    if let Some(st) = app.try_state::<Arc<AgentState>>() {
-        st.link_close_session(&id);
-        st.cache_clear(&id);
-    }
-    store::session_delete(&app, &id)?;
-    terminal::close(&id);
+    store::session_delete_with_cleanup(&app, &id, || {
+        let _ = agent_stop(app.clone(), Some(id.clone()));
+        if let Some(st) = app.try_state::<Arc<AgentState>>() {
+            st.link_close_session(&id);
+            st.cache_clear(&id);
+        }
+        terminal::close(&id);
+    })?;
     Ok(json!({ "ok": true }))
 }
 
@@ -3418,6 +3419,11 @@ fn send_message(
     let handle = Arc::new(new_run);
     {
         let mut g = st.runs.lock().map_err(|_| "run mutex".to_string())?;
+        // Deletion may have completed during provider lookup. Either this run
+        // is visible to agent_stop, or the metadata is already gone.
+        if store::session_meta_of(&app, &session_id).is_none() {
+            return Err("会话已删除".into());
+        }
         if let Some(cur) = g.get(&session_id).cloned() {
             if !handle.vision.is_empty() { return Err("请等当前轮结束后再发送图片".into()); }
             if cur.stop.load(Ordering::Relaxed) {
