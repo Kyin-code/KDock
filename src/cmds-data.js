@@ -64,3 +64,68 @@ export const CSHELL_CMDS = [
   ["whoami", "", "当前用户名", "权限"],
   ["sudo", "<cmd>", "提权执行", "权限"],
 ];
+
+// Serialize immutable snapshots. A rejected write reaches its caller but
+// does not poison the next saved revision.
+export function createCommandSaver(save) {
+  let tail = Promise.resolve();
+  return async table => {
+    const snapshot = structuredClone(table);
+    const job = tail.then(async () => {
+      const result = await save(snapshot);
+      if (result === false || result?.ok === false) throw new Error(result?.error || "Command table save failed");
+      return result;
+    });
+    tail = job.catch(() => {});
+    return job;
+  };
+}
+
+const pendingFill = new WeakMap();
+
+export function fillCommand(input, text) {
+  const before = input.value;
+  const start = input.selectionStart, end = input.selectionEnd;
+  const token = {};
+  const value = String(text ?? "");
+  pendingFill.set(input, token);
+  const update = next => {
+    input.value = next;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+  };
+  update(value);
+  const cancel = () => { if (pendingFill.get(input) === token) pendingFill.delete(input); };
+  input.addEventListener("input", cancel, { once: true });
+  return () => {
+    if (pendingFill.get(input) !== token || input.value !== value) return false;
+    cancel();
+    update(before);
+    if (start != null && end != null) input.setSelectionRange?.(start, end);
+    return true;
+  };
+}
+
+export async function confirmCommandSend(text, confirm) {
+  const command = String(text ?? "").trim();
+  if (!command) return false;
+  if (!/(?:^|[\s;&|/('"`])(?:reboot|shutdown|poweroff|halt|restart)(?:$|[\s;&|)'"`])/i.test(command)) return true;
+  if (typeof confirm !== "function") return false;
+  const en = globalThis.document?.documentElement?.dataset?.lang === "en";
+  const answer = await confirm({
+    danger: true, title: en ? "Restart or shut down the target?" : "确认重启或关闭目标设备",
+    text: (en ? "The connection may close. Check the target and command." : "连接可能中断，请核对当前目标和命令。") + "\n" + command,
+    okText: en ? "Send" : "发送",
+  });
+  return answer === true || answer?.ok === true;
+}
+
+export function normalizeQuickHex(text) {
+  const raw = String(text ?? "").trim();
+  if (!raw || /^,|,$|,\s*,/.test(raw)) throw new Error("HEX · empty byte");
+  return raw.split(/[\s,]+/).flatMap(token => {
+    const hex = token.replace(/^0x/i, "");
+    if (!/^(?:[a-f0-9]{2})+$/i.test(hex)) throw new Error("HEX · " + token);
+    return hex.toUpperCase().match(/../g);
+  }).join(" ");
+}

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {
   createSkillsMcpStudio,
-  parseSkillMarkdown,
+  parseSkillMarkdown, mcpTransportInfo,
   composeSkillMarkdown,
   splitCmdArgs,
   joinCmdArgs,
@@ -210,4 +210,158 @@ assert.match(parseMcpImportJson('{"a":{"command":"1"}," a ":{"command":"2"}}').e
   }
 }
 
-console.log(JSON.stringify({ ok: true, tests: 12 }));
+const extended = parseSkillMarkdown([
+  "\uFEFF---", "name: gpio", "description: >-", "  Inspect", "  boot", "scope: workspace",
+  "tags: [uart, boot, uart]", "triggers:", "  - 'boot, please'", "  - 诊断",
+  "metadata:", "  name: keep-me", "allowed-tools: Read", "---", "", "Instructions",
+].join("\r\n"));
+assert.equal(extended.name, "gpio");
+assert.equal(extended.description, "Inspect boot");
+assert.deepEqual(extended.tags, ["uart", "boot"]);
+assert.deepEqual(extended.triggers, ["boot, please", "诊断"]);
+assert.equal(extended.declaredScope, "workspace");
+assert.deepEqual(extended.extraLines, ["metadata:", "  name: keep-me", "allowed-tools: Read"]);
+const roundTrip = parseSkillMarkdown(composeSkillMarkdown({ ...extended, scope: "global" }));
+assert.deepEqual(roundTrip.tags, extended.tags);
+assert.deepEqual(roundTrip.triggers, extended.triggers);
+assert.deepEqual(roundTrip.extraLines, extended.extraLines);
+assert.equal(roundTrip.declaredScope, "workspace");
+assert.equal(mcpTransportInfo({ command: "node" }).label, "stdio");
+assert.match(mcpTransportInfo({ url: "https://example.test/sse?key=private" }).label, /V1.*SSE/);
+assert.match(mcpTransportInfo({ url: "https://example.test/mcp" }).label, /V2.*Streamable HTTP/);
+assert.ok(mcpTransportInfo({ url: "file:///tmp/test" }).invalid);
+assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hint only/);
+// 15–18. Exercise the same event handlers the studio binds in a WebView.
+{
+  const nodes = new Map(), cards = [], notices = [], writes = [], reads = [], prompts = [];
+  const pending = () => {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
+  };
+  function get(id) {
+    if (!nodes.has(id)) nodes.set(id, node());
+    return nodes.get(id);
+  }
+  const node = () => {
+    const children = new Map();
+    return {
+      value: "", getClientRects: () => [],
+      querySelectorAll: sel => sel.includes("sk-ed-mode") ? [get("raw"), get("form")] : [],
+      querySelector(sel) {
+        if (!children.has(sel)) children.set(sel, node());
+        return children.get(sel);
+      },
+      appendChild(card) { cards.push(card); },
+    };
+  };
+  get("raw").value = "raw";
+  get("form").value = "form";
+  let body = "";
+  Object.defineProperty(get("sk-tab-body"), "innerHTML", {
+    set(html) {
+      body = html;
+      for (const match of html.matchAll(/<textarea id="(sk-ed-[\w-]+)"[^>]*>([\s\S]*?)<\/textarea>/g)) {
+        get(match[1]).value = match[2].replace(/\r\n/g, "\n");
+      }
+      for (const match of html.matchAll(/<input id="(sk-ed-[\w-]+)" value="([^"]*)"/g)) get(match[1]).value = match[2];
+    },
+  });
+  const workspaces = ["A", "B"].map(path => ({ path }));
+  const previous = globalThis.document;
+  globalThis.document = {
+    getElementById: id => id.startsWith("sk-ed-") && !body.includes('id="' + id + '"') ? null : get(id),
+    createElement: node, querySelector: () => null,
+  };
+  try {
+    const workspaceRequests = [];
+    let raw = "\uFEFF---\r\nname: same\r\ntags: [one, two]\r\n---\r\n\r\nBody  \r\n";
+    const servers = [{ id: "same", url: "https://a.test" }];
+    const handshake = pending(), tools = pending();
+    let toolsCalls = 0;
+    const studio = createSkillsMcpStudio({
+      getLang: () => "en", getCurrentWorkspace: () => "A", getGlobalSkills: () => [],
+      onSkillsReload: async () => {}, getMcps: () => servers,
+      agConfirm: async msg => { prompts.push(msg); return false; },
+      toast: msg => notices.push(msg),
+      invoke: async (cmd, args) => {
+        if (cmd === "agent_workspaces") return workspaces;
+        if (cmd === "agent_skills_workspace") return workspaceRequests.shift()?.promise || [{ slug: "same", source: args.workspace }];
+        if (cmd === "agent_skill_read") { reads.push(args); return raw; }
+        if (cmd === "agent_skill_save") writes.push(args);
+        if (cmd === "mcp_test") return handshake.promise;
+        if (cmd === "mcp_tools") { toolsCalls++; return tools.promise; }
+        return "";
+      },
+    });
+    await studio.mountSkills();
+    const cardA = cards.at(-1);
+    const a = pending(), b = pending();
+    workspaceRequests.push(a, b);
+    const switchTo = value => get("sk-ws-pick").onchange({ target: { value } });
+    const old = switchTo("A"), latest = switchTo("B");
+    assert.ok(get("sk-cards").inert);
+    await cardA.querySelector(".act-edit").onclick();
+    await cardA.querySelector(".act-del").onclick();
+    assert.equal(reads.length + prompts.length, 0);
+    b.resolve([{ slug: "same", description: "from B" }]);
+    await latest;
+    a.resolve([{ slug: "same", description: "from A" }]);
+    await old;
+    const cardB = cards.at(-1);
+    assert.match(cardB.innerHTML, /from B/);
+    await cardB.querySelector(".act-del").onclick();
+    assert.match(prompts.at(-1), /workspace B/);
+    await cardB.querySelector(".act-edit").onclick();
+    assert.equal(reads.at(-1).workspace, "B");
+    assert.match(body, /id="sk-ed-desc"/);
+    get("raw").onchange();
+    get("sk-ed-raw").value = get("sk-ed-raw").value.replace(/\r\n/g, "\n");
+    await get("sk-ed-save").onclick();
+    assert.equal(writes.at(-1).content, raw);
+    assert.equal(writes.at(-1).workspace, "B");
+
+    raw = "---\r\nname: same # title\r\ntags:\r\n  - x\r\n  # group\r\n\r\n  - y\r\n---\r\nKeep\r\n";
+    await cards.at(-1).querySelector(".act-edit").onclick();
+    assert.match(body, /id="sk-ed-raw"/);
+    get("form").onchange();
+    assert.match(body, /id="sk-ed-raw"/);
+    get("sk-ed-raw").value = raw.replace(/\r\n/g, "\n");
+    await get("sk-ed-save").onclick();
+    assert.equal(writes.at(-1).content, raw);
+
+    get("sk-btn-new").onclick();
+    get("sk-ed-name").value = "fresh";
+    get("raw").onchange();
+    get("sk-ed-scope").value = "workspace";
+    get("sk-ed-scope").onchange();
+    assert.match(body, /id="sk-ed-ws"/);
+    get("sk-ed-ws").value = "A";
+    get("sk-ed-ws").onchange();
+    await get("sk-ed-save").onclick();
+    assert.equal(writes.at(-1).workspace, "A");
+    assert.equal(writes.at(-1).scope, "workspace");
+    assert.match(writes.at(-1).content, /name: fresh/);
+
+    await studio.mountMcp();
+    const before = notices.length;
+    const first = cards.at(-1).querySelector(".act-test").onclick();
+    servers[0].url = "https://b.test";
+    studio.onMcpsUpdated();
+    handshake.resolve("stale");
+    await first;
+    assert.equal(toolsCalls, 0);
+    const second = cards.at(-1).querySelector(".act-test").onclick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(toolsCalls, 1);
+    servers.pop();
+    studio.onMcpsUpdated();
+    tools.resolve([{ name: "stale-tool" }]);
+    await second;
+    assert.equal(notices.length, before);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+}
+console.log(JSON.stringify({ ok: true, tests: 18 }));

@@ -2,6 +2,12 @@
  * USB 诊断与抓包 / 网络抓包（懒加载模块 src/usb-page.js）：
  * 仅在首次切换到「监听」页时加载，移出首包预算。
  */
+export function captureInterface(value, devices) {
+  const key = String(value ?? "").trim();
+  if (!key || key.startsWith("-") || /[\x00-\x1f\x7f]/.test(key) || !devices.some(d => d?.device === key)) return null;
+  return key;
+}
+
 export function createUsbPage({
   $,
   invoke,
@@ -454,11 +460,14 @@ export function createUsbPage({
     }],
     ["net://cap", (ev) => {
       const r = ev.payload && ev.payload.record;
-      if (r) netAdd(r);
+      if (r && (netRunning || netOpening)) netAdd(r);
     }],
     ["net://cap-end", () => {
+      if (!netRunning && !netOpening) return;
+      netOpening = false;
+      netRevision++;
       netRunning = false;
-      if ($("net-start")) $("net-start").disabled = false;
+      netPending = false;
       netState("off", T("未抓包"));
     }],
   ];
@@ -577,11 +586,46 @@ export function createUsbPage({
   const netRecords = [];
   const NET_MAX = 4000;
 
+  let netDevices = [], netRevision = 0, netPending = false, netOpening = false;
+  const pane = $("usb-list")?.closest?.('[data-param="usb"]');
+  const network = document.createElement("section");
+  network.hidden = true;
+  const netHeading = document.createElement("div");
+  netHeading.className = "cardtitle";
+  netHeading.dataset.helpTopic = "help-usb-network";
+  const title = document.createElement("span");
+  title.className = "help-label";
+  netHeading.append(title);
+  const summary = document.createElement("p");
+  summary.style.overflowWrap = "anywhere";
+  const count = document.createElement("p");
+  const rescan = document.createElement("button");
+  rescan.type = "button";
+  rescan.className = "btn small";
+  rescan.onclick = () => netInfo();
+  network.append(netHeading, summary, count, rescan);
+  pane?.append(network);
+  function netPanel() {
+    const english = document.documentElement.dataset.lang === "en";
+    title.textContent = english ? "Network capture" : "网络抓包";
+    rescan.textContent = english ? "Refresh interfaces" : "刷新网卡";
+    const sel = $("net-iface");
+    const dev = netDevices.find(d => d.device === sel?.value);
+    summary.textContent = [dev?.name || dev?.device, $("net-state")?.textContent].filter(Boolean).join(" · ");
+    count.textContent = english ? `${netRecords.length} packets in view · ${netSeq} received` : `当前 ${netRecords.length} 包 · 共收到 ${netSeq} 包`;
+    rescan.disabled = netPending || netRunning;
+    if (sel) sel.disabled = netPending || netRunning;
+    if ($("net-start")) $("net-start").disabled = netPending || netRunning || !captureInterface(sel?.value, netDevices);
+    if ($("net-stop")) $("net-stop").disabled = netPending || !netRunning;
+  }
+  if ($("net-iface")) $("net-iface").onchange = netPanel;
+
   function netState(kind, text) {
     const n = $("net-state");
     if (!n) return;
     n.textContent = text || "";
     n.style.color = kind === "on" ? "hsl(var(--success))" : kind === "bad" ? "hsl(var(--destructive))" : "";
+    netPanel();
   }
 
   function netRow(r) {
@@ -602,6 +646,9 @@ export function createUsbPage({
     r.n = ++netSeq;
     netRecords.push(r);
     if (netRecords.length > NET_MAX) netRecords.shift();
+    if (!network.hidden && !netPanel.frame) {
+      netPanel.frame = requestAnimationFrame(() => { netPanel.frame = 0; netPanel(); });
+    }
     const box = $("net-trace");
     if (!box) return;
     box.appendChild(netRow(r));
@@ -612,6 +659,7 @@ export function createUsbPage({
   function netClear() {
     netRecords.length = 0;
     netSeq = 0;
+    netPanel();
     const box = $("net-trace");
     if (box) box.textContent = "";
   }
@@ -636,10 +684,16 @@ export function createUsbPage({
 
   async function netInfo() {
     const sel = $("net-iface");
-    if (!sel) return;
+    if (!sel || netRunning || netPending) return;
+    netPending = true;
+    const request = ++netRevision;
+    const selected = sel.value;
+    netDevices = [];
+    netPanel();
     setMonAction("net-action", null);
     try {
       const d = await invoke("tshark_info");
+      if (request !== netRevision) return;
       sel.textContent = "";
       if (!d.installed) {
         const o = document.createElement("option"); o.textContent = T("未安装 tshark"); sel.appendChild(o);
@@ -648,52 +702,79 @@ export function createUsbPage({
         if ($("net-start")) $("net-start").disabled = true;
         return;
       }
-      if (!d.interfaces.length) {
+      netDevices = Array.isArray(d.interfaces) ? d.interfaces.filter(dev => captureInterface(dev?.device, [dev])) : [];
+      if (!netDevices.length) {
         const o = document.createElement("option"); o.textContent = T("没有网卡"); sel.appendChild(o);
         netState("bad", T("没有网卡"));
         setMonAction("net-action", T("重试"), () => netInfo());
         if ($("net-start")) $("net-start").disabled = true;
         return;
       }
-      for (const it of d.interfaces) {
+      for (const it of netDevices) {
         const o = document.createElement("option");
         o.value = it.device;
         o.textContent = it.name || it.device;
         sel.appendChild(o);
       }
-      if ($("net-start")) $("net-start").disabled = false;
+      if (captureInterface(selected, netDevices)) sel.value = selected;
       netState("off", T("未抓包"));
     } catch (e) {
+      if (request !== netRevision) return;
+      sel.textContent = "";
       netState("bad", String(e && e.message ? e.message : e));
       setMonAction("net-action", T("重试"), () => netInfo());
-      if ($("net-start")) $("net-start").disabled = true;
+    } finally {
+      if (request === netRevision) {
+        netPending = false;
+        netPanel();
+      }
     }
   }
 
   async function netStart() {
-    try { await ensureListeners(); } catch (e) { toast(String(e), true); return; }
-    if (netRunning) return;
-    const dev = $("net-iface") && $("net-iface").value;
-    if (!dev) return toast(T("没有网卡"));
-    netRunning = true;
-    if ($("net-start")) $("net-start").disabled = true;
+    if (netRunning || netPending || monMode !== "net") return;
+    const dev = captureInterface($("net-iface")?.value, netDevices);
+    if (!dev) return toast(T("没有网卡"), true);
+    const request = ++netRevision;
+    netPending = true;
+    netPanel();
     try {
+      await ensureListeners();
+      if (request !== netRevision || dev !== $("net-iface").value || monMode !== "net") return;
+      netOpening = true;
       await invoke("tshark_start", { iface: dev });
+      if (request !== netRevision) return;
+      netRunning = true;
       netState("on", T("抓包中"));
     } catch (e) {
-      netRunning = false;
-      if ($("net-start")) $("net-start").disabled = false;
-      netState("bad", String(e && e.message ? e.message : e));
-      toast(String(e && e.message ? e.message : e));
+      if (request !== netRevision) return;
+      netState("bad", String(e?.message || e));
+      toast(String(e?.message || e), true);
+    } finally {
+      if (request === netRevision) {
+        netPending = false;
+        netOpening = false;
+        netPanel();
+      }
     }
   }
 
   async function netStop() {
-    if (!netRunning) return;
-    netRunning = false;
-    if ($("net-start")) $("net-start").disabled = false;
-    try { await invoke("tshark_stop"); } catch (_) {}
-    netState("off", T("未抓包"));
+    if (!netRunning || netPending) return;
+    const request = ++netRevision;
+    netPending = true;
+    netPanel();
+    try {
+      await invoke("tshark_stop");
+      if (request !== netRevision) return;
+      // The reader emits one untagged cap-end after its final packet. Keep
+      // the start gate closed until that event, even if stop returned first.
+      netState("off", document.documentElement.dataset.lang === "en" ? "Stopping…" : "正在停止…");
+    } catch (e) {
+      if (request !== netRevision) return;
+      netPending = false;
+      netState("bad", String(e?.message || e));
+    }
   }
 
   function monSetMode(m) {
@@ -702,6 +783,11 @@ export function createUsbPage({
     if ($("net-bar")) $("net-bar").hidden = monMode !== "net";
     if ($("usb-trace")) $("usb-trace").hidden = monMode !== "local";
     if ($("net-trace")) $("net-trace").hidden = monMode !== "net";
+    network.hidden = monMode !== "net";
+    if (pane) for (const child of pane.children) {
+      if (child !== network) child.hidden = monMode === "net";
+    }
+    if (monMode === "net") netPanel();
     if (monMode === "net" && !netInit) { netInit = true; netInfo(); }
   }
 
@@ -754,6 +840,7 @@ export function createUsbPage({
     onShow: usbOnShow,
     onLangChange() {
       if (usbData) usbRenderAll();
+      netPanel();
     },
     renderAll: usbRenderAll,
     refresh: usbRefresh,
