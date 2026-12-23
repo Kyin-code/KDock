@@ -155,6 +155,61 @@ export function mcpTransportInfo(server, english = false) {
   };
 }
 
+// Cards and import previews expose only routing information. The editor
+// continues to receive the original command, arguments and URL unchanged.
+function mcpEndpointLabel(server) {
+  if (server.url) {
+    try {
+      const parsed = new URL(server.url);
+      if (!["http:", "https:"].includes(parsed.protocol)) return "HTTP · …";
+      const route = /^\/(?:sse|mcp)\/?$/i.test(parsed.pathname) ? parsed.pathname
+        : parsed.pathname === "/" ? "" : "/…";
+      return parsed.origin + route;
+    } catch { return "HTTP · …"; }
+  }
+  const command = String(server.command || "").trim();
+  const file = command.split(/[\\/]/).at(-1);
+  const shown = /^[\w.-]+$/.test(file) && !/\s+-|[=?@]/.test(command) ? file : "stdio";
+  return shown + (server.args?.length ? " …" : "");
+}
+
+// Probe errors sometimes echo a complete target, a header or a CLI value.
+function mcpDisplayFilter(server) {
+  const tokens = new Set();
+  const remember = value => {
+    const text = String(value ?? "").trim();
+    if (!text) return;
+    tokens.add(text);
+    const auth = text.match(/^(?:bearer|basic|token|api[-_]?key|negotiate)\s+(.+)$/i);
+    if (auth) tokens.add(auth[1].trim());
+  };
+  for (const value of [...Object.values(server.env || {}), ...Object.values(server.headers || {})]) remember(value);
+  if (server.url) {
+    try {
+      const url = new URL(server.url);
+      for (const value of [url.username, url.password]) {
+        remember(value);
+        try { remember(decodeURIComponent(value)); } catch { /* retain encoded form */ }
+      }
+      for (const value of url.searchParams.values()) remember(value);
+    } catch { remember(server.url); }
+  }
+  for (const arg of server.args || []) {
+    const field = String(arg);
+    remember(field);
+    if (field.includes("=")) remember(field.slice(field.indexOf("=") + 1));
+  }
+  // Redact longer matches first so a one-character password cannot expose
+  // the rest of a longer token by breaking the match.
+  const ordered = [...tokens].sort((a, b) => b.length - a.length);
+  return text => {
+    let result = String(text || "").replace(/https?:\/\/[^\s"']+/gi, url => mcpEndpointLabel({ url }))
+      .replace(/\b(?:bearer|basic)\s+[^\s"',;]+/gi, "•••");
+    for (const token of ordered) result = result.replaceAll(token, "•••");
+    return result;
+  };
+}
+
 export function parseMcpImportJson(rawText, existing = []) {
   const previous = new Map((existing || []).map((server) => [server.id, server]));
   const trimmed = String(rawText || "").trim();
@@ -163,7 +218,12 @@ export function parseMcpImportJson(rawText, existing = []) {
   try {
     parsed = JSON.parse(trimmed);
   } catch (e) {
-    return { servers: [], error: e.message || "Invalid JSON" };
+    // Engines may quote the invalid token and nearby credentials.
+    const offset = /at position (\d+)(?: \(line \d+ column \d+\))?$/i.exec(String(e.message || ""));
+    const position = offset ? Number(offset[1]) : NaN;
+    const error = Number.isSafeInteger(position) && position <= trimmed.length
+      ? "Invalid JSON · position " + position : "Invalid JSON";
+    return { servers: [], error };
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return { servers: [], error: "Root JSON must be an object" };
@@ -1301,6 +1361,7 @@ export function createSkillsMcpStudio({
   async function testMcpServer(id) {
     const config = configFor(id);
     if (!config) return;
+    const display = mcpDisplayFilter(JSON.parse(config));
     const probe = { config, status: "testing", summary: pick("正在握手…", "Connecting..."), tools: [], expanded: true };
     const current = () => mp.probeState.get(id) === probe && configFor(id) === config;
     mp.probeState.set(id, probe);
@@ -1313,14 +1374,14 @@ export function createSkillsMcpStudio({
       if (!Array.isArray(tools)) throw new Error("tools/list · " + pick("工具列表格式无效", "Invalid tool list"));
       mp.probeState.set(id, {
         config, status: "ok",
-        summary: String(summary || pick("连接成功", "Connected")),
-        tools: Array.isArray(tools) ? tools : [],
+        summary: display(summary || pick("连接成功", "Connected")),
+        tools: tools.map(t => ({ name: display(t.name), description: display(t.description) })),
         expanded: true,
       });
-      toast(String(summary || pick(`MCP ${id} 连接成功`, `MCP ${id} connected`)));
+      toast(display(summary || pick(`MCP ${id} 连接成功`, `MCP ${id} connected`)));
     } catch (e) {
       if (!current()) return;
-      const msg = String(e);
+      const msg = display(e);
       mp.probeState.set(id, { config, status: "err", summary: msg, tools: [], expanded: true });
       toast(msg, true);
     }
@@ -1560,7 +1621,7 @@ export function createSkillsMcpStudio({
           <div class="sms-json-item">
             <strong>${esc(s.id)}</strong>
             <span class="sms-pill ${s.command ? "ok" : "pri"}">${s.command ? "stdio" : "HTTP"}</span>
-            <code>${esc(s.command ? [s.command, ...s.args].join(" ") : (s.url || ""))}</code>
+            <code>${esc(mcpEndpointLabel(s))}</code>
           </div>
         `).join("");
         saveBtn.disabled = mp.saving;
@@ -1654,7 +1715,7 @@ export function createSkillsMcpStudio({
 
     for (const m of list) {
       const isLocal = !!(m.command && !m.url);
-      const endpoint = isLocal ? [m.command, ...(m.args || [])].join(" ") : (m.url || "");
+      const endpoint = mcpEndpointLabel(m);
       const protocol = mcpTransportInfo(m, isEn());
       const probe = mp.probeState.get(m.id);
       const dotCls = !probe ? "idle" : probe.status;

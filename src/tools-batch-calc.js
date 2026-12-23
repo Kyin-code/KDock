@@ -2776,10 +2776,16 @@ const vbKHz = (v) => (v / 1e3).toFixed(2) + " kHz";
 
 /** 输入框里现在这套规格 */
 function vbInputs() {
+  function positive(id) {
+    const field = $id(id);
+    const value = field.value.trim() ? Number(field.value) : NaN;
+    field.setAttribute("aria-invalid", String(!Number.isFinite(value) || value <= 0));
+    return value;
+  }
   return {
-    width: Number($id("vb-w").value),
-    height: Number($id("vb-h").value),
-    refreshRate: Number($id("vb-r").value),
+    width: positive("vb-w"),
+    height: positive("vb-h"),
+    refreshRate: positive("vb-r"),
     colorDepth: Number(dcChipVal("vb-depth")),
     colorFormat: dcChipVal("vb-format") || "rgb444",
     timing: dcChipVal("vb-timing") || "cvt_rb2",
@@ -2799,10 +2805,8 @@ function vbProblemBox(e, inp) {
   } else if (e.vbCode === "no-cea") {
     title = T("CTA-861 表里没有这套时序");
     why = T("CTA-861 只收广播视频模式（而且只认逐行），{spec} 不在里面。").replace("{spec}", spec);
-  } else if (e.vbCode === "zero") {
-    why = T("{f} 不能是 0。").replace("{f}", field);
-  } else if (e.vbCode === "bad-number") {
-    why = field ? T("{f} 得是个数字。").replace("{f}", field) : T("这几个输入都得是数字。");
+  } else if (["zero", "negative", "bad-number"].includes(e.vbCode)) {
+    why = uiText(`${field}请输入大于 0 的有限数值。`, `Enter a finite number greater than 0 for ${field}.`);
   } else if (e.vbCode === "not-finite") {
     why = T("算出来的时序里有非法值（{f}）—— 换个规格再试。").replace("{f}", T(e.field || ""));
   }
@@ -3196,7 +3200,7 @@ export function initCalc() {
     grip.setAttribute("aria-valuemin", "18");
     grip.setAttribute("aria-valuemax", "70");
     const resize = value => {
-      const pct = Math.round(Math.max(18, Math.min(70, value)) * 10) / 10;
+      const pct = Math.round(Math.max(18, Math.min(70, value)) * 1000) / 1000;
       view.style.flexBasis = pct + "%";
       grip.setAttribute("aria-valuenow", String(pct));
     };
@@ -3212,19 +3216,30 @@ export function initCalc() {
       resize(target);
       localStorage.setItem(CALC_SPLIT_KEY, parseFloat(view.style.flexBasis).toString());
     });
-    let drag = false;
-    grip.addEventListener("pointerdown", (e) => { drag = true; try { grip.setPointerCapture(e.pointerId); } catch (_) {} e.preventDefault(); });
-    grip.addEventListener("pointermove", (e) => {
-      if (!drag) return;
-      const r = view.parentElement.getBoundingClientRect();
-      if (r.height > 0) resize(((e.clientY - r.top) / r.height) * 100);
+    let drag = null;
+    grip.addEventListener("pointerdown", e => {
+      if (drag || e.button !== 0 || e.isPrimary === false) return;
+      const parent = view.parentElement;
+      const style = getComputedStyle(parent);
+      const available = parent.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+      if (available <= 0) return;
+      // Track the pointer delta from the actual display height. This keeps
+      // the original grab point inside the gutter, including margins and gaps.
+      drag = { id: e.pointerId, y: e.clientY, height: view.getBoundingClientRect().height, available };
+      try { grip.setPointerCapture(e.pointerId); } catch (_) {}
+      e.preventDefault();
     });
-    const done = () => {
-      if (!drag) return;
-      drag = false;
-      const pct = parseFloat(view.style.flexBasis) || 0;
-      if (pct) localStorage.setItem(CALC_SPLIT_KEY, String(Math.round(pct * 10) / 10));
+    grip.addEventListener("pointermove", e => {
+      if (!drag || drag.id !== e.pointerId) return;
+      resize(100 * (drag.height + e.clientY - drag.y) / drag.available);
+    });
+    const done = e => {
+      if (!drag || drag.id !== e.pointerId) return;
+      drag = null;
+      const pct = parseFloat(view.style.flexBasis);
+      if (pct) localStorage.setItem(CALC_SPLIT_KEY, String(pct));
     };
+    grip.addEventListener("lostpointercapture", done);
     grip.addEventListener("pointerup", done);
     grip.addEventListener("pointercancel", done);
     grip.addEventListener("dblclick", () => {

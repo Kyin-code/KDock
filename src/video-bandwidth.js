@@ -49,16 +49,15 @@ export const VB_PRESETS = [
   { label: "1080P 60", width: 1920, height: 1080, refreshRate: 60, colorDepth: 8 },
 ];
 
-/* ---------- 输入校验 ----------
-   口径与原页面一致：只拦"不是数"和 0，负号 / 小数 / 超大值都照算（那是它的定义，不做额外兜底）。 */
+/* ---------- 输入校验：时序与链路判定只接受有限正数 ---------- */
 const fail = (code, msg, extra) => Object.assign(new Error(msg), { vbCode: code }, extra || {});
 function guardNumber(v, name) {
-  if (typeof v !== "number" || Number.isNaN(v)) throw fail("bad-number", `${name} must be a number`, { field: name });
-  if (v === 0) throw fail("zero", `${name} must be greater than 0`, { field: name });
+  if (!Number.isFinite(v)) throw fail("bad-number", `${name} must be a number`, { field: name });
+  if (v <= 0) throw fail(v === 0 ? "zero" : "negative", `${name} must be greater than 0`, { field: name });
   return v;
 }
 function guardFinite(v, name) {
-  if (typeof v !== "number" || !isFinite(v)) throw fail("not-finite", `timing calculation produced no valid ${name}`, { field: name });
+  if (!Number.isFinite(v) || v <= 0) throw fail("not-finite", `timing calculation produced no valid ${name}`, { field: name });
   return v;
 }
 
@@ -98,6 +97,7 @@ function generateCvt(mode, width, height, refreshRate, dmtRow) {
   if (mode === "cvt") {
     // 完整 CVT：消隐比例按 H_PERIOD_EST 推；行同步固定占 h_total 的 8%（量化到 8）
     const hPeriodEst = (1 / refreshRate - L_H_PERIOD_MS) / (vActive + 3) * 1e6;   // µs
+    guardFinite(hPeriodEst, "horizontal period");
     vSyncBp = Math.floor(550 / hPeriodEst) + 1;
     if (vSyncBp < vSync + 6) vSyncBp = vSync + 6;
     vBlank = vSyncBp + 3;                                  // 末尾那 3 行是垂直前肩
@@ -110,6 +110,7 @@ function generateCvt(mode, width, height, refreshRate, dmtRow) {
   } else {
     // 简化消隐（CVT-RB / CVT-RBv2）：行消隐固定 160 / 80，垂直同步 + 后肩有下限
     const hPeriodEst = (1e6 / refreshRate - 460) / vActive;
+    guardFinite(hPeriodEst, "horizontal period");
     const minBp = k.vsyncBpExtra + vSync + 6;
     const est = Math.floor(460 / hPeriodEst) + 1;
     vSyncBp = est < minBp ? minBp : est;
@@ -177,8 +178,8 @@ function timingInfo(raw, timingKey) {
   const vActive = guardFinite(raw.vActive, "vactive");
   const vTotal = guardFinite(raw.vTotal, "vtotal");
   const vBlank = guardFinite(raw.vBlank, "vblank");
-  const hfreq = pclock / hTotal;
-  const vfreq = pclock / (vTotal * hTotal);
+  const hfreq = guardFinite(pclock / hTotal, "horizontal frequency");
+  const vfreq = guardFinite(pclock / (vTotal * hTotal), "vertical frequency");
   return {
     timing: timingKey, source: raw.source,
     pclock, hActive, vActive, hBlank: raw.hBlank, hTotal, vBlank, vTotal,
@@ -210,6 +211,7 @@ export function vbCompute(input) {
   const line = maximum * t.hActive / t.hTotal;                                  // Line（只在行内有效像素上）
   const active = t.vfreq * colorDepth * t.hActive * t.vActive * format.factor;  // Active（不含消隐）
   const dsc = 8 * t.pclock;                                                     // DSC 理论下限（8 bpp）
+  for (const value of [maximum, line, active, dsc]) guardFinite(value, "bandwidth");
   return {
     maximum, line, active, dsc, clock: t.pclock, timing: t,
     options: { width, height, refreshRate, colorDepth, format, timing: timingKey },
@@ -275,6 +277,9 @@ for (const f of VB_IFACES) f.modeList = f.modes.slice().sort((a, b) => b.bandwid
 
 /** 单个接口版本能不能扛住这套规格（判定顺序：格式 → 色深 → 带宽） */
 export function vbVerdict(face, sig) {
+  if (![sig.maximum, sig.dsc, sig.clock].every(v => Number.isFinite(v) && v > 0)) {
+    return { ok: false, reasonKey: "bandwidth", reason: "invalid bandwidth" };
+  }
   if (!face.format.includes(sig.options.format.id)) {
     return { ok: false, reasonKey: "format", reason: `color format ${sig.options.format.name} not supported` };
   }

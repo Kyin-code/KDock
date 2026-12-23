@@ -35,6 +35,11 @@ assert.equal(await confirmCommandSend("sudo /sbin/reboot", confirm), true);
 assert.equal(await confirmCommandSend("ls && reboot", async () => ({ ok: false })), false);
 assert.equal(await confirmCommandSend("shutdown now"), false);
 assert.equal(await confirmCommandSend("ls"), true);
+for (const command of ["init 0", "sudo /sbin/telinit 0", "echo x && init\t0;", "sh -c 'init 0'"]) {
+  assert.equal(await confirmCommandSend(command), false);
+  assert.equal(await confirmCommandSend(command, async opt => opt.danger && opt.text.includes(command)), true);
+}
+for (const safe of ["init 1", "telinit 01", "reinit 0"]) assert.equal(await confirmCommandSend(safe), true);
 assert.equal(normalizeQuickHex("0x0f, AA12 34"), "0F AA 12 34");
 for (const raw of ["", "F F", "0x1", "a01", "GG", "ff,,00", "0x", "_A0"]) assert.throws(() => normalizeQuickHex(raw));
 console.log("Command persistence, undo, restart confirmation and quick HEX passed");

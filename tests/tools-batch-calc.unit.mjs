@@ -1,5 +1,29 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { VB_IFACES, VB_PRESETS, vbCompute, vbVerdict } from "../src/video-bandwidth.js";
+
+test("invalid video inputs and derived timing never yield a supported interface", () => {
+  const base = { width: 1920, height: 1080, refreshRate: 60, colorDepth: 8 };
+  for (const field of Object.keys(base)) {
+    for (const value of [-60, -1, 0, NaN, Infinity, -Infinity, "", null]) {
+      assert.throws(() => vbCompute({ ...base, [field]: value }), e => e.field === field);
+    }
+  }
+  for (const param of [{ width: 1 }, { height: 0.2 }, { refreshRate: 65537 },
+    { width: Number.MAX_VALUE }, { colorDepth: Number.MAX_VALUE }]) {
+    assert.throws(() => vbCompute({ ...base, ...param }));
+  }
+  for (const preset of [...VB_PRESETS, { ...base, refreshRate: 59.94 }]) {
+    const signal = vbCompute(preset);
+    assert.ok(signal.maximum > 0 && Number.isFinite(signal.maximum));
+  }
+  const signal = vbCompute(base);
+  const hdmi = VB_IFACES.find(f => f.key === "hdmi_20");
+  assert.ok(vbVerdict(hdmi, signal).ok);
+  for (const maximum of [-3.154e9, 0, NaN, Infinity]) {
+    assert.equal(vbVerdict(hdmi, { ...signal, maximum }).ok, false);
+  }
+});
 import { calcEval, createBatchLinkMonitor, dcParse, formatToolJson, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
 
 function fixture() {
@@ -272,6 +296,24 @@ test("calculator and JSON events mark old values, recover and update history lan
   }
   grip.handlers.dblclick();
   assert.equal(get("calc-view").style.flexBasis, "");
+  const oldStyle = globalThis.getComputedStyle;
+  globalThis.getComputedStyle = () => ({ paddingTop: "6px", paddingBottom: "8px" });
+  t.after(() => {
+    if (oldStyle) globalThis.getComputedStyle = oldStyle;
+    else delete globalThis.getComputedStyle;
+  });
+  const view = get("calc-view");
+  view.parentElement = { clientHeight: 514 };
+  view.getBoundingClientRect = () => ({ height: 150 });
+  grip.handlers.pointerdown({ button: 0, pointerId: 3, clientY: 157, preventDefault() {} });
+  grip.handlers.pointermove({ pointerId: 3, clientY: 157 });
+  assert.equal(view.style.flexBasis, "30%", "no first-move jump when grabbed 7 px below the panel");
+  grip.handlers.pointermove({ pointerId: 3, clientY: 207 });
+  assert.equal(view.style.flexBasis, "40%", "50 px pointer delta yields 50 px of panel height");
+  grip.handlers.pointermove({ pointerId: 9, clientY: 300 });
+  grip.handlers.pointercancel({ pointerId: 3 });
+  grip.handlers.pointermove({ pointerId: 3, clientY: 100 });
+  assert.equal(view.style.flexBasis, "40%");
   get("dc-num").value = "-0x1";
   const widths = get("dc-bits").children;
   widths.at(-1).onclick();
