@@ -30,6 +30,8 @@ function memoryStorage() {
 
 const info = {
   available: true,
+  installerUrl: "mock-rolling",
+  sha256: "Ab".repeat(32),
   latestVersion: "0.3.1",
   latestBuild: "abc123",
 };
@@ -289,7 +291,8 @@ assert.match(
   try {
     const store = memoryStorage();
     store.setItem("kdock_update_ready", JSON.stringify({
-      identity: updateIdentity(info), path: "mock-installer", silentUpdate: true, verified: true,
+      identity: updateIdentity(info), url: info.installerUrl, sha256: info.sha256.toLowerCase(),
+      path: "mock-installer", silentUpdate: true, verified: true,
     }));
     const ui = createAppUpdateUi({
       storage: store, translate: String, listen() {}, toast() {},
@@ -353,7 +356,11 @@ assert.match(
     delayed.bind();
     const saved = () => JSON.parse(cache.getItem("kdock_update_ready") || "null");
     const reply = async (payload) => {
-      requests.shift()({ url: A.installerUrl, ...payload });
+      requests.shift()({ url: A.installerUrl, sha256: A.sha256, ...payload,
+        ...(payload.downloaded && {
+          downloaded: { verified: true, sha256: A.sha256, ...payload.downloaded },
+        }),
+      });
       await Promise.resolve();
       await Promise.resolve();
     };
@@ -403,6 +410,142 @@ assert.match(
     assert.equal(saved().path, "current-A", "reset invalidated the pending B state");
     assert.equal(requests.length, 0);
 
+    // Only the current manifest can authorize a transfer or a ready record.
+    const good = {
+      identity: updateIdentity(A), url: A.installerUrl, path: "verified-installer",
+      sha256: A.sha256.toLowerCase(), verified: true, silentUpdate: true,
+    };
+    const replaced = { ...A, sha256: "6".repeat(64) };
+    const primary = get("app-update-download");
+    const manual = get("app-update-manual");
+    const dialogState = () => get("app-update-dlg").dataset.state;
+    const settleUi = () => new Promise(resolve => setImmediate(resolve));
+    function updateScenario({ saved, download, state, refresh } = {}) {
+      const storage = memoryStorage();
+      const history = [];
+      if (saved) storage.setItem("kdock_update_ready", JSON.stringify(saved));
+      const view = createAppUpdateUi({
+        storage, translate: String, listen() {}, toast() {},
+        async invoke(command, args) {
+          history.push({ command, args });
+          if (command === "app_update_state") return state;
+          if (command === "app_update_check") {
+            if (refresh instanceof Error) throw refresh;
+            return refresh;
+          }
+          if (command === "app_update_download") return download?.(args);
+        },
+      });
+      view.bind();
+      return { view, history, record: () => JSON.parse(storage.getItem("kdock_update_ready")) };
+    }
+    for (const sha256 of [null, undefined, "", "g".repeat(64), "a".repeat(63), "b".repeat(65),
+      A.sha256 + "\n", " " + A.sha256, [A.sha256]]) {
+      const { view, history, record } = updateScenario({ saved: good });
+      const invalid = { ...A, sha256 };
+      view.showForCheck(invalid);
+      view.open(invalid);
+      assert.equal(dialogState(), "error");
+      assert.match(get("app-update-detail").textContent, /SHA-256/);
+      assert.ok(primary.disabled && manual.hidden && manual.disabled);
+      await primary.onclick();
+      await manual.onclick();
+      assert.deepEqual(history, [], "invalid manifest cannot reach any download or install IPC");
+      assert.equal(record(), null);
+    }
+    for (const bad of [{ sha256: undefined }, { sha256: replaced.sha256 }, { verified: false },
+      { verified: "true" }, { path: " " }]) {
+      const invalid = { ...good, ...bad };
+      const { view, history, record } = updateScenario({ saved: invalid, download: () => invalid,
+        state: { url: A.installerUrl, sha256: A.sha256, downloaded: invalid } });
+      view.showForCheck(A);
+      view.open(A);
+      await settleUi();
+      assert.equal(dialogState(), "idle", "cache and native restore need a matching verification");
+      await manual.onclick();
+      await primary.onclick();
+      assert.equal(dialogState(), "error");
+      assert.equal(record(), null);
+      await manual.onclick();
+      assert.deepEqual(history.map(c => c.command), ["app_update_state", "app_update_download"]);
+    }
+    {
+      const { view, record, history } = updateScenario({ download: () => good });
+      view.open(A);
+      await primary.onclick();
+      assert.equal(dialogState(), "ready");
+      assert.equal(record().sha256, good.sha256);
+      assert.deepEqual(history, [{ command: "app_update_download",
+        args: { url: A.installerUrl, sha256: good.sha256 } }], "download never installs automatically");
+      view.showForCheck(replaced);
+      assert.equal(dialogState(), "idle");
+      assert.equal(record(), null);
+      await manual.onclick();
+      assert.equal(history.some(c => c.command === "app_update_launch"), false);
+    }
+    {
+      const { view, history } = updateScenario({ state: {
+        url: A.installerUrl, sha256: replaced.sha256, active: true, downloadId: 100,
+      } });
+      view.showForCheck(A);
+      view.open(A);
+      await settleUi();
+      assert.deepEqual(history.map(c => c.command), ["app_update_state"]);
+      assert.equal(dialogState(), "idle", "different digest cannot rejoin background transfer");
+    }
+    {
+      let complete;
+      const { view, record, history } = updateScenario({
+        download: () => new Promise(resolve => { complete = resolve; }),
+      });
+      view.open(A);
+      const pending = primary.onclick();
+      view.showForCheck(replaced);
+      complete(good);
+      await pending;
+      await manual.onclick();
+      assert.equal(record(), null);
+      assert.equal(dialogState(), "idle", "a late response cannot restore an obsolete installer");
+      assert.deepEqual(history.map(c => c.command), ["app_update_download"]);
+    }
+    for (const refresh of [null, new Error("manifest unavailable")]) {
+      const { view, history } = updateScenario({ refresh,
+        download() { throw new Error("interrupted"); } });
+      view.open(A);
+      await primary.onclick();
+      await primary.onclick();
+      assert.deepEqual(history.map(c => c.command), ["app_update_download", "app_update_check"]);
+      assert.equal(dialogState(), "error", "do not fall back to a previous manifest when refresh fails");
+      assert.match(get("app-update-detail").textContent, /manifest unavailable|SHA-256/);
+    }
+    for (const stale of [true, false]) {
+      const { view, history, record } = updateScenario({ refresh: { ...A, sha256: "" },
+        download() { throw new Error(stale ? "HTTP 404" : "interrupted"); } });
+      view.open(A);
+      await primary.onclick();
+      if (!stale) await primary.onclick();
+      assert.ok(primary.disabled && manual.disabled);
+      await primary.onclick();
+      await manual.onclick();
+      assert.deepEqual(history.map(c => c.command), ["app_update_download", "app_update_check"]);
+      assert.equal(record(), null);
+    }
+    {
+      const { view, history, record } = updateScenario({ refresh: replaced,
+        download({ sha256 }) {
+          if (sha256 === good.sha256) throw new Error("HTTP 410");
+          return { ...good, sha256 };
+        } });
+      view.open(A);
+      await primary.onclick();
+      assert.deepEqual(history.map(c => c.command), ["app_update_download", "app_update_check", "app_update_download"]);
+      assert.equal(record().sha256, replaced.sha256);
+      assert.equal(dialogState(), "ready");
+      await primary.onclick();
+      assert.deepEqual(history.at(-1), { command: "app_update_launch",
+        args: { path: good.path, silent: true } });
+    }
+
     // Drive the actual registered progress handler before native state resolves.
     for (const outcome of ["complete", "failure", "already-ready"]) {
       const stateReads = [], transfers = [], installations = [];
@@ -437,9 +580,9 @@ assert.match(
       report(11, "verify");
       assert.equal(stateReads.length, 1);
       assert.equal(transfers.length, 0);
-      const ready = { path: "installer-11", verified: true };
+      const ready = { path: "installer-11", verified: true, sha256: A.sha256.toLowerCase() };
       stateReads[0]({
-        url: A.installerUrl, downloadId: 11,
+        url: A.installerUrl, sha256: A.sha256, downloadId: 11,
         ...(outcome === "already-ready" ? { downloaded: ready } : { active: true, phase: "download" }),
       });
       await settle();
