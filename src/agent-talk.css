@@ -183,6 +183,13 @@
 .talk-mention.talk-to-me { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); }
 .talk-naming, #talk-roles { display: flex; align-items: center; gap: 6px; }
 .talk-naming input { flex: 1; }
+#talk-root #talk-invite-name { font-size: 14px; font-weight: 600; }
+.talk-title-preview { display: flex; align-items: center; gap: 8px; min-width: 0; }
+#talk-chat-title {
+  flex: 1; min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap;
+  font-size: 15px; font-weight: 650; color: hsl(var(--primary));
+}
+#talk-copy-title { font-size: 12px; }
 #talk-roles { flex-wrap: wrap; }
 #talk-roles .talk-tool {
   font-size: 12px; padding: 2px 9px; border-radius: 12px;
@@ -239,6 +246,15 @@
 #talk-list,#talk-add { display: grid; gap: 10px; }
 .talk-person { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .talk-person-info { flex: 1; min-width: 0; margin-inline: 4px; }
+.talk-member-title {
+  max-width: 100%; border: 0; background: transparent; padding: 0; cursor: pointer;
+  font: inherit; font-weight: 650; color: inherit; text-align: start;
+}
+.talk-member-title:is(:hover,:focus-visible) { color: hsl(var(--primary)); text-decoration: underline; }
+.talk-member-title::after {
+  content: ""; display: inline-block; width: 7px; height: 8px; margin-inline: 6px 3px;
+  border: 1px solid; border-radius: 2px; box-shadow: 2px -2px 0 -1px currentColor; opacity: .65;
+}
 .talk-tool {
   flex: none; min-width: 24px; min-height: 26px; padding: 2px 4px; border-radius: 6px;
   color: hsl(var(--muted-foreground)); background: transparent; border: 0; cursor: pointer; font: inherit;

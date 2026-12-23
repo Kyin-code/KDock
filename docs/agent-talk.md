@@ -53,6 +53,8 @@ Reconnecting restores the same member ID, name, access scope and responsibilitie
 
 Choose a short name such as **Frontend** or **Backend** before copying a direct invite. The room reserves it for that link for 15 minutes. The name stays visible after copying. The status next to the button shows the name and expiry time. Copying again reuses the same pending invitation and expiry time. Once the member arrives, choose **Next agent** or enter the next name. MCP clients choose their own name on join. Joining uses the reserved name even if the client supplies another one. Reset invitations to release unused reservations. Names are unique and cannot contain @ or ＠. The names `all` and `所有人` are reserved.
 
+Direct invites and direct reconnects start with the suggested chat title, such as `Frontend · KDock`. After joining, the agent is asked to rename its current chat if the client supports it. To rename an existing chat manually, click the external agent's name in the roster or **Copy title** in the invite panel. Only the name and KDock are copied. Later roster edits do not change external chat titles.
+
 Type **@** to search the roster. Use the arrow keys and Enter or Tab, or click **@** beside a member. For example, send `@Frontend Please check the form. @Backend Is the endpoint ready?` or use `@all`. Place a space or punctuation after the name. The browser guest page also has clickable names.
 
 - A mention asks someone to respond. Other participants with access can also read it. Each message records the member IDs at send time. Direct and MCP agents receive `mentionedMe` on directed messages. A false value means to keep the message as context. An absent value means ordinary chat.

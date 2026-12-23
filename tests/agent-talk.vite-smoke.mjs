@@ -296,6 +296,11 @@ async function hostTest(lang){
   await page.locator("#talk-roles button").first().click();
   const frontend=lang==="zh"?"前端":"Frontend";
   assert.equal(await page.inputValue("#talk-invite-name"),frontend);
+  const firstTitle=text=>JSON.parse(text.split("\n",1)[0]);
+  assert.equal(await page.textContent("#talk-chat-title"),frontend+" · KDock");
+  await page.click("#talk-copy-title");
+  assert.equal(await page.evaluate(()=>window.copy),frontend+" · KDock");
+  assert.equal(await page.evaluate(()=>window.directCalls.length),0);
   const inviteColor=()=>page.locator("#talk-invite-status").evaluate(el=>getComputedStyle(el).color);
   const pendingColor=await inviteColor();
   await page.click("#talk-agent-invite");
@@ -308,6 +313,8 @@ async function hostTest(lang){
   const copiedColor=await inviteColor();
   assert.notEqual(copiedColor,pendingColor);
   const instructions=await page.evaluate(()=>window.copy);
+  assert.equal(firstTitle(instructions),frontend+" · KDock");
+  assert.ok(instructions.includes("set_thread_title")&&!instructions.includes("threadId"));
   assert.ok(instructions.includes('"action":"join"')&&instructions.includes('"action":"wait"')&&instructions.endsWith("mock-direct-invitation-1"));
   assert.ok(instructions.includes("myName")&&instructions.includes("mentionedMe"));
   assert.ok(instructions.includes("UTF8.GetBytes")&&instructions.includes("application/json; charset=utf-8"));
@@ -348,6 +355,36 @@ async function hostTest(lang){
   assert.equal(await page.evaluate(()=>window.directCalls.at(-1).previous),undefined);
   const originalRoomInvite=await page.evaluate(()=>window.copy);
   if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-invite-"+lang+".png"});
+  // Each chat gets its own first line, even when all three use the same protocol.
+  const titles=[];
+  const roles=await page.locator("#talk-roles button").all();
+  for(const role of roles.slice(0,3)){
+    await role.click();
+    await page.click("#talk-agent-invite");
+    const title=firstTitle(await page.evaluate(()=>window.copy));
+    assert.equal(title,(await role.textContent())+" · KDock");
+    assert.equal(await page.textContent("#talk-chat-title"),title);
+    titles.push(title);
+  }
+  assert.equal(new Set(titles).size,3);
+  const custom='QA "A" <team>\u2028beta';
+  await page.fill("#talk-invite-name",custom);
+  await page.click("#talk-agent-invite");
+  const customInvite=await page.evaluate(()=>window.copy);
+  assert.equal(firstTitle(customInvite),'QA "A" <team> beta · KDock');
+  assert.ok(!customInvite.includes("\u2028"));
+  await page.fill("#talk-invite-name",custom.toLowerCase());
+  assert.equal(await page.textContent("#talk-chat-title"),firstTitle(customInvite));
+  await page.click("#talk-agent-invite");
+  assert.equal(await page.evaluate(()=>window.copy),customInvite);
+  await page.evaluate(()=>window.blockCopy=true);
+  await page.click("#talk-copy-title");
+  assert.equal(await page.evaluate(()=>window.copy),customInvite);
+  await page.fill("#talk-invite-name","A".repeat(32));
+  assert.ok(await page.locator(".talk-title-preview").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await page.fill("#talk-invite-name","");
+  assert.ok(await page.isDisabled("#talk-copy-title"));
+  await page.fill("#talk-invite-name","线路检查员");
   await page.click(".talk-mcp summary");
   await page.click("#talk-at");
   assert.equal(await page.locator("#talk-options [role=option]").count(),3);
@@ -396,6 +433,8 @@ async function hostTest(lang){
   await page.evaluate(()=>window.demoAgents=true);
   await page.locator("#talk-list").getByText(lang==="zh"?"直连 · 等待消息":"Direct · Waiting").waitFor();
   await page.locator("#talk-list").getByText(lang==="zh"?"CLI 认证失败":"CLI authentication failed").waitFor();
+  await page.locator("#talk-list .talk-member-title").filter({hasText:"Aster"}).click();
+  assert.equal(await page.evaluate(()=>window.copy),"Aster · KDock");
   await page.locator("#talk-side").evaluate(el=>el.scrollTop=0);
   if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-direct-"+lang+".png"});
   await page.fill("#talk-message","@");
@@ -627,6 +666,7 @@ async function hostTest(lang){
   await page.click("#ag-dlg-ok");
   await page.waitForFunction(()=>window.copy.endsWith("reconnect-direct-2"));
   assert.match(await page.evaluate(()=>window.copy),/resume/);
+  assert.equal(firstTitle(await page.evaluate(()=>window.copy)),"Sky · KDock");
   await actions.last().click();
   await page.click("#ag-dlg-ok");
   await page.waitForFunction(()=>window.copy==="reconnect-mcp-2");
