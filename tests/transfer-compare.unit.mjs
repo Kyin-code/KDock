@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   buildDisplayRows,
+  compareCurve, compareHunks, fineCompareSegments, hunkScrollTop, mutedCompareRows,
   computeTextDiffJs,
   parseTimestampAndDirection,
   stripLeadingTimestamp,
@@ -166,4 +167,101 @@ import { formatRawPacketLines } from "../src/transfer-log.js";
   assert.ok(diff.modified >= 1 && diff.deleted >= 1, "raw diff detects direction/EOL/HEX change and missing blank line");
 }
 
-console.log(JSON.stringify({ ok: true, tests: 8 }));
+{
+  const diff = computeTextDiffJs("// note\n\nkeep\n#define X 1\nkeep\n/* a\nx\n*/\nkeep\nalert('://')",
+    "// edited\n \nkeep\n#define X 2\nkeep\n/* b\ny\n*/\nkeep\nalert('://foo')", { contextLines: 0 });
+  const muted = mutedCompareRows(diff);
+  assert.equal(muted.size, 4);
+  assert.deepEqual(compareHunks(diff, muted), [1, 3]);
+  assert.equal(compareHunks(diff, new Set()).length, diff.hunkCount);
+  assert.equal(mutedCompareRows(computeTextDiffJs("a = 1 # old", "a = 1 # new")).size, 1);
+  assert.equal(mutedCompareRows(computeTextDiffJs("a = 1 # old", "a = 2 # old")).size, 0);
+  assert.equal(mutedCompareRows(computeTextDiffJs("a", "a\n// new")).size, 1);
+  assert.equal(compareCurve(50, 7, 42), "M0 7 C24 7 26 42 50 42");
+}
+{
+  const row = { kind: "mod", leftText: "A😀123x9", rightText: "A😃124x9" };
+  const [a, b] = fineCompareSegments(row);
+  assert.equal(a.map(s => s.text).join(""), row.leftText);
+  assert.equal(b.map(s => s.text).join(""), row.rightText);
+  assert.deepEqual(a.filter(s => s.changed).map(s => s.text), ["😀", "3"]);
+  assert.deepEqual(b.filter(s => s.changed).map(s => s.text), ["😃", "4"]);
+}
+{
+  const muted = (a,b) => mutedCompareRows(computeTextDiffJs(a,b)).size;
+  assert.equal(muted("x = 8 // 2", "x = 8 // 4"),0);
+  assert.equal(muted("a // b", "a // c"),0);
+  assert.equal(muted("  x = 1 # a","    x = 1 # b"),0);
+  assert.equal(muted("  x = 1", "\tx = 1"),0);
+  assert.equal(muted("s = '#a'", "s = '#b'"),0);
+  assert.equal(muted("i++; // old", "i++; // new"),1);
+  assert.equal(muted("i++; // old", "i++;  // new"),0);
+  assert.equal(muted("/* old */ x=1", "/* new */ x=1"),0);
+}
+{
+  const packet = (text,dir = "TX",hex = "") => formatRawPacketLines([{dir,text,hex}],{
+    fmtTs:() => "11:02:23.000",
+  }).join("\n");
+  const empty = packet("");
+  assert.equal(empty, "[11:02:23.000] [TX] ");
+  assert.notEqual(empty,packet("(empty)"));
+  assert.match(packet("","TX","AF"),/HEX: AF/);
+  for (const s of [empty,packet(" "),packet("\t\r\n","TX","09 0D 0A"),"[RX ·] ␍␊"]) {
+    const diff = computeTextDiffJs(s,"");
+    const muted = mutedCompareRows(diff,true);
+    assert.equal(muted.size,1,s);
+    assert.deepEqual(compareHunks(diff,muted),[]);
+  }
+  for (const s of [packet("","RX"),packet(" ","SYS"),packet("(empty)"),packet(" ","TX","FF")]) {
+    const diff = computeTextDiffJs(empty,s);
+    const muted = mutedCompareRows(diff,true);
+    assert.equal(muted.size,0,s);
+    assert.deepEqual(compareHunks(diff,muted),[0]);
+  }
+  assert.equal(mutedCompareRows(computeTextDiffJs(empty,packet("\t")),true).size,1);
+}
+for (const zoom of [1,1.5,2]) {
+  const scroller = {clientHeight:500,offsetHeight:510,scrollTop:75,
+    getBoundingClientRect:()=>({top:112,height:510*zoom})};
+  const row = {getBoundingClientRect:()=>({top:112 + 5000*zoom})};
+  assert.equal(hunkScrollTop(scroller,row),4915);
+  scroller.currentCSSZoom = zoom;
+  assert.equal(hunkScrollTop(scroller,row),4915);
+}
+{
+  for (const head of ["[01:02:03.040 TX] ", "[01:02:03.040] [TX] ", "[01:02:03.040] TX ",
+    "[01:02:03.040] ", "01:02:03.040 "]) {
+    const left = head + "  return 1", right = head + "    return 1";
+    assert.equal(parseTimestampAndDirection(left).rest,"  return 1");
+    assert.equal(parseTimestampAndDirection(head + "\tvalue").rest,"\tvalue");
+    const ignored = computeTextDiffJs(left,right,{ignoreTimestamps:true});
+    const hidden = computeTextDiffJs(stripTimestampKeepDirection(left),stripTimestampKeepDirection(right));
+    for (const diff of [ignored,hidden]) {
+      assert.equal(diff.modified,1);
+      assert.equal(mutedCompareRows(diff).size,0);
+    }
+  }
+  assert.equal(stripLeadingTimestamp("[01:02:03]   indented").rest,"  indented");
+}
+{
+  const packet = (text,dir = "RX",hex = "") => formatRawPacketLines([{dir,text,hex}],{
+    fmtTs:() => "01:02:03.040",
+  })[0];
+  const blank = stripTimestampKeepDirection(packet("  ","RX","20 20"));
+  assert.equal(blank,"[RX]     |  20 20");
+  assert.equal(mutedCompareRows(computeTextDiffJs(blank,""),true).size,1);
+  for (const format of [x=>x,stripTimestampKeepDirection]) {
+    for (const [a,b] of [["// test 1","// test 2"],["# A","# B"],[" /* A */"," /* B */"]]) {
+      const left = format(packet(a)), right = format(packet(b));
+      const diff = computeTextDiffJs(left,right);
+      assert.deepEqual(compareHunks(diff,mutedCompareRows(diff,true)),[]);
+      assert.equal(mutedCompareRows(computeTextDiffJs(left,format(packet(b,"TX"))),true).size,0);
+    }
+    const notComment = (a,b) => mutedCompareRows(computeTextDiffJs(format(packet(a)),format(packet(b))),true).size;
+    assert.equal(notComment("#define A 1","#define A 2"),0);
+    assert.equal(notComment("x = 8 // 2","x = 8 // 4"),0);
+    assert.equal(notComment("/* note */ x","/* note */ y"),0);
+    assert.equal(notComment("  x = 1","    x = 1"),0);
+  }
+}
+console.log(JSON.stringify({ ok: true, tests: 16 }));

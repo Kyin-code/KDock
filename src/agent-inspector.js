@@ -74,6 +74,37 @@ export function bindInspector(api) {
   const shown = () => document.documentElement.dataset.tab === "agent";
   const safe = fn => (...args) => Promise.resolve(fn(...args)).catch(e => toast(String(e)));
 
+  const crumbs = document.createElement("div"), codeToggle = document.createElement("button");
+  crumbs.className = "code-breadcrumb";
+  crumbs.style.overflowWrap = "anywhere";
+  codeToggle.type = "button";
+  codeToggle.className = "btn small";
+  codeToggle.id = "ag-tx-code";
+  codeToggle.setAttribute("aria-expanded","false");
+  byId("ag-tx-clear").after(codeToggle);
+  filename.after(crumbs);
+  let codePreview, completions, codeLoading;
+  function ensureCode() {
+    return codeLoading ??= import("./code-outline.js").then(({bindCodePreview, bindCodeSuggestions}) => {
+      const name = () => filename.value;
+      codePreview = bindCodePreview({editor, trigger:codeToggle, name, english:() => api.english()});
+      completions = bindCodeSuggestions(editor,name);
+    }).catch(error => { codeLoading = null; throw error; });
+  }
+  codeToggle.onclick = safe(async () => {
+    const state = current;
+    codeToggle.disabled = true;
+    try {
+      await ensureCode();
+      if (current === state && current.view === "editor") codeToggle.onclick();
+    } finally { codeToggle.disabled = false; }
+  });
+  editor.addEventListener("focus",safe(ensureCode));
+  function clearCode() {
+    codePreview?.close();
+    completions?.hide();
+  }
+
   const hooks = {api,tr,select,safe,state:()=>current,
     visible:view=>shown() && current.view===view && panel.getClientRects().length>0,
     edit:(name,text)=>{
@@ -141,6 +172,11 @@ export function bindInspector(api) {
     byId("ag-br-show").title = tr("在浏览器页打开","Open full browser");
     cmd.placeholder = tr("输入命令，按 Enter 执行","Command · Enter to run");
     editor.placeholder = tr("打开文件或在此编辑","Open a file or start typing");
+    codeToggle.textContent = tr("代码与大纲","Code & outline");
+    const path = (current.origin || "").split(/[\\/]/);
+    path.pop();
+    const trail = [...path.filter(Boolean).slice(-3), filename.value || "note.txt"].join("  ›  ");
+    if (crumbs.textContent !== trail) crumbs.textContent = trail;
     paintEditor();
     paintTerm();
   }
@@ -216,6 +252,7 @@ export function bindInspector(api) {
   function loadDoc(state, name, text, origin, dirty=false) {
     Object.assign(state,{name,draft:text,origin,dirty});
     if (state !== current) return;
+    clearCode();
     editor.value = state.draft;
     filename.value = state.name;
     editor.scrollTop = editor.scrollLeft = 0;
@@ -224,6 +261,7 @@ export function bindInspector(api) {
   const replaceDraft = async state => !state.dirty || await api.confirm(
     tr("当前修改尚未保存，放弃修改吗？","Discard unsaved changes?"),tr("编辑器","Editor"),true,tr("放弃修改","Discard"));
   for (const el of [editor,filename]) el.oninput = () => {
+    codePreview?.close();
     current.name = filename.value;
     current.draft = editor.value;
     current.dirty = true;
@@ -397,6 +435,7 @@ export function bindInspector(api) {
     if (id === sid) { paintTerm(); return; }
     gitRev++;
     sid = id;
+    clearCode();
     current = get(id);
     editor.value = current.draft;
     filename.value = current.name;

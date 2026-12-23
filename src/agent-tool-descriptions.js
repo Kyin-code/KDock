@@ -3,6 +3,10 @@
  * 界面按工具名查这张表显示英文；查不到就用原文。
  */
 export const TOOL_DESC_EN = {
+  ocr_read: "Read text from a local image using system OCR. Choose auto, zh or en. Review recognized text before using it.",
+  edithere_status: "Check built-in visual feedback capabilities and supported formats without opening a window.",
+  edithere_annotate: "Ask the user to annotate 1–16 images with points, boxes, movement arrows and comments. Returns a summary and a session artifact.",
+  edithere_export: "Read a saved visual feedback JSON file and return a compact summary without starting an external editor.",
   inspector_open: "Show a workspace file, serial monitor, Git diff or terminal in this session.",
   wave_inspect: "Inspect a window of the last acquisition. Returns full-resolution statistics and at most 32 min/max pairs.",
   agent_wait: "Pause this turn and resume the same session after 1–86400 seconds.",

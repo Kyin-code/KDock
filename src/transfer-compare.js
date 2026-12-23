@@ -58,11 +58,11 @@ export function parseTimestampAndDirection(line) {
     if (close > 1) {
       const inner = s.slice(1, close).trim();
       if (looksLikeTimestamp(inner)) {
-        let after = close + 1;
-        while (after < s.length && (s[after] === " " || s[after] === "\t")) after++;
+        // Consume only the protocol separator. All remaining whitespace belongs to the payload.
+        const after = close + 1 + Number(s[close + 1] === " " || s[close + 1] === "\t");
         const timePrefix = s.slice(0, after);
         const tail = s.slice(after);
-        const dirBracket = tail.match(/^(\[(RX|TX|SYS)(?:\s+·)?\][ \t]*)/);
+        const dirBracket = tail.match(/^(\[(RX|TX|SYS)(?:[ \t]+·)?\][ \t]?)/);
         if (dirBracket) {
           return {
             hasTs: true,
@@ -72,7 +72,7 @@ export function parseTimestampAndDirection(line) {
             rest: tail.slice(dirBracket[1].length),
           };
         }
-        const dirBare = tail.match(/^((RX|TX|SYS)[ \t]+)/);
+        const dirBare = tail.match(/^((RX|TX|SYS)[ \t])/);
         if (dirBare) {
           return {
             hasTs: true,
@@ -88,8 +88,7 @@ export function parseTimestampAndDirection(line) {
         if (inner.endsWith(sfx) && looksLikeTimestamp(inner.slice(0, -sfx.length).trimEnd())) {
           const dir = sfx.trim();
           const dirPos = s.lastIndexOf(dir, close);
-          let after = close + 1;
-          while (after < s.length && (s[after] === " " || s[after] === "\t")) after++;
+          const after = close + 1 + Number(s[close + 1] === " " || s[close + 1] === "\t");
           return {
             hasTs: true,
             timePrefix: s.slice(0, dirPos),
@@ -101,7 +100,7 @@ export function parseTimestampAndDirection(line) {
       }
     }
   }
-  const bare = s.match(/^(\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[ \t]+)/);
+  const bare = s.match(/^(\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[ \t])/);
   if (bare) {
     return {
       hasTs: true,
@@ -126,12 +125,11 @@ export function stripLeadingTimestamp(line) {
   if (s.startsWith("[")) {
     const close = s.indexOf("]");
     if (close > 1 && looksLikeTimestampTag(s.slice(1, close))) {
-      let rest = close + 1;
-      while (rest < s.length && (s[rest] === " " || s[rest] === "\t")) rest++;
+      const rest = close + 1 + Number(s[close + 1] === " " || s[close + 1] === "\t");
       return { prefix: s.slice(0, rest), rest: s.slice(rest) };
     }
   }
-  const bare = s.match(/^(\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[ \t]+)/);
+  const bare = s.match(/^(\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?[ \t])/);
   if (bare) {
     return { prefix: bare[1], rest: s.slice(bare[1].length) };
   }
@@ -609,6 +607,177 @@ export function buildDisplayRows(diff, expandedSet, expandAll = false) {
   return rows;
 }
 
+// Only mute comments when the remaining code (including indentation) is byte-for-byte equal.
+// "a // b" may be integer division. Require a stand-alone comment or a C-style terminator.
+function commentPrefix(line, state) {
+  const input = line ?? "";
+  if (!input.trim()) return "";
+  let quote = "", start = state.block ? 0 : -1;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i], next = input[i + 1];
+    if (state.block) {
+      if (ch === "*" && next === "/") { state.block = false; i++; }
+    } else if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = "";
+    } else if (ch === "/" && next === "*") {
+      state.block = true;
+      if (start < 0) start = i;
+      i++;
+    } else if (ch === "/" && next === "/") {
+      if (start < 0 && input.slice(0,i).trim() && !/[;{}]\s*$/.test(input.slice(0,i))) return null;
+      if (start < 0) start = i;
+      break;
+    } else if (ch === "#" && (!i || /\s/.test(input[i - 1]))) {
+      if (/^#\s*(?:include|define|pragma|if|ifdef|ifndef|elif|else|endif|undef|error|warning|line|embed)\b|^#[!\[]/.test(input.slice(i))) return null;
+      if (start < 0) start = i;
+      break;
+    } else if (!/\s/.test(ch)) {
+      // Code following a block comment is not a pure trailing comment.
+      if (start >= 0) return null;
+      if (ch === "'" || ch === '"' || ch === "\x60") quote = ch;
+    }
+  }
+  if (start < 0) return null;
+  const prefix = input.slice(0,start);
+  return prefix.trim() ? prefix : "";
+}
+
+// Keep direction changes, literal "(empty)" and non-whitespace HEX data visible.
+function mutedPacketDirection(line) {
+  if (line == null) return "";
+  const match = /^(?:\[(?!(?:TX|RX|SYS)(?: ·)?\])[^\]\r\n]{1,64}\] )?\[(TX|RX|SYS)(?: ·)?\] /.exec(line);
+  if (!match) return null;
+  const body = line.slice(match[0].length);
+  const separator = body.lastIndexOf("  |  ");
+  const payload = (separator >= 0 ? body.slice(0,separator) : body).replace(/[␉␊␋␌␍]/g," ");
+  if (payload.trim()) {
+    const state = {};
+    return commentPrefix(payload,state) === "" && !state.block ? match[1] : null;
+  }
+  if (separator >= 0 && !/^(?:0[9A-D]|20)(?: (?:0[9A-D]|20))*$/i.test(body.slice(separator + 5))) return null;
+  return match[1];
+}
+
+export function mutedCompareRows(diff, raw = false) {
+  const muted = new Set(), left = {}, right = {};
+  for (const block of diff.blocks) {
+    for (const row of block.rows || []) {
+      if (raw) {
+        if (row.kind === "equal") continue;
+        const a = mutedPacketDirection(row.leftText), b = mutedPacketDirection(row.rightText);
+        if (a !== null && b !== null && (!a || !b || a === b)) muted.add(row);
+      } else {
+        const a = commentPrefix(row.leftText,left), b = commentPrefix(row.rightText,right);
+        if (row.kind !== "equal" && a !== null && a === b) muted.add(row);
+      }
+    }
+  }
+  return muted;
+}
+
+export function hunkScrollTop(scroller, target) {
+  const box = scroller.getBoundingClientRect();
+  const zoom = scroller.offsetHeight && box.height ? box.height / scroller.offsetHeight : scroller.currentCSSZoom || 1;
+  const offset = (target.getBoundingClientRect().top - box.top) / zoom;
+  return Math.max(0, scroller.scrollTop + offset - scroller.clientHeight * .32);
+}
+
+export function compareHunks(diff, muted) {
+  return diff.blocks.filter(b => b.type === "hunk" &&
+    b.rows.some(row => row.kind !== "equal" && !muted.has(row))).map(b => b.hunkIndex);
+}
+
+// Bound per-row work, falling back to the existing native/word spans on long records.
+export function fineCompareSegments(row, opts = {}) {
+  const { leftText: a, rightText: b, leftSegments, rightSegments } = row;
+  if (row.kind !== "mod" || !a || !b || a.length * b.length > 32768 ||
+      a.length + b.length > 1024 || opts.ignoreWhitespace || opts.ignoreTimestamps) {
+    return [leftSegments, rightSegments];
+  }
+  const left = [], right = [], aa = Array.from(a), bb = Array.from(b);
+  const keys = parts => opts.ignoreCase ? parts.map(ch => ch.toLowerCase()) : parts;
+  for (const op of diffSequenceOps(keys(aa), keys(bb))) {
+    pushSegment(left, aa.slice(op.oldStart, op.oldEnd).join(""), op.tag !== "equal");
+    pushSegment(right, bb.slice(op.newStart, op.newEnd).join(""), op.tag !== "equal");
+  }
+  return [left, right];
+}
+
+export function compareCurve(width, y1, y2) {
+  return 'M0 ' + y1 + ' C' + width * .48 + ' ' + y1 + ' ' + width * .52 + ' ' + y2 + ' ' + width + ' ' + y2;
+}
+
+// Index paired rows once. Each scroll only measures visible rows and their partners.
+function connectCompareRows(split, left, right, svg, rows, state) {
+  const doc = split.ownerDocument;
+  const sides = [left, right].map(el => Array.from(el.querySelectorAll(".cmp-row")));
+  const pairs = sides[0].map((a, i) => [a, sides[1][i]]);
+  let frame = 0, hover = null, previous = null;
+  const redraw = () => {
+    frame = 0;
+    if (!split.isConnected) return;
+    const box = svg.getBoundingClientRect();
+    if (!box.width || !box.height) return;
+    // The endpoints are measured in viewport pixels, including inherited CSS zoom.
+    svg.setAttribute("viewBox", "0 0 " + box.width + " " + box.height);
+    svg.setAttribute("preserveAspectRatio", "none");
+    const visible = new Set(), focus = hover ?? state.focusedDisplayIdx;
+    for (const side of sides) {
+      let lo = 0, hi = side.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (side[mid].getBoundingClientRect().bottom < box.top) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let i = lo; i < side.length && side[i].getBoundingClientRect().top <= box.bottom; i++) visible.add(i);
+    }
+    for (const el of previous || []) el.classList.remove("cmp-focused");
+    previous = null;
+    const frag = doc.createDocumentFragment();
+    for (const i of visible) {
+      const pair = pairs[i], idx = Number(pair[0].dataset.displayIndex);
+      const active = idx === focus;
+      if (active) {
+        previous = pair;
+        for (const el of pair) el.classList.add("cmp-focused");
+      }
+      if (!active && !pair[0].dataset.changed) continue;
+      const [y1, y2] = pair.map(el => {
+        const rect = el.getBoundingClientRect();
+        return Math.round(rect.top + rect.height / 2 - box.top);
+      });
+      const path = doc.createElementNS(svg.namespaceURI, "path");
+      path.setAttribute("class", "cmp-link " + rows[idx].row.kind + (active ? " active" : ""));
+      path.setAttribute("d", compareCurve(box.width, y1, y2));
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", "currentColor");
+      path.setAttribute("stroke-width", active ? "3" : "1.5");
+      frag.appendChild(path);
+    }
+    svg.replaceChildren(frag);
+  };
+  const schedule = () => { if (!frame) frame = requestAnimationFrame(redraw); };
+  for (const scroller of [left, right]) {
+    scroller.addEventListener("scroll", () => {
+      if (scroller === right) state.rightTop = right.scrollTop;
+      hover = null;
+      schedule();
+    }, { passive: true });
+    scroller.onpointermove = e => {
+      const row = e.target.closest(".cmp-row");
+      const idx = row ? Number(row.dataset.displayIndex) : null;
+      if (hover !== idx) { hover = idx; schedule(); }
+    };
+    scroller.onpointerleave = () => { hover = null; schedule(); };
+    scroller.addEventListener("click", schedule);
+  }
+  const resize = new ResizeObserver(schedule);
+  for (const el of [split, left.firstElementChild, right.firstElementChild]) resize.observe(el);
+  schedule();
+  return { schedule, destroy() { resize.disconnect(); cancelAnimationFrame(frame); } };
+}
+
 function appendSegments(parent, segments, fallbackText, doc) {
   if (Array.isArray(segments) && segments.length) {
     for (const seg of segments) {
@@ -689,6 +858,7 @@ export function createTransferCompareController({
   const states = new Map();
   let activeTab = null;
   let reqSeq = 0;
+  let connectors = null;
 
   function fmtSnapClock(date) {
     const d = date instanceof Date ? date : new Date();
@@ -701,6 +871,8 @@ export function createTransferCompareController({
     if (!st) {
       st = {
         compareMode: "display",
+        scrollMode: "locked",
+        muteComments: false,
         wrap: true,
         ignoreCase: false,
         ignoreWhitespace: false,
@@ -749,7 +921,8 @@ export function createTransferCompareController({
   }
 
   function hasEmbeddedDirTimestamp(text) {
-    return /\[\d{2}:\d{2}:\d{2}[^\]]*\s(?:RX|TX|SYS)\]/.test(text);
+    return /\[\d{2}:\d{2}:\d{2}[^\]\r\n]{0,48}[ \t](?:RX|TX|SYS)\]/.test(text)
+      || /(?:\[[^\]\r\n]{1,64}\](?:[ \t](?:\[(?:RX|TX|SYS)\]|RX|TX|SYS))?|\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)[ \t]{2}/.test(text);
   }
 
   async function computeDiff(leftText, rightText, st) {
@@ -858,36 +1031,29 @@ export function createTransferCompareController({
     if (!activeTab) return;
     const st = states.get(activeTab.key);
     if (!st?.diff || st.diff.hunkCount === 0) return;
-    const total = st.diff.hunkCount;
-    let next;
-    if (st.focusedDisplayIdx === null) {
-      next = direction > 0 ? 0 : total - 1;
-    } else {
-      next = st.activeHunk + direction;
-      if (next < 0) next = total - 1;
-      if (next >= total) next = 0;
-    }
-    st.activeHunk = next;
-    scrollToHunk(st, next);
+    const allowed = st.hunks;
+    if (!allowed.length) return;
+    const forward = direction > 0;
+    const target = st.focusedDisplayIdx === null ? null : forward
+      ? allowed.find(i => i > st.activeHunk)
+      : allowed.findLast(i => i < st.activeHunk);
+    st.activeHunk = target ?? (forward ? allowed[0] : allowed.at(-1));
+    scrollToHunk(st, st.activeHunk);
   }
 
   function scrollToHunk(st, hunkIdx) {
-    const scrollEl = hostEl?.querySelector(".cmp-scroll");
-    if (!scrollEl) return;
-    const prevFocus = scrollEl.querySelectorAll(".cmp-row-focus, .cmp-hunk-active");
-    prevFocus.forEach((el) => el.classList.remove("cmp-row-focus", "cmp-hunk-active"));
-
-    const targetRow =
-      scrollEl.querySelector(`.cmp-row[data-hunk-index="${hunkIdx}"][data-changed="1"]`) ||
-      scrollEl.querySelector(`.cmp-hunk-head[data-hunk-index="${hunkIdx}"]`);
-    const head = scrollEl.querySelector(`.cmp-hunk-head[data-hunk-index="${hunkIdx}"]`);
-    if (head) head.classList.add("cmp-hunk-active");
-    if (targetRow) {
+    for (const scrollEl of hostEl.querySelectorAll(".cmp-scroll")) {
+      scrollEl.querySelectorAll(".cmp-row-focus, .cmp-hunk-active").forEach(el =>
+        el.classList.remove("cmp-row-focus", "cmp-hunk-active"));
+      const head = scrollEl.querySelector(`.cmp-hunk-head[data-hunk-index="${hunkIdx}"]`);
+      head?.classList.add("cmp-hunk-active");
+      const targetRow = scrollEl.querySelector(`.cmp-row[data-hunk-index="${hunkIdx}"][data-changed="1"]:not(.cmp-muted)`) || head;
+      if (!targetRow) continue;
       targetRow.classList.add("cmp-row-focus");
       st.focusedDisplayIdx = Number(targetRow.dataset.displayIndex);
-      const topDelta = targetRow.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
-      scrollEl.scrollTop = Math.max(0, scrollEl.scrollTop + topDelta - scrollEl.clientHeight * 0.32);
+      scrollEl.scrollTop = hunkScrollTop(scrollEl, targetRow);
     }
+    connectors?.schedule();
     const counter = hostEl.querySelector(".cmp-hunk-pos");
     if (counter && st.diff) {
       counter.textContent = st.diff.hunkCount > 0 ? `${hunkIdx + 1} / ${st.diff.hunkCount}` : "0 / 0";
@@ -916,9 +1082,17 @@ export function createTransferCompareController({
     const linkTabs = getLinkTabs();
     const displayRows = buildDisplayRows(diff, st.expanded, st.expandAll);
 
+    connectors?.destroy();
+    connectors = null;
+    const linked = st.scrollMode === "linked";
+    const label = (zh, english) => doc.documentElement?.dataset?.lang === "en" ? english : zh;
+    const muted = st.muteComments ? mutedCompareRows(diff, st.compareMode === "raw") : new Set();
+    st.hunks = compareHunks(diff, muted);
+    if (!st.hunks.includes(st.activeHunk)) st.activeHunk = st.hunks[0] ?? 0;
     hostEl.innerHTML = "";
     const root = doc.createElement("div");
     root.className = "cmp-root";
+    root.dataset.scroll = st.scrollMode;
     root.setAttribute("data-readonly", "1");
 
     // ── 工具栏第一行：来源选择 + 交换 + 刷新 + 统计 + 差异跳转 ──
@@ -1056,7 +1230,7 @@ export function createTransferCompareController({
     prevBtn.className = "cmp-btn cmp-icon-btn";
     prevBtn.textContent = "↑";
     prevBtn.title = `${en("上一处差异")} (Shift+F7)`;
-    prevBtn.disabled = diff.hunkCount === 0;
+    prevBtn.disabled = !st.hunks.length;
     prevBtn.dataset.cmpAct = "prev";
     prevBtn.onclick = () => navigateHunk(-1);
 
@@ -1065,7 +1239,7 @@ export function createTransferCompareController({
     nextBtn.className = "cmp-btn cmp-icon-btn";
     nextBtn.textContent = "↓";
     nextBtn.title = `${en("下一处差异")} (F7)`;
-    nextBtn.disabled = diff.hunkCount === 0;
+    nextBtn.disabled = !st.hunks.length;
     nextBtn.dataset.cmpAct = "next";
     nextBtn.onclick = () => navigateHunk(1);
 
@@ -1101,6 +1275,29 @@ export function createTransferCompareController({
       bar2.appendChild(modeSeg);
     }
 
+    const scrolling = doc.createElement("div");
+    scrolling.className = "cmp-mode-seg";
+    for (const [mode, text] of [
+      ["locked", label("锁定滚动", "Locked scroll")],
+      ["linked", label("动态连线", "Linked changes")],
+    ]) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = "cmp-pill" + (st.scrollMode === mode ? " active" : "");
+      btn.setAttribute("aria-pressed", String(st.scrollMode === mode));
+      btn.dataset.cmpScroll = mode;
+      btn.textContent = text;
+      btn.onclick = () => {
+        if (mode === st.scrollMode) return;
+        st.scrollMode = mode;
+        st.rightTop = st.scrollTop;
+        renderUi(tab, st);
+        hostEl.querySelector(`[data-cmp-scroll="${mode}"]`)?.focus({ preventScroll: true });
+      };
+      scrolling.appendChild(btn);
+    }
+    bar2.appendChild(scrolling);
+
     const addToggle = (label, key, { recompute = true, act } = {}) => {
       const btn = doc.createElement("button");
       btn.type = "button";
@@ -1116,6 +1313,8 @@ export function createTransferCompareController({
       bar2.appendChild(btn);
     };
 
+    addToggle(label("淡化注释与空行差异", "Dim comments and blank lines"), "muteComments",
+      { recompute: false, act: "mute-comments" });
     addToggle(en("隐藏时间戳"), "hideTimestamps", { act: "hide-ts" });
     addToggle(en("忽略时间戳"), "ignoreTimestamps", { act: "ignore-ts" });
     addToggle(en("忽略空白"), "ignoreWhitespace", { act: "ignore-ws" });
@@ -1207,18 +1406,34 @@ export function createTransferCompareController({
 
     const content = doc.createElement("div");
     content.className = "cmp-content";
+    const rightContent = linked ? content.cloneNode() : null;
+    const other = linked ? scrollEl.cloneNode() : null;
+    const split = doc.createElement("div");
+    let svg;
+    if (linked) {
+      split.className = "cmp-split";
+      scrollEl.classList.add("cmp-left");
+      other.classList.add("cmp-right");
+      svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "cmp-links");
+      svg.setAttribute("aria-hidden", "true");
+      other.appendChild(rightContent);
+      split.append(scrollEl, svg, other);
+    }
 
     if (diff.leftLines === 0 && diff.rightLines === 0) {
       const empty = doc.createElement("div");
       empty.className = "cmp-empty";
       empty.textContent = en("两侧标签页暂无文本内容，收到数据后点击「刷新」即可对比");
       content.appendChild(empty);
+      rightContent?.appendChild(empty.cloneNode(true));
     } else {
       if (diff.identical) {
         const banner = doc.createElement("div");
         banner.className = "cmp-identical-banner";
         banner.textContent = en("两侧内容完全一致");
         content.appendChild(banner);
+        rightContent?.appendChild(banner.cloneNode(true));
       }
 
       const frag = doc.createDocumentFragment();
@@ -1240,6 +1455,11 @@ export function createTransferCompareController({
             st.activeHunk = item.hunkIndex;
             scrollToHunk(st, item.hunkIndex);
           };
+          if (linked) {
+            const copy = head.cloneNode(true);
+            copy.onclick = head.onclick;
+            rightContent.appendChild(copy);
+          }
           frag.appendChild(head);
           return;
         }
@@ -1259,6 +1479,11 @@ export function createTransferCompareController({
             if (nextScroll) nextScroll.scrollTop = prevTop;
           };
           gap.appendChild(btn);
+          if (linked) {
+            const copy = gap.cloneNode(true);
+            copy.firstElementChild.onclick = btn.onclick;
+            rightContent.appendChild(copy);
+          }
           frag.appendChild(gap);
           return;
         }
@@ -1273,6 +1498,8 @@ export function createTransferCompareController({
         rowEl.dataset.displayIndex = String(displayIndex);
         if (item.hunkIndex !== null) rowEl.dataset.hunkIndex = String(item.hunkIndex);
         if (r.kind !== "equal") rowEl.dataset.changed = "1";
+        if (muted.has(r)) rowEl.classList.add("cmp-muted");
+        const [leftSegments, rightSegments] = linked ? [r.leftSegments, r.rightSegments] : fineCompareSegments(r, st);
 
         // 左栏
         const leftCell = doc.createElement("div");
@@ -1284,7 +1511,7 @@ export function createTransferCompareController({
         lno.textContent = r.leftNo != null ? String(r.leftNo) : "";
         const lcode = doc.createElement("span");
         lcode.className = "cmp-code";
-        appendSegments(lcode, r.leftSegments, r.leftText, doc);
+        appendSegments(lcode, leftSegments, r.leftText, doc);
         leftCell.append(lno, lcode);
 
         // 右栏
@@ -1297,10 +1524,12 @@ export function createTransferCompareController({
         rno.textContent = r.rightNo != null ? String(r.rightNo) : "";
         const rcode = doc.createElement("span");
         rcode.className = "cmp-code";
-        appendSegments(rcode, r.rightSegments, r.rightText, doc);
+        appendSegments(rcode, rightSegments, r.rightText, doc);
         rightCell.append(rno, rcode);
 
-        rowEl.append(leftCell, rightCell);
+        const partner = linked ? rowEl.cloneNode() : null;
+        rowEl.appendChild(leftCell);
+        (partner || rowEl).appendChild(rightCell);
         rowEl.onclick = () => {
           st.focusedDisplayIdx = displayIndex;
           if (item.hunkIndex !== null) {
@@ -1308,9 +1537,14 @@ export function createTransferCompareController({
             const counter = hostEl.querySelector(".cmp-hunk-pos");
             if (counter) counter.textContent = `${item.hunkIndex + 1} / ${diff.hunkCount}`;
           }
-          scrollEl.querySelectorAll(".cmp-row-focus").forEach((el) => el.classList.remove("cmp-row-focus"));
+          root.querySelectorAll(".cmp-row-focus").forEach((el) => el.classList.remove("cmp-row-focus"));
           rowEl.classList.add("cmp-row-focus");
+          partner?.classList.add("cmp-row-focus");
         };
+        if (partner) {
+          partner.onclick = rowEl.onclick;
+          rightContent.appendChild(partner);
+        }
         frag.appendChild(rowEl);
       });
       content.appendChild(frag);
@@ -1320,11 +1554,12 @@ export function createTransferCompareController({
         trunc.className = "cmp-truncated";
         trunc.textContent = en("差异行数过多，已截断显示");
         content.appendChild(trunc);
+        rightContent?.appendChild(trunc.cloneNode(true));
       }
     }
 
     scrollEl.appendChild(content);
-    body.appendChild(scrollEl);
+    body.appendChild(linked ? split : scrollEl);
 
     // 右侧差异密度标尺（CLion Overview Ruler）：用 aria-label 而非全高元素 title，避免悬停时提示框跳到屏顶/屏底
     const ruler = doc.createElement("div");
@@ -1380,6 +1615,7 @@ export function createTransferCompareController({
       if (!rect.height) return;
       const ratio = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
       scrollEl.scrollTop = Math.max(0, ratio * scrollEl.scrollHeight - scrollEl.clientHeight * 0.35);
+      if (other) other.scrollTop = Math.max(0, ratio * other.scrollHeight - other.clientHeight * 0.35);
       syncThumb();
     };
 
@@ -1387,7 +1623,11 @@ export function createTransferCompareController({
     root.appendChild(body);
     hostEl.appendChild(root);
     if (st.scrollTop > 0) scrollEl.scrollTop = st.scrollTop;
-    bindColumnDivider(root, cols, content, st, en("对比列宽"), syncThumb);
+    if (linked) {
+      other.scrollTop = st.rightTop || 0;
+      connectors = connectCompareRows(split, scrollEl, other, svg, displayRows, st);
+    }
+    bindColumnDivider(root, cols, linked ? split : content, st, en("对比列宽"), syncThumb);
     requestAnimationFrame(syncThumb);
   }
 
@@ -1409,10 +1649,15 @@ export function createTransferCompareController({
     markSourceUpdated,
     removeTab(key) {
       states.delete(key);
-      if (activeTab?.key === key) activeTab = null;
+      if (activeTab?.key === key) {
+        activeTab = null;
+        connectors?.destroy();
+        connectors = null;
+      }
     },
     navigateHunk,
     destroy() {
+      connectors?.destroy();
       doc.removeEventListener("keydown", onKeyDown);
       states.clear();
     },
