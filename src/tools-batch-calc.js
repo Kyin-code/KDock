@@ -3,6 +3,7 @@
 import { save as dlgSave, open as dlgOpen } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { VB_FORMATS, VB_DEPTHS, VB_TIMINGS, VB_PRESETS, VB_IFACES, vbCompute, vbVerdict, vbState } from "./video-bandwidth.js";
 
@@ -32,7 +33,7 @@ let btPushTx = () => {};
 
 /* ========================= 批量文本：处理管线 ========================= */
 
-let btSending = false;
+let btSending = null;
 let btWords = [];
 let btRawLines = [];
 let btFindCursor = 0;
@@ -87,6 +88,7 @@ function btRender() {
   btLineNumbersSoon();
   const lines = btLines();
   btWords = lines;
+  btRenderSend();
   btRawLines = $id("bt-in").value.split(/\r?\n/);
   $id("bt-out").value = btFormat(lines, $id("bt-format").value);
   $id("bt-count").textContent = lines.length + T(" 行") + " · " + lines.reduce((a, l) => a + l.length, 0) + T(" 字");
@@ -334,13 +336,18 @@ function btJsonFormat(min) {
   let produced = "";
   let linesDone = 0;
   let failed = false;
+  let duplicate = null;
+  function format(src, indent) {
+    const result = formatToolJson(src, { indent: min ? 0 : indent });
+    duplicate ??= result.duplicate;
+    return result.text;
+  }
   btApply((text) => {
     const trimmed = text.trim();
     if (!trimmed) return text;
     const indent0 = Number(dcChipVal("bt-json-indent")) || 2;
     try {
-      const v = JSON.parse(trimmed);
-      produced = min ? JSON.stringify(v) : JSON.stringify(v, null, indent0);
+      produced = format(trimmed, indent0);
       return produced;
     } catch (e) {
       // 整段不是一份 JSON：可能是"每行一份 JSON"（日志/多文档），一行一行试
@@ -350,8 +357,7 @@ function btJsonFormat(min) {
         let allOk = true;
         for (const row of rows) {
           try {
-            const v = JSON.parse(row.trim());
-            ok.push(min ? JSON.stringify(v) : JSON.stringify(v, null, indent0));
+            ok.push(format(row.trim(), indent0));
           } catch (_) { allOk = false; break; }
         }
         if (allOk && ok.length) {
@@ -375,7 +381,8 @@ function btJsonFormat(min) {
     const out = $id("bt-out");
     if (out) out.value = produced;
     if (!failed) {
-      if (linesDone) btMsg(T("按行整理了 ") + linesDone + T(" 份 JSON（结果栏直接给的排版结果）"));
+      if (duplicate !== null) btMsg(jsonWarning(duplicate), true);
+      else if (linesDone) btMsg(T("按行整理了 ") + linesDone + T(" 份 JSON（结果栏直接给的排版结果）"));
       else btMsg(T("JSON 已排版（结果栏直接给的是排版后的内容，不过行处理那条流水线）"));
     }
   }
@@ -449,29 +456,213 @@ function btIndentRun() {
 
 /* =========================== 批量文本：发送 =========================== */
 
-async function btSendAll() {
-  if (btSending) { btSending = false; return; }      // 再点一次 = 停
-  const lines = btWords.length ? btWords : btLines();
-  if (!lines.length) return;
-  btSending = true;
-  const gap = Math.max(0, Number($id("bt-gap").value) || 0);
-  const le = $id("bt-with-end").checked ? $id("line-ending").value : "none";
-  $id("bt-send").classList.add("primary");
-  for (let i = 0; i < lines.length; i++) {
-    if (!btSending) break;
-    $id("bt-state").textContent = T("发送中 ") + (i + 1) + "/" + lines.length;
-    try {
-      const ack = await invoke("write_data", { payload: lines[i], mode: "text", lineEnding: le });
-      btPushTx({ dir: "TX", ts_ms: Date.now(), text: ack.text, hex: ack.hex, ascii: ack.ascii });
-    } catch (e) {
-      $id("bt-state").textContent = T("出错：") + String(e).slice(0, 60);
-      break;
+// 每次写入前后都核对同一目标。等待回执期间不允许第二个队列抢跑。
+function sameBatchConnection(a, b) {
+  return !!b?.connected && !b.reconnecting && a.slotId === b.slotId && a.epoch === b.epoch
+    && a.linkEpoch === b.linkEpoch && a.globalEpoch === b.globalEpoch
+    && (!a.label || !b.label || a.label === b.label);
+}
+
+function batchDelay(ms, signal) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(finish, ms);
+    function finish() {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", finish);
+      resolve();
     }
-    if (i < lines.length - 1 && gap) await new Promise((r) => setTimeout(r, gap));
+    signal.addEventListener("abort", finish, { once: true });
+  });
+}
+
+export async function runBatchQueue({ lines, target, current, gap, signal, write, progress, record, checkLink }) {
+  target = { ...target };
+  const { slotId, mode, lineEnding } = target;
+  const pending = lines.slice();
+  let sent = 0;
+  const valid = () => {
+    const active = current();
+    return !signal.aborted && sameBatchConnection(target, active) && target.selectionEpoch === active.selectionEpoch;
+  };
+  if (!Number.isSafeInteger(slotId) || slotId < 1 || !target.connected || target.reconnecting) {
+    return { sent, status: "disconnected" };
   }
-  btSending = false;
-  $id("bt-send").classList.remove("primary");
-  if ($id("bt-state").textContent.startsWith(T("发送中"))) $id("bt-state").textContent = T("发完了");
+  // 刚断连时标签页的统计值可能还没有刷新。
+  if (valid() && checkLink && !await checkLink(slotId)) return { sent, status: "disconnected" };
+  for (const payload of pending) {
+    if (!valid()) break;
+    const ack = await write({ slotId, payload, mode, lineEnding });
+    sent++;
+    // 属于原槽的回执不能进入新槽的输出区。
+    const active = current();
+    if (sameBatchConnection(target, current(slotId))) record(ack, slotId, active?.slotId === slotId);
+    if (!valid()) break;
+    progress(sent);
+    if (gap > 0 && sent < pending.length && !signal.aborted) await batchDelay(gap, signal);
+  }
+  return { sent, status: signal.aborted ? signal.reason : valid() ? "done" : "changed" };
+}
+
+const uiText = (zh, en) => document.documentElement.dataset.lang === "en" ? en : zh;
+// 选中项变化只停止排队。连接代次变化还要丢弃旧连接尚未回来的 ACK。
+export function createBatchLinkMonitor(subscribe, onChange) {
+  const epochs = new Map();
+  let state = "pending";
+  const epoch = (id) => epochs.get(id) || 0;
+  function invalidate(id) {
+    epochs.set(id, epoch(id) + 1);
+    onChange(id);
+  }
+  async function start() {
+    const events = ["main://opened", "link://state", "link://reconnecting", "link://reconnected", "link://error"];
+    const registrations = await Promise.allSettled(events.map(async (name) =>
+      subscribe(name, ({ payload }) => {
+        // 旧事件没有 slot_id 时无法证明任何在途连接仍然有效。
+        const id = Number(payload?.slot_id);
+        invalidate(Number.isSafeInteger(id) && id > 0 ? id : 0);
+      })));
+    const failed = registrations.find((r) => r.status === "rejected");
+    if (failed) {
+      state = "failed";
+      await Promise.allSettled(registrations.map(async (r) => {
+        if (r.status === "fulfilled") await r.value?.();
+      }));
+      throw failed.reason;
+    }
+    state = "ready";
+  }
+  return { start, epoch, invalidate, get state() { return state; } };
+}
+
+const btMonitor = createBatchLinkMonitor(listen, (id) => {
+  if (!id || id === btSending?.target.slotId || id === btTarget()?.slotId) btLinkChanged();
+});
+
+function btReadTarget(slotId) {
+  const manager = window.__xferTabs?.manager;
+  const tab = slotId == null ? manager?.activeLinkTab() : manager?.getLinkTab(slotId);
+  const stats = tab?.stats;
+  return {
+    slotId: tab?.id, connected: !!stats?.connected && (slotId != null || manager.activeTab()?.kind === "link"),
+    reconnecting: !!stats?.reconnecting, epoch: tab,
+    label: stats?.label || "", mode: "text",
+  };
+}
+
+let btGetTarget = btReadTarget;
+function btTarget(slotId) {
+  const target = btGetTarget(slotId) || {};
+  return {
+    ...target, connected: btMonitor.state === "ready" && !!target.connected,
+    linkEpoch: btMonitor.epoch(target.slotId), globalEpoch: btMonitor.epoch(0),
+  };
+}
+
+function btSnapshot() {
+  const target = btTarget() || {};
+  const mode = target.mode || "text";
+  const lineEnding = mode !== "hex" && $id("bt-with-end").checked ? $id("line-ending").value : "none";
+  return { ...target, mode, lineEnding };
+}
+
+function btRenderSend() {
+  const button = $id("bt-send");
+  const target = btSending?.target || btSnapshot();
+  const canSend = target.connected && !target.reconnecting && Number.isSafeInteger(target.slotId) && target.slotId > 0;
+  const details = "#" + target.slotId + " · " + target.mode.toUpperCase() + " · " + target.lineEnding.toUpperCase();
+  let label = canSend ? details : uiText("请先连接传输页", "Connect a transfer tab first");
+  if (btMonitor.state === "pending") label = uiText("正在监听连接变化…", "Monitoring link changes…");
+  if (btMonitor.state === "failed") label = uiText("连接监听失败，发送已禁用", "Link monitoring failed. Sending disabled.");
+  const subtitle = document.querySelector(".btsendtitle span");
+  if (subtitle) {
+    delete subtitle.dataset.en; // 动态目标由当前语言和队列决定，不能再被静态说明覆盖。
+    subtitle.textContent = label;
+    subtitle.title = [label, target.label].filter(Boolean).join(" · ");
+  }
+  button.disabled = btSending ? btSending.controller.signal.aborted : !canSend || !btWords.length;
+  button.textContent = btSending ? uiText("停止发送", "Stop sending") : uiText("逐行发送", "Send lines");
+  button.title = btSending ? uiText("发完当前行后停止", "Stop after the current line") : label;
+  button.classList.toggle("danger", !!btSending);
+  button.classList.toggle("primary", !btSending);
+  if (btSending) btShowProgress(btSending, "running");
+}
+
+function btShowProgress(job, status, error) {
+  const state = $id("bt-state");
+  const labels = {
+    running: uiText("发送中", "Sending"), done: uiText("发送完成", "Sent"),
+    stopped: uiText("已停止", "Stopped"), changed: uiText("连接变化，已停止", "Link changed, stopped"),
+    disconnected: uiText("未连接，已停止", "Disconnected, stopped"),
+    error: uiText("发送失败", "Send failed"),
+  };
+  const detail = error ? " · " + String(error).slice(0, 120) : "";
+  state.textContent = labels[status] + " " + job.sent + "/" + job.total + " · #" + job.target.slotId + detail;
+  state.title = state.textContent;
+}
+
+function btLinkChanged() {
+  btSending?.controller.abort("changed");
+  btRenderSend();
+}
+
+function btBindTarget() {
+  const tabs = $id("xfer-tabs");
+  if (tabs) {
+    // 捕获两行之间切走又切回的情况，忽略其他传输页的连接变化。
+    new MutationObserver((records) => {
+      if (records.some(({ target, attributeName }) =>
+        attributeName === "aria-selected" || target.matches(".xfer-tab.active .xfer-tab-dot"))) {
+        btLinkChanged();
+      }
+    }).observe(tabs, { subtree: true, attributes: true, attributeFilter: ["aria-selected", "class"] });
+  }
+  btMonitor.start().catch((error) => {
+    btMsg(uiText("连接监听失败：", "Link monitoring failed: ") + String(error), true);
+  }).finally(btRenderSend);
+  for (const id of ["open", "close"]) {
+    $id(id)?.addEventListener("click", () => btMonitor.invalidate(btTarget().slotId || 0), true);
+  }
+  for (const id of ["line-ending", "bt-with-end"]) $id(id).addEventListener("change", btRenderSend);
+  $id("bt-state").setAttribute("role", "status");
+}
+
+async function btSendAll() {
+  if (btSending) {
+    btSending.controller.abort("stopped");
+    btRenderSend();
+    return;
+  }
+  const target = btSnapshot();
+  const lines = btLines();
+  if (!target.connected || target.reconnecting || !lines.length) return btRenderSend();
+  const job = { target, controller: new AbortController(), sent: 0, total: lines.length };
+  btSending = job;
+  btRenderSend();
+  try {
+    const result = await runBatchQueue({
+      lines, target, current: btTarget, signal: job.controller.signal,
+      gap: Math.min(60000, Math.max(0, Number($id("bt-gap").value) || 0)),
+      async checkLink(slotId) {
+        const stats = await invoke("get_stats", { slotId });
+        return stats.connected && !stats.reconnecting && (stats.slot_id == null || stats.slot_id === slotId)
+          && (!target.label || !stats.label || target.label === stats.label);
+      },
+      write: (args) => invoke("write_data", args),
+      progress(sent) { job.sent = sent; btShowProgress(job, "running"); },
+      record(ack, slotId, current) {
+        const entry = { dir: "TX", ts_ms: Date.now(), text: ack.text, hex: ack.hex, ascii: ack.ascii };
+        if (current) btPushTx(entry);
+        else window.__xferTabs?.pushBgEntry(slotId, entry);
+      },
+    });
+    job.sent = result.sent;
+    btShowProgress(job, result.status);
+  } catch (error) {
+    btShowProgress(job, "error", error);
+  } finally {
+    btSending = null;
+    btRenderSend();
+  }
 }
 
 /** 右栏那三组小选择器（作用范围 / JSON 缩进 / 缩进方式）：文字跟语言走，抽出来，切语言时重建一遍 */
@@ -779,6 +970,7 @@ function btDiffOpen(on) {
 }
 export function initBatch(opts) {
   if (opts && typeof opts.pushTx === "function") btPushTx = opts.pushTx;
+  if (typeof opts?.getBatchTarget === "function") btGetTarget = opts.getBatchTarget;
   const box = $id("bt-in");
   if (!box || box.__bound) return;
   box.__bound = true;
@@ -844,6 +1036,7 @@ export function initBatch(opts) {
     } catch (e) { $id("bt-state").textContent = T("保存失败：") + String(e).slice(0, 40); }
   };
   $id("bt-send").onclick = btSendAll;
+  btBindTarget();
   // 文本比对（左边输入 ↔ 右边结果）
   dcChips("bt-diff-right", [["out", T("结果")], ["file", T("文件…")]], {
     onChange: (v) => {
@@ -895,7 +1088,13 @@ export function initBatch(opts) {
   });
   btRender();
   // 切语言时把这一页里"运行时拼出来的"文字重画一遍
-  onLang(() => { btInitChips(); btRender(); btUpdateCount(); btStatusRender(); btMsg(""); $id("bt-state").textContent = ""; if ($id("bt-diff") && !$id("bt-diff").hidden) btDiffRender(); });   // 小标签重建成当前语言；旧提示/状态是上一门语言拼的，清掉
+  onLang(() => {
+    btInitChips();
+    btRender();
+    btMsg("");
+    if (!btSending) $id("bt-state").textContent = "";
+    if ($id("bt-diff") && !$id("bt-diff").hidden) btDiffRender();
+  });
 }
 
 /* ============================== 计算器 ============================== */
@@ -1032,6 +1231,7 @@ function calcEntryValue() {
 
 /** 显示区（大字）= 小字算式下面那一行；按当前进制/浮点模式画 */
 function calcRenderBig() {
+  if (calcStale) return;
   const out = $id("calc-out");
   if (!out) return;
   const v = calcValue;
@@ -1079,7 +1279,7 @@ function calcSetBase(base, silent) {
   if (!silent) {
     const hint = $id("calc-pad-hint");
     if (hint) hint.textContent = T(calcBase === "hex" ? "0x（十六进制输入）" : calcBase === "bin" ? "二进制输入" : calcBase === "oct" ? "八进制输入" : "十进制输入");
-    calcSetValue(calcValue, false);
+    if (!calcStale) calcSetValue(calcValue, false);
   } else {
     calcRenderBig();
   }
@@ -1087,6 +1287,7 @@ function calcSetBase(base, silent) {
 
 /** 更新结果区 / 进制 / 位板 / IEEE 读数；writeExpr=true 时把值回填表达式 */
 function calcSetValue(v, writeExpr) {
+  if (calcStale) calcShowStale(false);
   calcValue = v;
   const out = $id("calc-out");
   if (out) {
@@ -1102,9 +1303,31 @@ function calcSetValue(v, writeExpr) {
   ieeeRenderLive(v);
 }
 
+let calcStale = false;
+
+function calcShowStale(stale) {
+  calcStale = stale;
+  const label = uiText("上次有效值", "Last valid value");
+  const expr = $id("calc-expr");
+  if (expr) expr.setAttribute("aria-invalid", String(stale));
+  for (const id of ["calc-expr-line", "calc-sub", "calc-radix2", "calc-bits", "calc-width-tag"]) {
+    const node = $id(id);
+    if (!node) continue;
+    node.style.opacity = stale ? "0.55" : "";
+    node.toggleAttribute("data-stale", stale);
+    // 独立标记不会改写可复制的值，也不会在连续报错时叠加。
+    const marker = node.querySelector(".calc-stale-label");
+    if (marker) marker.remove();
+    if (stale && ["calc-expr-line", "calc-sub", "calc-radix2"].includes(id)) {
+      node.prepend(el("span", "calc-stale-label", label + " · "));
+    }
+  }
+}
+
 function calcError(msg) {
   const out = $id("calc-out");
   if (out) { out.classList.add("bad"); out.value = msg; }
+  calcShowStale(true);
 }
 
 function calcRenderPad() {
@@ -1433,10 +1656,12 @@ function calcRun(expr, record) {
   let v;
   try {
     v = calcEval(src);
+    if (!Number.isFinite(v)) throw new Error(uiText("结果超出范围", "Result out of range"));
   } catch (e) {
     return calcError(String(e.message || e));
   }
   if (record !== false) calcLogPush(src, v);
+  else calcExprLineSet(src);
   calcEntry = String(v);
   calcFresh = true;
   calcSetValue(v, false);
@@ -1863,14 +2088,49 @@ function dcVerifyGo() {
 /* --------------------------- JSON 整理 --------------------------- */
 
 /** 键排序（递归） */
-function dcSortKeys(v) {
-  if (Array.isArray(v)) return v.map(dcSortKeys);
-  if (v && typeof v === "object") {
-    const out = {};
-    for (const k of Object.keys(v).sort()) out[k] = dcSortKeys(v[k]);
-    return out;
+/** 原生解析器只负责校验。排版时保留原始词法单元，避免 Number 舍入和对象重键覆盖。 */
+export function formatToolJson(source, { indent = 2, sort = false } = {}) {
+  JSON.parse(source);
+  const tokens = source.match(/"(?:\\.|[^"\\])*"|[{}\[\],:]|[^\s{}\[\],:"]+/g);
+  const unit = " ".repeat(Math.min(10, Math.max(0, indent)));
+  let cursor = 0;
+  let duplicate = null;
+
+  function value(pad) {
+    const open = tokens[cursor++];
+    if (open !== "{" && open !== "[") return open;
+    const object = open === "{";
+    const close = object ? "}" : "]";
+    const inner = pad + unit;
+    const entries = [];
+    const seen = object ? new Set() : null;
+    while (tokens[cursor] !== close) {
+      let key = "", prefix = "";
+      if (object) {
+        const raw = tokens[cursor++];
+        cursor++; // 冒号
+        key = JSON.parse(raw);
+        if (seen.has(key) && duplicate === null) duplicate = raw;
+        seen.add(key);
+        prefix = raw + (unit ? ": " : ":");
+      }
+      entries.push({ key, text: prefix + value(inner) });
+      if (tokens[cursor] === ",") cursor++;
+    }
+    cursor++;
+    if (!entries.length) return open + close;
+    if (object && sort) entries.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    const line = unit ? "\n" + inner : "";
+    return open + line + entries.map((entry) => entry.text).join("," + line) + (unit ? "\n" + pad : "") + close;
   }
-  return v;
+
+  const text = value("");
+  return { text, duplicate };
+}
+
+function jsonWarning(duplicate) {
+  return uiText("警告：重复键 ", "Warning: duplicate key ") + duplicate.slice(0, 80)
+    + uiText("，已保留全部值。", ". All values preserved.");
 }
 
 /** JSON 报错里那句 "at position 12 (line 3 column 4)" → 顺手把出错那一行也带出来 */
@@ -1907,17 +2167,28 @@ function dcJson(mode) {
     // 从代码里粘出来的往往整段是"字符串形式的 JSON"，先试着剥一层
     let text = src.trim();
     if (/^["']/.test(text) && text.includes("\\")) {
-      try { const unwrapped = JSON.parse(text); if (typeof unwrapped === "string") text = unwrapped; } catch (_) {}
+      try {
+        const unwrapped = JSON.parse(text);
+        if (typeof unwrapped === "string" && /^(?:\{|\[)/.test(unwrapped.trim())) {
+          JSON.parse(unwrapped); // 仅剥离完整的对象或数组，普通字符串保留原始转义。
+          text = unwrapped;
+        }
+      } catch (_) { /* 保持原文，由格式化入口统一校验。 */ }
     }
-    let data = JSON.parse(text);
-    if ($id("dc-json-sort") && $id("dc-json-sort").checked) data = dcSortKeys(data);
+    const indent = Number($id("dc-json-indent")?.dataset.val ?? 2);
+    const result = formatToolJson(text, {
+      indent: mode === "fmt" ? indent : 0,
+      sort: !!$id("dc-json-sort")?.checked,
+    });
+    out.value = mode === "check" ? "" : result.text;
+    if (result.duplicate !== null) {
+      if (hint) hint.textContent = jsonWarning(result.duplicate);
+      return;
+    }
     if (mode === "check") {
-      out.value = "";
       if (hint) hint.textContent = T("✅ JSON 合法");
       return;
     }
-    const indent = Number(($id("dc-json-indent") || {}).dataset ? $id("dc-json-indent").dataset.val : 2) || 0;
-    out.value = mode === "min" ? JSON.stringify(data) : JSON.stringify(data, null, indent);
     if (hint) {
       const n = out.value.split(/\r?\n/).length;
       hint.textContent = (mode === "min" ? T("压缩完成") : T("格式化完成")) + ` · ${n} ${T("行")} · ${out.value.length} ${T("字符")}`;
@@ -1960,7 +2231,13 @@ function calcRenderHist() {
   const box = $id("calc-hist");
   if (!box) return;
   box.innerHTML = "";
-  if (!calcHist.length) return;   // 只记录，不留说明文字
+  const count = $id("calc-hist-count");
+  const n = calcHist.length;
+  if (count) {
+    const unit = uiText(" 条", n === 1 ? " entry" : " entries");
+    count.textContent = n ? n + unit + " · ★ " + calcHist.filter((x) => x.marked).length : "";
+  }
+  if (!n) return;
   calcHist.forEach((h) => {
     const r = el("div", "r" + (h.marked ? " marked" : ""));
     const star = el("button", "star", h.marked ? "★" : "☆");
@@ -1972,8 +2249,6 @@ function calcRenderHist() {
     r.onclick = () => { $id("calc-expr").value = h.e; calcRun(h.e, false); };
     box.appendChild(r);
   });
-  const c = $id("calc-hist-count");
-  if (c) c.textContent = calcHist.length ? calcHist.length + " 条 · ★ " + calcHist.filter((x) => x.marked).length : "";
 }
 
 /** 位板/位运算变化：等 700ms 不再动了再记一条（只记 from → to，纯数据） */
@@ -2004,6 +2279,7 @@ function calcHistPush(e, v) {
 
 /** 标记/取消标记"当前这条"（显示区的算式 + 结果） */
 function calcMarkCurrent() {
+  if (calcStale) return uiText("请先修正算式", "Fix the expression first");
   const e = ($id("calc-expr").value || "").trim();      // 没算式就只记值
   const val = calcNum(calcValue);
   if (!Number.isFinite(calcValue)) return T("现在这个值没法标记");
@@ -2813,6 +3089,7 @@ export function initCalc() {
   // 各进制一览：点一行复制那一行的值
   if ($id("calc-radix2")) {
     $id("calc-radix2").addEventListener("click", async (ev) => {
+      if (calcStale) return;
       const row = ev.target.closest(".row");
       if (!row) return;
       const v = (row.querySelector(".v") || {}).textContent || "";
@@ -2866,6 +3143,7 @@ export function initCalc() {
     calcRenderBaud();
     calcRenderBits();
     calcRenderRadix(calcValue);
+    if (calcStale) calcShowStale(true);
     ieeeRenderLive(calcValue);
     $id("calc-pad-hint").textContent = T("直接按数字和运算符，= 出结果；结果和上面的控制板实时同步。");
   });

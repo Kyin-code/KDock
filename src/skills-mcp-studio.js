@@ -4,6 +4,17 @@
  */
 
 // ── Frontmatter 双向解析/合成（SKILL.md） ────────────────────────────────────
+function readSkillValue(raw) {
+  const value = raw.trim();
+  if (value.length < 2) return value;
+  if (value.startsWith('"') && value.endsWith('"')) {
+    // composeSkillMarkdown 使用 JSON 的双引号转义。兼容旧文件里未转义的路径。
+    try { return JSON.parse(value); } catch { return value.slice(1, -1); }
+  }
+  if (value.startsWith("'") && value.endsWith("'")) return value.slice(1, -1).replace(/''/g, "'");
+  return value;
+}
+
 export function parseSkillMarkdown(raw) {
   const text = String(raw || "").replace(/\r\n/g, "\n");
   const m = text.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
@@ -18,7 +29,7 @@ export function parseSkillMarkdown(raw) {
       continue;
     }
     const k = kv[1].toLowerCase();
-    const v = kv[2].trim().replace(/^["']|["']$/g, "");
+    const v = readSkillValue(kv[2]);
     if (k === "name") name = v;
     else if (k === "description") description = v;
     else extraLines.push(line);
@@ -29,7 +40,7 @@ export function parseSkillMarkdown(raw) {
 export function composeSkillMarkdown({ name, description, body, extraLines = [] }) {
   const safeVal = (s) => {
     const v = String(s || "").trim();
-    return /[:#\n]/.test(v) ? JSON.stringify(v) : v;
+    return /[:#\\\n\r"']/.test(v) ? JSON.stringify(v) : v;
   };
   const fm = [`name: ${safeVal(name)}`];
   if (String(description || "").trim()) fm.push(`description: ${safeVal(description)}`);
@@ -67,7 +78,8 @@ export function joinCmdArgs(args) {
 }
 
 // ── MCP JSON 解析（兼容 mcpServers / 多服务映射 / 单服务对象） ────────────────
-export function parseMcpImportJson(rawText) {
+export function parseMcpImportJson(rawText, existing = []) {
+  const previous = new Map((existing || []).map((server) => [server.id, server]));
   const trimmed = String(rawText || "").trim();
   if (!trimmed) return { servers: [], error: "" };
   let parsed;
@@ -95,17 +107,18 @@ export function parseMcpImportJson(rawText) {
       : (typeof entry.serverUrl === "string" ? entry.serverUrl.trim() : "");
     const command = typeof entry.command === "string" ? entry.command.trim() : "";
     if (!cleanId || (!url && !command)) return null;
+    const old = previous.get(cleanId);
     const args = Array.isArray(entry.args) ? entry.args.map((x) => String(x))
       : (typeof entry.args === "string" ? splitCmdArgs(entry.args) : []);
     return {
       id: cleanId,
-      name: String(entry.name || cleanId).trim(),
+      name: String(entry.name ?? old?.name ?? cleanId).trim() || cleanId,
       command,
       args: command ? args : [],
       env: toRecord(entry.env),
       url: url || undefined,
       headers: toRecord(entry.headers),
-      enabled: entry.enabled !== false,
+      enabled: (entry.enabled ?? old?.enabled) !== false,
     };
   };
 
@@ -126,6 +139,9 @@ export function parseMcpImportJson(rawText) {
   }
   if (!out.length) {
     return { servers: [], error: "No valid MCP server found (need id + command or url)" };
+  }
+  if (new Set(out.map((server) => server.id)).size !== out.length) {
+    return { servers: [], error: "Duplicate MCP server ID after trimming whitespace" };
   }
   return { servers: out, error: "" };
 }
@@ -190,6 +206,38 @@ function parseKvLines(text) {
 
 function formatKvLines(obj) {
   return Object.entries(obj || {}).map(([k, v]) => `${k}=${v}`).join("\n");
+}
+
+// 表单和批量导入共用一个保存入口。先确认整个覆盖范围，写入失败时保留已成功的项。
+export function createMcpSaver({ getMcps, confirmOverwrite, save, reload }) {
+  let busy = false;
+  return async function persist(servers) {
+    if (busy) return { status: "busy" };
+    busy = true;
+    const saved = [];
+    try {
+      const existing = new Set(getMcps().map((item) => item.id));
+      const collisions = servers.map((item) => item.id).filter((id) => existing.has(id));
+      if (collisions.length && !await confirmOverwrite(collisions)) return { status: "cancelled" };
+      let failure = null, reloadError = null;
+      for (const server of servers) {
+        try {
+          await save(server);
+          saved.push(server.id);
+        } catch (error) {
+          failure = { id: server.id, error };
+          break;
+        }
+      }
+      if (saved.length) {
+        try { await reload(); }
+        catch (error) { reloadError = String(error); }
+      }
+      return { status: "finished", saved, failure, reloadError };
+    } finally {
+      busy = false;
+    }
+  };
 }
 
 export function createSkillsMcpStudio({
@@ -994,6 +1042,7 @@ export function createSkillsMcpStudio({
   const mp = {
     view: "list",        // "list" | "edit"
     editTab: "form",     // "form" | "json"
+    saving: false,
     isNew: true,
     form: { id: "", mode: "remote", url: "", command: "", args: "", env: "", enabled: true },
     jsonText: "",
@@ -1030,9 +1079,13 @@ export function createSkillsMcpStudio({
       };
       mp.jsonText = JSON.stringify({
         mcpServers: {
-          [srv.id]: isLocal
-            ? { command: srv.command, args: srv.args || [], ...(Object.keys(srv.env || {}).length ? { env: srv.env } : {}) }
-            : { url: srv.url, ...(Object.keys(srv.headers || {}).length ? { headers: srv.headers } : {}) },
+          [srv.id]: {
+            name: srv.name || srv.id,
+            enabled: srv.enabled !== false,
+            ...(isLocal
+              ? { command: srv.command, args: srv.args || [], ...(Object.keys(srv.env || {}).length ? { env: srv.env } : {}) }
+              : { url: srv.url, ...(Object.keys(srv.headers || {}).length ? { headers: srv.headers } : {}) }),
+          },
         },
       }, null, 2);
     }
@@ -1089,6 +1142,55 @@ export function createSkillsMcpStudio({
     if ($("mp-f-env")) mp.form.env = $("mp-f-env").value;
   }
 
+  const persistMcps = createMcpSaver({
+    getMcps: () => getMcps() || [],
+    confirmOverwrite: (ids) => agConfirm(
+      pick(`将覆盖现有 MCP 服务的配置：${ids.join("、")}。确定继续？`,
+        `Replace the configuration of these MCP servers: ${ids.join(", ")}?`),
+      pick("确认覆盖 MCP 服务", "Replace MCP servers"), true, pick("覆盖", "Replace"),
+    ),
+    save: (server) => invoke("mcp_save", { server }),
+    async reload() {
+      await onMcpsReload();
+      const error = getMcpsError();
+      if (error) throw new Error(error);
+    },
+  });
+
+  async function saveMcpServers(servers, imported) {
+    if (mp.saving) return;
+    if (getMcpsError()) return toast(pick("请先刷新 MCP 列表再保存", "Refresh the MCP list before saving."), true);
+    mp.saving = true;
+    const editor = $("mcp-studio-root");
+    if (editor) editor.inert = true;
+    const button = $(imported ? "mp-json-save" : "mp-ed-save");
+    if (button) button.disabled = true;
+    try {
+      const result = await persistMcps(servers);
+      if (result.status !== "finished") return;
+      const { saved, failure, reloadError } = result;
+      for (const id of saved) mp.probeState.delete(id);
+      const total = saved.length + "/" + servers.length;
+      let message = imported
+        ? pick(`已导入 ${total} 个 MCP 服务`, `Imported ${total} MCP servers`)
+        : pick(`MCP 服务 ${servers[0].id} 已保存`, `Saved MCP server ${servers[0].id}`);
+      if (failure) {
+        message = pick(`已保存 ${total}，在 ${failure.id} 处停止：`, `Saved ${total}. Stopped at ${failure.id}: `) + String(failure.error);
+      } else {
+        mp.view = "list";
+        renderMcpStudio();
+      }
+      if (reloadError) message += pick(" · 刷新失败：", " · Refresh failed: ") + reloadError;
+      toast(message, !!(failure || reloadError));
+    } catch (error) {
+      toast(String(error), true);
+    } finally {
+      if (editor) editor.inert = false;
+      if (button) button.disabled = false;
+      mp.saving = false;
+    }
+  }
+
   async function saveMcpForm() {
     readMcpFormDom();
     const f = mp.form;
@@ -1106,15 +1208,9 @@ export function createSkillsMcpStudio({
       env: isLocal ? extra : (old?.env || {}),
       url: isLocal ? undefined : f.url,
       headers: isLocal ? (old?.headers || {}) : extra,
-      enabled: old ? !!old.enabled : true,
+      enabled: old?.enabled !== false,
     };
-    try {
-      await invoke("mcp_save", { server });
-      toast(pick(`MCP 服务 ${f.id} 已保存`, `Saved MCP server ${f.id}`));
-      mp.view = "list";
-      await onMcpsReload();
-      renderMcpStudio();
-    } catch (e) { toast(String(e), true); }
+    await saveMcpServers([server], false);
   }
 
   function renderMcpEditor(root) {
@@ -1221,7 +1317,7 @@ export function createSkillsMcpStudio({
       root.querySelectorAll('input[name="mp-f-mode"]').forEach((r) => {
         r.onchange = () => { readMcpFormDom(); renderMcpStudio(); };
       });
-      $("mp-ed-save").onclick = () => void saveMcpForm();
+      $("mp-ed-save").onclick = saveMcpForm;
       if ($("mp-ed-del")) $("mp-ed-del").onclick = () => void deleteMcpServer(f.id);
       if ($("mp-ed-test")) $("mp-ed-test").onclick = () => { mp.view = "list"; void testMcpServer(f.id); };
     } else {
@@ -1230,7 +1326,7 @@ export function createSkillsMcpStudio({
         const prev = $("mp-json-preview");
         const saveBtn = $("mp-json-save");
         mp.jsonText = input.value;
-        const { servers, error } = parseMcpImportJson(mp.jsonText);
+        const { servers, error } = parseMcpImportJson(mp.jsonText, getMcps());
         if (!mp.jsonText.trim()) {
           prev.innerHTML = `<span class="lb">${pick("等待粘贴 JSON…", "Paste JSON above to preview...")}</span>`;
           saveBtn.disabled = true;
@@ -1250,23 +1346,15 @@ export function createSkillsMcpStudio({
             <code>${esc(s.command ? [s.command, ...s.args].join(" ") : (s.url || ""))}</code>
           </div>
         `).join("");
-        saveBtn.disabled = false;
+        saveBtn.disabled = mp.saving;
         saveBtn.textContent = `${pick("导入并保存", "Import & save")} (${servers.length})`;
       };
       $("mp-json-input").oninput = paintJsonPreview;
       paintJsonPreview();
       $("mp-json-save").onclick = async () => {
-        const { servers, error } = parseMcpImportJson($("mp-json-input").value);
+        const { servers, error } = parseMcpImportJson($("mp-json-input").value, getMcps());
         if (error || !servers.length) return toast(error || pick("没有可导入的服务", "No servers to import"), true);
-        try {
-          for (const server of servers) {
-            await invoke("mcp_save", { server });
-          }
-          toast(pick(`已导入 ${servers.length} 个 MCP 服务`, `Imported ${servers.length} MCP server(s)`));
-          mp.view = "list";
-          await onMcpsReload();
-          renderMcpStudio();
-        } catch (e) { toast(String(e), true); }
+        await saveMcpServers(servers, true);
       };
     }
   }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { adbAccess, bindAdbControls } from "../src/adb-pages.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -56,6 +57,135 @@ assert.match(html, /id="adb-connect-addr"/);
 assert.match(html, /data-adbpage="connect"/);
 assert.match(html, /data-adb-preset="usb"/);
 assert.match(html, /data-adb-preset="wireless"/);
+
+// Selected device, not the number of usable devices, controls the action state.
+{
+  const devices = [
+    { serial: "phone", state: "device" }, { serial: "tablet", state: "unauthorized" },
+    { serial: "old", state: "offline" },
+  ];
+  assert.equal(adbAccess(false, devices, "phone").ready, false);
+  assert.equal(adbAccess(true, devices, "").ready, false);
+  assert.match(adbAccess(true, devices, "tablet").hint, /允许 USB/);
+  assert.match(adbAccess(true, devices, "old", true).hint, /offline/);
+  assert.equal(adbAccess(true, devices, "phone").ready, true);
+
+  const nodes = new Map();
+  function get(id) {
+    assert.ok(html.includes('id="' + id + '"'), "unknown ADB element " + id);
+    if (!nodes.has(id)) nodes.set(id, {
+      value: "", disabled: false,
+      addEventListener(event, fn) { this[event] = fn; },
+      after(button) { this.next = button; },
+    });
+    return nodes.get(id);
+  }
+  const root = { getElementById: get, documentElement: { dataset: { lang: "en" } }, createElement: () => ({}) };
+  const calls = [], dialogs = [], messages = [], logs = [];
+  let answers = [], environment = "", fail = false;
+  let session = 0;
+  const ui = bindAdbControls({
+    getSession: () => session, remoteXY: (event) => event,
+    root, openEnvironment: (query) => { environment = query; },
+    save: async () => "D:/shots/one.png",
+    invoke: async (cmd, args) => {
+      calls.push({ cmd, args });
+      if (fail) throw new Error("disk full");
+      return { path: "D:/shots/actual.png", bytes: 30 };
+    },
+    dialog: async (opts) => { dialogs.push(opts); return { ok: answers.shift() }; },
+    log: (text) => logs.push(text), toast: (text, error) => messages.push({ text, error }),
+  });
+  assert.equal(get("adb-pair").disabled, true);
+  assert.equal(get("adb-run").disabled, true);
+  assert.equal(get("adb-refresh").disabled, false);
+  assert.equal(get("adb-mir-stop").disabled, false);
+  get("adb-hint").next.onclick();
+  assert.equal(environment, "adb");
+  get("adb-dev").value = "tablet";
+  ui.update(true, devices);
+  assert.equal(get("adb-pair").disabled, false);
+  assert.equal(get("adb-shot-save").disabled, true);
+  await get("adb-shot-save").onclick();
+  assert.equal(calls.length, 0);
+  get("adb-dev").value = "phone";
+  get("adb-dev").change();
+  assert.equal(get("adb-shot-save").disabled, false);
+  await get("adb-shot-save").onclick();
+  assert.deepEqual(calls.shift(), { cmd: "adb_screenshot", args: { serial: "phone", saveTo: "D:/shots/one.png" } });
+  assert.match(messages.at(-1).text, /actual\.png.*30 B/);
+  assert.equal(logs.at(-1), messages.at(-1).text);
+  fail = true;
+  await get("adb-shot-save").onclick();
+  assert.match(messages.at(-1).text, /disk full/);
+  assert.equal(messages.at(-1).error, true);
+  assert.equal(get("adb-shot-save").disabled, false);
+  calls.length = 0;
+  fail = false;
+
+  get("adb-pkg").value = "com.example.test";
+  answers = [true, false];
+  await get("adb-pkg-rm").onclick();
+  assert.equal(calls.length, 0);
+  assert.equal(dialogs.length, 2);
+  assert.ok(dialogs.every((d) => d.danger && d.text.includes("phone") && d.text.includes("com.example.test")));
+  answers = [true, true];
+  const pending = get("adb-pkg-rm").onclick();
+  get("adb-dev").value = "tablet";
+  await pending;
+  assert.equal(calls.length, 0);
+  get("adb-dev").value = "phone";
+  get("adb-dev").change();
+  answers = [true, true];
+  await get("adb-pkg-rm").onclick();
+  assert.deepEqual(calls, [{ cmd: "adb_uninstall", args: { serial: "phone", pkg: "com.example.test" } }]);
+
+  calls.length = 0;
+  devices.push({ serial: "second", state: "device" });
+  const view = get("adb-view"), control = get("adb-ctl"), dev = get("adb-dev");
+  const point = { button: 0, x: 2, y: 4, preventDefault() {} };
+  control.checked = true;
+  function start() {
+    dev.value = "phone";
+    dev.change();
+    assert.equal(ui.mirror.activate(ui.mirror.begin(), ++session), true);
+    view.mousedown(point);
+  }
+  // 切换到另一台已授权设备后又切回，也不能补发旧手势。
+  start();
+  dev.value = "second";
+  dev.change();
+  assert.equal(control.disabled, true);
+  dev.value = "phone";
+  dev.change();
+  await view.mouseup(point);
+  start();
+  ui.update(true, [{ serial: "phone", state: "unauthorized" }]);
+  assert.equal(control.disabled, true);
+  ui.update(true, devices);
+  await view.mouseup(point);
+  start();
+  session++;
+  await view.mouseup(point);
+  start();
+  control.disabled = true;
+  await view.mouseup(point);
+  start();
+  view.mouseleave();
+  await view.mouseup(point);
+  assert.deepEqual(calls, []);
+  const old = ui.mirror.begin();
+  dev.value = "second";
+  dev.change();
+  assert.equal(ui.mirror.activate(old, ++session), false);
+  start();
+  await view.mouseup(point);
+  assert.deepEqual(calls, [{ cmd: "adb_input", args: { serial: "phone", kind: "tap", a: 2, b: 4 } }]);
+  start();
+  await view.mouseup({ ...point, x: 99 });
+  assert.equal(calls[1].args.kind, "swipe");
+  assert.equal(calls[1].args.serial, "phone");
+}
 
 console.log(JSON.stringify({
   ok: true,

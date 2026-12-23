@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { EN } from "../src/locales/en.js";
 import {
+  confirmSeqClear,
+  seqStartIssue,
   createSeqStateStabilizer,
   createSeqWaiter,
   formatSqMs,
@@ -483,4 +486,55 @@ assert.equal(sqMatch({ waitMode: "mask", expect: "A0 01", maskMask: "FF 0F" }, "
   assert.ok(continuous.steps >= 450 && continuous.steps < 1000);
 }
 
-console.log(JSON.stringify({ ok: true, tests: 8 }));
+// Empty, start-only and dangling graphs should never look like successful runs.
+{
+  const graph = { nodes: [], edges: [] };
+  assert.equal(seqStartIssue(graph).nodeId, null);
+  graph.nodes.push({ id: "s", type: "start" });
+  assert.match(seqStartIssue(graph).message, /添加.*步骤/);
+  graph.edges.push({ from: "s", port: "out", to: "missing" });
+  const logs = [], marks = [];
+  const out = await runSeqGraph({
+    graph, english: true, mark: (id) => marks.push(id), log: (text) => logs.push(text),
+  });
+  assert.equal(out.steps, 0);
+  assert.equal(out.issue.nodeId, "s");
+  assert.deepEqual(marks, ["s"]);
+  assert.match(logs[0], /Start output.*input/);
+  assert.equal(await confirmSeqClear(graph, async (message, title, danger) => {
+    assert.match(message, /无法撤销/);
+    assert.equal(danger, true);
+    return false;
+  }), false);
+  assert.equal(await confirmSeqClear(graph, async () => true, true), true);
+  assert.equal(graph.nodes.length, 1);
+}
+
+// Translate only runtime labels. Command output, names and payloads are user data.
+{
+  const graph = {
+    nodes: [
+      { id: "s", type: "start" }, { id: "d", type: "delay", ms: 0 },
+      { id: "a", type: "step", conn: "main#2", payload: "PING", wait: true, waitMode: "any", after: 5 },
+      { id: "b", type: "branch", mode: "nonempty" }, { id: "e", type: "end" },
+    ],
+    edges: [
+      { from: "s", port: "out", to: "d" }, { from: "d", port: "out", to: "a" },
+      { from: "a", port: "ok", to: "b" }, { from: "b", port: "false", to: "e" },
+    ],
+  };
+  const logs = [];
+  const result = await runSeqGraph({
+    graph, kinds: KINDS, rx: [], invoke: async () => ({}), lineEnding: () => "none",
+    connText: () => "Main #2", expectLabel: () => "any data", mark() {}, setState() {},
+    log: (text) => logs.push(text), isStopped: () => false, en: (key) => EN[key] || key,
+    waiter: { sleep: async () => {}, waitUntil: async () => "hit" },
+  });
+  assert.equal(result.result, "Completed");
+  assert.doesNotMatch(logs.join("\n"), /[\u3400-\u9fff]/);
+  assert.match(logs.join("\n"), /Send.*PING/);
+  assert.match(logs.join("\n"), /Post-send delay/);
+  assert.match(logs.join("\n"), /Condition → no/);
+}
+
+console.log(JSON.stringify({ ok: true, tests: 10 }));
