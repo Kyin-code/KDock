@@ -1,9 +1,30 @@
 import "./agent-talk-access.css";
 
+/**
+ * Deterministic stable ordering for Talk write locks so repeated polls
+ * never jump or reorder rows.
+ */
+export function sortTalkLeases(leases, members = []) {
+  const nameOf = (lock) => {
+    if (lock?.otherRoom) return "\uffff";
+    const found = members.find((m) => m.id === lock?.owner);
+    return String(found?.name || lock?.owner || "");
+  };
+  return [...(Array.isArray(leases) ? leases : [])].sort((a, b) => {
+    const roomCmp = Number(Boolean(a?.otherRoom)) - Number(Boolean(b?.otherRoom));
+    if (roomCmp !== 0) return roomCmp;
+    const ownerCmp = nameOf(a).localeCompare(nameOf(b), "zh");
+    if (ownerCmp !== 0) return ownerCmp;
+    const resCmp = Number(Boolean(b?.reserved)) - Number(Boolean(a?.reserved));
+    if (resCmp !== 0) return resCmp;
+    return String(a?.path || "").localeCompare(String(b?.path || ""));
+  });
+}
+
 // Room-level controls stay mounted while polling so an open native select
 // is not torn down when another agent starts or finishes a wait.
 export function mountCoordination({$,t,node,act,confirm,getState}){
-  let signature;
+  let signature, lockSignature;
   const scopes=[
     ["focused",t("按需接收","On demand")],
     ["review",t("CR · 只读审查","CR · Read only")],
@@ -137,14 +158,29 @@ export function mountCoordination({$,t,node,act,confirm,getState}){
       if(row.lastChild.textContent!==reason)row.lastChild.textContent=reason;
     });
     sync();
-    $("locks").hidden=!leases.length;
-    $("lock-title").textContent=t("写入占用","Write locks")+" · "+leases.length;
-    $("lock-list").replaceChildren(...leases.map(lock=>{
-      const row=node("div","","");
-      const name=lock.otherRoom?t("同项目其他房间","Another room in this project"):members.find(m=>m.id===lock.owner)?.name;
-      row.append(node("code","",lock.path),node("small","",name+" · "+(lock.reserved?t("任务预留","Reserved"):t("临时占用","Temporary"))));
-      return row;
-    }));
+    const sortedLeases = sortTalkLeases(leases, members);
+    const lockEmpty = $("locks-empty");
+    const nextLockSig = JSON.stringify(sortedLeases.map((l) => [
+      l.path, l.owner ?? null, !!l.reserved, !!l.otherRoom,
+      l.otherRoom ? "" : (members.find((m) => m.id === l.owner)?.name || ""),
+    ]));
+    if (nextLockSig !== lockSignature) {
+      lockSignature = nextLockSig;
+      $("locks").hidden = !sortedLeases.length;
+      if (lockEmpty) lockEmpty.hidden = sortedLeases.length > 0;
+      $("lock-title").textContent = t("写入占用", "Write locks") + " · " + sortedLeases.length;
+      $("lock-list").replaceChildren(...sortedLeases.map((lock) => {
+        const row = node("div", "talk-lock-row", "");
+        const name = lock.otherRoom
+          ? t("同项目其他房间", "Another room in this project")
+          : (members.find((m) => m.id === lock.owner)?.name || ("#" + lock.owner));
+        row.append(
+          node("code", "", lock.path),
+          node("small", "", name + " · " + (lock.reserved ? t("任务预留", "Reserved") : t("临时占用", "Temporary"))),
+        );
+        return row;
+      }));
+    }
   }
   return {update};
 }

@@ -24,7 +24,7 @@ function resolve(text, members) {
 export const recipients=(text,members)=>resolve(text,members).members;
 export const hasUnresolvedMention=(text,members)=>resolve(text,members).unresolved;
 
-export function mentionPicker({input,menu,trigger,people,caption,avatar,allName}) {
+export function mentionPicker({input,menu,trigger,people,caption,avatar,allName,onInsert}) {
   let options=[], selected=0, start=0;
   const close=()=>{
     menu.hidden=true;
@@ -36,6 +36,7 @@ export function mentionPicker({input,menu,trigger,people,caption,avatar,allName}
     const insert=(prefix && !/\s$/.test(prefix) ? " " : "")+"@"+m.name+" ";
     if (input.value.length-(input.selectionEnd-start)+insert.length>input.maxLength) return;
     input.setRangeText(insert,start,input.selectionEnd,"end");
+    onInsert?.();
     input.focus();
     close();
   }

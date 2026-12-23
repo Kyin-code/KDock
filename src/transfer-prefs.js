@@ -187,11 +187,48 @@ export function writeStoredTransferPrefs(prefs, storage = localStorage) {
   return clean;
 }
 
+const VERIFIED_SSH_FIELDS = [
+  ["ssh-host", "sshHost"],
+  ["ssh-port", "sshPort"],
+  ["ssh-user", "sshUser"],
+  ["ssh-extra", "sshExtra"],
+];
+
+/**
+ * Stamps verified SSH connection fields on the DOM so `captureTransferPrefsFromDom`
+ * persists ONLY authenticated SSH targets and never leaks unverified draft inputs.
+ */
+export function markVerifiedSshDom(doc = document, profile = null) {
+  const byId = (id) => doc?.getElementById?.(id);
+  const values = {
+    "ssh-host": profile?.host ?? profile?.sshHost,
+    "ssh-port": profile?.port != null ? String(profile.port) : profile?.sshPort,
+    "ssh-user": profile?.user ?? profile?.sshUser,
+    "ssh-extra": profile?.extra ?? profile?.sshExtra,
+  };
+  for (const [id] of VERIFIED_SSH_FIELDS) {
+    const el = byId(id);
+    if (!el || !el.dataset) continue;
+    const raw = values[id];
+    if (raw != null && String(raw) !== "") {
+      el.dataset.verifiedSsh = String(raw);
+    } else {
+      delete el.dataset.verifiedSsh;
+    }
+  }
+}
+
 export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200) {
   const byId = (id) => doc.getElementById(id);
   const val = (id, fallback = "") => {
     const el = byId(id);
     return el ? String(el.value ?? "") : fallback;
+  };
+  const verifiedSsh = (id) => {
+    const el = byId(id);
+    return el?.dataset && typeof el.dataset.verifiedSsh === "string"
+      ? el.dataset.verifiedSsh
+      : undefined;
   };
   const checked = (id, fallback) => {
     const el = byId(id);
@@ -237,10 +274,10 @@ export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200
     udpIface: val("udp-iface") || byId("udp-iface")?.dataset?.savedVal || "",
     udpRemoteHost: val("udp-remote-host"),
     udpRemotePort: val("udp-remote-port"),
-    sshHost: val("ssh-host"),
-    sshPort: val("ssh-port"),
-    sshUser: val("ssh-user"),
-    sshExtra: val("ssh-extra"),
+    sshHost: verifiedSsh("ssh-host"),
+    sshPort: verifiedSsh("ssh-port"),
+    sshUser: verifiedSsh("ssh-user"),
+    sshExtra: verifiedSsh("ssh-extra"),
     rxMode: rxRadio ? rxRadio.value : "text",
     txMode: txRadio ? txRadio.value : "text",
     txLinkRx: checked("tx-link-rx", false),
@@ -363,6 +400,7 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
   setInput("ssh-port", p.sshPort);
   setInput("ssh-user", p.sshUser);
   setInput("ssh-extra", p.sshExtra);
+  markVerifiedSshDom(doc, p);
 
   if (p.rxMode) {
     const radio = doc.querySelector(`input[name="rx-mode"][value="${p.rxMode}"]`);
@@ -465,7 +503,6 @@ const INPUT_IDS = [
   "tcp-client-host", "tcp-client-port",
   "tcp-server-host", "tcp-server-port",
   "udp-local-port", "udp-remote-host", "udp-remote-port",
-  "ssh-host", "ssh-port", "ssh-user", "ssh-extra",
   "loop-ms", "sess-dir", "sess-path-tpl",
 ];
 

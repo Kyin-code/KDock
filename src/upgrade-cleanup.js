@@ -23,11 +23,36 @@ function el(tag, className, text = "") {
   return node;
 }
 
+export function extractCleanupBinding(payload) {
+  const rawSlot = payload?.slotId ?? payload?.slot_id;
+  const rawConn = payload?.connectionId ?? payload?.connection_id;
+  const hasSlot = rawSlot != null && rawSlot !== "";
+  const hasConn = rawConn != null && String(rawConn).trim() !== "";
+  if (!hasSlot && !hasConn) {
+    return { paired: false, invalid: false, slotId: null, connectionId: null, args: {} };
+  }
+  const slotId = Number(rawSlot);
+  const connectionId = hasConn ? String(rawConn).trim() : "";
+  if (!hasSlot || !hasConn || !Number.isSafeInteger(slotId) || slotId < 1) {
+    return { paired: false, invalid: true, slotId: null, connectionId: null, args: {} };
+  }
+  return {
+    paired: true,
+    invalid: false,
+    slotId,
+    connectionId,
+    args: { slotId, connectionId },
+  };
+}
+
 export function showUpgradeCleanup(payload, { invoke, toast, syncNativeView } = {}) {
   const entries = Array.isArray(payload?.entries)
     ? payload.entries.filter((item) => item && typeof item.name === "string" && item.name.trim())
     : [];
-  if (!entries.length) return Promise.resolve({ deleted: [], failed: [], cancelled: true });
+  const binding = extractCleanupBinding(payload);
+  if (!entries.length || binding.invalid) {
+    return Promise.resolve({ deleted: [], failed: [], cancelled: true });
+  }
 
   if (activeCleanup) {
     const prev = activeCleanup;
@@ -196,6 +221,7 @@ export function showUpgradeCleanup(payload, { invoke, toast, syncNativeView } = 
         const res = await invoke("upgrade_delete_firmwares", {
           names: picked.map((item) => item.name),
           keepFile: currentFile || null,
+          ...binding.args,
         });
         const deleted = Array.isArray(res?.deleted) ? res.deleted : [];
         const failed = Array.isArray(res?.failed) ? res.failed : [];

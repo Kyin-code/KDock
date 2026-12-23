@@ -437,8 +437,16 @@ async function hostTest(lang){
   await page.locator("#talk-list").getByText(lang==="zh"?"直连 · 等待消息":"Direct · Waiting").waitFor();
   await page.locator("#talk-list").getByText(lang==="zh"?"CLI 认证失败":"CLI authentication failed").waitFor();
   assert.match(await page.innerText('#talk-active [aria-current="page"] small'),/5 (人|members)/);
-  await page.locator("#talk-list .talk-member-title").filter({hasText:"Aster"}).click();
+  // V2-A1 (#14): left-click on member name inserts @Name and focuses composer;
+  // right-click opens unified Top-Layer menu where Copy chat title copies "Aster · KDock".
+  const asterTitle = page.locator("#talk-list .talk-member-title").filter({hasText:"Aster"});
+  await asterTitle.click();
+  assert.equal(await page.inputValue("#talk-message"),"@Aster ");
+  await asterTitle.click({button:"right"});
+  await page.waitForSelector("#talk-member-menu[open]");
+  await page.click('#talk-member-menu [data-action="copyTitle"]');
   assert.equal(await page.evaluate(()=>window.copy),"Aster · KDock");
+  await page.fill("#talk-message","");
   await page.locator("#talk-side").evaluate(el=>el.scrollTop=0);
   if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-direct-"+lang+".png"});
   await page.fill("#talk-message","@");

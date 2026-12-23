@@ -6450,7 +6450,20 @@ html[data-tab="usb"] .params {
 :where(#rx-edge, #tx-edge) { position: absolute; }
 .rtwork { padding: 10px 12px; gap: 6px; }
 .rtwork .framebox.grow { flex:1 1 0; min-height:120px; }
-.rtwork .rtcanvas { min-height:0; }
+.rtwork .rtcanvas { min-height:0; position:relative; }
+.rtwork .rtcanvas.is-analyzing #rt-nodes,
+.rtwork .rtcanvas.is-analyzing #rt-edges { opacity: .42; transition: opacity .16s ease; }
+.rt-analyzing-scrim {
+  position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 12;
+  padding: 5px 12px; border-radius: 999px; pointer-events: none;
+  font-size: 12px; font-weight: 600; white-space: nowrap; max-width: calc(100% - 24px);
+  overflow: hidden; text-overflow: ellipsis;
+  color: hsl(var(--foreground));
+  background: color-mix(in srgb, hsl(var(--card)) 88%, transparent);
+  border: 1px solid hsl(var(--primary) / .45);
+  box-shadow: var(--shadow-2);
+}
+.rt-analyzing-scrim[hidden] { display: none; }
 .rtfile { max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: Consolas, "Cascadia Mono", monospace; font-size: 11px; }
 .rtfilter { gap: 10px; flex-wrap: wrap; }
 .rtsep { width: 1px; height: 16px; background: var(--surface-line); }

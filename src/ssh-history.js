@@ -49,7 +49,157 @@ export function upsertSshProfile(profiles, profile) {
   ]);
 }
 
-export function createSshHistoryController({ doOpen, toast, translate }) {
+const SSH_ERROR_RE = /access denied|permission denied|authentication failed|fatal error|unable to open connection|connection refused|connection timed out|connection closed by|connection reset by peer|no route to host|could not resolve hostname|host key verification failed|too many authentication failures|disconnected:\s*no supported authentication|received disconnect from|kex_exchange_identification|server refused our key|remote side unexpectedly closed network connection|network error:|ssh:\s*connect to host|no matching (?:host key|key exchange|cipher)|name or service not known|temporary failure in name resolution|wrong password|login incorrect/i;
+const SSH_PROMPT_RE = /(?:^|[\r\n])\s*(?:[^:\r\n]*password|enter passphrase[^:\r\n]*|store key in cache[^:\r\n?]*|update cached key[^:\r\n?]*|continue connecting \(yes\/no[^?\r\n]*|are you sure you want to continue connecting[^?\r\n]*|verification code[^:\r\n]*|one-time password[^:\r\n]*)(?:\s*[:?]|\?\s*\([^)\r\n]{1,32}\)\s*:?)\s*$/i;
+const SSH_OSC_TITLE_RE = /\u001b\][02];[^\u0007\u001b]*[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+[: ]/;
+const SSH_POST_AUTH_LINE_RE = /(?:^|[\r\n])\s*(?:Last login:\s+\S|BusyBox v\d+[\w.-]*\s+.*built-in shell)/i;
+const SSH_SHELL_PROMPT_LINE_RE = /^(?:(?:\[)?[A-Za-z0-9_.-]+@[A-Za-z0-9_.-]+(?::[^\r\n]{0,160}|\s+[^\r\n]{0,120})?(?:\])?\s*[#$%>]|(?:PS\s+)?[A-Za-z]:\\[^\r\n>]{0,200}>|(?:-?(?:ba|da|a|z|k|c|tc|fi)?sh)(?:-[0-9.]+)?\s*[#$%>]|(?:~|\/[A-Za-z0-9_./-]*)\s*[#$])$/;
+
+function stripAnsiForSsh(text) {
+  return String(text || "")
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "");
+}
+
+/**
+ * Classifies SSH transport output strictly:
+ * - `"error"`: authentication, host-key, or network failure (cancels pending login immediately).
+ * - `"prompt"`: pre-auth interactive password/passphrase/hostkey/OTP prompt (never commits).
+ * - `"ready"`: genuine post-auth shell readiness receipt (shell prompt, `Last login:`, OSC `user@host` title, BusyBox shell).
+ * - `"neutral"`: empty, pre-auth notice (`Using username ...`, `Warning: Permanently added ...`), or unrecognized output (never commits).
+ */
+export function classifySshOutput(text) {
+  const source = String(text || "");
+  const hasOscTitle = SSH_OSC_TITLE_RE.test(source);
+  const clean = stripAnsiForSsh(source);
+  const trimmed = clean.trim();
+  if (!trimmed) return hasOscTitle ? "ready" : "neutral";
+  if (SSH_ERROR_RE.test(clean)) return "error";
+  const lines = clean
+    .split(/\r\n|\n|\r/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const lastLine = lines[lines.length - 1] || "";
+  if (SSH_PROMPT_RE.test(lastLine)) return "prompt";
+  if (hasOscTitle || SSH_POST_AUTH_LINE_RE.test(clean) || SSH_SHELL_PROMPT_LINE_RE.test(lastLine)) {
+    return "ready";
+  }
+  if (SSH_PROMPT_RE.test(clean)) return "prompt";
+  return "neutral";
+}
+
+/**
+ * Pure pending-login verifier for SSH connections (#8):
+ * - NEVER commits on password prompts, unrecognized output, or silent-alive timers.
+ * - Keeps the pending entry registered during `await verifyConnected(...)` so an
+ *   auth error, disconnect, or slot replacement arriving mid-verification cancels cleanly.
+ * - Fails closed when `verifyConnected` returns falsy or throws.
+ */
+export function createSshLoginGuard({
+  verifyConnected = () => true,
+  onCommit = () => {},
+  onCancel = () => {},
+} = {}) {
+  const pending = new Map();
+
+  function clearEntry(slotId, reason) {
+    const cur = pending.get(slotId);
+    if (!cur) return false;
+    cur.cancelled = true;
+    pending.delete(slotId);
+    if (reason) onCancel(cur, reason);
+    return true;
+  }
+
+  async function finalize(entry) {
+    if (entry.cancelled || entry.verifying || pending.get(entry.slotId) !== entry) return false;
+    entry.verifying = true;
+    let alive = false;
+    try {
+      alive = Boolean(await Promise.resolve(verifyConnected(entry.slotId, entry.epoch)));
+    } catch (_) {
+      alive = false;
+    } finally {
+      entry.verifying = false;
+    }
+    if (entry.cancelled || pending.get(entry.slotId) !== entry) return false;
+    if (!alive) {
+      clearEntry(entry.slotId, "disconnected");
+      return false;
+    }
+    pending.delete(entry.slotId);
+    entry.committed = true;
+    await onCommit(entry);
+    return true;
+  }
+
+  return {
+    begin({ slotId, epoch, profile, remember = false }) {
+      const sid = Number(slotId) || 1;
+      clearEntry(sid, "replaced");
+      const entry = {
+        slotId: sid,
+        epoch: Number(epoch) || 0,
+        profile: { ...profile },
+        remember: Boolean(remember),
+        tail: "",
+        verifying: false,
+        cancelled: false,
+        committed: false,
+      };
+      pending.set(sid, entry);
+      return entry;
+    },
+    onOutput(slotId, epoch, text) {
+      const sid = Number(slotId) || 1;
+      const entry = pending.get(sid);
+      if (!entry || entry.cancelled || entry.epoch !== Number(epoch)) return "ignored";
+      const chunk = String(text || "");
+      entry.tail = (entry.tail + chunk).slice(-512);
+      const chunkKind = classifySshOutput(chunk);
+      const tailKind = classifySshOutput(entry.tail);
+      if (chunkKind === "error" || tailKind === "error") {
+        clearEntry(sid, "auth_error");
+        return "cancelled";
+      }
+      if (chunkKind === "prompt") return "prompt";
+      if (chunkKind === "ready" || tailKind === "ready") {
+        void finalize(entry);
+        return "verifying";
+      }
+      return tailKind === "prompt" ? "prompt" : "neutral";
+    },
+    onAuthReady(slotId, epoch) {
+      const sid = Number(slotId) || 1;
+      const entry = pending.get(sid);
+      if (!entry || entry.cancelled || entry.epoch !== Number(epoch)) return false;
+      void finalize(entry);
+      return true;
+    },
+    onDisconnect(slotId, reason = "closed") {
+      return clearEntry(Number(slotId) || 1, reason);
+    },
+    onSlotReplaced(slotId, nextEpoch) {
+      const sid = Number(slotId) || 1;
+      const entry = pending.get(sid);
+      if (entry && entry.epoch !== Number(nextEpoch)) {
+        return clearEntry(sid, "replaced");
+      }
+      return false;
+    },
+    hasPending(slotId) {
+      return pending.has(Number(slotId) || 1);
+    },
+  };
+}
+
+export function createSshHistoryController({
+  doOpen,
+  toast,
+  translate,
+  isSlotConnected = () => true,
+  onConfirmed = null,
+}) {
   const storage = localStorage;
   const sessionPasswords = new Map();
   let profiles = loadProfiles();
@@ -170,9 +320,11 @@ export function createSshHistoryController({ doOpen, toast, translate }) {
     }
   }
 
-  async function record(profile) {
+  async function record(profile, opts = {}) {
     const id = sshProfileId(profile);
-    const remember = document.getElementById("ssh-remember")?.checked || false;
+    const remember = typeof opts.remember === "boolean"
+      ? opts.remember
+      : (document.getElementById("ssh-remember")?.checked || false);
     const password = String(profile.password || "");
     const entry = {
       id,
@@ -204,7 +356,22 @@ export function createSshHistoryController({ doOpen, toast, translate }) {
     profiles = upsertSshProfile(profiles, entry);
     saveProfiles();
     render();
+    onConfirmed?.(entry, { slotId: opts.slotId ?? null, epoch: opts.epoch ?? null });
   }
+
+  const loginGuard = createSshLoginGuard({
+    verifyConnected: isSlotConnected,
+    onCommit: (entry) => record(entry.profile, {
+      remember: entry.remember,
+      slotId: entry.slotId,
+      epoch: entry.epoch,
+    }),
+    onCancel: (entry, reason) => {
+      if (reason === "auth_error") {
+        sessionPasswords.delete(sshProfileId(entry.profile));
+      }
+    },
+  });
 
   async function removeProfile(profile) {
     if (profile.rememberPassword) {
@@ -220,5 +387,14 @@ export function createSshHistoryController({ doOpen, toast, translate }) {
     render();
   }
 
-  return { bind, record, render };
+  return {
+    bind,
+    record,
+    render,
+    beginPending: (opts) => loginGuard.begin(opts),
+    onOutput: (slotId, epoch, text) => loginGuard.onOutput(slotId, epoch, text),
+    onAuthReady: (slotId, epoch) => loginGuard.onAuthReady(slotId, epoch),
+    onDisconnect: (slotId, reason) => loginGuard.onDisconnect(slotId, reason),
+    onSlotReplaced: (slotId, nextEpoch) => loginGuard.onSlotReplaced(slotId, nextEpoch),
+  };
 }
