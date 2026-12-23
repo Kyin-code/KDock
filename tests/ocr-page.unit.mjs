@@ -37,12 +37,13 @@ function node(tag) {
 try {
   globalThis.document = {createElement:node,querySelector:()=>null,
     addEventListener:(name,fn)=>events.set(name,fn),removeEventListener:name=>events.delete(name)};
-  let finish, sent;
-  const page = createOcrPage({root:node("root"),english:true,
+  let finish, sent, isEn = true;
+  const page = createOcrPage({root:node("root"),english:() => isEn,
     invoke:async cmd => cmd === "bg_load_image" ? image : new Promise(resolve => { finish = resolve; }),
     sendToAgent:value => { sent = value; }});
   const button = text => elements.find(e=>e.textContent === text);
   const result = elements.find(e=>e.tag === "textarea");
+  const status = elements.find(e=>e.className === "ocr-status");
   assert.ok(button("Recognize").disabled);
   await page.load("first.png");
   const pending = button("Recognize").onclick();
@@ -51,9 +52,33 @@ try {
   await pending;
   assert.equal(result.value,"");
   const second = button("Recognize").onclick();
-  finish({text:"new"});
+  assert.equal(status.textContent,"Recognizing…");
+  isEn = false;
+  page.onLangChange();
+  assert.equal(status.textContent,"识别中…");
+  isEn = true;
+  page.onLangChange();
+  assert.equal(status.textContent,"Recognizing…");
+  finish({text:"new",language:"zh-CN",line_count:1,elapsed_ms:12});
   await second;
   assert.equal(result.value,"new");
+  assert.equal(status.textContent,"zh-CN · 1 lines · 12 ms");
+  isEn = false;
+  page.onLangChange();
+  assert.equal(status.textContent,"zh-CN · 1 行 · 12 ms");
+  isEn = true;
+  page.onLangChange();
+  assert.equal(status.textContent,"zh-CN · 1 lines · 12 ms");
+  const third = button("Recognize").onclick();
+  finish({text:""});
+  await third;
+  assert.equal(status.textContent,"No text found. Try a clearer image.");
+  isEn = false;
+  page.onLangChange();
+  assert.equal(status.textContent,"未识别到文字，请换一张更清晰的图片。");
+  isEn = true;
+  page.onLangChange();
+  assert.equal(status.textContent,"No text found. Try a clearer image.");
   assert.equal(sent,undefined);
   result.value = "edited";
   result.oninput();
@@ -61,6 +86,7 @@ try {
   assert.equal(sent,"edited");
   await button("Clear").onclick();
   assert.equal(result.value,"");
+  assert.equal(status.textContent,"");
   assert.ok(button("Send to Agent").disabled);
   page.destroy();
   assert.equal(events.size,0);

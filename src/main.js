@@ -6,7 +6,6 @@ import { open as dlgOpen, save as dlgSave } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
 import { createShortcutManager, eventToShortcut } from "./shortcuts.js";
-import { bindSeqLimit } from "./seq-limit.js";
 import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
 import { createSessionStatus, paintSessionRow } from "./agent-session-status.js";
 import { bindContextHelp, pageHelpTopics } from "./context-help.js";
@@ -32,6 +31,7 @@ import {
   summarizeActivity,
   summarizeToolArgs,
 } from "./agent-activity.js";
+import { createLazyHostBinder } from "./agent-host-bridge.js";
 import { isWebBrowserUrl, normalizeBrowserUrl } from "./browser-url.js";
 import { bindAgentResize, captureAgentChatAnchor, restoreAgentChatAnchor } from "./agent-layout.js";
 import { agentRunPresentation, pendingBatchText } from "./agent-pending.js";
@@ -2443,6 +2443,8 @@ function showPane(tab, markRead = true) {
   if (tab === "usb") void ensureUsbPage().then((api) => api?.onShow());
   if (tab === "scope") void ensureScopePage().then((api) => api?.onShow());
   if (tab === "debug") void ensureDebugPage().then((api) => api?.ensureListeners());
+  if (tab === "seq") void ensureSqLimit().catch((e) => lazyPageError("seq", e));
+  if (tab === "ocr") void ensureOcrPage().then((api) => api?.onShow?.()).catch((e) => toast(String(e), true));
   kbSyncSoon();                                 // 浏览器页：进来就贴、离开就收（详见 kbSync）
   if (LANG === "en") langWalk();   // 这一页里"切过来才渲染"的文字（提示语/空态）再扫一遍
 }
@@ -4921,12 +4923,34 @@ function sqExpectLabel(n) {
   if (m === "mask") return en("位判断") + " " + (n.expect || "?") + " & " + (n.maskMask || "FF");
   return n.expect ? "“" + n.expect + "”" : en("任意数据");
 }
-let sqLimit;
+let sqLimit = null;
+let sqLimitPromise = null;
+function ensureSqLimit() {
+  if (sqLimit) return Promise.resolve(sqLimit);
+  if (!sqLimitPromise) {
+    sqLimitPromise = import("./seq-limit.js")
+      .then(({ bindSeqLimit }) => { sqLimit = bindSeqLimit(); return sqLimit; })
+      .catch((err) => { sqLimitPromise = null; throw err; });
+  }
+  return sqLimitPromise;
+}
 let sqLastRunResult = "空闲";
-async function sqRunGraph() {
-  if (sqRunning) return;
-  sqRunnerMod ??= await import("./seq-runner.js");
-  if (sqRunning) return;
+async function sqRunGraph(opts = {}) {
+  const signal = opts?.signal;
+  if (sqRunning || signal?.aborted) return;
+  let runner, lim;
+  try {
+    [runner, lim] = await Promise.all([
+      sqRunnerMod ? Promise.resolve(sqRunnerMod) : import("./seq-runner.js"),
+      ensureSqLimit(),
+    ]);
+  } catch (e) {
+    sqLastRunResult = String(e?.message || e);
+    sqLog(sqLastRunResult, "err");
+    return toast(sqLastRunResult, true);
+  }
+  sqRunnerMod = runner;
+  if (sqRunning || signal?.aborted) return;
   const issue = sqRunnerMod.seqStartIssue(sqGraph, LANG === "en");
   if (issue) {
     sqLastRunResult = issue.message;
@@ -4937,13 +4961,15 @@ async function sqRunGraph() {
     sqLog(issue.message, "err");
     return toast(issue.message);
   }
-  if (!sqLimit.validate()) {
+  if (!lim.validate()) {
     sqLastRunResult = en("最大步数必须是有效的正整数");
-    sqLimit.focus();
+    lim.focus();
     return toast(sqLastRunResult);
   }
-  const maxSteps = sqLimit.start();
+  if (signal?.aborted) return;
+  const maxSteps = lim.start();
   sqRunning = true; sqStop = false;
+  opts?.onStart?.();
   sqLastRunResult = en("完成");
   $("sq-run").disabled = true;
   const stateEl = $("sq-state");
@@ -4990,6 +5016,7 @@ async function sqRunGraph() {
     sqActiveWaiter?.abort();
     sqActiveWaiter = null;
     sqRunning = false; sqStop = false;
+    opts?.onFinish?.();
     sqLimit.finish();
     $("sq-run").disabled = false;
     applySqState(en("空闲"), false);
@@ -5037,7 +5064,6 @@ function sqLoadExample() {
 
 // ---------- 绑定 ----------
 function bindSeq() {
-  sqLimit = bindSeqLimit();
   sqLoadCfg();
   sqEnsureStart();
   fillSelect($("sq-ports"), Array.from($("ports").options).map((o) => [o.value, o.textContent]), $("ports").value);
@@ -5065,13 +5091,17 @@ function bindSeq() {
   $("sq-example").onclick = (e) => { closeSeqPop(e.currentTarget); sqLoadExample(); };
   $("sq-fit").onclick = (e) => { closeSeqPop(e.currentTarget); sqFit(); };
   $("sq-tidy").onclick = (e) => { closeSeqPop(e.currentTarget); sqAutoLayout(); };
-  $("sq-run").onclick = sqRunGraph;
+  $("sq-run").onclick = () => { void sqRunGraph(); };
   $("sq-stop").onclick = () => { sqRequestStop(); sqLog(en("收到停止请求")); };
   $("sq-clear-log").onclick = () => { $("sq-log").innerHTML = ""; sqLogNo = 0; };
   $("sq-clear").onclick = async () => {
     if (sqRunning) return;
     const graph = sqGraph;
-    sqRunnerMod ??= await import("./seq-runner.js");
+    try {
+      sqRunnerMod ??= await import("./seq-runner.js");
+    } catch (e) {
+      return lazyPageError("seq", e);
+    }
     if (!await sqRunnerMod.confirmSeqClear(graph, agConfirm, LANG === "en")) return;
     if (sqRunning || graph !== sqGraph) return;
     sqGraph = { nodes: [], edges: [] };
@@ -7474,7 +7504,7 @@ function bindAsciiMode() {
 
   const canReplace = (sid, st) => {
     if (termLineSync ? !termLineSync.canReplaceLine(sid, st) : !st.lineKnown) {
-      toast(en("请先回车确认当前行"));
+      toast(en("当前行未确认，暂不可替换或重发"));
       return false;
     }
     return true;
@@ -13168,43 +13198,56 @@ const AG_HOST = {
     if (e) { sqDeleteEdge(id); return `已删掉连线 ${id}`; }
     return `没找到 ${id}（节点 id 或连线 key 都可以；可以 flow_get 看现有的）`;
   },
-  async flow_run(a) {
-    if (sqRunning) return "编排已经在运行中；如需中止请先调用 flow_stop";
-    if (!sqLimit.validate()) return en("最大步数必须是有效的正整数");
-    const wait = !(a && a.wait === false);
+  async flow_run(a, ctx) {
+    const signal = ctx?.signal;
+    const busy = "编排已经在运行中；如需中止请先调用 flow_stop";
+    const checkAbort = () => { if (signal?.aborted) throw new DOMException("Flow cancelled", "AbortError"); };
+    const syncGraph = () => { sqSanitize(); sqSyncSeq(); sqRender(); };
+    checkAbort();
+    if (sqRunning) return busy;
+    const lim = await ensureSqLimit();
+    checkAbort();
+    if (sqRunning) return busy;
+    if (!lim.validate()) return en("最大步数必须是有效的正整数");
+    let started = false;
+    const runOpts = {
+      signal,
+      onStart: () => { started = true; ctx?.markFlowOwned?.(true); },
+      onFinish: () => { ctx?.markFlowOwned?.(false); },
+    };
     const runTask = async () => {
-      if (a && a.graph) {
+      checkAbort();
+      if (a?.graph) {
         const backup = JSON.stringify(sqGraph);
         try {
           sqGraph = a.graph;
-          sqSanitize();
-          sqSyncSeq();
-          sqRender();
-          await sqRunGraph();
+          syncGraph();
+          await sqRunGraph(runOpts);
         } finally {
           sqGraph = JSON.parse(backup);
-          sqSanitize();
-          sqSyncSeq();
-          sqRender();
+          syncGraph();
         }
       } else {
-        await sqRunGraph();
+        await sqRunGraph(runOpts);
       }
     };
-    if (!wait) {
-      void runTask();
+    if (a?.wait === false) {
+      checkAbort();
+      void runTask().catch((e) => {
+        sqLastRunResult = String(e?.message || e);
+        sqLog(sqLastRunResult, "err");
+        toast(sqLastRunResult, true);
+      });
       return "已启动后台编排（可用 flow_status 查看进度，或 flow_stop 停止）";
     }
     await runTask();
-    const log = document.getElementById("sq-log");
-    const lines = (log ? log.textContent : "").split("\n").filter((l) => l.trim()).slice(-14).join("\n");
-    return `编排跑完（结果 ${sqLastRunResult}）\n--- 日志尾巴 ---\n${lines}`;
+    if (!started) checkAbort();
+    const tail = ($("sq-log")?.textContent || "").split("\n").filter((l) => l.trim()).slice(-14).join("\n");
+    return `编排跑完（结果 ${sqLastRunResult}）\n--- 日志尾巴 ---\n${tail}`;
   },
   async flow_status() {
-    const log = document.getElementById("sq-log");
-    const lines = (log ? log.textContent : "").split("\n").filter((l) => l.trim()).slice(-14).join("\n");
-    const st = sqRunning ? "运行中" : sqLastRunResult;
-    return "状态：" + st + "\n" + lines;
+    const tail = ($("sq-log")?.textContent || "").split("\n").filter((l) => l.trim()).slice(-14).join("\n");
+    return `状态：${sqRunning ? "运行中" : sqLastRunResult}\n${tail}`;
   },
   async inspector_open(a, ctx) {
     return (await bindAgentPanes()).open(ctx?.session || agMeta?.id, a);
@@ -13230,21 +13273,44 @@ const AG_HOST = {
 // 便于自测 / 排障：直接调某个 host 工具（跟 agent://host_call 走的是同一张表）
 window.__agHost = AG_HOST;
 
-async function agHostCall(p) {
-  const fn = AG_HOST[p.tool];
-  if (!fn) {
-    await invoke("agent_host_result", { id: p.id, ok: false, result: `前端没有实现工具 ${p.tool}` }).catch(() => {});
-    return;
+let ocrPageApi = null;
+let ocrPagePromise = null;
+function ensureOcrPage() {
+  if (ocrPageApi) return Promise.resolve(ocrPageApi);
+  if (!ocrPagePromise) {
+    ocrPagePromise = import("./phase5b-bridge.js")
+      .then((m) => m.mountOcrPage({
+        root: $("ocr-page"),
+        invoke,
+        dlgOpen,
+        dlgSave,
+        writeTextFile,
+        showAgent: () => showPane("agent"),
+        getAgentInput: () => agEl("ag-input"),
+        isEnglish: () => LANG === "en",
+        toast,
+        en,
+      }))
+      .then((api) => {
+        ocrPageApi = api;
+        if (api) window.kdockOnLang?.(() => ocrPageApi?.onLangChange?.());
+        return api;
+      })
+      .catch((err) => { ocrPagePromise = null; throw err; });
   }
-  try {
-    // host 工具是 AG_HOST 上的方法；先取出来再 fn(...) 会丢失 this，
-    // 同时把 session 透传给需要写工作区的工具（la_save / capture_save）。
-    const r = await fn.call(AG_HOST, p.args || {}, { session: p.session || "" });
-    await invoke("agent_host_result", { id: p.id, ok: true, result: String(r == null ? "ok" : r) });
-  } catch (e) {
-    await invoke("agent_host_result", { id: p.id, ok: false, result: String(e) }).catch(() => {});
-  }
+  return ocrPagePromise;
 }
+
+const agHostBinder = createLazyHostBinder({
+  invoke,
+  loadDispatcher: () => import("./agent-host-dispatch.js").then((m) => m.createAgentHostDispatcher({
+    invoke,
+    hostTools: AG_HOST,
+    isEnglish: () => LANG === "en",
+    isFlowRunning: () => sqRunning,
+    stopFlow: () => sqRequestStop(),
+  })),
+});
 
 // ---------- 后端事件 ----------
 /** 事件处理出错不要静默吞掉：既不显示也不报错，最难查 */
@@ -13264,10 +13330,7 @@ function agOn(name, fn) {
 async function bindAgentEvents() {
   if (!agEl("ag-chat")) return;
   // 优先挂 host_call 与 host_cancel，避免启动瞬间定时任务触发的 host 工具丢失事件
-  await agOn("agent://host_call", (ev) => { agHostCall(ev.payload || {}); });
-  await agOn("agent://host_cancel", () => {
-    if (sqRunning) sqRequestStop();
-  });
+  await agHostBinder.bind(agOn);
   await agOn("agent://state", (ev) => {
     const p = ev.payload || {};
     if (p.session) {

@@ -149,6 +149,7 @@ export function createFilesPage({
   refreshStats,
   initialMainConnected = false,
   userEditedIds = null,
+  loadCodeOutline = () => import("./code-outline.js"),
 }) {
   let flEntries = [];
   let flDirOf = "";
@@ -159,6 +160,108 @@ export function createFilesPage({
   let flNetId = 0;
   let flNetOpening = false;
   let flSendFile = null; // { name, bytes }
+  let flPreviewSeq = 0;
+  let flCodeOutlineMod = null;
+  const FL_MAX_PREVIEW_BYTES = 512 * 1024;
+  const flUtf8Encoder = new TextEncoder();
+  const flUtf8ByteLength = (str) => flUtf8Encoder.encode(str).byteLength;
+  const isEnglish = () => typeof document !== "undefined" && document.documentElement?.dataset?.lang === "en";
+
+  function flClearCodePreview({ bumpSeq = true, clearMeta = true } = {}) {
+    if (bumpSeq) flPreviewSeq += 1;
+    const codeEl = $("fl-preview-code");
+    const outlineEl = $("fl-preview-outline-slot");
+    const meta = $("fl-preview-meta");
+    const langEl = $("fl-preview-lang");
+    if (codeEl) codeEl.textContent = "";
+    if (outlineEl) outlineEl.textContent = "";
+    if (clearMeta) {
+      if (meta) meta.textContent = en("未选中文件");
+      if (langEl) {
+        langEl.hidden = true;
+        langEl.textContent = "";
+        langEl.className = "fl-badge is-file";
+      }
+    }
+  }
+
+  async function flMountCodePreview({ name = "", text = "", lang = "", seq = null } = {}) {
+    if (seq != null && seq !== flPreviewSeq) return null;
+    const runSeq = seq != null ? seq : ++flPreviewSeq;
+    const raw = String(text ?? "");
+    if (raw.length > FL_MAX_PREVIEW_BYTES || flUtf8ByteLength(raw) > FL_MAX_PREVIEW_BYTES) {
+      flClearCodePreview({ bumpSeq: false, clearMeta: true });
+      return null;
+    }
+    const codeEl = $("fl-preview-code");
+    const outlineEl = $("fl-preview-outline-slot");
+    const meta = $("fl-preview-meta");
+    const langEl = $("fl-preview-lang");
+    const badge = name ? classifyFileBadge({ name, is_dir: false }) : { label: "", kind: "file", lang: "" };
+    const resolvedLang = String(lang || (badge.lang === "javascript" ? "js" : badge.lang) || "");
+    if (outlineEl) outlineEl.textContent = "";
+    if (codeEl) codeEl.textContent = raw;
+    if (meta) meta.textContent = name || en("未选中文件");
+    if (langEl) {
+      if (resolvedLang) {
+        langEl.hidden = false;
+        langEl.className = `fl-badge is-${badge.kind || "code"}`;
+        langEl.textContent = resolvedLang.toUpperCase();
+      } else {
+        langEl.hidden = true;
+        langEl.textContent = "";
+        langEl.className = "fl-badge is-file";
+      }
+    }
+    if ($("fl-preview-drawer")) $("fl-preview-drawer").open = true;
+    if (!codeEl || typeof codeEl.replaceChildren !== "function" || typeof document?.createElement !== "function") {
+      return null;
+    }
+    try {
+      flCodeOutlineMod ||= (async () => loadCodeOutline())()
+        .catch((err) => { flCodeOutlineMod = null; throw err; });
+      const mod = await flCodeOutlineMod;
+      const createCodeWorkspace = mod?.createCodeWorkspace;
+      if (runSeq !== flPreviewSeq || typeof createCodeWorkspace !== "function") return null;
+      const ws = createCodeWorkspace({
+        text: raw,
+        name: String(name || ""),
+        english: isEnglish(),
+        ...(resolvedLang && ["c", "cpp", "python", "rust", "js", "json", "shell", "text"].includes(resolvedLang)
+          ? { language: resolvedLang }
+          : {}),
+      });
+      if (outlineEl) outlineEl.textContent = "";
+      codeEl.replaceChildren(ws.root);
+      return ws;
+    } catch {
+      return null;
+    }
+  }
+
+  function flTryPreviewBytes(name, buf, seq = ++flPreviewSeq) {
+    if (seq !== flPreviewSeq) return false;
+    const bytes = buf instanceof Uint8Array ? buf : (buf ? new Uint8Array(buf) : null);
+    const badge = classifyFileBadge({ name, is_dir: false });
+    if (!badge.lang || !bytes || bytes.byteLength > FL_MAX_PREVIEW_BYTES) {
+      flClearCodePreview({ bumpSeq: false, clearMeta: true });
+      return false;
+    }
+    for (let i = 0; i < Math.min(bytes.byteLength, 4096); i += 1) {
+      if (bytes[i] === 0) {
+        flClearCodePreview({ bumpSeq: false, clearMeta: true });
+        return false;
+      }
+    }
+    try {
+      const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+      void flMountCodePreview({ name, text, lang: badge.lang === "javascript" ? "js" : badge.lang, seq });
+      return true;
+    } catch {
+      flClearCodePreview({ bumpSeq: false, clearMeta: true });
+      return false;
+    }
+  }
 
   const flCtxGuard = createFilesContextGuard();
   const flIsNet = () => FL_NET_MODES.includes($("fl-mode")?.value || "");
@@ -203,7 +306,11 @@ export function createFilesPage({
     const it = flEntries.find((x) => x.name === flSelectedName);
     if (!it) {
       if (meta) meta.textContent = en("未选中文件");
-      if (langEl) langEl.hidden = true;
+      if (langEl) {
+        langEl.hidden = true;
+        langEl.textContent = "";
+        langEl.className = "fl-badge is-file";
+      }
       return;
     }
     const info = classifyFileBadge(it);
@@ -212,9 +319,15 @@ export function createFilesPage({
       meta.textContent = `${it.name} · ${sz}`;
     }
     if (langEl) {
-      langEl.hidden = false;
-      langEl.className = `fl-badge is-${info.kind}`;
-      langEl.textContent = info.label;
+      if (info.lang) {
+        langEl.hidden = false;
+        langEl.className = `fl-badge is-${info.kind}`;
+        langEl.textContent = info.label;
+      } else {
+        langEl.hidden = true;
+        langEl.textContent = "";
+        langEl.className = "fl-badge is-file";
+      }
     }
   }
 
@@ -276,6 +389,7 @@ export function createFilesPage({
 
   function flResetFileView(msg = "未连接", { invalidate = true } = {}) {
     const g = invalidate ? flCtxGuard.invalidateConnection() : flCtxGuard.connGen;
+    flClearCodePreview({ bumpSeq: true, clearMeta: true });
     flEntries = [];
     flSelectedName = "";
     flDirOf = "";
@@ -288,8 +402,13 @@ export function createFilesPage({
     return g;
   }
 
-  function flSelectName(name, { scroll = false } = {}) {
-    flSelectedName = name || "";
+  function flSelectName(name, { scroll = false, forceClear = false, syncButtons = true } = {}) {
+    const nextName = name || "";
+    const changed = nextName !== flSelectedName;
+    flSelectedName = nextName;
+    if (changed || forceClear || !nextName) {
+      flClearCodePreview({ bumpSeq: true, clearMeta: true });
+    }
     const list = $("fl-items");
     if (list) {
       list.dataset.value = flSelectedName;
@@ -310,10 +429,10 @@ export function createFilesPage({
       }
     }
     flSyncPreviewMeta();
-    flSyncButtons();
+    if (syncButtons) flSyncButtons();
   }
 
-  function flRenderItems() {
+  function flRenderItems({ skipSelectSync = false } = {}) {
     const list = $("fl-items");
     if (!list) return;
     list.textContent = "";
@@ -327,7 +446,7 @@ export function createFilesPage({
       empty.className = "fl-empty";
       empty.textContent = en(flEmptyMessage);
       list.appendChild(empty);
-      flSyncPreviewMeta();
+      flClearCodePreview({ bumpSeq: true, clearMeta: true });
       return;
     }
     if (!visible.length) {
@@ -338,20 +457,17 @@ export function createFilesPage({
       empty.className = "fl-empty";
       empty.textContent = en("没有匹配过滤条件的文件");
       list.appendChild(empty);
-      flSyncPreviewMeta();
+      flClearCodePreview({ bumpSeq: true, clearMeta: true });
       return;
     }
-    if (!visible.some((x) => x.name === flSelectedName)) flSelectedName = visible[0].name;
-    list.dataset.value = flSelectedName;
+    const nextSelected = visible.some((x) => x.name === flSelectedName) ? flSelectedName : visible[0].name;
     const showNo = flNoOn();
     const frag = document.createDocumentFragment();
-    let activeId = "";
     visible.forEach((it, idx) => {
       const row = document.createElement("div");
-      const isSel = it.name === flSelectedName;
+      const isSel = it.name === nextSelected;
       const badgeInfo = classifyFileBadge(it);
       row.id = `fl-opt-${idx}`;
-      if (isSel) activeId = row.id;
       row.className = "fl-row" + (isSel ? " selected" : "");
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", String(isSel));
@@ -387,9 +503,9 @@ export function createFilesPage({
       frag.appendChild(row);
     });
     list.appendChild(frag);
-    if (activeId) list.setAttribute("aria-activedescendant", activeId);
-    else list.removeAttribute("aria-activedescendant");
-    flSyncPreviewMeta();
+    if (!skipSelectSync) {
+      flSelectName(nextSelected, { syncButtons: false });
+    }
   }
 
   function flSyncButtons(mainConnected) {
@@ -397,7 +513,7 @@ export function createFilesPage({
     const isNet = !!($("fl-mode") && flIsNet());
     const netOn = isNet && !!flNetId;
     const connected = isNet ? netOn : flLastMainConnected;
-    if (!connected && !flEntries.length && flEmptyMessage !== "（读不到）") {
+    if (!connected && !flEntries.length && flEmptyMessage !== "（读不到）" && flEmptyMessage !== "未连接") {
       flEmptyMessage = "未连接";
       flRenderItems();
     }
@@ -429,6 +545,7 @@ export function createFilesPage({
         ? await flListNet(dir, expectedNetId)
         : await invoke("device_list", { path: dir });
       if (!flCtxGuard.isListCurrent(ticket, $("fl-mode")?.value || "serial", flNetId, expectedMode, expectedNetId)) return;
+      const prevSelected = flSelectedName;
       const dirChanged = dir !== flDirOf;
       flEntries = items;
       flDirOf = dir;
@@ -437,16 +554,20 @@ export function createFilesPage({
         if ($("fl-filter")) $("fl-filter").value = "";
       }
       flEmptyMessage = "（空目录）";
-      flSelectedName = items.length ? items[0].name : "";
+      const visible = flVisibleEntries();
+      const nextSelected = !dirChanged && prevSelected && visible.some((x) => x.name === prevSelected)
+        ? prevSelected
+        : (visible.length ? visible[0].name : "");
       flRenderBreadcrumbs(dir);
-      flRenderItems();
-      flSyncButtons();
+      flRenderItems({ skipSelectSync: true });
+      flSelectName(nextSelected, { forceClear: dirChanged || nextSelected !== prevSelected });
       flState(`${items.length} ${en("项")}`);
     } catch (e) {
       if (!flCtxGuard.isListCurrent(ticket, $("fl-mode")?.value || "serial", flNetId, expectedMode, expectedNetId)) return;
       flEntries = [];
       flSelectedName = "";
       flEmptyMessage = "（读不到）";
+      flClearCodePreview({ bumpSeq: true, clearMeta: true });
       flRenderItems();
       flSyncButtons();
       flState("失败: " + e, "err");
@@ -468,6 +589,7 @@ export function createFilesPage({
       return;
     }
     const snap = flCtxGuard.capture({ ...flCurrentCtx(), dir, targetLabel: flCurrentTargetLabel() });
+    const pullSeq = ++flPreviewSeq;
     const path = joinPath(dir, name);
     const fname = name.replace(/\/+$/, "");
     const saveDir = $("fl-save-dir").value.trim();
@@ -511,8 +633,23 @@ export function createFilesPage({
       flState(`已保存到 ${save}   ${r.bytes} B   crc32=${hex8(r.crc32)}`, "ok");
       toast(`已保存到 ${save}（${r.bytes} B）`, false);
       void notify({ level: "success", title: en("文件管理"), message: `${save} (${r.bytes} B · CRC32 ${hex8(r.crc32)})`, duration: 3600, dedupeKey: "fl-xfer" });
+      if (pullSeq === flPreviewSeq) {
+        if (r.bytes > 0 && r.bytes <= FL_MAX_PREVIEW_BYTES && classifyFileBadge({ name: fname, is_dir: false }).lang) {
+          void readFile(save).then((buf) => {
+            if (pullSeq !== flPreviewSeq || !flCtxGuard.matches(snap, flCurrentCtx())) return;
+            flTryPreviewBytes(fname, buf, pullSeq);
+          }).catch(() => {
+            if (pullSeq === flPreviewSeq && flCtxGuard.matches(snap, flCurrentCtx())) {
+              flClearCodePreview({ bumpSeq: false, clearMeta: true });
+            }
+          });
+        } else {
+          flClearCodePreview({ bumpSeq: false, clearMeta: true });
+        }
+      }
     } catch (e) {
       if (!flCtxGuard.matches(snap, flCurrentCtx())) return;
+      if (pullSeq === flPreviewSeq) flClearCodePreview({ bumpSeq: false, clearMeta: true });
       flState("失败: " + e, "err");
       toast(String(e), true);
     }
@@ -833,19 +970,27 @@ export function createFilesPage({
   if ($("fl-tftp-write")) $("fl-tftp-write").onchange = () => { void tftpSrvCtrl.onWriteCheckboxChanged(); };
 
   if ($("fl-pick")) $("fl-pick").onclick = async () => {
+    const pickSeq = ++flPreviewSeq;
     try {
       const p = await dlgOpen({ title: "选择要发到设备的文件", multiple: false, directory: false });
-      if (!p) return;
+      if (!p || pickSeq !== flPreviewSeq) return;
       const path0 = typeof p === "string" ? p : p.path;
       const name = path0.replace(/^.*[\\/]/, "");
       const buf = await readFile(path0);
+      if (pickSeq !== flPreviewSeq) return;
       flSendFile = { name, bytes: Array.from(buf) };
       if (!$("fl-send-path").value.trim()) {
         const dir = flDirOf || ($("fl-dir").value.trim() || "/");
         $("fl-send-path").value = joinPath(dir, name);
       }
       flState(`待发送 ${name}   ${flSendFile.bytes.length} B`);
-    } catch (e) { flState("选文件失败: " + e, "err"); }
+      flTryPreviewBytes(name, buf, pickSeq);
+    } catch (e) {
+      if (pickSeq === flPreviewSeq) {
+        flClearCodePreview({ bumpSeq: false, clearMeta: true });
+        flState("选文件失败: " + e, "err");
+      }
+    }
   };
   if ($("fl-send")) $("fl-send").onclick = async () => {
     if (!flSendFile) { toast(en("先选一个本机文件")); return; }
@@ -924,18 +1069,10 @@ export function createFilesPage({
       outlineEl: $("fl-preview-outline-slot"),
       selectedEntry: flEntries.find((x) => x.name === flSelectedName) || null,
     }),
-    setPreviewContent({ name = "", text = "", lang = "" } = {}) {
-      const codeEl = $("fl-preview-code");
-      const meta = $("fl-preview-meta");
-      const langEl = $("fl-preview-lang");
-      if (codeEl) codeEl.textContent = String(text || "");
-      if (meta && name) meta.textContent = name;
-      if (langEl && lang) {
-        langEl.hidden = false;
-        langEl.textContent = String(lang).toUpperCase();
-      }
-      if ($("fl-preview-drawer")) $("fl-preview-drawer").open = true;
+    setPreviewContent(opts = {}) {
+      void flMountCodePreview(opts);
     },
+    previewCode: flMountCodePreview,
     canReplayColdAction: (before, after) => shouldReplayFilesColdAction(before, after),
     canReplayColdChange: (before, after) => shouldReplayFilesColdChange(before, after),
     canRunColdOnShow: (visitGen, currentVisitGen, currentTab) => shouldRunFilesOnShow(visitGen, currentVisitGen, currentTab),
