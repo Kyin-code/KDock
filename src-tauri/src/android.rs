@@ -206,15 +206,24 @@ fn device_state_for_serial(devices_output: &str, serial: &str) -> Option<String>
 /// 无线调试列表（Android 11+ 的 `adb mdns services`）：配对/连接前先看这个
 #[tauri::command]
 pub fn adb_mdns() -> Result<Value, String> {
-    let (_, out, err) = adb_run(&["mdns", "services"], 15_000)?;
-    let text = if out.trim().is_empty() { err.trim().to_string() } else { out };
-    let list: Vec<String> = text
+    let (code, out, err) = adb_run(&["mdns", "services"], 15_000)?;
+    mdns_result(code, &out, &err)
+}
+
+fn mdns_result(code: i32, out: &str, err: &str) -> Result<Value, String> {
+    if code != 0 || (out.trim().is_empty() && !err.trim().is_empty()) {
+        let detail: String = err.trim().chars().take(400).collect();
+        return Err(format!("adb mDNS 发现设备失败（退出码 {code}） {detail}")
+            .trim_end()
+            .to_string());
+    }
+    let list: Vec<String> = out
         .lines()
         .map(|l| l.trim())
         .filter(|l| !l.is_empty() && !l.to_lowercase().starts_with("list of discovered"))
         .map(|l| l.to_string())
         .collect();
-    Ok(json!({ "raw": text.trim(), "list": list }))
+    Ok(json!({ "raw": out.trim(), "list": list }))
 }
 
 /// 连一台（已配对的）无线调试设备：`adb connect IP[:端口]`，默认 5555
@@ -903,6 +912,29 @@ pub fn adb_scrcpy_state() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SERVICE: &str = "adb-device _adb-tls-pairing._tcp 192.0.2.1:37001";
+
+    #[test]
+    fn mdns_rejects_nonzero_exit_even_with_valid_service() {
+        let err = mdns_result(1, SERVICE, "daemon error").unwrap_err();
+        assert!(err.contains("退出码 1"));
+    }
+
+    #[test]
+    fn mdns_never_lists_stderr_as_a_device() {
+        assert!(mdns_result(0, "", SERVICE).is_err());
+        assert!(mdns_result(1, "", "daemon unavailable").is_err());
+    }
+
+    #[test]
+    fn mdns_success_uses_only_stdout_without_the_header() {
+        let out = format!("List of discovered mdns services\n{SERVICE}\r\n");
+        let result = mdns_result(0, &out, "diagnostic").unwrap();
+        assert_eq!(result["list"], json!([SERVICE]));
+        assert_eq!(result["raw"], out.trim());
+        assert_eq!(mdns_result(0, "", "").unwrap()["list"], json!([]));
+    }
 
     #[test]
     fn wireless_target_rejects_invalid_ports_in_both_forms() {
