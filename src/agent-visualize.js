@@ -2,6 +2,8 @@ import { sanitizeSvgToElement, serializeSvgForExport } from "./agent-visualize-s
 import { drawPinout } from "./agent-visualize-pinout.js";
 import { drawBitfield, drawTiming } from "./agent-visualize-hw.js";
 
+import { fitLabel, labelWidth, layoutTicks, indexSamples, nearestSample } from "./agent-visualize-layout.js";
+
 const CHART_TYPES = new Set([
   "line", "area", "bar", "barh", "scatter", "pie", "donut", "sparkline",
   "svg", "pinout", "package", "bitfield", "register", "timing", "waveform",
@@ -25,6 +27,7 @@ export const PALETTE = [
 const SAFE_COLOR_RE = /^(#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([^;{}<>()]+\)|[a-zA-Z]{3,24})$/;
 const ZOOM_STEPS = [0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const renderCache = new WeakMap();
+const lineSamples = new WeakMap();
 const zoomCache = new WeakMap();
 let themeObserver = null;
 let resizeObserver = null;
@@ -38,7 +41,8 @@ export const paletteKey = (index) => {
 };
 
 const isLightTheme = () =>
-  typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
+  typeof document !== "undefined" &&
+  (document.documentElement?.dataset?.resolvedTheme || document.documentElement?.dataset?.theme) === "light";
 
 const el = (name, attrs = {}, text = "") => {
   const node = document.createElementNS(SVG_NS, name);
@@ -57,6 +61,7 @@ const html = (name, className, text = "") => {
 };
 
 const TOKEN_FALLBACKS = {
+  "--foreground": { dark: "#f1f5f9", light: "#172033" },
   "--primary": { dark: "hsl(217 92% 74%)", light: "hsl(224 72% 56%)" },
   "--success": { dark: "hsl(149 48% 54%)", light: "hsl(150 55% 42%)" },
   "--warning": { dark: "hsl(42 96% 66%)", light: "hsl(38 92% 52%)" },
@@ -92,10 +97,20 @@ const number = (value) => {
   return Number.isFinite(n) ? n : 0;
 };
 
-const cleanZero = (value) => {
-  if (!Number.isFinite(value)) return 0;
-  return Math.abs(value) < 1e-12 ? 0 : Number(value.toPrecision(12));
-};
+const cleanZero = (value) => Number.isFinite(value) ? Number(value.toPrecision(15)) || 0 : 0;
+
+// Never enlarge a physical range just because its unit is small.
+function axisSpan(min, max) {
+  const span = max - min;
+  return Number.isFinite(span) && span !== 0 ? span : 1;
+}
+
+function formatTick(value, step) {
+  // Floating-point cancellation near zero depends on the tick spacing, not the unit.
+  const n = Math.abs(value) < step * 1e-10 ? 0 : cleanZero(value);
+  if (step < 0.01 || (Math.abs(n) >= 1000 && step < Math.abs(n) / 100)) return String(n);
+  return formatNumber(n);
+}
 
 export function formatNumber(value) {
   const n = cleanZero(number(value));
@@ -103,7 +118,7 @@ export function formatNumber(value) {
   if (abs >= 1e9) return `${+(n / 1e9).toFixed(2)}G`;
   if (abs >= 1e6) return `${+(n / 1e6).toFixed(2)}M`;
   if (abs >= 1e3) return `${+(n / 1e3).toFixed(2)}k`;
-  if (abs > 0 && abs < 0.01) return n.toExponential(2);
+  if (abs > 0 && abs < 0.01) return String(n);
   return `${+n.toFixed(2)}`;
 }
 
@@ -243,8 +258,8 @@ export function extractPoints(item, labels = []) {
 export function computeNiceRange(values, { includeZero = false, tickCount = 5, padRatio = 0 } = {}) {
   const finite = values.map(Number).filter(Number.isFinite);
   if (!finite.length) return [0, 1, 0.25];
-  const rawMin = Math.min(...finite);
-  const rawMax = Math.max(...finite);
+  const rawMin = finite.reduce((a, b) => Math.min(a, b));
+  const rawMax = finite.reduce((a, b) => Math.max(a, b));
   let min = rawMin;
   let max = rawMax;
   if (includeZero) {
@@ -263,13 +278,15 @@ export function computeNiceRange(values, { includeZero = false, tickCount = 5, p
     if (includeZero && rawMax <= 0) max = Math.min(0, max);
   }
   const rawStep = (max - min) / Math.max(1, tickCount - 1);
-  const power = 10 ** Math.floor(Math.log10(Math.max(rawStep, Number.EPSILON)));
+  const power = 10 ** Math.floor(Math.log10(rawStep || Number.MIN_VALUE));
   const fraction = rawStep / power;
   const niceFraction = fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10;
   const step = niceFraction * power;
   const niceMin = Math.floor(min / step + 1e-9) * step;
   const niceMax = Math.ceil(max / step - 1e-9) * step;
-  return [cleanZero(niceMin), cleanZero(niceMax), cleanZero(step)];
+  if (!Number.isFinite(step) || step <= 0 || !Number.isFinite(niceMax - niceMin)) return [0, 1, 0.25];
+  const rounded = [cleanZero(niceMin), cleanZero(niceMax), cleanZero(step)];
+  return rounded[1] > rounded[0] ? rounded : [min, max, max - min];
 }
 
 function collectShapeCoords(shapes) {
@@ -302,9 +319,8 @@ function collectShapeCoords(shapes) {
 }
 
 export function analyzeCartesian(config, width) {
-  const labels = config.x.length
-    ? config.x
-    : config.series[0].values.map((_, index) => index + 1);
+  const length = config.series.reduce((n, series) => Math.max(n, series.values.length, series.points.length), config.x.length);
+  const labels = Array.from({ length }, (_, i) => config.x[i] ?? i + 1);
   const seriesPoints = config.series.map((item) => extractPoints(item, labels));
   const hasExplicitPoints = seriesPoints.some(Boolean);
   const shapeCoords = collectShapeCoords(config.shapes);
@@ -362,9 +378,13 @@ export function computePlotBox({
   xDomain,
   yDomain,
   equalAspect,
+  hasYLabel = false,
 }) {
+  const [min, max, step] = yDomain;
+  const ticks = Math.min(100, Math.round(axisSpan(min, max) / step));
+  const tickWidth = Math.max(0, ...Array.from({ length: ticks + 1 }, (_, i) => labelWidth(formatTick(max - i * step, step))));
   const margins = {
-    left: compact ? 42 : 56,
+    left: Math.max(compact ? 42 : 56, tickWidth + (hasYLabel ? 34 : 14)),
     right: compact ? 14 : 22,
     top: 14,
     bottom: compact ? (hasXLabel ? 36 : 26) : (hasXLabel ? 42 : 30),
@@ -373,8 +393,8 @@ export function computePlotBox({
   const availW = Math.max(1, width - margins.left - margins.right);
 
   if (equalAspect && numericX && xDomain && yDomain) {
-    const xSpan = Math.max(1e-9, xDomain[1] - xDomain[0]);
-    const ySpan = Math.max(1e-9, yDomain[1] - yDomain[0]);
+    const xSpan = axisSpan(xDomain[0], xDomain[1]);
+    const ySpan = axisSpan(yDomain[0], yDomain[1]);
     if (!hasExplicitHeight) {
       const targetPlotW = Math.min(availW, 520);
       const targetPlotH = Math.max(180, Math.min(540, (targetPlotW * ySpan) / xSpan));
@@ -471,20 +491,25 @@ function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
   const en = isEnglish();
   const tools = html("div", "agviz-tools");
   const baseMaxHeight = svgEl.style.maxHeight || "";
+  const naturalWidth = Number(svgEl.getAttribute("viewBox")?.split(/[, ]+/)[2]) || 0;
+  const hardware = ["pinout", "bitfield", "timing"].includes(config.type);
+  stage.style.overflow = "auto";
+  stage.style.maxHeight = hardware ? `min(${config.hasExplicitHeight ? config.height : 780}px, 70vh)` : "75vh";
+  stage.tabIndex = 0;
+  stage.setAttribute("aria-label", config.title || (en ? "Chart" : "图表"));
 
   const applyZoom = (nextScale) => {
     const clamped = Math.max(ZOOM_STEPS[0], Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1], nextScale));
     zoomCache.set(mount, clamped);
     resetBtn.textContent = `${Math.round(clamped * 100)}%`;
-    if (Math.abs(clamped - 1) < 1e-3) {
-      svgEl.style.width = "";
-      svgEl.style.maxHeight = baseMaxHeight;
-      stage.classList.remove("is-zoomed");
-    } else {
-      svgEl.style.width = `${Math.round(clamped * 100)}%`;
-      svgEl.style.maxHeight = "none";
-      stage.classList.add("is-zoomed");
-    }
+    svgEl.style.width = `${Math.round(clamped * 100)}%`;
+    svgEl.style.maxHeight = clamped === 1 && !hardware ? baseMaxHeight : "none";
+    svgEl.style.minWidth = `${Math.round((hardware ? naturalWidth : 280) * clamped)}px`;
+    if (config.type === "pinout") svgEl.style.maxWidth = Math.round(Math.max(720, naturalWidth) * clamped) + "px";
+    stage.classList.toggle("is-zoomed", clamped !== 1);
+    outBtn.disabled = clamped === ZOOM_STEPS[0];
+    inBtn.disabled = clamped === ZOOM_STEPS.at(-1);
+    if (clamped === 1) stage.scrollLeft = stage.scrollTop = 0;
   };
 
   const outBtn = makeToolButton("−", en ? "Zoom out" : "缩小", "agviz-btn-icon");
@@ -557,45 +582,45 @@ function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
 function axes(svg, config, box, { yDomain, xDomain, labels, bandAxis }) {
   const { left, top, plotW, plotH, svgHeight } = box;
   const [yMin, yMax, yStep] = yDomain;
-  const yIntervals = Math.max(1, Math.round((yMax - yMin) / yStep));
+  const yIntervals = Math.min(100, Math.max(1, Math.round(axisSpan(yMin, yMax) / yStep)));
+  const yStride = Math.max(1, Math.ceil(16 * yIntervals / plotH));
   for (let i = 0; i <= yIntervals; i++) {
     const y = top + (plotH * i) / yIntervals;
-    const value = cleanZero(yMax - yStep * i);
+    const value = i === yIntervals ? yMin : yMax - yStep * i;
     svg.appendChild(el("line", {
       x1: left, x2: left + plotW, y1: y, y2: y, class: "agviz-grid",
     }));
+    if (i % yStride || (i > 0 && plotH < 15)) continue;
     svg.appendChild(el("text", {
       x: left - 7, y: y + 3.5, "text-anchor": "end", class: "agviz-tick agviz-ytick",
-    }, formatNumber(value)));
+    }, formatTick(value, yStep)));
   }
 
+  const ticks = [];
   if (xDomain) {
     const [xMin, xMax, xStep] = xDomain;
-    const xIntervals = Math.max(1, Math.round((xMax - xMin) / xStep));
+    const xIntervals = Math.min(100, Math.max(1, Math.round(axisSpan(xMin, xMax) / xStep)));
     for (let i = 0; i <= xIntervals; i++) {
       const x = left + (plotW * i) / xIntervals;
-      const value = cleanZero(xMin + xStep * i);
+      const value = i === xIntervals ? xMax : xMin + xStep * i;
       svg.appendChild(el("line", {
         x1: x, x2: x, y1: top, y2: top + plotH, class: "agviz-grid",
       }));
-      svg.appendChild(el("text", {
-        x, y: top + plotH + 17, "text-anchor": "middle", class: "agviz-tick agviz-xtick",
-      }, formatNumber(value)));
+      ticks.push({ x, label: formatTick(value, xStep) });
     }
   } else if (labels.length) {
-    const maxLabels = plotW < 420 ? 5 : 8;
-    const labelStep = Math.max(1, Math.ceil(labels.length / maxLabels));
-    labels.forEach((label, index) => {
-      if (index % labelStep !== 0 && index !== labels.length - 1) return;
-      const x = bandAxis
-        ? left + (plotW / labels.length) * (index + 0.5)
-        : labels.length === 1
-          ? left + plotW / 2
-          : left + (plotW * index) / (labels.length - 1);
-      svg.appendChild(el("text", {
-        x, y: top + plotH + 17, "text-anchor": "middle", class: "agviz-tick agviz-xtick",
-      }, String(label)));
+    const stride = Math.max(1, Math.floor(labels.length / Math.max(2, plotW / 15)));
+    labels.forEach((label, i) => {
+      if (i % stride && i !== labels.length - 1) return;
+      const x = bandAxis ? left + (plotW / labels.length) * (i + 0.5) : xAt(i, labels.length, box);
+      ticks.push({ x, label: String(label) });
     });
+  }
+  const svgWidth = Number(svg.getAttribute("width"));
+  for (const { x, text, label } of layoutTicks(ticks, Math.max(5, left - 24), Math.min(svgWidth - 5, left + plotW + 22))) {
+    svg.appendChild(el("text", {
+      x, y: top + plotH + 17, "text-anchor": "middle", class: "agviz-tick agviz-xtick", "data-tip": label,
+    }, text));
   }
 
   svg.appendChild(el("line", {
@@ -606,18 +631,20 @@ function axes(svg, config, box, { yDomain, xDomain, labels, bandAxis }) {
   }));
 
   if (config.yLabel) {
-    const yLabelX = Math.max(10, left - (plotW < 360 ? 34 : 44));
+    const yLabelX = 13;
+    const title = `${config.yLabel}${config.yUnit ? ` (${config.yUnit})` : ""}`;
     const yMid = top + plotH / 2;
     svg.appendChild(el("text", {
       x: yLabelX, y: yMid, "text-anchor": "middle",
-      transform: `rotate(-90 ${yLabelX} ${yMid})`, class: "agviz-label",
-    }, `${config.yLabel}${config.yUnit ? ` (${config.yUnit})` : ""}`));
+      transform: `rotate(-90 ${yLabelX} ${yMid})`, class: "agviz-label", "data-tip": title,
+    }, fitLabel(title, svgHeight - 2 * Math.abs(svgHeight / 2 - yMid) - 8)));
   }
   if (config.xLabel) {
+    const title = `${config.xLabel}${config.xUnit ? ` (${config.xUnit})` : ""}`;
     svg.appendChild(el("text", {
       x: left + plotW / 2, y: Math.min(svgHeight - 5, top + plotH + 34),
-      "text-anchor": "middle", class: "agviz-label",
-    }, `${config.xLabel}${config.xUnit ? ` (${config.xUnit})` : ""}`));
+      "text-anchor": "middle", class: "agviz-label", "data-tip": title,
+    }, fitLabel(title, plotW)));
   }
   return { left, top, plotW, plotH };
 }
@@ -627,11 +654,11 @@ function xAt(index, count, area) {
 }
 
 function xValAt(value, xMin, xMax, area) {
-  return area.left + ((number(value) - xMin) / Math.max(1e-9, xMax - xMin)) * area.plotW;
+  return area.left + ((number(value) - xMin) / axisSpan(xMin, xMax)) * area.plotW;
 }
 
 function yAt(value, min, max, area) {
-  return area.top + area.plotH - ((number(value) - min) / Math.max(1e-9, max - min)) * area.plotH;
+  return area.top + area.plotH - ((number(value) - min) / axisSpan(min, max)) * area.plotH;
 }
 
 function linePath(coords, area, close = false) {
@@ -738,6 +765,7 @@ function drawCartesian(config, width) {
         hasExplicitHeight: config.hasExplicitHeight,
         compact,
         hasXLabel: Boolean(config.xLabel),
+        hasYLabel: Boolean(config.yLabel),
         numericX,
         xDomain,
         yDomain,
@@ -777,6 +805,7 @@ function drawCartesian(config, width) {
       });
     });
     const autoRadius = computeAutoPointRadius(mappedSeries, config);
+    const placed = [];
     config.series.forEach((item, seriesIndex) => {
       const stroke = color(item.color);
       const pts = mappedSeries[seriesIndex];
@@ -796,7 +825,7 @@ function drawCartesian(config, width) {
       }
       if (item.showDots) {
         pts.forEach((pt) => {
-          const r = pt.radius ?? item.radius ?? autoRadius;
+          const r = Math.max(1, Math.min(12, pt.radius ?? item.radius ?? autoRadius));
           const tipX = pt.label != null ? pt.label : `${formatNumber(pt.x)}${config.xUnit}`;
           const tip = `${item.name} (${tipX}, ${formatNumber(pt.y)}${config.yUnit})`;
           const dot = el("circle", {
@@ -806,10 +835,19 @@ function drawCartesian(config, width) {
           dot.appendChild(el("title", {}, tip));
           svg.appendChild(dot);
           if ((config.showLabels || item.showLabels || pt.showLabel) && pt.label != null) {
-            svg.appendChild(el("text", {
-              x: pt.px + r + 4, y: pt.py + 3,
-              class: "agviz-pt-label",
-            }, String(pt.label)));
+            const leftRoom = pt.px - area.left - r - 5;
+            const rightRoom = area.left + area.plotW - pt.px - r - 5;
+            const label = fitLabel(pt.label, Math.min(125, Math.max(leftRoom, rightRoom)), 10);
+            const w = labelWidth(label, 10);
+            for (const x of [pt.px + r + 4, pt.px - r - 4 - w]) {
+              if (!label || x < area.left || x + w > area.left + area.plotW) continue;
+              if (placed.some(p => Math.abs(p.y - pt.py) < 13 && x < p.end + 4 && p.x < x + w + 4)) continue;
+              placed.push({ x, y: pt.py, end: x + w });
+              svg.appendChild(el("text", {
+                x, y: pt.py + 3, class: "agviz-pt-label", "font-size": 9.5,
+              }, label));
+              break;
+            }
           }
         });
       }
@@ -821,7 +859,7 @@ function drawCartesian(config, width) {
     const stroke = color(item.color);
     if (config.type === "bar") {
       const groupW = area.plotW / Math.max(1, labels.length);
-      const barW = Math.max(2, (groupW * 0.72) / config.series.length);
+      const barW = (groupW * 0.72) / config.series.length;
       item.values.forEach((value, index) => {
         const x = area.left + groupW * index + groupW * 0.14 + barW * seriesIndex;
         const y = yAt(value, min, max, area);
@@ -837,9 +875,20 @@ function drawCartesian(config, width) {
       });
     } else {
       const pts = seriesPoints[seriesIndex];
-      const coords = pts && xDomain
-        ? pts.map((pt) => [xValAt(pt.x, xDomain[0], xDomain[1], area), yAt(pt.y, min, max, area)])
+      const coords = pts
+        ? pts.map((pt, i) => [
+            xDomain && Number.isFinite(Number(pt.x)) ? xValAt(pt.x, xDomain[0], xDomain[1], area) : xAt(i, count, area),
+            yAt(pt.y, min, max, area),
+          ])
         : item.values.map((value, index) => [xAt(index, count, area), yAt(value, min, max, area)]);
+      const describe = (i) => {
+        const pt = pts?.[i];
+        const x = pt ? pt.label ?? String(pt.x) + config.xUnit : String(labels[i]) + config.xUnit;
+        return `${x} · ${item.name}: ${pt ? pt.y : item.values[i]}${config.yUnit}`;
+      };
+      const data = lineSamples.get(svg) || [];
+      data.push({ samples: indexSamples(coords), stroke, describe, area });
+      lineSamples.set(svg, data);
       if (config.type === "area") {
         svg.appendChild(el("path", {
           d: linePath(coords, area, true),
@@ -853,11 +902,9 @@ function drawCartesian(config, width) {
         "stroke-dasharray": item.dashed ? "5 4" : undefined,
         class: "agviz-line",
       }));
-      if (config.type !== "sparkline" && coords.length <= 24) {
+      if (config.type !== "sparkline" && item.showDots && coords.length <= 24) {
         coords.forEach(([cx, cy], index) => {
-          const val = pts ? pts[index].y : item.values[index];
-          const xDesc = pts ? (pts[index].label ?? `${formatNumber(pts[index].x)}${config.xUnit}`) : labels[index];
-          const tip = `${xDesc} · ${item.name}: ${formatNumber(val)}${config.yUnit}`;
+          const tip = describe(index);
           const dot = el("circle", {
             cx, cy, r: 3.2, fill: stroke, class: "agviz-mark", "data-tip": tip,
           });
@@ -871,16 +918,16 @@ function drawCartesian(config, width) {
 }
 
 function drawHorizontalBars(config, width) {
-  const labels = config.x.length ? config.x : config.series[0].values.map((_, index) => index + 1);
   const values = config.series[0].values;
+  const labels = values.map((_, index) => config.x[index] ?? index + 1);
   const height = Math.max(config.height, labels.length * 30 + 24);
   const left = Math.min(150, Math.max(72, width * 0.28));
-  const right = 52;
+  const right = values.reduce((r, v) => Math.max(r, Math.min(width * 0.35, labelWidth(formatNumber(v) + config.yUnit) + 12)), 52);
   const plotW = Math.max(20, width - left - right);
   const nums = values.map(number);
   const minVal = Math.min(0, ...nums);
   const maxVal = Math.max(0, ...nums);
-  const span = Math.max(1e-9, maxVal - minVal) || 1;
+  const span = axisSpan(minVal, maxVal);
   const zeroX = left + ((0 - minVal) / span) * plotW;
   const svg = el("svg", {
     viewBox: `0 0 ${width} ${height}`, width, height,
@@ -901,8 +948,8 @@ function drawHorizontalBars(config, width) {
     const labelText = String(labels[index] ?? index + 1);
     const tip = `${labelText}: ${formatNumber(value)}${config.yUnit}`;
     svg.appendChild(el("text", {
-      x: left - 8, y: y + 15, "text-anchor": "end", class: "agviz-tick",
-    }, labelText));
+      x: left - 8, y: y + 15, "text-anchor": "end", class: "agviz-tick", "data-tip": tip,
+    }, fitLabel(labelText, left - 14)));
     const rect = el("rect", {
       x: bx, y, width: Math.max(0, barW), height: 20, rx: 4,
       fill: color(config.series[0].color), class: "agviz-mark", "data-tip": tip,
@@ -910,8 +957,8 @@ function drawHorizontalBars(config, width) {
     rect.appendChild(el("title", {}, tip));
     svg.appendChild(rect);
     svg.appendChild(el("text", {
-      x: Math.max(zeroX, endX) + 6, y: y + 14, class: "agviz-value",
-    }, `${formatNumber(value)}${config.yUnit}`));
+      x: Math.max(zeroX, endX) + 6, y: y + 14, class: "agviz-value", "data-tip": tip,
+    }, fitLabel(formatNumber(value) + config.yUnit, right - 10)));
   });
   return svg;
 }
@@ -985,33 +1032,83 @@ function pieLegend(config) {
   return legend;
 }
 
-function bindTooltip(canvas) {
+function bindTooltip(canvas, stage, svg) {
   const tip = html("div", "agviz-tip");
   tip.hidden = true;
+  tip.setAttribute("role", "tooltip");
+  Object.assign(tip.style, {
+    whiteSpace: "normal", overflowWrap: "anywhere", maxWidth: "min(320px, 95%)", boxSizing: "border-box",
+  });
   canvas.appendChild(tip);
-  canvas.addEventListener("pointermove", (event) => {
+  const overlay = el("g", { "data-agviz-overlay": "", "pointer-events": "none", "aria-hidden": "true" });
+  const groups = new Map();
+  for (const mark of svg.querySelectorAll("[data-tip]")) {
+    const key = mark.getAttribute("data-tip");
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(mark);
+  }
+  const clear = () => {
+    tip.hidden = true;
+    overlay.remove();
+  };
+  const foreground = color("--foreground");
+  const outline = (node, matrix) => {
+    const box = node.getBoundingClientRect();
+    const start = new DOMPoint(box.left, box.top).matrixTransform(matrix);
+    const end = new DOMPoint(box.right, box.bottom).matrixTransform(matrix);
+    overlay.appendChild(el("rect", {
+      x: start.x - 2, y: start.y - 2, width: end.x - start.x + 4, height: end.y - start.y + 4,
+      rx: 3, stroke: foreground, "stroke-width": 1.4, fill: foreground, "fill-opacity": 0.09,
+      "vector-effect": "non-scaling-stroke",
+    }));
+  };
+  const inspect = (event) => {
     const target = event.target?.closest?.("[data-tip]");
-    if (!target || !canvas.contains(target)) {
-      tip.hidden = true;
-      return;
+    if (!svg.contains(event.target) || (!target && !lineSamples.has(svg))) return clear();
+    const matrix = svg.getScreenCTM()?.inverse();
+    if (!matrix || !Number.isFinite(matrix.a)) return clear();
+    const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix);
+    const lines = lineSamples.get(svg);
+    let text = target?.getAttribute("data-tip");
+    overlay.replaceChildren();
+    if (text) {
+      // Pin labels and their pads share a description and highlight together.
+      const marks = groups.get(text);
+      for (const node of marks?.length <= 4 ? marks : [target]) outline(node, matrix);
+    } else if (lines) {
+      const { left, top, plotW, plotH } = lines[0].area;
+      if (x < left || x > left + plotW || y < top || y > top + plotH) return clear();
+      let hit;
+      for (const series of lines) {
+        const point = nearestSample(series.samples, x, y);
+        if (!point) continue;
+        const distance = Math.hypot(point.x - x, point.y - y);
+        if (!hit || hit.distance > distance) hit = { series, point, distance };
+      }
+      if (!hit) return clear();
+      const { series, point } = hit;
+      text = series.describe(point.index);
+      overlay.append(
+        el("line", { x1: point.x, x2: point.x, y1: top, y2: top + plotH, stroke: foreground, "stroke-opacity": 0.45, "stroke-dasharray": "3 3" }),
+        el("circle", { cx: point.x, cy: point.y, r: 4.5, stroke: foreground, "stroke-width": 1.5, fill: series.stroke }),
+      );
     }
-    const text = target.getAttribute("data-tip");
-    if (!text) {
-      tip.hidden = true;
-      return;
-    }
+    if (!text) return clear();
+    svg.appendChild(overlay);
     tip.textContent = text;
     tip.hidden = false;
     const rect = canvas.getBoundingClientRect();
-    const maxX = Math.max(4, rect.width - tip.offsetWidth - 4);
-    const x = Math.max(4, Math.min(maxX, event.clientX - rect.left + 10));
-    const y = Math.max(4, event.clientY - rect.top - tip.offsetHeight - 8);
-    tip.style.left = `${x}px`;
-    tip.style.top = `${y}px`;
-  });
-  canvas.addEventListener("pointerleave", () => {
-    tip.hidden = true;
-  });
+    const dx = event.clientX - rect.left;
+    const dy = event.clientY - rect.top;
+    const tx = dx + tip.offsetWidth + 12 <= rect.width ? dx + 10 : dx - tip.offsetWidth - 10;
+    const ty = dy >= tip.offsetHeight + 10 ? dy - tip.offsetHeight - 8 : dy + 12;
+    tip.style.left = Math.max(3, Math.min(tx, rect.width - tip.offsetWidth - 3)) + "px";
+    tip.style.top = Math.max(3, Math.min(ty, rect.height - tip.offsetHeight - 3)) + "px";
+  };
+  stage.addEventListener("pointermove", inspect);
+  stage.addEventListener("pointerdown", inspect);
+  for (const type of ["scroll", "pointerleave", "pointercancel"]) stage.addEventListener(type, clear);
+  stage.addEventListener("keydown", event => { if (event.key === "Escape") clear(); });
 }
 
 export function renderVisualization(mount, configOverride) {
@@ -1025,7 +1122,7 @@ export function renderVisualization(mount, configOverride) {
     mount.appendChild(html("div", "agviz-error", error?.message || String(error)));
     return;
   }
-  const width = Math.max(300, Math.min(860, Math.round(mount.clientWidth || 720)));
+  const width = Math.max(300, Math.min(3840, Math.round(mount.clientWidth || 720)));
   let svgEl = null;
   let sanitizedMarkup = "";
   let extraLegend = null;
@@ -1036,11 +1133,22 @@ export function renderVisualization(mount, configOverride) {
         maxHeight: config.hasExplicitHeight ? config.height : 640,
       });
       svgEl = result.svg;
+      // Respect author colours, including inherited fills and gradient references.
+      for (const text of svgEl.querySelectorAll("text")) {
+        let node = text;
+        while (node && !node.hasAttribute("fill") && !node.style?.fill) node = node.parentElement;
+        if (!node) text.setAttribute("fill", "currentColor");
+      }
       sanitizedMarkup = new XMLSerializer().serializeToString(svgEl);
+      // Only surface inert text from titles that survived SVG sanitization.
+      for (const title of svgEl.querySelectorAll("title")) {
+        if (title.parentNode !== svgEl && title.textContent.trim()) {
+          title.parentNode.setAttribute("data-tip", title.textContent.trim());
+        }
+      }
     } else if (config.type === "pinout") {
       const result = drawPinout(config, { color, isEnglish: isEnglish() });
       svgEl = result.svg;
-      svgEl.style.maxHeight = `${config.height}px`;
       extraLegend = result.legendItems;
     } else if (config.type === "bitfield") {
       const result = drawBitfield(config, width, { color, paletteKey });
@@ -1067,6 +1175,8 @@ export function renderVisualization(mount, configOverride) {
   mount.classList.add("agviz");
   mount.setAttribute("role", "figure");
   if (config.title) mount.setAttribute("aria-label", config.title);
+  else mount.removeAttribute("aria-label");
+  mount.style.overflowWrap = "anywhere";
 
   const canvas = html("div", "agviz-canvas");
   const stage = html("div", "agviz-stage");
@@ -1089,25 +1199,25 @@ export function renderVisualization(mount, configOverride) {
     mount.appendChild(bar);
   }
 
-  bindTooltip(canvas);
+  bindTooltip(canvas, stage, svgEl);
   if (["pie", "donut"].includes(config.type)) canvas.appendChild(pieLegend(config));
   mount.appendChild(canvas);
   if (config.source || config.type==="pinout") mount.appendChild(html("small","agviz-origin",
     (isEnglish()?"Source · ":"来源 · ")+String(config.source || (isEnglish()?"Unverified dimensions · diagram only":"尺寸未经核对，仅供示意"))));
   const legend = extraLegend ? renderLegendItems(extraLegend) : chartLegend(config);
   if (legend) mount.appendChild(legend);
-  renderCache.set(mount, config);
+  renderCache.set(mount, { configOverride, width: mount.clientWidth });
 }
 
 export function renderVisualizations(root = document) {
   root.querySelectorAll?.(".agvizmount").forEach((mount) => renderVisualization(mount));
   if (!themeObserver && typeof MutationObserver === "function") {
     themeObserver = new MutationObserver(() => {
-      document.querySelectorAll(".agvizmount").forEach((mount) => renderVisualization(mount));
+      document.querySelectorAll(".agvizmount").forEach((mount) => renderVisualization(mount, renderCache.get(mount)?.configOverride));
     });
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "data-lang"],
+      attributeFilter: ["data-theme", "data-resolved-theme", "data-preset", "data-scene", "data-lang"],
     });
   }
   if (!resizeObserver && typeof ResizeObserver === "function") {
@@ -1122,7 +1232,8 @@ export function renderVisualizations(root = document) {
         const targets = [...pendingTargets];
         pendingTargets.clear();
         targets.forEach((target) => {
-          if (target.isConnected && renderCache.has(target)) renderVisualization(target);
+          const state = renderCache.get(target);
+          if (target.isConnected && state && state.width !== target.clientWidth) renderVisualization(target, state.configOverride);
         });
       });
     });

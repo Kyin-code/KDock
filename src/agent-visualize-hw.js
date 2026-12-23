@@ -1,5 +1,7 @@
 import { nextSvgScopePrefix } from "./agent-visualize-svg.js";
 
+import { fitLabel, labelWidth } from "./agent-visualize-layout.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const el = (name, attrs = {}, text = "") => {
@@ -205,12 +207,13 @@ export function drawBitfield(config, width, { color, paletteKey } = {}) {
   const layout = buildBitfieldLayout(config, { paletteKey });
   const { rows, bitsPerRow, descriptions } = layout;
   const padX = 16;
-  const usableW = Math.max(280, width - padX * 2);
+  width = Math.max(width, bitsPerRow * 22 + padX * 2);
+  const usableW = width - padX * 2;
   const bitW = usableW / bitsPerRow;
 
   const hasSubMeta = layout.fields.some((f) => f.access || f.reset);
   const needsVertical = rows.some((row) =>
-    row.cells.some((c) => !c.reserved && c.name.length * 6.8 + 8 > c.cellWidth * bitW),
+    row.cells.some((c) => !c.reserved && labelWidth(c.name) + 8 > c.cellWidth * bitW),
   );
   const boxH = needsVertical ? 64 : 42;
   const bitNumH = 16;
@@ -292,7 +295,7 @@ export function drawBitfield(config, width, { color, paletteKey } = {}) {
       if (label) {
         const midX = cx + cw / 2;
         const midY = boxY + boxH / 2;
-        const fitsHoriz = label.length * 6.5 + 8 <= cw;
+        const fitsHoriz = labelWidth(label) + 8 <= cw;
         if (fitsHoriz) {
           svg.appendChild(el("text", {
             x: midX, y: midY + 4, "text-anchor": "middle",
@@ -300,8 +303,7 @@ export function drawBitfield(config, width, { color, paletteKey } = {}) {
           }, label));
         } else {
           const fontSize = Math.max(8, Math.min(10.5, cw * 0.56));
-          const maxChars = Math.max(4, Math.floor((boxH - 8) / (fontSize * 0.62)));
-          const clipped = label.length > maxChars ? `${label.slice(0, maxChars - 1)}…` : label;
+          const clipped = fitLabel(label, boxH - 8);
           svg.appendChild(el("text", {
             x: midX, y: midY, "text-anchor": "middle",
             transform: `rotate(-90 ${midX} ${midY}) translate(0 ${fontSize * 0.34})`,
@@ -314,11 +316,10 @@ export function drawBitfield(config, width, { color, paletteKey } = {}) {
       // Access + Reset strip beneath cell
       if (hasSubMeta && (cell.access || cell.reset)) {
         const sub = [cell.access, cell.reset ? `=${cell.reset}` : ""].filter(Boolean).join(" ");
-        const maxSubChars = Math.max(2, Math.floor(cw / 6));
-        const shown = sub.length > maxSubChars ? (cell.access || cell.reset).slice(0, maxSubChars) : sub;
+        const shown = fitLabel(sub, cw - 4, 10);
         svg.appendChild(el("text", {
           x: cx + cw / 2, y: boxY + boxH + 12, "text-anchor": "middle",
-          class: "agviz-bf-meta",
+          class: "agviz-bf-meta", "data-tip": tip,
         }, shown));
       }
     }
@@ -446,8 +447,8 @@ function drawBreakMarker(svg, cx, yTop, yBot, strokeColor) {
 export function drawTiming(config, width, { color } = {}) {
   const layout = buildTimingLayout(config);
   const { lanes, maxCycles, edges } = layout;
-  const maxNameLen = lanes.reduce((m, l) => Math.max(m, (l.name || "").length), 0);
-  const leftPad = Math.max(66, Math.min(136, maxNameLen * 7.6 + 22));
+  const nameWidth = lanes.reduce((m, l) => Math.max(m, labelWidth(l.name || "", 12)), 0);
+  const leftPad = Math.max(66, Math.min(166, nameWidth + 22));
   const rightPad = 18;
   const topPad = 24;
   const rowH = 36;
@@ -504,8 +505,8 @@ export function drawTiming(config, width, { color } = {}) {
     if (lane.spacer) return;
     if (lane.header) {
       svg.appendChild(el("text", {
-        x: 10, y: baseY + 14, class: "agviz-timing-group",
-      }, lane.header));
+        x: 10, y: baseY + 14, class: "agviz-timing-group", "data-tip": lane.header,
+      }, fitLabel(lane.header, totalW - 20)));
       return;
     }
 
@@ -516,8 +517,8 @@ export function drawTiming(config, width, { color } = {}) {
 
     // Signal label
     svg.appendChild(el("text", {
-      x: leftPad - 10, y: yMid + 4, "text-anchor": "end", class: "agviz-timing-name",
-    }, lane.name));
+      x: leftPad - 10, y: yMid + 4, "text-anchor": "end", class: "agviz-timing-name", "data-tip": lane.name,
+    }, fitLabel(lane.name, leftPad - 18, 12)));
 
     const cycles = lane.cycles;
     const hasClock = cycles.some((c) => c.kind === "clock");
@@ -563,8 +564,7 @@ export function drawTiming(config, width, { color } = {}) {
         svg.appendChild(poly);
 
         if (cur.label) {
-          const maxChars = Math.max(2, Math.floor((x1 - x0 - slant * 2 - 4) / 6.4));
-          const text = cur.label.length > maxChars ? `${cur.label.slice(0, maxChars - 1)}…` : cur.label;
+          const text = fitLabel(cur.label, x1 - x0 - slant * 2 - 3);
           svg.appendChild(el("text", {
             x: (x0 + x1) / 2, y: yMid + 3.5, "text-anchor": "middle", class: "agviz-timing-data",
           }, text));
@@ -592,7 +592,9 @@ export function drawTiming(config, width, { color } = {}) {
         ].join(" ");
         svg.appendChild(el("path", {
           d, fill: "none", stroke: defaultLineColor, "stroke-width": 1.7,
-          "stroke-linejoin": "miter", class: "agviz-timing-trace",
+          "stroke-linejoin": "miter", class: "agviz-timing-trace agviz-mark",
+          "data-tip": `${lane.name} [${i}]: ${rising ? "↑" : "↓"} ${cur.ch}`,
+          "pointer-events": "bounding-box",
         }));
         if (cur.ch === "P") drawEdgeArrow(svg, x0, yMid, "up", defaultLineColor);
         if (cur.ch === "N") drawEdgeArrow(svg, x0, yMid, "down", defaultLineColor);
@@ -632,28 +634,34 @@ export function drawTiming(config, width, { color } = {}) {
   // Optional timing relationship arrows between edges
   if (edges.length) {
     const edgeColor = color("--warning");
+    const edgeLabels = [];
     for (const edge of edges) {
       if (!Array.isArray(edge?.from) || !Array.isArray(edge?.to)) continue;
       const [fSig, fCyc] = edge.from;
       const [tSig, tCyc] = edge.to;
       if (laneYs[fSig] == null || laneYs[tSig] == null) continue;
+      if (![fCyc, tCyc].every(c => Number.isFinite(+c) && +c >= 0 && +c <= maxCycles)) continue;
       const x1 = leftPad + Number(fCyc) * cycleW;
       const y1 = laneYs[fSig] + rowH / 2;
       const x2 = leftPad + Number(tCyc) * cycleW;
       const y2 = laneYs[tSig] + rowH / 2;
       const midX = (x1 + x2) / 2;
-      const midY = (y1 + y2) / 2;
+      const tip = edge.label ? String(edge.label) : `${fSig}[${fCyc}] → ${tSig}[${tCyc}]`;
       svg.appendChild(el("path", {
         d: `M${x1},${y1} Q${midX},${Math.min(y1, y2) - 10} ${x2},${y2}`,
-        fill: "none", stroke: edgeColor, "stroke-width": 1.2, "stroke-dasharray": "3 2",
+        fill: "none", stroke: edgeColor, "stroke-width": 1.2, "stroke-dasharray": "3 2", "data-tip": tip,
       }));
       svg.appendChild(el("circle", { cx: x1, cy: y1, r: 2.3, fill: edgeColor }));
       svg.appendChild(el("circle", { cx: x2, cy: y2, r: 2.3, fill: edgeColor }));
       if (edge.label) {
+        const label = fitLabel(tip, Math.min(148, (totalW - midX - 4) * 2, (midX - 4) * 2));
+        const half = labelWidth(label) / 2 + 5;
+        const y = Math.min(y1, y2) - 14;
+        if (!label || edgeLabels.some(b => b.y === y && Math.abs(midX - b.x) < half + b.half)) continue;
+        edgeLabels.push({ x: midX, half, y });
         svg.appendChild(el("text", {
-          x: midX, y: Math.min(y1, y2) - 9, "text-anchor": "middle",
-          fill: edgeColor, class: "agviz-bf-bit",
-        }, String(edge.label)));
+          x: midX, y, "text-anchor": "middle", "data-tip": tip, class: "agviz-bf-bit",
+        }, label));
       }
     }
   }

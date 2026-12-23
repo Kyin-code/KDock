@@ -12,6 +12,7 @@ import {
   UPDATE_REMIND_MS,
 } from "../src/app-update.js";
 import { createAppUpdateController } from "../src/app-update-controller.js";
+import { createAppUpdateUi } from "../src/app-update-ui.js";
 import { makeManifest } from "../scripts/release-manifest.mjs";
 import { needsReleaseVersion } from "../scripts/tauri-entry.mjs";
 import { verifyBuildEntry } from "../scripts/verify-tauri-build-entry.mjs";
@@ -267,6 +268,218 @@ assert.match(
   /refreshManifestForRetry/,
   "Update UI must refresh the rolling manifest when a download hits 404 or retries",
 );
+
+// The manual and primary install actions share a lock, including during a pending native reply.
+{
+  const oldDocument = globalThis.document;
+  const nodes = new Map(), handlers = {};
+  const get = (id) => {
+    if (!nodes.has(id)) nodes.set(id, {
+      style: { setProperty() {} }, dataset: {}, classList: { toggle() {} },
+      querySelector: () => null, setAttribute() {}, removeAttribute() {}, focus() {},
+    });
+    return nodes.get(id);
+  };
+  let nested = true, launches = 0, finish, fail;
+  globalThis.document = {
+    getElementById: get, querySelectorAll: () => [],
+    querySelector: (selector) => nested && selector === "dialog[open]" ? {} : null,
+    addEventListener: (event, handler) => { handlers[event] = handler; },
+  };
+  try {
+    const store = memoryStorage();
+    store.setItem("kdock_update_ready", JSON.stringify({
+      identity: updateIdentity(info), path: "mock-installer", silentUpdate: true, verified: true,
+    }));
+    const ui = createAppUpdateUi({
+      storage: store, translate: String, listen() {}, toast() {},
+      invoke(cmd, args) {
+        assert.equal(cmd, "app_update_launch");
+        assert.equal(args.path, "mock-installer");
+        launches++;
+        return new Promise((resolve, reject) => { finish = resolve; fail = reject; });
+      },
+    });
+    ui.bind();
+    ui.open(info);
+    handlers.keydown({ key: "Escape", preventDefault() {}, stopPropagation() {} });
+    assert.equal(get("app-update-dlg").hidden, false);
+    nested = false;
+    const first = get("app-update-download").onclick();
+    await get("app-update-manual").onclick();
+    assert.equal(launches, 1);
+    assert.ok(get("app-update-download").disabled && get("app-update-manual").disabled);
+    const newer = { ...info, latestVersion: "0.3.2", latestBuild: "def456" };
+    const trySwitch = () => {
+      ui.open(newer);
+      ui.showForCheck(newer, { manual: true });
+      assert.equal(get("app-update-latest").textContent, "v0.3.1");
+      assert.equal(get("app-update-dlg").dataset.state, "ready");
+    };
+    trySwitch();
+    finish();
+    await first;
+    assert.equal(get("app-update-dlg").hidden, true);
+    assert.equal(get("app-update-manual").disabled, false);
+    assert.equal(get("app-update-latest").textContent, "v0.3.1");
+
+    ui.open(info);
+    const second = get("app-update-manual").onclick();
+    trySwitch();
+    fail(new Error("native launch failed"));
+    await second;
+    assert.equal(launches, 2);
+    assert.equal(get("app-update-latest").textContent, "v0.3.1");
+    assert.equal(get("app-update-dlg").dataset.state, "error");
+    assert.equal(get("app-update-dlg").hidden, false);
+    assert.equal(get("app-update-download").disabled, false);
+    ui.open(newer);
+    assert.equal(get("app-update-latest").textContent, "v0.3.2");
+    assert.equal(get("app-update-dlg").dataset.state, "idle");
+
+    // Resolve native state reads out of order, including a shared rolling URL.
+    const A = { ...info, installerUrl: "mock-rolling" };
+    const B = { ...newer, installerUrl: "mock-rolling" };
+    const calls = [], requests = [];
+    const cache = memoryStorage();
+    const delayed = createAppUpdateUi({
+      storage: cache, translate: String, listen() {}, toast() {},
+      invoke(command, args) {
+        if (command === "app_update_state") return new Promise(resolve => requests.push(resolve));
+        calls.push({ command, args });
+        return Promise.resolve({ path: "unexpected" });
+      },
+    });
+    delayed.bind();
+    const saved = () => JSON.parse(cache.getItem("kdock_update_ready") || "null");
+    const reply = async (payload) => {
+      requests.shift()({ url: A.installerUrl, ...payload });
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+    delayed.showForCheck(A);
+    delayed.open(B);
+    await reply({ downloaded: { path: "installer-A" } });
+    assert.equal(saved(), null, "A cannot persist its installer under B's identity");
+    assert.equal(get("app-update-dlg").dataset.state, "idle");
+    assert.equal(get("app-update-latest").textContent, "v0.3.2");
+
+    delayed.showForCheck(A);
+    delayed.showForCheck(B);
+    delayed.open(B);
+    await reply({ active: true, phase: "download", pct: 65 });
+    assert.deepEqual(calls, [], "stale active state cannot start a download");
+    assert.equal(get("app-update-dlg").dataset.state, "idle");
+    await reply({ downloaded: { path: "installer-B", verified: true } });
+    assert.equal(saved().identity, updateIdentity(B));
+    assert.equal(saved().path, "installer-B");
+    assert.equal(get("app-update-dlg").dataset.state, "ready");
+
+    delayed.showForCheck(B);
+    delayed.open({ ...B, installerUrl: "mock-replaced" });
+    await reply({ active: true });
+    assert.equal(get("app-update-dlg").dataset.state, "idle", "a changed URL invalidates ready state");
+    assert.deepEqual(calls, []);
+    delayed.showForCheck(A);
+    delayed.open(B);
+    delayed.open(A);
+    await reply({ active: true });
+    assert.deepEqual(calls, [], "returning to A must not revive a stale request");
+
+    delayed.showForCheck(A);
+    delayed.showForCheck(A);
+    await reply({ downloaded: { path: "stale-A" } });
+    assert.equal(saved().path, "installer-B", "the older of two identical checks was ignored");
+    await reply({ downloaded: { path: "current-A" } });
+    assert.equal(saved().path, "current-A");
+    delayed.showForCheck(A);
+    await get("app-update-manual").onclick();
+    await reply({ active: true });
+    assert.deepEqual(calls, [{ command: "app_update_launch", args: { path: "current-A", silent: false } }]);
+    delayed.showForCheck(B);
+    delayed.showForCheck({ available: false });
+    delayed.open(B);
+    await reply({ downloaded: { path: "obsolete-B" } });
+    assert.equal(saved().path, "current-A", "reset invalidated the pending B state");
+    assert.equal(requests.length, 0);
+
+    // Drive the actual registered progress handler before native state resolves.
+    for (const outcome of ["complete", "failure", "already-ready"]) {
+      const stateReads = [], transfers = [], installations = [];
+      let notifyProgress;
+      const resume = createAppUpdateUi({
+        storage: memoryStorage(), translate: String, toast() {},
+        listen(event, fn) {
+          assert.equal(event, "app-update://progress");
+          notifyProgress = fn;
+        },
+        invoke(cmd, args) {
+          if (cmd === "app_update_state") return new Promise(resolve => stateReads.push(resolve));
+          if (cmd === "app_update_download") return new Promise((resolve, reject) => transfers.push({ resolve, reject }));
+          if (cmd === "app_update_check") return Promise.resolve(A);
+          if (cmd === "app_update_launch") installations.push(args.path);
+        },
+      });
+      const report = (downloadId, phase = "download") => notifyProgress({
+        payload: { downloadId, url: A.installerUrl, phase, received: 3, total: 5, pct: 60 },
+      });
+      const settle = () => new Promise(resolve => setImmediate(resolve));
+      const action = get("app-update-download");
+      const state = () => get("app-update-dlg").dataset.state;
+      resume.bind();
+      if (outcome === "already-ready") {
+        resume.open(A); // A progress event can initiate one check when no check is pending.
+      } else {
+        resume.showForCheck(A);
+        resume.open(A);
+      }
+      report(11);
+      report(11, "verify");
+      assert.equal(stateReads.length, 1);
+      assert.equal(transfers.length, 0);
+      const ready = { path: "installer-11", verified: true };
+      stateReads[0]({
+        url: A.installerUrl, downloadId: 11,
+        ...(outcome === "already-ready" ? { downloaded: ready } : { active: true, phase: "download" }),
+      });
+      await settle();
+      if (outcome !== "already-ready") {
+        assert.equal(transfers.length, 1, "join active background transfer exactly once");
+        assert.equal(state(), "downloading");
+        report(10, "verify");
+        report(12, "verify");
+        assert.equal(state(), "downloading", "another download cannot change this transfer");
+        report(11, "verify");
+        assert.equal(state(), "verify");
+        if (outcome === "failure") transfers[0].reject(new Error("mock interrupted"));
+        else transfers[0].resolve(ready);
+        await settle();
+      } else {
+        assert.equal(transfers.length, 0);
+      }
+      report(10);
+      report(11);
+      assert.equal(stateReads.length, 1);
+      assert.equal(action.disabled, false);
+      if (outcome === "failure") {
+        assert.equal(state(), "error");
+        assert.equal(action.textContent, "重试下载");
+        const retry = action.onclick();
+        await settle();
+        assert.equal(transfers.length, 2);
+        report(10, "verify");
+        assert.equal(state(), "downloading");
+        transfers[1].resolve(ready);
+        await retry;
+      }
+      assert.equal(state(), "ready");
+      await action.onclick();
+      assert.deepEqual(installations, [ready.path]);
+    }
+  } finally {
+    globalThis.document = oldDocument;
+  }
+}
 
 console.log(JSON.stringify({
   ok: true,

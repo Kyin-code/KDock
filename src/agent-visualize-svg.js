@@ -321,7 +321,12 @@ export function sanitizeSvgToElement(rawSvg, { doc = document, title = "", maxHe
 export function serializeSvgForExport(svgEl) {
   const clone = svgEl.cloneNode(true);
   clone.setAttribute("xmlns", SVG_NS);
-  clone.removeAttribute("style");
+  // Keep allowed presentation properties from author SVGs, never viewport
+  // sizing from the interactive stage or the transient hover crosshair.
+  const style = sanitizeStyleAttr(clone.getAttribute("style") || "");
+  if (style) clone.setAttribute("style", style);
+  else clone.removeAttribute("style");
+  clone.querySelectorAll("[data-agviz-overlay]").forEach(node => node.remove());
 
   const styles = typeof document !== "undefined" && typeof getComputedStyle === "function"
     ? getComputedStyle(document.documentElement)
@@ -357,6 +362,7 @@ export function serializeSvgForExport(svgEl) {
     `.agviz-tick,.agviz-label{fill:${muted};font-family:${fontUi};font-size:10.5px;}`,
     `.agviz-value{fill:${fg};font-family:${fontUi};font-size:10.5px;}`,
     `.agviz-pt-label,.agviz-pin-txt{fill:${fg};font-family:${fontMono};}`,
+    `.agviz-pt-label{font-size:9.5px;}.agviz-pin-txt.is-pin1{fill:hsl(var(--primary));font-weight:700;}`,
     `.agviz-ic-shell{fill:${readVar("--surface-2", "#222b38")};stroke:${muted};stroke-width:1.4;}`,
     `.agviz-ic-inner{fill:none;stroke:${muted};stroke-opacity:0.25;stroke-width:0.9;}`,
     `.agviz-ic-ep{fill:${muted};fill-opacity:0.16;stroke:${muted};stroke-opacity:0.5;stroke-dasharray:4 3;stroke-width:1;}`,
@@ -373,7 +379,7 @@ export function serializeSvgForExport(svgEl) {
   clone.insertBefore(exportStyle, clone.firstChild);
 
   const vb = parseViewBox(clone.getAttribute("viewBox"), clone.getAttribute("width"), clone.getAttribute("height"));
-  if (!clone.getAttribute("width")) clone.setAttribute("width", String(Math.round(vb.width)));
-  if (!clone.getAttribute("height")) clone.setAttribute("height", String(Math.round(vb.height)));
+  clone.setAttribute("width", String(Math.max(1, Math.ceil(vb.width))));
+  clone.setAttribute("height", String(Math.max(1, Math.ceil(vb.height))));
   return new XMLSerializer().serializeToString(clone);
 }

@@ -14,6 +14,41 @@ export function showAdbPage(name, root = document, storage = localStorage) {
   return page;
 }
 
+// 单次并发探测共享结果。未找到工具或探测出错时释放缓存，重进页面即可重试。
+export function createAdbReady(init, onReady) {
+  let pending = null, ready = false, revision = 0;
+  function ensure() {
+    if (pending) return pending;
+    const current = revision;
+    pending = Promise.resolve().then(() => {
+      if (current !== revision) return false;
+      return ready ? onReady?.() : init();
+    }).then((result) => {
+      if (revision !== current) return false;
+      ready = result !== false;
+      return ready;
+    }).catch((error) => {
+      if (revision === current) ready = false;
+      throw error;
+    }).finally(() => {
+      if (revision === current) pending = null;
+    });
+    return pending;
+  }
+  ensure.invalidate = () => { revision++; pending = null; ready = false; };
+  return ensure;
+}
+
+export function assertAdbResult(result) {
+  const detail = (typeof result === "string" ? result
+    : [result?.stderr, result?.text, result?.stdout, result?.error].filter(Boolean).join("\n")).trim();
+  const failed = !result || result.ok === false || result.success === false || result.error
+    || (result.code != null && Number(result.code) !== 0)
+    || /^\s*(?:adb(?:\.exe)?:\s*)?(?:failure\b|failed\b|error:|permission denied|device (?:offline|unauthorized)|no devices\/emulators found|more than one device\/emulator)/im.test(detail);
+  if (failed) throw new Error(detail || "ADB · " + (result?.code ?? "No result"));
+  return result;
+}
+
 const connectionButtons = ["mdns", "pair", "connect", "disconnect"];
 const deviceButtons = [
   "mir", "scrcpy", "key-back", "key-home", "key-apps", "key-power", "text-send",
@@ -107,7 +142,7 @@ export function bindAdbControls({
   const tr = (zh, en) => english() ? en : zh;
   const serial = () => get("dev").value;
   const pkg = () => get("pkg").value.trim();
-  let available = false, devices = [];
+  let available = false, devices = [], revision = 0;
   const access = () => adbAccess(available, devices, serial(), english());
   const hint = get("hint");
   const setup = root.createElement("button");
@@ -136,13 +171,14 @@ export function bindAdbControls({
 
   async function withDevice(id, action) {
     if (!access().ready || busy.has(id)) return;
-    const target = serial();
+    const target = serial(), selected = revision;
     busy.add(id);
     render();
     try {
-      await action(target, () => serial() === target && access().ready);
+      await action(target, () => selected === revision && serial() === target && access().ready);
     } catch (error) {
-      const prefix = id === "shot-save" ? tr("截图失败：", "Screenshot failed: ") : tr("卸载失败：", "Uninstall failed: ");
+      const prefix = id === "shot-save" ? tr("截图失败：", "Screenshot failed: ")
+        : id === "run" ? tr("执行失败：", "Command failed: ") : tr("卸载失败：", "Uninstall failed: ");
       report(prefix + String(error), true);
     } finally {
       busy.delete(id);
@@ -151,6 +187,24 @@ export function bindAdbControls({
   }
 
   const changed = () => report(tr("目标已变化，操作已取消。", "Target changed. Operation cancelled."), true);
+  get("run").onclick = () => withDevice("run", async (target, valid) => {
+    const cmd = get("cmd").value.trim();
+    if (!cmd) return;
+    if (/(?:^|[\s;&|/'"(`])reboot(?:$|[\s;&|'"()`])/i.test(cmd)) {
+      const answer = await dialog({
+        title: tr("确认重启设备", "Restart device?"), danger: true, okText: tr("重启", "Restart"),
+        text: tr(`设备 ${target} 会断开连接。确定执行 ${cmd}？`, `Device ${target} will disconnect. Run ${cmd}?`),
+      });
+      if (!answer.ok) return;
+      if (!valid() || cmd !== get("cmd").value.trim()) return changed();
+    }
+    log("$ " + cmd);
+    const result = assertAdbResult(await invoke("adb_shell", { serial: target, cmd }));
+    if (result.stdout) log(result.stdout.trimEnd());
+    if (result.stderr) log("[stderr] " + result.stderr.trim());
+    log(tr("退出码 ", "Exit code ") + result.code);
+  });
+
   get("shot-save").onclick = () => withDevice("shot-save", async (target, valid) => {
     const saveTo = await save({
       title: tr("把设备截图存到本机", "Save device screenshot"), defaultPath: "android-shot.png",
@@ -158,7 +212,8 @@ export function bindAdbControls({
     });
     if (!saveTo) return;
     if (!valid()) return changed();
-    const result = await invoke("adb_screenshot", { serial: target, saveTo });
+    const result = assertAdbResult(await invoke("adb_screenshot", { serial: target, saveTo }));
+    if (!(result.bytes > 0)) throw new Error(tr("截图为空", "Empty screenshot"));
     const bytes = result.bytes == null ? "" : " · " + result.bytes + " B";
     report(tr("截图已保存：", "Screenshot saved: ") + (result.path || saveTo) + bytes);
   });
@@ -179,17 +234,19 @@ export function bindAdbControls({
     });
     if (!last.ok) return;
     if (!valid() || name !== pkg()) return changed();
-    const result = await invoke("adb_uninstall", { serial: target, pkg: name });
-    report(name + " · " + (result.text || "OK"));
+    const result = assertAdbResult(await invoke("adb_uninstall", { serial: target, pkg: name }));
+    if (!/^Success\b/im.test(result.text || "")) throw new Error(result.text || tr("设备未确认卸载", "Uninstall not confirmed"));
+    report(name + " · " + result.text);
   });
 
-  get("dev").addEventListener("change", () => { mirror.reset(); render(); });
+  get("dev").addEventListener("change", () => { revision++; mirror.reset(); render(); });
   render();
   return {
     render, mirror,
     update(ok, list = []) {
       available = ok;
       devices = ok ? list : [];
+      if (!access().ready) revision++;
       render();
     },
   };
