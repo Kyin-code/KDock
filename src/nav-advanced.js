@@ -1,6 +1,6 @@
 export const ADVANCED_TABS = new Set([
   "cmds", "kb", "adb", "debug", "scope", "logic", "capture",
-  "chart", "seq", "batch", "calc", "datacalc",
+  "chart", "seq", "batch", "calc", "datacalc", "ocr",
 ]);
 
 const STORAGE_KEY = "kdock_nav_advanced_open";

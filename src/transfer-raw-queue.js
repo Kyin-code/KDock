@@ -24,10 +24,21 @@ export function createAsciiRawQueue({
   const stateOf = (slotId) => {
     let st = slots.get(slotId);
     if (!st) {
-      st = { pending: "", busy: false, epoch: epochOf(slotId), cancelled: false };
+      st = { pending: "", waiters: [], busy: false, epoch: epochOf(slotId), cancelled: false };
       slots.set(slotId, st);
     }
     return st;
+  };
+
+  const settleWaiters = (list, ok, err = null) => {
+    for (const w of list) {
+      try {
+        if (ok) w.onSuccess?.();
+        else w.onError?.(err);
+      } catch {
+        // Isolate caller callback errors from queue drain
+      }
+    }
   };
 
   const isStateCurrent = (slotId, st) => (
@@ -40,24 +51,37 @@ export function createAsciiRawQueue({
     if (st.busy) return;
     st.busy = true;
     let failed = false;
+    let activeWaiters = [];
     try {
       while (st.pending) {
         if (!isStateCurrent(slotId, st) || !isSlotConnected(slotId)) {
+          const dropped = st.waiters.splice(0);
           st.pending = "";
+          settleWaiters(dropped, false, new Error("cancelled"));
           return;
         }
         const chunk = st.pending;
+        activeWaiters = st.waiters.splice(0);
         st.pending = "";
         const isCurrent = () => isStateCurrent(slotId, st) && isSlotConnected(slotId);
-        await send(slotId, chunk, { epoch: st.epoch, isCurrent });
-        if (!isCurrent()) {
+        const res = await send(slotId, chunk, { epoch: st.epoch, isCurrent });
+        if (!isCurrent() || res === false) {
+          const dropped = activeWaiters.concat(st.waiters.splice(0));
+          activeWaiters = [];
           st.pending = "";
+          settleWaiters(dropped, false, new Error("aborted"));
           return;
         }
+        const done = activeWaiters;
+        activeWaiters = [];
+        settleWaiters(done, true);
       }
     } catch (err) {
       failed = true;
+      const dropped = activeWaiters.concat(st.waiters.splice(0));
+      activeWaiters = [];
       st.pending = "";
+      settleWaiters(dropped, false, err);
       if (isStateCurrent(slotId, st)) {
         onError?.(err, slotId, st.epoch);
       }
@@ -94,12 +118,13 @@ export function createAsciiRawQueue({
     advance(slotId) {
       return this.clear(slotId);
     },
-    enqueue(slotId, text, expectedEpoch = null) {
+    enqueue(slotId, text, expectedEpoch = null, hooks = null) {
       if (!slotId || !text) return false;
       if (expectedEpoch != null && epochOf(slotId) !== expectedEpoch) return false;
       if (!isSlotConnected(slotId)) return false;
       const st = stateOf(slotId);
       st.pending += text;
+      if (hooks && (hooks.onSuccess || hooks.onError)) st.waiters.push(hooks);
       void drain(slotId, st);
       return true;
     },
@@ -111,7 +136,9 @@ export function createAsciiRawQueue({
       if (oldSt) {
         oldSt.cancelled = true;
         oldSt.pending = "";
+        const dropped = oldSt.waiters.splice(0);
         slots.delete(slotId);
+        settleWaiters(dropped, false, new Error("cancelled"));
       }
       return nextEpoch;
     },
