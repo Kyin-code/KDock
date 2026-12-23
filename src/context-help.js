@@ -33,6 +33,17 @@ function sectionFor(field) {
   return null;
 }
 
+let summaryModule;
+export async function readHelpSummary(id) {
+  summaryModule ??= import("./help-summaries.js").catch(error => {
+    console.warn("Help summaries unavailable", error);
+    summaryModule = null;
+    return {};
+  });
+  const { summaries, dynamicSummaries } = await summaryModule;
+  return summaries?.[id] || dynamicSummaries?.[id];
+}
+
 export function bindContextHelp({ open, shortcut, english, scale, hideTooltip }) {
   const root = document.getElementById("ui-root");
   const card = document.createElement("aside");
@@ -44,14 +55,8 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
   root.append(card);
   const button = card.querySelector("button");
   let owner, timer, leaveTimer;
-  let summaries;
   const read = async id => {
-    summaries ??= import("./help-summaries.js").then(m => m.summaries).catch(error => {
-      console.warn("Help summaries unavailable", error);
-      summaries = null;
-      return {};
-    });
-    const pair = (await summaries)[id];
+    const pair = await readHelpSummary(id);
     return pair?.[english() ? 1 : 0];
   };
   function dismiss() {
