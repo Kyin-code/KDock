@@ -8,6 +8,85 @@
  *   and connection generation changes (`connGen` + `listSeq`).
  */
 
+const VALID_FILES_NET_MODES = new Set(["ftp", "ftps", "ftps_implicit", "tftp"]);
+const FILES_NET_PREF_IDS = ["fl-mode", "fl-net-host", "fl-net-port", "fl-net-user"];
+const FILES_TFTP_PREF_IDS = ["fl-tftp-root", "fl-tftp-port", "fl-tftp-write"];
+
+export function shouldReplayFilesColdAction(before, after) {
+  return Boolean(
+    before
+    && after
+    && before.tab === "files"
+    && after.tab === "files"
+    && before.visitGen === after.visitGen
+    && before.editGen === after.editGen
+    && before.mode === after.mode
+    && before.target === after.target
+    && before.tftpTarget === after.tftpTarget
+  );
+}
+
+export function shouldReplayFilesColdChange(before, after) {
+  return Boolean(
+    before
+    && after
+    && before.tab === "files"
+    && after.tab === "files"
+    && before.visitGen === after.visitGen
+    && before.ctrlGen === after.ctrlGen
+  );
+}
+
+export function shouldRunFilesOnShow(visitGen, currentVisitGen, currentTab) {
+  return visitGen === currentVisitGen && currentTab === "files";
+}
+
+/**
+ * Atomically restores saved network (`kdock_fl_net`) and built-in TFTP (`kdock_tftp`)
+ * preference groups so HTML default values (such as `#fl-net-host="192.168.1.100"` or
+ * `#fl-tftp-port="69"`) never block restoring persisted settings, while avoiding mixing
+ * old preferences into any group the user already edited during cold load.
+ */
+export function applyFilesPrefs({
+  netPrefs = null,
+  tftpPrefs = null,
+  els = {},
+  userEditedIds = null,
+  switchPaneMode = null,
+} = {}) {
+  const edited = userEditedIds instanceof Set ? userEditedIds : new Set(userEditedIds || []);
+  const netGroupEdited = FILES_NET_PREF_IDS.some((id) => edited.has(id));
+  const tftpGroupEdited = FILES_TFTP_PREF_IDS.some((id) => edited.has(id));
+
+  if (netPrefs && typeof netPrefs === "object" && VALID_FILES_NET_MODES.has(netPrefs.proto) && !netGroupEdited) {
+    if (els.mode) els.mode.value = netPrefs.proto;
+    if (typeof switchPaneMode === "function") switchPaneMode("fl", netPrefs.proto);
+    if (els.netHost && typeof netPrefs.host === "string" && netPrefs.host.trim()) {
+      els.netHost.value = netPrefs.host.trim();
+    }
+    if (els.netPort && netPrefs.port != null) {
+      els.netPort.value = String(netPrefs.port).trim();
+    }
+    if (els.netUser && typeof netPrefs.user === "string") {
+      els.netUser.value = netPrefs.user.trim();
+    }
+  } else if (els.mode && edited.has("fl-mode") && typeof switchPaneMode === "function") {
+    switchPaneMode("fl", els.mode.value);
+  }
+
+  if (tftpPrefs && typeof tftpPrefs === "object" && !tftpGroupEdited) {
+    if (els.tftpRoot && typeof tftpPrefs.root === "string" && tftpPrefs.root.trim()) {
+      els.tftpRoot.value = tftpPrefs.root.trim();
+    }
+    if (els.tftpPort && tftpPrefs.port != null && String(tftpPrefs.port).trim() !== "") {
+      els.tftpPort.value = String(tftpPrefs.port).trim();
+    }
+    if (els.tftpWrite && typeof tftpPrefs.write === "boolean") {
+      els.tftpWrite.checked = tftpPrefs.write;
+    }
+  }
+}
+
 export function createFilesContextGuard() {
   let connGen = 0;
   let listSeq = 0;
@@ -116,6 +195,10 @@ export function createTftpServerController({
   let runningSnap = null;
   let confirmedWriteKey = "";
   let pendingStart = false;
+  let inFlightOp = false;
+  let stopEventSeenInFlight = false;
+  let lastStopFailed = false;
+  let pendingStopEvents = 0;
   let queue = Promise.resolve();
 
   const writeKeyOf = (snap) => `${snap.root}|${snap.port}`;
@@ -171,6 +254,7 @@ export function createTftpServerController({
       }
     }
     let r;
+    inFlightOp = true;
     try {
       r = await invoke("tftp_server_start", {
         root: snap.root,
@@ -178,7 +262,9 @@ export function createTftpServerController({
         allowWrite: snap.allowWrite,
       });
     } catch (e) {
+      inFlightOp = false;
       running = false;
+      lastStopFailed = false;
       runningSnap = null;
       confirmedWriteKey = "";
       safe(onState, `${en("启动失败: ")}${e}`, "err", false);
@@ -191,9 +277,13 @@ export function createTftpServerController({
     const afterStart = readSnapshot();
     // If user unchecked Allow writes while start was in-flight, stop immediately so no silent writable server remains.
     if (snap.allowWrite && !afterStart.allowWrite) {
+      stopEventSeenInFlight = false;
       try {
         await invoke("tftp_server_stop");
+        inFlightOp = false;
         running = false;
+        lastStopFailed = false;
+        if (!stopEventSeenInFlight) pendingStopEvents += 1;
         runningSnap = null;
         confirmedWriteKey = "";
         safe(onState, en("已停止（启动期间取消了写入授权）"), "", false);
@@ -201,7 +291,9 @@ export function createTftpServerController({
         syncWarn();
         return { ok: false, reason: "write-revoked-in-flight" };
       } catch (stopErr) {
+        inFlightOp = false;
         running = true;
+        lastStopFailed = true;
         runningSnap = Object.freeze({ root: actualRoot, port: actualPort, allowWrite: true });
         safe(onState, `${en("停止失败，写入仍开启")} · UDP ${actualPort}`, "err", true);
         safe(onToast, `${en("撤销写入后停止 TFTP 失败：")}${stopErr}`, true);
@@ -209,7 +301,9 @@ export function createTftpServerController({
         return { ok: false, reason: "stop-failed", error: String(stopErr) };
       }
     }
+    inFlightOp = false;
     running = true;
+    lastStopFailed = false;
     runningSnap = Object.freeze({ root: actualRoot, port: actualPort, allowWrite: snap.allowWrite });
     // Isolate local preference persistence and notification errors from the running server state.
     safe(onPersist, { root: actualRoot, port: actualPort, write: snap.allowWrite });
@@ -223,26 +317,99 @@ export function createTftpServerController({
 
   async function doStopInternal() {
     if (!running) {
+      lastStopFailed = false;
       runningSnap = null;
       confirmedWriteKey = "";
       safe(onState, en("未启动"), "", false);
       syncWarn();
       return { ok: true };
     }
+    inFlightOp = true;
+    stopEventSeenInFlight = false;
     try {
       await invoke("tftp_server_stop");
+      inFlightOp = false;
       running = false;
+      lastStopFailed = false;
+      if (!stopEventSeenInFlight) pendingStopEvents += 1;
       runningSnap = null;
       confirmedWriteKey = "";
       safe(onState, en("未启动"), "", false);
       syncWarn();
       return { ok: true };
     } catch (e) {
+      inFlightOp = false;
+      lastStopFailed = true;
       safe(onState, `${en("停止失败: ")}${e}`, "err", true);
       safe(onToast, String(e), true);
       syncWarn();
       return { ok: false, reason: "stop-failed", error: String(e) };
     }
+  }
+
+  function onExternalState(payload) {
+    const p = payload && typeof payload === "object" ? payload : {};
+    const extRunning = Boolean(p.running);
+    const extPort = Number(p.port) || runningSnap?.port || Number(readSnapshot().port) || 69;
+    const extRoot = String(p.root || runningSnap?.root || readSnapshot().root || "");
+    const extAllowWrite = typeof p.allowWrite === "boolean"
+      ? p.allowWrite
+      : (typeof p.write === "boolean" ? p.write : Boolean(runningSnap?.allowWrite));
+
+    if (inFlightOp) {
+      if (!extRunning) stopEventSeenInFlight = true;
+      syncWarn();
+      return { ignored: true, reason: "in-flight" };
+    }
+    if (extRunning) {
+      if (running) {
+        if (!runningSnap) {
+          runningSnap = Object.freeze({ root: extRoot, port: extPort, allowWrite: extAllowWrite });
+        } else if (typeof p.allowWrite === "boolean" || typeof p.write === "boolean") {
+          runningSnap = Object.freeze({
+            root: extRoot || runningSnap.root,
+            port: extPort || runningSnap.port,
+            allowWrite: Boolean(runningSnap.allowWrite || extAllowWrite),
+          });
+        }
+        if (!lastStopFailed) {
+          const modeTag = runningSnap.allowWrite ? en("允许写入") : en("只读");
+          safe(onState, `${en("已启动")} · ${modeTag} · UDP ${runningSnap.port} · ${runningSnap.root}`, "ok", true);
+        }
+        syncWarn();
+        return { applied: true, running: true };
+      }
+      running = true;
+      lastStopFailed = false;
+      runningSnap = Object.freeze({ root: extRoot, port: extPort, allowWrite: extAllowWrite });
+      const modeTag = runningSnap.allowWrite ? en("允许写入") : en("只读");
+      safe(onState, `${en("已启动")} · ${modeTag} · UDP ${runningSnap.port} · ${runningSnap.root}`, "ok", true);
+      syncWarn();
+      return { applied: true, running: true };
+    }
+
+    if (running) {
+      if (pendingStopEvents > 0) {
+        pendingStopEvents -= 1;
+        syncWarn();
+        return { ignored: true, reason: "stale-stop-event" };
+      }
+      const matchesPort = p.port == null || Number(p.port) === runningSnap?.port;
+      const matchesRoot = !p.root || String(p.root) === runningSnap?.root;
+      if (lastStopFailed || !matchesPort || !matchesRoot) {
+        syncWarn();
+        return { ignored: true, reason: "stale-stop-mismatch" };
+      }
+    } else if (pendingStopEvents > 0) {
+      pendingStopEvents -= 1;
+    }
+    running = false;
+    lastStopFailed = false;
+    runningSnap = null;
+    confirmedWriteKey = "";
+    safe(onState, en("未启动"), "", false);
+    syncWarn();
+    return { applied: true, running: false };
   }
 
   return {
@@ -280,6 +447,7 @@ export function createTftpServerController({
       }
       return Promise.resolve({ ok: true, deferred: true });
     },
+    onExternalState,
     invalidateConfirmation,
     isRunning: () => running,
     runningSnapshot: () => runningSnap,
