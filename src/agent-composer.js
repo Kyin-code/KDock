@@ -101,7 +101,9 @@ export function bindAgentComposer(deps) {
     trigger.setAttribute("aria-controls", menu.id);
     menu.setAttribute("aria-labelledby", trigger.id);
     wrap.append(trigger);
-    (el("ui-root") || document.body).append(menu);
+    // Keep menus inside their owning Top-Layer <dialog> when rendered inside one.
+    const menuHost = wrap.closest("dialog") || el("ui-root") || document.body;
+    menuHost.append(menu);
     wrap.classList.add("agselect-ready");
     const entry = { select, wrap, trigger, menu, level, getDescriptions };
     policySelects.push(entry);
@@ -115,6 +117,13 @@ export function bindAgentComposer(deps) {
       select.dispatchEvent(new Event("change", { bubbles: true }));
     };
     menu.onkeydown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closePolicyMenus();
+        trigger.focus({ preventScroll: true });
+        return;
+      }
       if (event.key === "Tab") {
         closePolicyMenus();
         trigger.focus({preventScroll:true});

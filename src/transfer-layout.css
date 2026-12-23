@@ -1,4 +1,45 @@
 .xfer-terminal-host :is(.toolbar, .txpane) { position: relative; }
+
+/* Single unified horizontal splitter between log canvas and bottom send deck */
+.xfer-splitter {
+  position: relative;
+  flex: 0 0 auto;
+  height: 7px;
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+  background: transparent;
+  z-index: 3;
+}
+.xfer-splitter::before {
+  content: "";
+  position: absolute;
+  inset: 3px 0 auto;
+  height: 1px;
+  background: var(--surface-line);
+  transition: background 0.14s ease, height 0.14s ease;
+}
+.xfer-splitter::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 2px;
+  width: 34px;
+  height: 3px;
+  transform: translateX(-50%);
+  border-radius: 999px;
+  background: color-mix(in srgb, hsl(var(--muted-foreground)) 35%, transparent);
+  transition: background 0.14s ease, width 0.14s ease;
+}
+.xfer-splitter:is(:hover, :focus-visible, .dragging)::before {
+  background: hsl(var(--primary) / 0.72);
+}
+.xfer-splitter:is(:hover, :focus-visible, .dragging)::after {
+  width: 52px;
+  background: hsl(var(--primary));
+}
+.xfer-splitter:focus-visible { outline: none; }
+
 .xfer-edge {
   position: absolute;
   inset-inline: 0;
@@ -8,8 +49,6 @@
   touch-action: none;
   user-select: none;
 }
-#rx-edge, #tx-edge { top: -5px; }
-.xfer-terminal-host .rxgrip { cursor: row-resize; touch-action: none; }
 .xfer-edge:is(:hover, :focus-visible, .dragging)::after {
   content: "";
   position: absolute;

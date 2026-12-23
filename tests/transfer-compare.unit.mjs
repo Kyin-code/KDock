@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import {
   buildDisplayRows,
   computeTextDiffJs,
+  parseTimestampAndDirection,
   stripLeadingTimestamp,
+  stripTimestampKeepDirection,
 } from "../src/transfer-compare.js";
+import { formatRawPacketLines } from "../src/transfer-log.js";
 
 // 1. 时间戳前缀识别：不误伤 [SFUD] / [main] 等普通日志标签
 {
@@ -122,4 +125,45 @@ import {
   assert.equal(insensitive.blocks[0].rows[1].kind, "mod");
 }
 
-console.log(JSON.stringify({ ok: true, tests: 6 }));
+// 7. Phase 2A: 忽略时间戳绝不抹平 TX/RX 方向差异（时间与方向拆分比对）
+{
+  assert.equal(stripTimestampKeepDirection("[17:40:42.280 RX] AT+VER"), "[RX] AT+VER");
+  assert.equal(stripTimestampKeepDirection("[17:40:42.280 TX] AT+VER"), "[TX] AT+VER");
+  assert.equal(stripTimestampKeepDirection("[17:40:42.280] [TX] AT+VER"), "[TX] AT+VER");
+  const parsed = parseTimestampAndDirection("[17:40:42.280 RX] ping");
+  assert.equal(parsed.dir, "RX");
+  assert.equal(parsed.rest, "ping");
+
+  const left = "[04:50:01.100 RX] HELLO\n[04:50:01.200 TX] PING";
+  const right = "[04:51:09.999 TX] HELLO\n[04:51:10.005 TX] PING";
+  const res = computeTextDiffJs(left, right, { ignoreTimestamps: true });
+  assert.equal(res.identical, false, "TX vs RX must NEVER be flattened when ignoring timestamps");
+  assert.equal(res.modified, 1);
+  const modRow = res.blocks[0].rows[0];
+  assert.equal(modRow.kind, "mod");
+  assert.ok(modRow.leftSegments.some((s) => s.changed && s.text.includes("RX")), "RX direction diff must be highlighted");
+  assert.ok(modRow.rightSegments.some((s) => s.changed && s.text.includes("TX")), "TX direction diff must be highlighted");
+  assert.equal(modRow.leftSegments[0].changed, false, "timestamp itself stays unhighlighted");
+  assert.equal(res.blocks[0].rows[1].kind, "equal", "same-direction TX lines match when ignoring timestamps");
+}
+
+// 8. Phase 2A: 原始报文比对保留空行、CR/LF、原始 HEX 与本端 TX / 对端 RX 区分
+{
+  const fmt = (ms) => `00:00:0${Math.floor(ms / 1000)}.000`;
+  const leftRaw = formatRawPacketLines([
+    { dir: "TX", ts_ms: 1000, text: "AT\r\n", hex: "41 54 0D 0A" },
+    { dir: "RX", ts_ms: 2000, text: "OK\r\n\r\nREADY\r\n", hex: "4F 4B 0D 0A 0D 0A 52 45 41 44 59 0D 0A" },
+  ], { fmtTs: fmt }).join("\n");
+  const rightRaw = formatRawPacketLines([
+    { dir: "RX", ts_ms: 5000, text: "AT\n", hex: "41 54 0A" },
+    { dir: "RX", ts_ms: 6000, text: "OK\r\nREADY\r\n", hex: "4F 4B 0D 0A 52 45 41 44 59 0D 0A" },
+  ], { fmtTs: fmt }).join("\n");
+
+  assert.match(leftRaw, /\[TX\] AT␍␊  \|  41 54 0D 0A/);
+  assert.match(leftRaw, /\[RX ·\] ␍␊/, "genuine blank line in raw packet diff must be preserved");
+  const diff = computeTextDiffJs(leftRaw, rightRaw, { ignoreTimestamps: true });
+  assert.equal(diff.identical, false, "TX vs RX, CRLF vs LF, HEX, and blank-line differences must be detected");
+  assert.ok(diff.modified >= 1 && diff.deleted >= 1, "raw diff detects direction/EOL/HEX change and missing blank line");
+}
+
+console.log(JSON.stringify({ ok: true, tests: 8 }));

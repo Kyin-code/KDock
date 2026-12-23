@@ -1,0 +1,468 @@
+/* ==========================================================================
+   KDock Unified Primitives — Flat-Crisp Controls, 5-Dialog System & Focus Rings
+   Replaces the legacy bottom Tactile override patch with clean hairline depth,
+   unified 4-tier radii, 3-tier heights, and accessible :focus-visible styling.
+   ========================================================================== */
+
+:root {
+  --ctl-inp-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.16);
+  --ctl-btn-bg: var(--surface-2);
+  --ctl-btn-hover: var(--surface-3);
+  --ctl-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ctl-chk-bg: color-mix(in srgb, var(--surface-2) 88%, var(--surface-3));
+  --ctl-chk-border: hsl(var(--foreground) / 0.28);
+  --ctl-chk-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.24);
+  --ctl-pri-bg: hsl(var(--primary));
+  --focus-ring: 0 0 0 2px var(--surface-1), 0 0 0 4px hsl(var(--primary) / 0.65);
+}
+
+:root[data-resolved-theme="light"] {
+  --ctl-inp-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.04);
+  --ctl-btn-bg: var(--surface-2);
+  --ctl-btn-hover: var(--surface-3);
+  --ctl-btn-shadow: 0 1px 1px rgba(15, 23, 42, 0.04);
+  --ctl-chk-bg: var(--surface-2);
+  --ctl-chk-border: hsl(var(--foreground) / 0.28);
+  --ctl-chk-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.06);
+}
+
+/* ── Unified Text / Number / Search / Password Inputs, Selects & Textareas ── */
+input[type="text"],
+input[type="search"],
+input[type="number"],
+input[type="password"],
+input:not([type]),
+select,
+.ssh-recent,
+textarea {
+  box-shadow: var(--ctl-inp-shadow);
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+input[type="text"]:hover:not(:disabled):not(:focus),
+input[type="search"]:hover:not(:disabled):not(:focus),
+input[type="number"]:hover:not(:disabled):not(:focus),
+input[type="password"]:hover:not(:disabled):not(:focus),
+input:not([type]):hover:not(:disabled):not(:focus),
+select:hover:not(:disabled):not(:focus),
+textarea:hover:not(:disabled):not(:focus) {
+  border-color: hsl(var(--primary) / 0.45);
+}
+
+input[type="text"]:focus,
+input[type="search"]:focus,
+input[type="number"]:focus,
+input[type="password"]:focus,
+input:not([type]):focus,
+select:focus,
+textarea:focus {
+  outline: none;
+  border-color: hsl(var(--primary));
+  box-shadow: var(--ctl-inp-shadow), 0 0 0 3px hsl(var(--primary) / 0.16);
+}
+
+/* ── Unified Custom Checkboxes (No appearance:auto conflicts across pages) ── */
+input[type="checkbox"]:not(.sw) {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1.25px solid var(--ctl-chk-border);
+  background: var(--ctl-chk-bg);
+  box-shadow: var(--ctl-chk-shadow);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+input[type="checkbox"]:not(.sw)::after {
+  content: "";
+  width: 4.5px;
+  height: 8.5px;
+  margin-top: -1.5px;
+  border-right: 2px solid hsl(var(--primary-foreground));
+  border-bottom: 2px solid hsl(var(--primary-foreground));
+  transform: rotate(42deg) scale(0.35);
+  opacity: 0;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.12s ease;
+}
+
+input[type="checkbox"]:not(.sw):not(:checked):hover:not(:disabled),
+.chk:hover input[type="checkbox"]:not(.sw):not(:checked):not(:disabled) {
+  border-color: hsl(var(--primary) / 0.68);
+  background: color-mix(in srgb, hsl(var(--primary)) 8%, var(--ctl-chk-bg));
+}
+
+input[type="checkbox"]:not(.sw):active:not(:disabled),
+.chk:active input[type="checkbox"]:not(.sw):not(:disabled) {
+  transform: scale(0.9);
+}
+
+input[type="checkbox"]:not(.sw):checked {
+  background: var(--ctl-pri-bg);
+  border-color: hsl(var(--primary));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+input[type="checkbox"]:not(.sw):checked::after {
+  transform: rotate(42deg) scale(1);
+  opacity: 1;
+}
+
+input[type="checkbox"]:not(.sw):checked:hover:not(:disabled),
+.chk:hover input[type="checkbox"]:not(.sw):checked:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+input[type="checkbox"]:not(.sw):focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+input[type="checkbox"]:not(.sw):disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  filter: saturate(0.4);
+}
+
+/* Keep hidden input inside .ts-switch invisible and 1x1 */
+.ts-switch > input[type="checkbox"] {
+  position: absolute;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0 !important;
+  border: 0 !important;
+  pointer-events: none;
+}
+
+.chk { transition: color 0.14s ease; }
+.chk:hover,
+.chk:has(input:checked) { color: hsl(var(--foreground)); }
+
+/* ── Unified Custom Radio Buttons ── */
+input[type="radio"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.25px solid var(--ctl-chk-border);
+  background: var(--ctl-chk-bg);
+  box-shadow: var(--ctl-chk-shadow);
+  cursor: pointer;
+  vertical-align: middle;
+  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+input[type="radio"]::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: hsl(var(--primary-foreground));
+  transform: scale(0);
+  opacity: 0;
+  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.12s ease;
+}
+
+input[type="radio"]:not(:checked):hover:not(:disabled) { border-color: hsl(var(--primary) / 0.68); }
+input[type="radio"]:active:not(:disabled) { transform: scale(0.9); }
+
+input[type="radio"]:checked {
+  background: var(--ctl-pri-bg);
+  border-color: hsl(var(--primary));
+}
+
+input[type="radio"]:checked::after {
+  transform: scale(1);
+  opacity: 1;
+}
+
+input[type="radio"]:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.seg > label input[type="radio"] { display: none; }
+
+/* ── Unified Range Sliders ── */
+input[type="range"] {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--sw-track-border);
+  background:
+    linear-gradient(90deg, hsl(var(--primary)) 0%, hsl(var(--primary)) var(--range-pct, 0%), transparent var(--range-pct, 0%)),
+    var(--sw-track-off);
+  box-shadow: var(--sw-track-shadow);
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+input[type="range"]:hover:not(:disabled) { border-color: hsl(var(--primary) / 0.55); }
+input[type="range"]:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 15px;
+  height: 15px;
+  border-radius: var(--radius-pill);
+  border: 2px solid hsl(var(--primary));
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+  cursor: grab;
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.15s ease;
+}
+
+input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb {
+  transform: scale(1.1);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.28), 0 0 0 3px hsl(var(--primary) / 0.18);
+}
+
+input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
+  cursor: grabbing;
+  transform: scale(1.15);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30), 0 0 0 5px hsl(var(--primary) / 0.24);
+}
+
+/* ── Flat-Crisp Buttons (Single source of truth: 28 / 32 / 36px; 4-tier radii) ── */
+.btn {
+  height: var(--ctl-h-md);
+  padding: 0 14px;
+  border-radius: var(--radius-md);
+  background: var(--ctl-btn-bg);
+  box-shadow: var(--ctl-btn-shadow);
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, transform 0.08s ease, color 0.14s ease;
+}
+
+.btn.small { height: var(--ctl-h-sm); padding: 0 11px; font-size: 12px; border-radius: var(--radius-md); }
+.btn.lg { height: var(--ctl-h-lg); padding: 0 16px; border-radius: var(--radius-md); }
+.btn.tiny { height: 22px; padding: 0 8px; font-size: 11px; border-radius: var(--radius-sm); }
+
+/* Keep compact micro-button exceptions from being stretched by global .btn.small */
+.cardtitle .btn.small { height: 25px; }
+#rt-log-clear { height: 26px; }
+.cmdgrp .btn { height: 22px; }
+
+/* Ensure every standard <select> keeps unified custom chevron without outranking page overrides */
+:where(select:not(.list):not([multiple]):not([size])) {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, hsl(var(--muted-foreground)) 50%),
+                    linear-gradient(135deg, hsl(var(--muted-foreground)) 50%, transparent 50%);
+  background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--ctl-btn-hover);
+  border-color: hsl(var(--primary) / 0.42);
+}
+
+.btn:active:not(:disabled),
+.cmp-btn:active:not(:disabled),
+.cmp-pill:active:not(:disabled),
+.sms-filter:active:not(:disabled) {
+  transform: translateY(0.5px) scale(0.985);
+}
+
+.btn.primary,
+.btn.primary:hover:not(:disabled) {
+  background: hsl(var(--primary));
+  border-color: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.16), 0 1px 2px hsl(0 0% 0% / 0.12);
+  filter: none;
+}
+
+.btn.primary:hover:not(:disabled) {
+  border-color: hsl(var(--primary-foreground) / 0.36);
+  filter: brightness(1.05);
+}
+
+.btn.danger {
+  background: hsl(var(--destructive) / 0.08);
+  border-color: hsl(var(--destructive) / 0.34);
+  box-shadow: none;
+}
+
+.btn.danger:hover:not(:disabled) {
+  background: hsl(var(--destructive) / 0.15);
+  border-color: hsl(var(--destructive) / 0.68);
+}
+
+.btn.connected {
+  box-shadow: inset 0 0 0 1px hsl(var(--success) / 0.24);
+}
+
+/* ── Recessed Segmented Controls (.seg) ── */
+.seg {
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--surface-line-soft);
+  background: var(--sw-track-off);
+  box-shadow: none;
+}
+
+.seg > label {
+  padding: 3px 10px;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.seg > label:hover:not(:has(input:checked)) {
+  color: hsl(var(--foreground));
+  background: hsl(var(--foreground) / 0.05);
+}
+
+.seg > label:has(input:checked) {
+  background: color-mix(in srgb, hsl(var(--primary)) 12%, var(--surface-1));
+  color: hsl(var(--foreground));
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px hsl(var(--primary) / 0.36);
+}
+
+/* ── Collapsible Disclosures (<details>) ── */
+.adv > summary,
+.more > summary {
+  border-radius: var(--radius-sm);
+  padding: 4px 6px;
+  margin-left: -6px;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.adv > summary:hover,
+.more > summary:hover {
+  color: hsl(var(--foreground));
+  background: hsl(var(--foreground) / 0.05);
+}
+
+/* ── Unified 5-Dialog Primitives (.modal, .kdmodal, .dlgbox, #ag-approval-center, <dialog>) ── */
+.modal { z-index: var(--z-modal); }
+#ag-dlg,
+#app-update-dlg,
+.kdmodal { z-index: var(--z-overlay-modal); }
+
+:is(.modalbox, .dlgbox, .kdbox, #settings-modal .modalbox, #help-modal .modalbox) {
+  border-radius: var(--dialog-radius);
+  border: 1px solid var(--surface-line);
+  box-shadow: var(--shadow-2), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.dlgclose {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: var(--radius-md);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+/* ── Universal Accessible :focus-visible Coverage (Fixes all 19 outline:none targets) ── */
+:is(button, a, [tabindex], summary, input, select, textarea):focus-visible {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 2px;
+}
+
+:is(input[type="text"], input[type="search"], input[type="number"], input[type="password"], input:not([type]), select, textarea):focus-visible {
+  outline: none;
+  border-color: hsl(var(--primary));
+  box-shadow: var(--ctl-inp-shadow), 0 0 0 3px hsl(var(--primary) / 0.22);
+}
+
+.btn:focus-visible,
+.cmp-btn:focus-visible,
+.cmp-pill:focus-visible,
+.sms-tab:focus-visible,
+.sms-filter:focus-visible,
+.ts-card:focus-visible,
+.ts-atm-card:focus-visible,
+.ts-anchor-btn:focus-visible,
+.seg > label:has(input:focus-visible) {
+  outline: 2px solid hsl(var(--primary));
+  outline-offset: 2px;
+}
+
+/* Flush / borderless interactive containers use inset focus rings */
+.rx:focus-visible,
+#la-canvas:focus-visible,
+.rtcanvas:focus-visible {
+  outline: 2px solid hsl(var(--primary) / 0.72);
+  outline-offset: -2px;
+}
+
+.kblocation:focus-visible {
+  outline: 2px solid hsl(var(--primary) / 0.75);
+  outline-offset: 1px;
+  border-color: hsl(var(--primary) / 0.55);
+}
+
+.kbaddresseditor:focus-within,
+#kb-address-editor:focus-within,
+.helpsearch:focus-within {
+  border-color: hsl(var(--primary));
+  box-shadow: 0 0 0 2px hsl(var(--primary) / 0.18);
+}
+
+.ch-parampane input.ch-name:focus-visible {
+  outline: 2px solid hsl(var(--primary) / 0.7);
+  outline-offset: 1px;
+}
+
+input.calcout:focus-visible {
+  outline: none;
+  box-shadow: inset 0 -2px 0 hsl(var(--primary));
+}
+
+.sms-search:focus-visible,
+.sms-field select:focus-visible,
+.sms-codearea:focus-visible {
+  outline: none;
+  border-color: hsl(var(--primary));
+  box-shadow: 0 0 0 3px hsl(var(--primary) / 0.18);
+}
+
+/* ── Refined Scrollbars ── */
+::-webkit-scrollbar { width: 9px; height: 9px; }
+::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-pill);
+  border: 2px solid transparent;
+  background: hsl(var(--muted-foreground) / 0.28);
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.48);
+  background-clip: content-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  input[type="checkbox"]:not(.sw),
+  input[type="checkbox"]:not(.sw)::after,
+  input[type="radio"],
+  input[type="radio"]::after,
+  input[type="range"]::-webkit-slider-thumb,
+  .btn,
+  .seg > label {
+    transition: none !important;
+  }
+}

@@ -6,8 +6,16 @@ import {
   clearTransferEntries,
   completeTransferTail,
   createLiveTimestampGuard,
+  flushPausedTransferQueue,
+  formatDeltaMs,
   formatHexDump,
+  formatRawPacketLines,
   joinTransferHex,
+  recordPausedTransferData,
+  recordPausedTransferTail,
+  renderVisibleControlsHtml,
+  resolveSlotClearAction,
+  splitTransferFrameLines,
   splitTransferLines,
   updateTransferTail,
 } from "../src/transfer-log.js";
@@ -27,6 +35,7 @@ import {
   writeStoredTransferPrefs,
 } from "../src/transfer-prefs.js";
 import { terminalKeySequence, terminalPastePayload } from "../src/terminal-keys.js";
+import { createAsciiRawQueue, createTransferEnterGuard } from "../src/transfer-raw-queue.js";
 
 const mainSource = await readFile(new URL("../src/main.js", import.meta.url), "utf8");
 assert.doesNotMatch(
@@ -382,10 +391,36 @@ function feed(text) {
     ["a", "", "b"],
     "LF followed by CRLF preserves the blank line between them",
   );
+  // Phase 2A frame-first rendering: splitTransferFrameLines preserves genuine blank lines & EOL tokens,
+  // while lineRows stamps timestamps/direction only on i === 0 and indents continuation rows (.rx-cont).
+  assert.deepEqual(
+    splitTransferFrameLines("a\r\n\r\nb\r\n"),
+    [
+      { text: "a", eol: "\r\n" },
+      { text: "", eol: "\r\n" },
+      { text: "b", eol: "\r\n" },
+    ],
+    "splitTransferFrameLines must preserve genuine internal blank lines and EOL tokens",
+  );
+  assert.deepEqual(
+    splitTransferFrameLines("\r\n"),
+    [{ text: "", eol: "\r\n" }],
+    "standalone blank line frame must not be swallowed",
+  );
+  assert.equal(formatDeltaMs(0), "+0ms");
+  assert.equal(formatDeltaMs(42), "+42ms");
+  assert.equal(formatDeltaMs(1500), "+1.50s");
+  assert.equal(formatDeltaMs(125000), "+2m05s");
+  assert.match(renderVisibleControlsHtml("AT\0", "\r\n"), /␀.*␍␊/, "visible control mode must reveal NUL and CRLF");
   assert.match(
     mainSource,
-    /entryLines\(e\)\.filter\(Boolean\)\.map\(/,
-    "lineRows must not stamp timestamp/direction prefixes onto empty lines",
+    /const frameLines = splitTransferFrameLines\(rawText\);[\s\S]{0,650}if \(i === 0\) \{\s*return logRowHtml\(no, pfx \+ html/,
+    "lineRows must use splitTransferFrameLines and stamp timestamp/direction prefix only on the first row (i === 0)",
+  );
+  assert.match(
+    mainSource,
+    /class="rxline rx-cont/,
+    "multi-line continuation rows must render indented .rx-cont without duplicating timestamps",
   );
 }
 
@@ -563,6 +598,338 @@ function feed(text) {
   assert.equal(netErr.level, "error");
   assert.equal(netErr.title, "连接失败");
   assert.equal(netErr.suggestRefreshPorts, false);
+}
+
+{
+  // P0-1: ASCII raw queue must isolate per connection slot, preserve same-slot order
+  // across delayed acks, and drop queued input on disconnect without redirecting.
+  const sent = [];
+  const connected = new Set([1, 2]);
+  const resolvers = [];
+  const queue = createAsciiRawQueue({
+    isSlotConnected: (slotId) => connected.has(slotId),
+    send: (slotId, chunk) => new Promise((resolve) => {
+      sent.push({ slotId, chunk });
+      resolvers.push({ slotId, chunk, resolve });
+    }),
+  });
+
+  // Slot 1 starts sending "a" (delayed ack); while in-flight, queue "b" and "c" on slot 1,
+  // and switch to slot 2 to send "x".
+  assert.equal(queue.enqueue(1, "a"), true);
+  assert.equal(queue.enqueue(1, "b"), true);
+  assert.equal(queue.enqueue(1, "c"), true);
+  assert.equal(queue.enqueue(2, "x"), true);
+
+  assert.deepEqual(sent, [
+    { slotId: 1, chunk: "a" },
+    { slotId: 2, chunk: "x" },
+  ], "slot 2 must not wait on slot 1 and must not absorb slot 1 queued text");
+
+  // Resolve slot 1 first ack -> slot 1 drains coalesced "bc" on slot 1 only.
+  resolvers.shift().resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(sent, [
+    { slotId: 1, chunk: "a" },
+    { slotId: 2, chunk: "x" },
+    { slotId: 1, chunk: "bc" },
+  ], "slot 1 follow-up chunk must stay ordered on slot 1");
+
+  // Queue another chunk on slot 1 while "bc" is in-flight, then disconnect slot 1.
+  assert.equal(queue.enqueue(1, "d"), true);
+  assert.equal(queue.pendingText(1), "d");
+  connected.delete(1);
+  queue.clear(1);
+  assert.equal(queue.pendingText(1), "");
+  assert.equal(queue.enqueue(1, "e"), false, "disconnected slot must reject new enqueues");
+
+  // Finish all remaining in-flight promises; neither "d" nor "e" may ever send or redirect to slot 2.
+  while (resolvers.length) resolvers.shift().resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(sent, [
+    { slotId: 1, chunk: "a" },
+    { slotId: 2, chunk: "x" },
+    { slotId: 1, chunk: "bc" },
+  ], "disconnecting slot 1 must drop pending chunks and never redirect to slot 2");
+}
+
+{
+  // P0-1 Round 2: same-slot disconnect + fast reconnect while old send A is still in-flight.
+  // Case 1: old A resolves late -> must not clear or block new input B/C, and old A isCurrent() is false.
+  const sent = [];
+  const connected = new Set([1]);
+  const pendingCalls = [];
+  const errors = [];
+  const queue = createAsciiRawQueue({
+    isSlotConnected: (slotId) => connected.has(slotId),
+    send: (slotId, chunk, meta) => new Promise((resolve, reject) => {
+      const rec = { slotId, chunk, meta, resolve, reject };
+      sent.push({ slotId, chunk, epoch: meta.epoch });
+      pendingCalls.push(rec);
+    }),
+    onError: (err, slotId, epoch) => errors.push({ msg: err.message, slotId, epoch }),
+  });
+
+  const gen1 = queue.generation(1);
+  assert.equal(queue.enqueue(1, "oldA"), true);
+  assert.equal(pendingCalls.length, 1);
+  const callOldA = pendingCalls[0];
+  assert.equal(callOldA.meta.isCurrent(), true);
+
+  // Disconnect then immediately reconnect slot 1 while oldA is still unresolved.
+  connected.delete(1);
+  const gen2 = queue.clear(1);
+  assert.ok(gen2 > gen1, "clear() must advance slot epoch");
+  assert.equal(callOldA.meta.isCurrent(), false, "old in-flight send must immediately see isCurrent() === false after clear");
+
+  connected.add(1);
+  assert.equal(queue.enqueue(1, "newB"), true);
+  assert.equal(queue.enqueue(1, "newC"), true);
+  assert.equal(pendingCalls.length, 2, "reconnected slot must immediately start new send without waiting on cancelled oldA");
+  const callNewB = pendingCalls[1];
+  assert.equal(callNewB.chunk, "newB");
+  assert.equal(callNewB.meta.epoch, gen2);
+  assert.equal(queue.pendingText(1), "newC");
+
+  // Old A resolves late: must NOT wipe newC or mark oldA current.
+  callOldA.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(callOldA.meta.isCurrent(), false);
+  assert.equal(queue.pendingText(1), "newC", "late resolve of oldA must not clear queued newC of reconnected generation");
+
+  // Resolving newB drains newC cleanly on generation gen2.
+  callNewB.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(pendingCalls.length, 3);
+  assert.equal(pendingCalls[2].chunk, "newC");
+  assert.equal(pendingCalls[2].meta.epoch, gen2);
+  pendingCalls[2].resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(errors, [], "no errors expected on clean late resolve");
+
+  // Case 2: old send rejects late after reconnect -> must NOT fire onError or drop reconnected queue.
+  assert.equal(queue.enqueue(1, "oldFail"), true);
+  const callOldFail = pendingCalls[3];
+  connected.delete(1);
+  const gen3 = queue.clear(1);
+  connected.add(1);
+  assert.equal(queue.enqueue(1, "fresh1"), true);
+  assert.equal(queue.enqueue(1, "fresh2"), true);
+  const callFresh1 = pendingCalls[4];
+
+  callOldFail.reject(new Error("stale link reset"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(errors, [], "late rejection of cancelled generation must not fire onError");
+  assert.equal(queue.pendingText(1), "fresh2", "late rejection of cancelled generation must not drop new generation pending text");
+
+  callFresh1.resolve();
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(pendingCalls[5].chunk, "fresh2");
+  assert.equal(pendingCalls[5].meta.epoch, gen3);
+  pendingCalls[5].resolve();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Case 3: active-generation send rejects -> queued tail is dropped and onError fires once.
+  assert.equal(queue.enqueue(1, "activeFail"), true);
+  assert.equal(queue.enqueue(1, "tailShouldDrop"), true);
+  const callActiveFail = pendingCalls[6];
+  callActiveFail.reject(new Error("write failed"));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].msg, "write failed");
+  assert.equal(errors[0].slotId, 1);
+  assert.equal(errors[0].epoch, gen3);
+  assert.equal(queue.pendingText(1), "", "active-generation failure must discard queued tail");
+
+  // Next keypress must send only itself, never piggybacking the failed tail.
+  assert.equal(queue.enqueue(1, "afterErr"), true);
+  assert.equal(pendingCalls[7].chunk, "afterErr");
+  pendingCalls[7].resolve();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Case 4: async paste/resend capture() guard detects slot switch and reconnect epoch change.
+  const snap = queue.capture(1);
+  assert.equal(snap.isValid(1), true);
+  assert.equal(snap.isValid(2), false, "capture must reject when active slot switched");
+  queue.clear(1);
+  assert.equal(snap.isValid(1), false, "capture must reject after disconnect/reconnect epoch bump");
+  assert.equal(queue.enqueue(1, "stalePaste", snap.epoch), false, "enqueue with stale expectedEpoch must be rejected");
+  const freshSnap = queue.capture(1);
+  assert.equal(freshSnap.isValid(1), true);
+  assert.equal(queue.enqueue(1, "validPaste", freshSnap.epoch), true);
+  pendingCalls[8].resolve();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Case 5 (Phase 1 final cleanup): capture taken while disconnected/closed MUST remain invalid
+  // even after the same slot reconnects and advances its epoch; fresh input after reconnect works.
+  connected.delete(1);
+  queue.clear(1);
+  const disconnectedSnap = queue.capture(1);
+  assert.equal(disconnectedSnap.validAtCapture, false, "capture during disconnect must record validAtCapture === false");
+  assert.equal(disconnectedSnap.isValid(1), false);
+  // New connection boundary bumps epoch before re-enabling slot 1.
+  const genAfterReconnect = queue.advance(1);
+  connected.add(1);
+  assert.equal(disconnectedSnap.isValid(1), false, "snapshot captured while disconnected must stay invalid after reconnect");
+  assert.equal(queue.enqueue(1, "staleFromOffline", disconnectedSnap.epoch), false, "stale epoch from offline capture must be rejected");
+  const onlineSnap = queue.capture(1);
+  assert.equal(onlineSnap.validAtCapture, true);
+  assert.equal(onlineSnap.epoch, genAfterReconnect);
+  assert.equal(onlineSnap.isValid(1), true);
+  assert.equal(queue.enqueue(1, "freshAfterReconnect", onlineSnap.epoch), true);
+  pendingCalls[9].resolve();
+  await new Promise((r) => setTimeout(r, 0));
+
+  // Case 6 (Phase 1 final cleanup): link://error marks slot disconnected + clears queue;
+  // offline capture fails; subsequent reconnect boundary advances epoch and accepts new input.
+  connected.delete(1);
+  queue.clear(1);
+  const afterErrorSnap = queue.capture(1);
+  assert.equal(afterErrorSnap.isValid(1), false, "capture after link error must be invalid");
+  assert.equal(queue.enqueue(1, "duringError"), false, "enqueue while disconnected after error must be rejected");
+  const genPostErrReconnect = queue.advance(1);
+  connected.add(1);
+  assert.equal(afterErrorSnap.isValid(1), false, "error-time snapshot remains invalid after reconnect");
+  assert.equal(queue.enqueue(1, "postErrorOk", genPostErrReconnect), true, "new input after post-error reconnect succeeds");
+  pendingCalls[10].resolve();
+  await new Promise((r) => setTimeout(r, 0));
+}
+
+{
+  // Phase 1 final cleanup + Round 2 source contracts:
+  // - tab close guards ascii queue before flushArchive
+  // - #tx shortcut stops propagation
+  // - dialog[open] sits at the VERY TOP of shortcut canRun (ahead of app.find)
+  // - connection boundaries advance epoch & link://error marks slot disconnected
+  const tabsSource = await readFile(new URL("../src/transfer-tabs.js", import.meta.url), "utf8");
+  assert.match(
+    tabsSource,
+    /onBeforeCloseSlot\?\.\(target\.id\);[\s\S]{0,120}await flushArchive\(target\.id,\s*true\)/,
+    "closing a transfer tab must invoke onBeforeCloseSlot before awaiting flushArchive",
+  );
+  assert.match(
+    mainSource,
+    /function bindSendShortcut\(\)[\s\S]{0,420}if\s*\(action === "ignore"\)\s*return;\s*ev\.preventDefault\(\);\s*ev\.stopPropagation\(\);/,
+    "#tx send shortcut must call stopPropagation() to avoid bubbling Ctrl+Enter into global shortcuts",
+  );
+  assert.match(
+    mainSource,
+    /canRun:\s*\(id\)\s*=>\s*\{[\s\S]{0,120}if\s*\(document\.querySelector\("dialog\[open\]"\)\)\s*return false;[\s\S]{0,120}if\s*\(id === "app\.find"/,
+    "dialog[open] guard must be the very first check in canRun before app.find",
+  );
+  assert.match(
+    mainSource,
+    /function markSlotConnected\([\s\S]{0,360}asciiRawQueue\.advance\(sid\)[\s\S]{0,120}liveTermModes\.reset\(sid,\s*nextEpoch\)/,
+    "markSlotConnected must advance slot epoch and reset liveTermModes before accepting new input",
+  );
+  assert.match(
+    mainSource,
+    /function markSlotDisconnected\([\s\S]{0,360}asciiDisconnectedSlots\.add\(sid\)[\s\S]{0,120}asciiRawQueue\.clear\(sid\)[\s\S]{0,120}liveTermModes\.reset\(sid,\s*nextEpoch\)/,
+    "markSlotDisconnected must mark slot disconnected, clear ascii queue, and reset liveTermModes",
+  );
+  assert.match(
+    mainSource,
+    /await listen\("link:\/\/reconnected"[\s\S]{0,200}markSlotConnected\(slotId/,
+    "link://reconnected must route through markSlotConnected",
+  );
+  assert.match(
+    mainSource,
+    /await listen\("link:\/\/error"[\s\S]{0,200}markSlotDisconnected\(slotId,\s*"error"\)/,
+    "link://error must route through markSlotDisconnected",
+  );
+  assert.match(
+    mainSource,
+    /async function doOpen\(\)[\s\S]{0,220}const openEpoch = asciiRawQueue\.generation\(sid\);\s*try\s*\{[\s\S]{0,160}const endpoint = buildEndpoint\(\);\s*await rxFramingSync\(true,\s*sid\);\s*if\s*\(\s*asciiRawQueue\.generation\(sid\) !== openEpoch/,
+    "doOpen must place buildEndpoint() inside try before await rxFramingSync and re-check source slot epoch after await",
+  );
+  assert.doesNotMatch(
+    mainSource,
+    /currentTermModes\s*=/,
+    "termRender must never overwrite live terminal protection modes from historical log replay",
+  );
+}
+
+{
+  // Phase 2A R3 behavioral tests: clear-log epoch/slot state resolution (never wipes reconnected slot or wrong tab!)
+  assert.equal(
+    resolveSlotClearAction({ slotId: 1, clearEpoch: 2, currentEpoch: 2, activeSlotId: 1 }),
+    "clear-active",
+    "same slot and same epoch clears active view",
+  );
+  assert.equal(
+    resolveSlotClearAction({ slotId: 1, clearEpoch: 2, currentEpoch: 2, activeSlotId: 2 }),
+    "clear-bg",
+    "switched to slot B while slot A clear_log was in flight clears ONLY background slot A",
+  );
+  assert.equal(
+    resolveSlotClearAction({ slotId: 1, clearEpoch: 2, currentEpoch: 3, activeSlotId: 1 }),
+    "skip",
+    "reconnected slot A (epoch bumped) must skip stale clear_log finally so fresh data survives",
+  );
+  assert.equal(
+    resolveSlotClearAction({ slotId: 1, clearEpoch: 2, currentEpoch: 3, activeSlotId: 2 }),
+    "skip",
+    "reconnected background slot A (epoch bumped) must NOT invoke clearBgSlotView on fresh data",
+  );
+
+  // Unified foreground & background paused-display receive + resume consistency:
+  // pre-existing tail "HE" -> pause -> complete frame "HELLO\r\n" -> next non-empty tail "WO" -> resume
+  // must replace "HE" in place without stale preview or duplicates, and preserve live tail "WO".
+  let seq = 0;
+  const nextNo = () => ++seq;
+  const buffer = [{ dir: "RX", ts_ms: 1, text: "BOOT\r\n", no: nextNo() }];
+  const pending = [];
+  let tail = updateTransferTail({ pending, buffer, tail: null, partial: { ts_ms: 2, text: "HE" }, nextNo });
+  buffer.push(...pending.splice(0));
+  assert.equal(buffer.length, 2);
+  assert.equal(buffer[1].text, "HE");
+
+  const pausedState = { tailEntry: tail, rxPausedQueue: [], rxPausedCompletedTail: false, rxPausedTail: null };
+  recordPausedTransferData(pausedState, { dir: "RX", ts_ms: 3, text: "HELLO\r\n" }, { maxRx: 2000, completesTail: true });
+  recordPausedTransferTail(pausedState, { ts_ms: 4, text: "WO" });
+  assert.equal(pausedState.rxPausedCompletedTail, true);
+  assert.equal(pausedState.rxPausedTail.text, "WO");
+
+  const res = flushPausedTransferQueue({
+    buffer,
+    pending,
+    pausedQueue: pausedState.rxPausedQueue,
+    tail: pausedState.tailEntry,
+    completedTail: pausedState.rxPausedCompletedTail,
+    pausedTail: pausedState.rxPausedTail,
+    nextNo,
+    maxRx: 2000,
+  });
+  tail = res.tail;
+  assert.equal(buffer.length, 3, "resume must replace old tail in place and append next tail");
+  assert.deepEqual(buffer.map((e) => e.text), ["BOOT\r\n", "HELLO\r\n", "WO"]);
+  assert.equal(tail, buffer[2], "returned tail must reference the new live partial tail");
+  assert.equal(buffer[1].partial, undefined, "completed frame must no longer be marked partial");
+
+  // Completing the new live tail after resume replaces it cleanly without duplicates.
+  completeTransferTail({ pending, buffer, tail, entry: { dir: "RX", ts_ms: 5, text: "WORLD\r\n" } });
+  assert.deepEqual(buffer.map((e) => e.text), ["BOOT\r\n", "HELLO\r\n", "WORLD\r\n"]);
+}
+
+{
+  // P0-2: Transfer box Enter / Ctrl+Enter must block key-repeat floods and IME commits.
+  const guard = createTransferEnterGuard({ imeGraceMs: 50 });
+  assert.equal(guard.classify({ key: "Enter", repeat: false }, 1000), "send-enter");
+  assert.equal(guard.classify({ key: "Enter", repeat: true }, 1010), "suppress-repeat");
+  assert.equal(guard.classify({ key: "Enter", ctrlKey: true, repeat: false }, 1020), "send-ctrl");
+  assert.equal(guard.classify({ key: "Enter", ctrlKey: true, repeat: true }, 1030), "suppress-repeat");
+  assert.equal(guard.classify({ key: "Enter", metaKey: true, repeat: true }, 1040), "suppress-repeat");
+  assert.equal(guard.classify({ key: "Enter", shiftKey: true, repeat: false }, 1050), "ignore");
+  assert.equal(guard.classify({ key: "Enter", altKey: true, repeat: false }, 1055), "ignore");
+  assert.equal(guard.classify({ key: "Enter", isComposing: true }, 1060), "ignore");
+  assert.equal(guard.classify({ key: "Enter", keyCode: 229 }, 1070), "ignore");
+  assert.equal(guard.classify({ key: "Process" }, 1080), "ignore");
+
+  guard.onCompositionStart();
+  assert.equal(guard.classify({ key: "Enter", repeat: false }, 2000), "ignore");
+  guard.onCompositionEnd(2010);
+  assert.equal(guard.classify({ key: "Enter", repeat: false }, 2030), "ignore", "Enter immediately after compositionend must be ignored");
+  assert.equal(guard.classify({ key: "Enter", repeat: false }, 2080), "send-enter", "Enter after IME grace window sends normally");
 }
 
 console.log(JSON.stringify({ ok: true, terminal: "VT erase semantics", asciiHistory: true }));

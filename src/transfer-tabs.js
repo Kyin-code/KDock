@@ -11,7 +11,14 @@ import {
   resolveEffectiveAsciiMode,
   sanitizeTransferPrefs,
 } from "./transfer-prefs.js";
-import { formatHexDump, splitTransferLines } from "./transfer-log.js";
+import {
+  formatHexDump,
+  formatRawPacketLines,
+  recordPausedTransferData,
+  recordPausedTransferTail,
+  removeTransferEntry,
+  splitTransferFrameLines,
+} from "./transfer-log.js";
 
 export const TRANSFER_TABS_KEY = "kdock_transfer_tabs";
 export const SESSION_ROOT_FOLDER = "KDock-Sessions";
@@ -510,8 +517,10 @@ export function createLinkTabRuntime(saved, globalAsciiDefault = false) {
     prefs,
     rxBuffer: [],
     rxPending: [],
+    rxPausedQueue: [],
     tailEntry: null,
     rxEntryNo: 0,
+    dataVersion: 0,
     clearFenceMs: 0,
     lastLiveTs: 0,
     history: [],
@@ -682,6 +691,7 @@ export function mountTransferTabsUi({
   const barEl = doc.getElementById("xfer-tabbar");
   const listEl = doc.getElementById("xfer-tabs");
   const addBtn = doc.getElementById("xfer-tab-add");
+  const cmpBtn = doc.getElementById("xfer-tab-compare");
   let availablePorts = null;
   let activeMenu = null;
   const tabNodes = new Map();
@@ -875,6 +885,10 @@ export function mountTransferTabsUi({
       initialized = true;
     }
     const linkCount = manager.linkTabs().length;
+    if (cmpBtn) {
+      cmpBtn.hidden = linkCount < 2;
+      cmpBtn.disabled = linkCount < 2;
+    }
     const aliveKeys = new Set(manager.tabs.map((t) => t.key));
     for (const [key, node] of tabNodes.entries()) {
       if (!aliveKeys.has(key)) {
@@ -986,6 +1000,17 @@ export function mountTransferTabsUi({
       return onAdd?.();
     };
   }
+  if (cmpBtn && !cmpBtn.dataset.xferBound) {
+    cmpBtn.dataset.xferBound = "1";
+    cmpBtn.onclick = () => {
+      dismissMenu();
+      const links = manager.linkTabs();
+      if (links.length < 2) return;
+      const left = manager.activeLinkTab() || links[0];
+      const right = links.find((t) => t.id !== left.id) || links[1];
+      if (left && right) return onCompare?.(left, right);
+    };
+  }
 
   const onDocClick = (e) => {
     if (activeMenu && !activeMenu.contains(e.target)) dismissMenu();
@@ -1078,12 +1103,17 @@ export async function formatTabVisibleText(tab, {
     const pfx = showTs
       ? `[${fmtTs(e.ts_ms)}${showDir ? " " + e.dir : ""}] `
       : showDir ? `${e.dir} ` : "";
-    const parts = (isHex && e.dir !== "SYS")
-      ? formatHexDump(e.hex, { text: decode(e) })
-      : splitTransferLines(stripAnsiAndBackspace(decode(e))).filter(Boolean);
-    for (const part of parts) {
-      lines.push(pfx + part);
+    if (isHex && e.dir !== "SYS") {
+      const hexParts = formatHexDump(e.hex, { text: decode(e) });
+      hexParts.forEach((part, idx) => {
+        lines.push(idx === 0 ? pfx + part : part);
+      });
+      continue;
     }
+    const frameLines = splitTransferFrameLines(stripAnsiAndBackspace(decode(e)));
+    frameLines.forEach((seg, idx) => {
+      lines.push(idx === 0 ? pfx + seg.text : seg.text);
+    });
   }
   return lines.join("\n");
 }
@@ -1111,6 +1141,12 @@ export async function createTransferTabsBridge(ctx) {
     onApplyMountedAscii,
     getGlobalAsciiDefault,
     onSyncFraming,
+    onSetSlotFraming,
+    onEnterCompare,
+    onBeforeSwitchSlot,
+    onAfterRestoreTab,
+    onBeforeCloseSlot,
+    onAfterCloseSlot,
     onUiPrefsSave,
     onNamesChanged,
     onCompare,
@@ -1143,6 +1179,8 @@ export async function createTransferTabsBridge(ctx) {
         en,
         getLinkTabs: () => manager.linkTabs(),
         getLogText,
+        getRawPacketText,
+        getTabRev: (id) => manager.getLinkTab(id)?.dataVersion || 0,
         getTabMeta: (id) => {
           const t = manager.getLinkTab(id);
           if (!t) return { title: `${en("主连接")}#${id}`, sub: "", alive: false };
@@ -1715,8 +1753,9 @@ export async function createTransferTabsBridge(ctx) {
         },
         setRxMode: (v) => {
           hooks.setRxMode(v);
-          if ($("tx")) $("tx").placeholder = v === "hex" ? en("HEX 输入：41 54 0D 0A") : en("输入文本");
-          if ($("line-ending")) $("line-ending").disabled = v === "hex";
+        },
+        setRxFraming: (m, g) => {
+          onSetSlotFraming?.(tab.id, m, g);
         },
         doc,
         storage,
@@ -1726,8 +1765,9 @@ export async function createTransferTabsBridge(ctx) {
       ensureMissingPort(portSel, p.port);
     }
     refreshPreview(true);
+    onAfterRestoreTab?.(tab);
     onSyncAscii?.(effectiveAscii, tab.id);
-    onSyncFraming?.(false);
+    onSyncFraming?.(false, tab.id);
   }
 
   function syncGlobalAsciiDefault(on) {
@@ -1753,12 +1793,14 @@ export async function createTransferTabsBridge(ctx) {
 
   async function switchTo(key, { refreshCompare = true, capturePrev = true } = {}) {
     const seq = ++switchSeq;
+    const prevLinkId = mountedLinkId;
     if (capturePrev && mountedLinkId !== null) captureActive();
     const next = manager.activate(key);
     if (!next) return;
     const termHost = $("xfer-terminal-host");
     const cmpHost = $("xfer-compare-host");
     if (next.kind === "compare") {
+      onEnterCompare?.(next);
       if (termHost) termHost.hidden = true;
       if (cmpHost) cmpHost.hidden = false;
       ui.render();
@@ -1770,6 +1812,9 @@ export async function createTransferTabsBridge(ctx) {
         await ctrl.renderTab(next, { refreshSnapshot: refreshCompare });
       }
       return;
+    }
+    if (prevLinkId !== null && prevLinkId !== next.id) {
+      onBeforeSwitchSlot?.(prevLinkId, next.id);
     }
     if (termHost) termHost.hidden = false;
     if (cmpHost) cmpHost.hidden = true;
@@ -1823,6 +1868,27 @@ export async function createTransferTabsBridge(ctx) {
     });
   }
 
+  async function getRawPacketText(slotId) {
+    if (slotId === mountedLinkId) captureActive();
+    const tab = manager.getLinkTab(slotId);
+    if (!tab) return "";
+    const entries = [...(tab.rxBuffer || []), ...(tab.rxPending || []), ...(tab.rxPausedQueue || [])];
+    if (!entries.length) return "";
+    return formatRawPacketLines(entries, {
+      fmtTs,
+      decode: decodeEntry || ((e) => String(e?.text ?? "")),
+    }).join("\n");
+  }
+
+  function noteSourceUpdated(slotId) {
+    const tab = manager.getLinkTab(slotId);
+    if (!tab) return;
+    tab.dataVersion = (tab.dataVersion || 0) + 1;
+    if (compareCtrlPromise) {
+      void compareCtrlPromise.then((ctrl) => ctrl?.markSourceUpdated?.(slotId)).catch(() => {});
+    }
+  }
+
   const ui = mountTransferTabsUi({
     manager,
     doc,
@@ -1852,8 +1918,13 @@ export async function createTransferTabsBridge(ctx) {
       const closingMounted = target.kind === "link" && target.id === mountedLinkId;
       if (target.kind === "link") {
         if (manager.linkTabs().length <= 1) return;
-        await flushArchive(target.id, true);
-        await invoke("main_slot_remove", { slotId: target.id }).catch(() => {});
+        onBeforeCloseSlot?.(target.id);
+        try {
+          await flushArchive(target.id, true);
+          await invoke("main_slot_remove", { slotId: target.id }).catch(() => {});
+        } finally {
+          onAfterCloseSlot?.(target.id);
+        }
       } else if (target.kind === "compare" && compareCtrlPromise) {
         const ctrl = await compareCtrlPromise.catch(() => null);
         ctrl?.removeTab(target.key);
@@ -1877,7 +1948,12 @@ export async function createTransferTabsBridge(ctx) {
 
   function pushBgEntry(slotId, entry, { completeTail } = {}) {
     const bg = manager.getLinkTab(slotId);
-    if (!bg || bg.rxPaused || (bg.clearFenceMs && entry.ts_ms && entry.ts_ms <= bg.clearFenceMs)) return;
+    if (!bg || (bg.clearFenceMs && entry.ts_ms && entry.ts_ms <= bg.clearFenceMs)) return;
+    if (bg.rxPaused) {
+      recordPausedTransferData(bg, entry, { maxRx, completesTail: Boolean(completeTail) });
+      noteSourceUpdated(slotId);
+      return;
+    }
     if (completeTail && bg.tailEntry) {
       completeTail({ pending: bg.rxPending, buffer: bg.rxBuffer, tail: bg.tailEntry, entry });
       bg.tailEntry = null;
@@ -1885,12 +1961,22 @@ export async function createTransferTabsBridge(ctx) {
     } else {
       manager.pushBackgroundEntry(slotId, entry);
     }
+    noteSourceUpdated(slotId);
     ui.render();
   }
 
   function pushBgTail(slotId, chunk, updateTail) {
     const bg = manager.getLinkTab(slotId);
-    if (!bg || (chunk && bg.rxPaused) || (!chunk && !bg.tailEntry)) return;
+    if (!bg) return;
+    if (chunk && bg.clearFenceMs && chunk.ts_ms && chunk.ts_ms <= bg.clearFenceMs) return;
+    if (bg.rxPaused) {
+      recordPausedTransferTail(
+        bg,
+        chunk ? { ts_ms: chunk.ts_ms || Date.now(), text: chunk.text || "", hex: chunk.hex || "", ascii: chunk.ascii || "" } : null,
+      );
+      return;
+    }
+    if (!chunk && !bg.tailEntry) return;
     bg.tailEntry = updateTail({
       pending: bg.rxPending,
       buffer: bg.rxBuffer,
@@ -1942,6 +2028,33 @@ export async function createTransferTabsBridge(ctx) {
     });
   }
 
+  function clearBgSlotView(slotId) {
+    const bg = manager.getLinkTab(slotId);
+    if (!bg) return false;
+    if (Array.isArray(bg.rxPending)) bg.rxPending.length = 0;
+    if (Array.isArray(bg.rxBuffer)) bg.rxBuffer.length = 0;
+    if (Array.isArray(bg.rxPausedQueue)) bg.rxPausedQueue.length = 0;
+    bg.tailEntry = null;
+    bg.rxPausedCompletedTail = false;
+    bg.rxPausedTail = null;
+    bg.rxEntryNo = 0;
+    bg.clearFenceMs = Date.now();
+    noteSourceUpdated(slotId);
+    return true;
+  }
+
+  function removeBgEntry(slotId, entry) {
+    if (!entry) return false;
+    const bg = manager.getLinkTab(slotId);
+    if (!bg) return false;
+    let removed = false;
+    if (Array.isArray(bg.rxPending)) removed = removeTransferEntry(bg.rxPending, entry) || removed;
+    if (Array.isArray(bg.rxBuffer)) removed = removeTransferEntry(bg.rxBuffer, entry) || removed;
+    if (Array.isArray(bg.rxPausedQueue)) removed = removeTransferEntry(bg.rxPausedQueue, entry) || removed;
+    if (removed) noteSourceUpdated(slotId);
+    return removed;
+  }
+
   return {
     manager,
     ui,
@@ -1967,6 +2080,11 @@ export async function createTransferTabsBridge(ctx) {
     syncAgentOpened,
     listWorkflowSlots,
     getLogText,
+    getRawPacketText,
+    noteSourceUpdated,
+    clearBgSlotView,
+    removeBgEntry,
+    isCompareActive: () => manager.activeTab()?.kind === "compare",
     pushBgEntry,
     pushBgTail,
     setAvailablePorts(ports) {

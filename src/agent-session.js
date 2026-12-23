@@ -52,3 +52,218 @@ export function assistantMetaText(ev, running = false) {
   if (time) parts.push(time);
   return parts.join(" · ");
 }
+
+/**
+ * Coordinates in-flight `agent_session_load` requests against session deletion
+ * so deleting a session immediately invalidates stale loads, never resurrects a
+ * deleted snapshot, and never wipes a newly opened sibling session.
+ */
+export function createSessionLifecycleGuard() {
+  let latestSeq = 0;
+  let activeLoadTarget = null;
+  const deletingIds = new Set();
+  const deletedIds = new Set();
+  const epochs = new Map();
+
+  const epochOf = (id) => epochs.get(id) || 0;
+  const bumpEpoch = (id) => {
+    const next = epochOf(id) + 1;
+    epochs.set(id, next);
+    return next;
+  };
+
+  return {
+    beginLoad(sessionId) {
+      const id = String(sessionId || "");
+      if (!id || deletingIds.has(id) || deletedIds.has(id)) return null;
+      const seq = ++latestSeq;
+      activeLoadTarget = id;
+      return { seq, sessionId: id, epoch: epochOf(id) };
+    },
+    isLoadValid(token) {
+      if (!token || !token.sessionId) return false;
+      if (token.seq !== latestSeq) return false;
+      if (deletingIds.has(token.sessionId) || deletedIds.has(token.sessionId)) return false;
+      return epochOf(token.sessionId) === token.epoch;
+    },
+    isDeleted(sessionId) {
+      const id = String(sessionId || "");
+      return !id || deletingIds.has(id) || deletedIds.has(id);
+    },
+    beginDelete(sessionId) {
+      const id = String(sessionId || "");
+      if (!id) return;
+      deletingIds.add(id);
+      bumpEpoch(id);
+      if (activeLoadTarget === id) {
+        ++latestSeq;
+        activeLoadTarget = null;
+      }
+    },
+    confirmDeleted(sessionId) {
+      const id = String(sessionId || "");
+      if (!id) return;
+      deletingIds.delete(id);
+      deletedIds.add(id);
+      bumpEpoch(id);
+      if (activeLoadTarget === id) {
+        ++latestSeq;
+        activeLoadTarget = null;
+      }
+    },
+    reconcileDeleteFailure(sessionId, verifiedSessions) {
+      const id = String(sessionId || "");
+      if (!id) return { actuallyDeleted: false };
+      deletingIds.delete(id);
+      if (Array.isArray(verifiedSessions)) {
+        const stillPresent = verifiedSessions.some((item) => item && String(item.id) === id);
+        if (!stillPresent) {
+          this.confirmDeleted(id);
+          return { actuallyDeleted: true };
+        }
+      }
+      return { actuallyDeleted: false };
+    },
+    shouldClearActiveView(currentMetaId, deletedSessionId) {
+      return Boolean(currentMetaId && deletedSessionId && String(currentMetaId) === String(deletedSessionId));
+    },
+  };
+}
+
+/**
+ * Freezes the session delete target before awaiting confirmation so a slow
+ * sibling session load finishing in the background can never redirect deletion.
+ */
+export function freezeSessionDeleteTarget(meta) {
+  const id = String((meta && meta.id) || "");
+  const title = String((meta && meta.title) || "").trim();
+  return id ? { id, title } : null;
+}
+
+/**
+ * Decides how to handle a delayed `agent_send` failure without clobbering
+ * newer user input typed into the composer while the request was in flight.
+ */
+export function resolveFailedSendDraft({
+  sameView,
+  currentDraft,
+  failedText,
+  fromInput = true,
+  hasAttachments = false,
+}) {
+  const current = String(currentDraft == null ? "" : currentDraft);
+  const failed = String(failedText == null ? "" : failedText);
+  const attached = Boolean(hasAttachments);
+  if (!failed && !attached) {
+    return {
+      action: "noop",
+      nextDraft: current,
+      showRecovery: false,
+      failedText: "",
+      hasAttachments: false,
+      allowDirectRetry: false,
+    };
+  }
+  if (fromInput && sameView && current === "" && !attached) {
+    return {
+      action: "restore-inline",
+      nextDraft: failed,
+      showRecovery: false,
+      failedText: failed,
+      hasAttachments: false,
+      allowDirectRetry: true,
+    };
+  }
+  return {
+    action: "preserve-draft",
+    nextDraft: current,
+    showRecovery: true,
+    failedText: failed,
+    hasAttachments: attached,
+    allowDirectRetry: !attached,
+  };
+}
+
+/**
+ * Tracks failed Agent sends per session so retries never delete the recovery
+ * record before `agent_send` actually succeeds, and failed sends that included
+ * attachments only offer draft restoration rather than blind text-only resend.
+ */
+export function createFailedSendStore() {
+  const entries = new Map();
+  let seq = 0;
+  return {
+    get(sessionId) {
+      const id = String(sessionId || "");
+      return id ? entries.get(id) || null : null;
+    },
+    record(sessionId, { text = "", error = "", hasAttachments = false } = {}) {
+      const id = String(sessionId || "");
+      if (!id) return null;
+      const attached = Boolean(hasAttachments);
+      const entry = {
+        token: ++seq,
+        text: String(text || ""),
+        error: String(error || ""),
+        hasAttachments: attached,
+        allowDirectRetry: !attached,
+        retrying: false,
+      };
+      entries.set(id, entry);
+      return entry;
+    },
+    delete(sessionId, expectedToken = null) {
+      const id = String(sessionId || "");
+      if (!id) return false;
+      const cur = entries.get(id);
+      if (!cur) return false;
+      if (expectedToken != null && cur.token !== expectedToken) return false;
+      return entries.delete(id);
+    },
+    async retry(sessionId, sendFn, onChange) {
+      const id = String(sessionId || "");
+      const cur = id ? entries.get(id) : null;
+      if (!cur) return { ok: false, reason: "missing" };
+      if (!cur.allowDirectRetry || cur.hasAttachments) return { ok: false, reason: "attachments" };
+      if (cur.retrying) return { ok: false, reason: "busy" };
+      cur.retrying = true;
+      onChange?.();
+      try {
+        const res = await sendFn(cur);
+        const ok = res === true || Boolean(res && typeof res === "object" && res.ok);
+        if (ok) {
+          this.delete(id, cur.token);
+          onChange?.();
+          return { ok: true, reason: "sent" };
+        }
+        const latest = entries.get(id);
+        if (latest && latest.token === cur.token) {
+          latest.retrying = false;
+          if (res && typeof res === "object" && res.error) latest.error = String(res.error);
+        }
+        onChange?.();
+        return { ok: false, reason: (res && typeof res === "object" && res.reason) || "failed" };
+      } catch (err) {
+        const latest = entries.get(id);
+        if (latest && latest.token === cur.token) {
+          latest.retrying = false;
+          latest.error = String(err && err.message ? err.message : err);
+        }
+        onChange?.();
+        return { ok: false, reason: "error", error: err };
+      }
+    },
+  };
+}
+
+/**
+ * Non-destructively restores failed message text into the composer:
+ * fills directly when empty, or appends after a blank line when draft B exists.
+ */
+export function mergeRecoveredDraft(currentDraft, failedText) {
+  const current = String(currentDraft == null ? "" : currentDraft);
+  const failed = String(failedText == null ? "" : failedText);
+  if (!failed) return current;
+  if (!current.trim()) return failed;
+  return `${current}\n\n${failed}`;
+}

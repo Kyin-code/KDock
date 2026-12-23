@@ -89,7 +89,7 @@ export async function testRuntimeLayout(browser, url) {
     await page.waitForSelector("#help-modal:not([hidden])");
     await page.keyboard.press("Escape");
     await page.evaluate(()=>{window.file="C:/Demo/board.bin";});
-    await page.click("#rt-pick-side");
+    await page.click("#rt-file");
     await page.waitForSelector("#rt-bin-base");
     await page.waitForSelector("#rt-run:enabled");
     await page.setViewportSize({width:900,height:600});

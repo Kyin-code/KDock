@@ -6,13 +6,13 @@
 #ag-attachments button { max-width:155px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ag-thumb { width:34px; height:30px; object-fit:cover; border-radius:5px; }
 .ag-paper { margin:auto; width:min(860px,88vw); max-height:86vh; padding:0 20px 16px; background:var(--surface-1);
-  color:hsl(var(--foreground)); border:1px solid var(--surface-line); border-radius:14px; box-shadow:0 18px 70px #0003; overflow:auto; }
-.ag-paper::backdrop { background:#08162566; }
-.ag-paper header { position:sticky; top:0; z-index:2; background:inherit; justify-content:space-between; padding:14px 0; font-size:15px; }
+  color:hsl(var(--foreground)); border:1px solid var(--surface-line); border-radius:var(--dialog-radius,16px); box-shadow:var(--shadow-2); overflow:auto; }
+.ag-paper::backdrop { background:hsl(220 32% 6% / 0.42); }
+.ag-paper header { position:sticky; top:0; z-index:2; background:inherit; justify-content:space-between; padding:14px 0; font-size:15px; border-bottom:1px solid var(--surface-line-soft); }
 .ag-paper-row { flex-wrap:wrap; padding:7px 0; }
 .ag-paper input[type=number] { width:70px; }
 .ag-paper strong { overflow-wrap:anywhere; }
-.ag-paper textarea { display:block; width:100%; min-height:125px; padding:10px; margin:8px 0; resize:vertical; font:13px/1.55 Consolas,monospace; }
+.ag-paper textarea { display:block; width:100%; min-height:125px; padding:10px; margin:8px 0; resize:vertical; font:13px/1.55 var(--font-mono); }
 .ag-paper pre { white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
 .ag-paper-body { overflow:auto; max-height:62vh; }
 .ag-paper-body :is(img,canvas) { display:block; max-width:100%; margin:auto; }

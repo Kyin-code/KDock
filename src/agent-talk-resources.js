@@ -1,3 +1,5 @@
+import { showNativeDialog } from "./dialog-focus.js";
+
 const maximum=8*1024*1024;
 const sizeText=n=>n<1024?n+" B":n<1048576?Math.ceil(n/1024)+" KB":(n/1048576).toFixed(1)+" MB";
 const raster=blob=>["image/png","image/jpeg","image/gif","image/webp"].includes(blob.type);
@@ -65,7 +67,7 @@ export function mountResources({$,t,node,request,toast,draft}) {
         if(raster(blob))$("preview-image").src=previewUrl;
         $("download").href=previewUrl;
         $("download").download=meta.name;
-        preview.showModal();
+        showNativeDialog(preview, { opener: open, initialFocus: $("preview-close") });
       }catch{toast(t("附件读取失败，请重新打开讨论室后重试。","Cannot read this attachment. Reopen the room to retry."));}
       finally{open.disabled=false;}
     };

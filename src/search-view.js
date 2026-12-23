@@ -3,6 +3,7 @@ import { markText } from "./search-content.js";
 // Both surfaces render the same presentation data. Never interpret snippets as HTML.
 export function bindSearchView(prefix, dispatch) {
   const input = document.getElementById(prefix + "-search");
+  const clearBtn = document.getElementById(prefix + "-search-clear");
   const list = document.getElementById(prefix + "-results");
   const local = prefix === "settings";
   const scopes = document.createElement("div");
@@ -11,6 +12,18 @@ export function bindSearchView(prefix, dispatch) {
   list.before(scopes);
   input.maxLength = 240;
   let current = -1, rows = [];
+  const syncClear = () => {
+    if (clearBtn) clearBtn.hidden = !input.value.length;
+  };
+  if (clearBtn) {
+    clearBtn.addEventListener("mousedown", (e) => e.preventDefault());
+    clearBtn.onclick = () => {
+      input.value = "";
+      syncClear();
+      dispatch({ type: "query", query: "" });
+      input.focus();
+    };
+  }
 
   function highlight(index) {
     list.children[current]?.setAttribute("aria-selected", "false");
@@ -27,12 +40,14 @@ export function bindSearchView(prefix, dispatch) {
       input.setAttribute("aria-expanded","false");
       input.removeAttribute("aria-activedescendant");
       input.value = "";
+      syncClear();
       list.hidden = scopes.hidden = true;
       list.replaceChildren();
       current = -1;
       rows = [];
       return;
     }
+    syncClear();
     const {terms, keep, scope, filters, status} = data;
     const prior = keep && rows[current]?.id;
     const scroll = keep ? list.scrollTop : 0;
@@ -117,8 +132,14 @@ export function bindSearchView(prefix, dispatch) {
     input.addEventListener("blur", () => dispatch({type:"close"}));
     input.disabled = false;
   }
-  input.addEventListener("input", event => { if (!event.isComposing) dispatch({type:"query",query:input.value}); });
-  input.addEventListener("compositionend", () => dispatch({type:"query",query:input.value}));
+  input.addEventListener("input", event => {
+    syncClear();
+    if (!event.isComposing) dispatch({type:"query",query:input.value});
+  });
+  input.addEventListener("compositionend", () => {
+    syncClear();
+    dispatch({type:"query",query:input.value});
+  });
   input.addEventListener("keydown", event => {
     if (event.isComposing) return;
     if (event.key === "Escape") {
@@ -134,5 +155,5 @@ export function bindSearchView(prefix, dispatch) {
       highlight((current + rows.length + (event.key === "ArrowUp" ? -1 : 1)) % rows.length);
     }
   });
-  return {input, paint};
+  return {input, paint, syncClear};
 }

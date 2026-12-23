@@ -156,6 +156,8 @@ export async function reveal(node, terms = []) {
   const target = node.closest(".ts-switch, .cachecard, .sms-field") || node;
   target.scrollIntoView({block:"center",inline:"nearest"});
   node.focus?.({ preventScroll:true });
+  target.classList.remove("found-setting");
+  void target.offsetWidth;
   target.classList.add("found-setting");
   setTimeout(()=>target.classList.remove("found-setting"), 2400);
   if (terms.length && CSS.highlights) {

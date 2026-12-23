@@ -16,6 +16,7 @@ const VALID_ENCODINGS = new Set(["utf-8", "gbk"]);
 const VALID_FRAMINGS = new Set(["auto", "line", "idle"]);
 const VALID_GAPS = new Set(["4", "20", "50"]);
 const VALID_LINE_ENDINGS = new Set(["none", "lf", "cr", "crlf"]);
+const VALID_TERM_EOLS = new Set(["cr", "crlf", "lf"]);
 const VALID_ASCII_SCOPES = new Set(["follow", "custom"]);
 const KNOWN_UI_PREF_KEYS = new Set([
   "prefsVersion",
@@ -98,15 +99,20 @@ export function sanitizeTransferPrefs(raw) {
     }
   }
   if (VALID_RX_MODES.has(raw.rxMode)) out.rxMode = raw.rxMode;
+  if (VALID_RX_MODES.has(raw.txMode)) out.txMode = raw.txMode;
+  if (typeof raw.txLinkRx === "boolean") out.txLinkRx = raw.txLinkRx;
   if (typeof raw.showTs === "boolean") out.showTs = raw.showTs;
   if (typeof raw.showNo === "boolean") out.showNo = raw.showNo;
   if (typeof raw.showDir === "boolean") out.showDir = raw.showDir;
+  if (typeof raw.showDelta === "boolean") out.showDelta = raw.showDelta;
+  if (typeof raw.showCtrl === "boolean") out.showCtrl = raw.showCtrl;
   if (VALID_ENCODINGS.has(raw.encoding)) out.encoding = raw.encoding;
   if (VALID_FRAMINGS.has(raw.rxFraming)) out.rxFraming = raw.rxFraming;
   if (VALID_GAPS.has(String(raw.rxGap))) out.rxGap = String(raw.rxGap);
   if (typeof raw.autoscroll === "boolean") out.autoscroll = raw.autoscroll;
   if (typeof raw.rxOnly === "boolean") out.rxOnly = raw.rxOnly;
   if (VALID_LINE_ENDINGS.has(raw.lineEnding)) out.lineEnding = raw.lineEnding;
+  if (VALID_TERM_EOLS.has(raw.termEol)) out.termEol = raw.termEol;
   if (typeof raw.localEcho === "boolean") out.localEcho = raw.localEcho;
   if (VALID_ASCII_SCOPES.has(raw.asciiScope)) {
     out.asciiScope = raw.asciiScope;
@@ -192,6 +198,7 @@ export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200
     return el ? !!el.checked : fallback;
   };
   const rxRadio = doc.querySelector('input[name="rx-mode"]:checked');
+  const txRadio = doc.querySelector('input[name="tx-mode"]:checked');
   const baudCustom = checked("baud-custom-chk", false);
   const customBaudVal = Number(val("baud-custom"));
   const stdBaudVal = Number(val("baud"));
@@ -235,15 +242,20 @@ export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200
     sshUser: val("ssh-user"),
     sshExtra: val("ssh-extra"),
     rxMode: rxRadio ? rxRadio.value : "text",
+    txMode: txRadio ? txRadio.value : "text",
+    txLinkRx: checked("tx-link-rx", false),
     showTs: checked("show-ts", true),
     showNo: checked("show-no", true),
     showDir: checked("show-dir", false),
+    showDelta: checked("show-delta", false),
+    showCtrl: checked("show-ctrl", false),
     encoding: val("encoding", "utf-8"),
     rxFraming: val("rx-framing", "auto"),
     rxGap: val("rx-gap", "20"),
     autoscroll: checked("autoscroll", true),
     rxOnly: checked("rx-only", false),
     lineEnding: val("line-ending", "crlf"),
+    termEol: val("term-eol", "cr"),
     loopMs: val("loop-ms", "1000"),
     localEcho: checked("local-echo", false),
     ...asciiPart,
@@ -357,6 +369,16 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
     if (radio) radio.checked = true;
     hooks.setRxMode?.(p.rxMode);
   }
+  const nextTxMode = p.txMode || (p.txLinkRx && p.rxMode ? p.rxMode : "text");
+  {
+    const radio = doc.querySelector(`input[name="tx-mode"][value="${nextTxMode}"]`);
+    if (radio) radio.checked = true;
+    hooks.setTxMode?.(nextTxMode);
+  }
+  if (byId("tx-link-rx")) {
+    byId("tx-link-rx").checked = !!p.txLinkRx;
+    hooks.setTxLinkRx?.(!!p.txLinkRx);
+  }
   if (typeof p.showTs === "boolean" && byId("show-ts")) {
     byId("show-ts").checked = p.showTs;
     try { storage.setItem("kdock_show_ts", p.showTs ? "1" : "0"); } catch (_) {}
@@ -368,6 +390,14 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
     byId("show-dir").checked = p.showDir;
     try { storage.setItem("kdock_show_dir", p.showDir ? "1" : "0"); } catch (_) {}
   }
+  if (byId("show-delta")) {
+    byId("show-delta").checked = !!p.showDelta;
+    hooks.setShowDelta?.(!!p.showDelta);
+  }
+  if (byId("show-ctrl")) {
+    byId("show-ctrl").checked = !!p.showCtrl;
+    hooks.setShowCtrl?.(!!p.showCtrl);
+  }
   if (p.encoding) {
     setSelect("encoding", p.encoding);
     try { storage.setItem("kdock_enc", p.encoding); } catch (_) {}
@@ -375,13 +405,13 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
   }
   if (p.rxFraming) {
     setSelect("rx-framing", p.rxFraming);
-    try { storage.setItem("kdock_rx_framing", p.rxFraming); } catch (_) {}
   }
   if (p.rxGap) {
     setSelect("rx-gap", p.rxGap);
-    try { storage.setItem("kdock_rx_gap", p.rxGap); } catch (_) {}
   }
-  if (p.rxFraming || p.rxGap) {
+  if (hooks.setRxFraming) {
+    hooks.setRxFraming(p.rxFraming || "auto", p.rxGap || "20");
+  } else if (p.rxFraming || p.rxGap) {
     const sel = byId("rx-framing");
     if (sel) sel.dispatchEvent(new Event("change"));
   }
@@ -395,7 +425,13 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
   }
   if (p.lineEnding) {
     setSelect("line-ending", p.lineEnding);
+    setSelect("tx-eol", p.lineEnding);
     try { storage.setItem("kdock_le", p.lineEnding); } catch (_) {}
+  }
+  if (p.termEol) {
+    setSelect("term-eol", p.termEol);
+  } else {
+    setSelect("term-eol", "cr");
   }
   if (p.loopMs) setInput("loop-ms", p.loopMs);
   if (typeof p.localEcho === "boolean" && byId("local-echo")) {
@@ -420,8 +456,9 @@ const CHANGE_IDS = [
   "mode", "ports", "baud", "baud-custom-chk", "data-bits", "stop-bits", "parity", "flow",
   "serial-dtr", "serial-rts",
   "tcp-client-iface", "tcp-server-iface", "udp-iface",
-  "show-ts", "show-no", "show-dir", "encoding", "rx-framing", "rx-gap",
-  "autoscroll", "rx-only", "line-ending", "local-echo",
+  "show-ts", "show-no", "show-dir", "show-delta", "show-ctrl",
+  "encoding", "rx-framing", "rx-gap",
+  "autoscroll", "rx-only", "line-ending", "tx-eol", "tx-link-rx", "term-eol", "local-echo",
 ];
 const INPUT_IDS = [
   "baud-custom",
@@ -459,7 +496,7 @@ export function bindTransferPrefListeners(onSave, doc = document) {
     el.addEventListener("input", debounced);
     el.addEventListener("change", immediate);
   }
-  doc.querySelectorAll('input[name="rx-mode"]').forEach((r) => {
+  doc.querySelectorAll('input[name="rx-mode"], input[name="tx-mode"]').forEach((r) => {
     if (r.dataset.tpBound) return;
     r.dataset.tpBound = "1";
     r.addEventListener("change", immediate);

@@ -4,7 +4,6 @@ import { getVersion } from "@tauri-apps/api/app";
 // 原生文件对话框 / 文件读写：WebView 里 window.prompt 是空实现，路径类交互一律走这两个
 import { open as dlgOpen, save as dlgSave } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
-import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from "./flash-rom.js";
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
 import { createShortcutManager, eventToShortcut } from "./shortcuts.js";
 import { bindPageFind } from "./page-find.js";
@@ -18,8 +17,13 @@ import {
   agentDisplayName,
   assistantMetaText,
   countUserTurns,
+  createFailedSendStore,
+  createSessionLifecycleGuard,
   eventTimeText,
+  freezeSessionDeleteTarget,
+  mergeRecoveredDraft,
   mergeSessionMeta,
+  resolveFailedSendDraft,
   sessionMetaDisplayChanged,
   sessionSpeaker,
 } from "./agent-session.js";
@@ -36,26 +40,43 @@ import { showAdbPage } from "./adb-pages.js";
 import { findAdbConnectService, normalizeAdbAddress, pairGuidFromText, parseAdbMdns } from "./adb-wireless.js";
 import { logNumberColumnWidth } from "./log-gutter.js";
 import { createAsciiHistory, loadAsciiHistory, saveAsciiHistory } from "./ascii-history.js";
-import { bindPopoverDismissal } from "./popover.js";
+import {
+  createAsciiRawQueue,
+  createLiveTerminalModeTracker,
+  createTransferEnterGuard,
+} from "./transfer-raw-queue.js";
+import { bindHiddenPopover, bindPopoverDismissal } from "./popover.js";
 import {
   appendAsciiTxEntry,
   clearTransferEntries,
   completeTransferTail,
   createLiveTimestampGuard,
+  flushPausedTransferQueue,
+  formatDeltaMs,
   formatHexDump,
+  recordPausedTransferData,
+  recordPausedTransferTail,
   removeTransferEntry,
+  renderVisibleControlsHtml,
+  resolveSlotClearAction,
+  splitTransferFrameLines,
   splitTransferLines,
   updateTransferTail,
 } from "./transfer-log.js";
 import { EN } from "./locales/en.js";
 import {
+  loadCapturePage,
+  loadDebugPage,
+  loadFlashPage,
   loadHelpPage,
   loadHelpView,
   loadLiveChartPage,
   loadLogicPage,
   loadRuntimePage,
+  loadScopePage,
   loadToolsPage,
   loadUPlot,
+  loadUsbPage,
 } from "./lazy-pages.js";
 import {
   applyDomLanguage,
@@ -200,35 +221,65 @@ let mode = "serial";
 let NET_IFACES = [];
 let currentBaud = 115200;
 let rxPaused = false;
+let rxPausedQueue = [];
 let loopTimer = null;
 let history = [];
 let rxBuffer = [];
 let rxMode = "text";
+let txModeVal = "text";
+let txLinkRx = false;
+let showDelta = false;
+let showCtrl = false;
 let rxOnly = localStorage.getItem("kdock_rx_only") === "1";
+let rxFramingApi = null;
 let rxFramingApply = () => Promise.resolve();
 const rxFramingReady = import("./rx-framing.js")
-  .then(({ rxFramingSync }) => {
-    rxFramingApply = rxFramingSync;
-    return rxFramingApply(mode);
+  .then((mod) => {
+    rxFramingApi = mod;
+    rxFramingApply = mod.rxFramingSync;
+    mod.onRxFramingChanged?.(() => {
+      saveTransferPrefs();
+      refreshTransferPills();
+    });
+    return rxFramingApply(mode, false, activeMainSlotId());
   })
   .catch(() => {});
 let xferTabs = null;
+let xferUx = null;
+let xferLoopCtrl = null;
+let xferHistoryStore = null;
+let asciiSlotCtrl = null;
+let activePasteCancel = null;
+const cancelActivePasteModal = () => {
+  const fn = activePasteCancel;
+  activePasteCancel = null;
+  fn?.();
+};
 function activeMainSlotId() { return xferTabs ? xferTabs.manager.activeLinkId : 1; }
-const rxFramingSync = (save = false) => rxFramingReady.then(() => rxFramingApply(mode, save, activeMainSlotId()));
+const rxFramingSync = (save = false, slotId = null) => (
+  rxFramingReady.then(() => rxFramingApply(mode, save, slotId || activeMainSlotId()))
+);
 let tailEntry = null;      // "正在长的半行"（设备还没发换行），渲染在最后一行、就地更新
+let rxPausedCompletedTail = false;
+let rxPausedTail = null;
 let rxEntryNo = 0;
 let rxRedrawDeferred = false;
 let rxPointerHold = false;
 let rxClearAfter = 0;
 let rxClearTimer = null;
 const liveTs = createLiveTimestampGuard(() => Date.now());
-let currentTermModes = { applicationCursor: false, bracketedPaste: false };
+const liveTermModes = createLiveTerminalModeTracker();
+let paintAsciiResend = null;
+function slotTermModes(slotId = activeMainSlotId(), epoch = null) {
+  const sid = Number(slotId) || activeMainSlotId();
+  const ep = epoch ?? asciiRawQueue.generation(sid);
+  return liveTermModes.getModes(sid, ep);
+}
 let sshHistoryControllerPromise = null;
 let terminalKeysPromise = null;
 let terminalKeys = null;
 let termMod = null;
 let termRenderer = null;
-let flLogNo = 0;            // 烧录日志的行号
 let sqLogNo = 0;            // 编排运行日志的行号
 
 /** 序号开关（默认开）：三处日志（传输 #rx / 烧录 #fl-log / 编排 #sq-log）和文件列表共用一个设置 */
@@ -294,10 +345,24 @@ function scheduleRxFlush() {
   rxRaf = requestAnimationFrame(flushRxPending);
 }
 
+function pushPausedForeground(entry, { completesTail = false } = {}) {
+  const box = { tailEntry, rxPausedQueue, rxPausedCompletedTail, rxPausedTail };
+  recordPausedTransferData(box, entry, { maxRx: MAX_RX, completesTail });
+  rxPausedQueue = box.rxPausedQueue;
+  rxPausedCompletedTail = box.rxPausedCompletedTail;
+  rxPausedTail = box.rxPausedTail;
+  xferTabs?.noteSourceUpdated?.(activeMainSlotId());
+  refreshTransferPills();
+}
+
 function pushEntry(e) {
-  if (rxPaused) return;
+  if (rxPaused) {
+    pushPausedForeground(e, { completesTail: false });
+    return;
+  }
   if (e.no == null) e.no = ++rxEntryNo;              // 一条一个号（多行的话只在这一条的第一行显示）
   rxPending.push(e);
+  xferTabs?.noteSourceUpdated?.(activeMainSlotId());
   scheduleRxFlush();
 }
 
@@ -307,9 +372,23 @@ function isStaleRxEvent(ts) {
 }
 
 function setRxTail(payload) {
-  if (payload && rxPaused) return;
-  if (!payload && !tailEntry) return;
   if (payload && isStaleRxEvent(payload.ts_ms)) return;
+  if (rxPaused) {
+    const box = { tailEntry, rxPausedQueue, rxPausedCompletedTail, rxPausedTail };
+    recordPausedTransferTail(
+      box,
+      payload ? {
+        ts_ms: liveTs(payload.ts_ms),
+        text: payload.text || "",
+        hex: payload.hex || "",
+        ascii: payload.ascii || "",
+      } : null,
+    );
+    rxPausedCompletedTail = box.rxPausedCompletedTail;
+    rxPausedTail = box.rxPausedTail;
+    return;
+  }
+  if (!payload && !tailEntry) return;
   tailEntry = updateTransferTail({
     pending: rxPending,
     buffer: rxBuffer,
@@ -337,9 +416,14 @@ function clearRxView() {
     rxRaf = null;
   }
   rxDirty = false;
+  rxPausedQueue = [];
+  rxPausedCompletedTail = false;
+  rxPausedTail = null;
   clearTransferEntries(rxPending, rxBuffer);
   termRenderer?.reset();
   tailEntry = null;
+  xferTabs?.noteSourceUpdated?.(activeMainSlotId());
+  refreshTransferPills();
   rxEntryNo = 0;
   rxRedrawDeferred = false;
   stickBottom = true;
@@ -482,7 +566,8 @@ function initControls() {
   // 默认 CRLF：默认"无"的话，第一次点发送只会看到设备回显、不执行，像坏了一样
   const le0 = localStorage.getItem("kdock_le") || "crlf";
   fillSelect($("line-ending"), LINE_ENDINGS, le0);
-  $("line-ending").onchange = () => localStorage.setItem("kdock_le", $("line-ending").value);
+  if ($("tx-eol")) $("tx-eol").value = le0;
+  $("line-ending").onchange = () => syncEolControls($("line-ending").value);
 }
 
 function serialConfig() {
@@ -648,6 +733,7 @@ function switchMode(next) {
     sshHistoryController().then((controller) => controller.bind()).catch(() => {});
   }
   // 收发消息框不重置：切换模式后输入内容与显示历史都保留
+  refreshTransferPills();
   refreshStats();
 }
 
@@ -694,6 +780,7 @@ function bindEncoding() {
     localStorage.setItem("kdock_enc", encMode);
     gbkCache.clear();
     redrawRx();
+    refreshTransferPills();
     const msg = `${en("显示编码已切到 ")}${encMode.toUpperCase()}`;
     toast(msg, false);
   };
@@ -848,28 +935,59 @@ function termRender() {
     decode: displayEntryText,
     maxLines: 1000,
   });
-  currentTermModes = res.modes;
+  // 注意：终端保护模式（ESC[?2004h/l] 等）严格由 liveTermModes 按 (slotId, epoch) 从实时 RX 追踪，
+  // 绝不从历史日志重放推断，防止旧设备或暂停前状态沿用到新设备。
   return res.html;
 }
 
-/** 一行日志的 HTML：左边一格是行号栏（不可选），右边是正文 —— 折行只缩进正文那一列 */
-function lineRows(e) {
+/** 一帧日志的 HTML：仅首行标时间戳/Δt/方向，续行缩进并保留原帧方向与时间提示，不吞真实空行 */
+function lineRows(e, prevEntry = null) {
   const cls = e.dir === "TX" ? "tx" : e.dir === "SYS" ? "sys" : "rx-l";
-  const tsOn = $("show-ts")?.checked;
-  const dirOn = $("show-dir")?.checked;
+  const tsOn = !!$("show-ts")?.checked;
+  const dirOn = !!$("show-dir")?.checked;
+  const deltaOn = !!showDelta && prevEntry != null;
+  const tsText = fmtTs(e.ts_ms);
+  const deltaHtml = deltaOn
+    ? `<span class="rx-dt">${formatDeltaMs((Number(e.ts_ms) || 0) - (Number(prevEntry.ts_ms) || 0))}</span>`
+    : "";
   const dir = `<span class="${cls}">${e.dir}</span>`;
-  // 方向标记跟时间戳绑在一起（一个方括号前缀，SSCOM 那样）；只有方向没时间戳时才单独占一个词
   const pfx = tsOn
-    ? `<span class="ts">[${fmtTs(e.ts_ms)}${dirOn ? " " + dir : ""}]</span> `
-    : dirOn ? dir + " " : "";
-  const no = e.no ?? rxEntryNo + 1;   // 半行（还没成整行）先按下一条的号显示
-  return entryLines(e).filter(Boolean).map((line, i) => {
-    // Only style plain severity tags. Preserve device-supplied ANSI spans.
-    if (e.dir === "RX" && line.startsWith("[")) {
-      line = line.replace(/^\[\s*(INFO|OK|WARN(?:ING)?|ERR(?:OR)?|FAIL|DEBUG)\s*\]/i,
+    ? `<span class="ts">[${tsText}${deltaHtml}${dirOn ? " " + dir : ""}]</span> `
+    : (deltaOn ? `<span class="ts">[${deltaHtml.trim()}]</span> ` : "") + (dirOn ? dir + " " : "");
+  const no = e.no ?? rxEntryNo + 1;
+  const metaTip = escapeHtml(`${en("续行（原帧：")}${tsText} · ${e.dir})`);
+  const contAttr = ` data-dir="${e.dir}" data-ts="${tsText}" title="${metaTip}"`;
+
+  const paintLevel = (htmlLine) => {
+    if (e.dir === "RX" && htmlLine.startsWith("[")) {
+      return htmlLine.replace(/^\[\s*(INFO|OK|WARN(?:ING)?|ERR(?:OR)?|FAIL|DEBUG)\s*\]/i,
         (label, level) => '<span class="rx-level" data-level="' + level.toLowerCase() + '">' + label + '</span>');
     }
-    return logRowHtml(i === 0 ? no : null, pfx + line);
+    return htmlLine;
+  };
+
+  if (rxMode === "hex" && e.dir !== "SYS") {
+    const hexLines = entryLines(e);
+    return hexLines.map((line, i) => (
+      i === 0
+        ? logRowHtml(no, pfx + line)
+        : `<div class="rxline rx-cont"${contAttr}><span class="nox" aria-hidden="true"></span><span class="rxtx">${line}</span></div>`
+    )).join("");
+  }
+
+  const rawText = ansiBackspaceText(displayEntryText(e));
+  const frameLines = splitTransferFrameLines(rawText);
+  if (!frameLines.length) return "";
+
+  return frameLines.map((seg, i) => {
+    const isBlank = !seg.text;
+    const html = showCtrl
+      ? renderVisibleControlsHtml(seg.text, seg.eol)
+      : (isBlank ? "&nbsp;" : paintLevel(ansiToHtml(seg.text)));
+    if (i === 0) {
+      return logRowHtml(no, pfx + html, isBlank ? "rx-blank-line" : "");
+    }
+    return `<div class="rxline rx-cont${isBlank ? " rx-blank-line" : ""}"${contAttr}><span class="nox" aria-hidden="true"></span><span class="rxtx">${html}</span></div>`;
   }).join("");
 }
 
@@ -925,7 +1043,7 @@ function redrawRx(force = false) {
   const maxNo = Math.max(rxEntryNo, ...shown.map((e) => Number(e.no) || 0));
   applyLogNoWidth(box, maxNo);
   if (asciiMode) box.innerHTML = termRender();          // 终端走转义 HTML 以显示实时光标
-  else box.innerHTML = shown.map(lineRows).join("");
+  else box.innerHTML = shown.map((entry, idx) => lineRows(entry, idx > 0 ? shown[idx - 1] : null)).join("");
   if (wasBottom && $("autoscroll").checked) {
     box.scrollTop = box.scrollHeight;
   } else {
@@ -1161,15 +1279,35 @@ async function refreshStats() {
     if (xferTabs) {
       const curTab = xferTabs.manager.getLinkTab(sid);
       if (curTab) curTab.stats = s;
+      if (s?.connected && !asciiClosingSlots.has(sid)) {
+        asciiDisconnectedSlots.delete(sid);
+        asciiConnectedSlots.add(sid);
+      } else {
+        asciiConnectedSlots.delete(sid);
+        asciiDisconnectedSlots.add(sid);
+      }
       if (Array.isArray(allSlots)) {
         for (const item of allSlots) {
           const t = xferTabs.manager.getLinkTab(item.id);
           if (t) t.stats = item;
+          if (item?.connected && !asciiClosingSlots.has(item.id)) {
+            asciiDisconnectedSlots.delete(item.id);
+            asciiConnectedSlots.add(item.id);
+          } else {
+            asciiConnectedSlots.delete(item.id);
+            asciiDisconnectedSlots.add(item.id);
+          }
         }
       }
       xferTabs.syncAliasesFromStats();
       xferTabs.ui.render();
       xferTabs.refreshPreview();
+    } else if (s?.connected && !asciiClosingSlots.has(sid)) {
+      asciiDisconnectedSlots.delete(sid);
+      asciiConnectedSlots.add(sid);
+    } else {
+      asciiConnectedSlots.delete(sid);
+      asciiDisconnectedSlots.add(sid);
     }
     const curTab = xferTabs?.manager.getLinkTab(sid);
     const hasAlias = !!curTab?.alias;
@@ -1240,10 +1378,22 @@ async function doOpen() {
   linkBusyOp = true;
   setMainLinkButtonsDisabled(true);
   const sid = activeMainSlotId();
+  const openEpoch = asciiRawQueue.generation(sid);
   try {
-    await rxFramingSync(true);
+    // 在第一个 await 之前固定连接配置，并留在 try 块内确保空 SSH 主机/未选串口抛错仍走 finally 释放 linkBusyOp
     const endpoint = buildEndpoint();
+    await rxFramingSync(true, sid);
+    if (
+      asciiRawQueue.generation(sid) !== openEpoch ||
+      asciiClosingSlots.has(sid) ||
+      (xferTabs && !xferTabs.manager.getLinkTab(sid))
+    ) {
+      return false;
+    }
     const msg = await invoke("open_transport", { endpoint, slotId: sid });
+    // 新连接边界递增 epoch 并重置实时终端保护状态，纯 TCP 监听保持不可直发直至客户端接入
+    markSlotConnected(sid, { allowSend: endpoint.mode !== "tcp_server", clearClosing: true });
+    const openedEpoch = asciiRawQueue.generation(sid);
     const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
     toast(shown, false);
     void notify({ level: "success", title: en("已连接"), message: shown, duration: 3200, dedupeKey: "main-link" });
@@ -1254,7 +1404,7 @@ async function doOpen() {
         await (await sshHistoryController()).record(endpoint);
       } catch (_) { /* history is best-effort; connection stays usable */ }
     }
-    return true;
+    return openedEpoch;
   } catch (e) {
     const text = window.kdockTranslateText ? window.kdockTranslateText(String(e)) : String(e);
     toast(text, true, true);
@@ -1273,6 +1423,7 @@ async function doClose() {
   linkBusyOp = true;
   setMainLinkButtonsDisabled(true);
   const sid = activeMainSlotId();
+  markSlotDisconnected(sid, "closed", { closing: true });
   try {
     await xferTabs?.flushArchive(sid, true);
     const msg = await invoke("close_transport", { slotId: sid });
@@ -1282,17 +1433,164 @@ async function doClose() {
   } catch (e) {
     toast(String(e), true);
   } finally {
+    asciiClosingSlots.delete(sid);
     linkBusyOp = false;
     await refreshStats();
   }
 }
 
-/** 发送与输出共用同一个“显示”模式：不再维护第二套 文本/HEX 开关。 */
+/** 发送编码与接收显示解耦：默认独立选择文本/HEX，可选显式「跟随显示」。 */
 function txMode() {
-  return rxMode === "hex" ? "hex" : "text";
+  return txModeVal === "hex" ? "hex" : "text";
+}
+function syncEolControls(nextVal) {
+  const val = ["none", "cr", "lf", "crlf"].includes(nextVal) ? nextVal : "crlf";
+  if ($("line-ending") && $("line-ending").value !== val) $("line-ending").value = val;
+  if ($("tx-eol") && $("tx-eol").value !== val) $("tx-eol").value = val;
+  try { localStorage.setItem("kdock_le", val); } catch (_) {}
+  refreshTxMeta();
+  notifyLoopDraftChanged();
+  refreshTransferPills();
+}
+function syncTxModeUi(nextMode) {
+  txModeVal = nextMode === "hex" ? "hex" : "text";
+  const radio = document.querySelector(`input[name="tx-mode"][value="${txModeVal}"]`);
+  if (radio) radio.checked = true;
+  if ($("tx")) {
+    $("tx").placeholder = txModeVal === "hex"
+      ? en("HEX 输入：41 54 0D 0A")
+      : en("输入文本");
+  }
+  if ($("line-ending")) $("line-ending").disabled = txModeVal === "hex";
+  if ($("tx-eol")) $("tx-eol").disabled = txModeVal === "hex";
+  refreshTxMeta();
+  notifyLoopDraftChanged();
+  refreshTransferPills();
+}
+function refreshTxMeta() {
+  const el = $("tx-meta");
+  if (!el) return;
+  const payload = $("tx")?.value || "";
+  const txm = txMode();
+  const le = txm === "hex" ? "none" : ($("line-ending")?.value || "crlf");
+  if (!xferUx) {
+    el.textContent = `${payload.length} B`;
+    el.classList.remove("is-err");
+    return;
+  }
+  const info = xferUx.computeTxPreview({ payload, txMode: txm, lineEnding: le });
+  if (!info.valid) {
+    el.textContent = `${en("HEX 格式有误：")}${info.error}`;
+    el.classList.add("is-err");
+  } else {
+    el.textContent = info.preview ? `${info.bytes} B · ${info.preview}` : `${info.bytes} B`;
+    el.classList.remove("is-err");
+  }
+}
+function currentLoopDraft() {
+  return {
+    payload: $("tx")?.value || "",
+    txMode: txMode(),
+    lineEnding: $("line-ending")?.value || "crlf",
+    intervalMs: Math.max(10, Number($("loop-ms")?.value) || 1000),
+  };
+}
+function notifyLoopDraftChanged() {
+  xferLoopCtrl?.onDraftEdited(currentLoopDraft());
+}
+function paintLoopBar(st) {
+  const bar = $("tx-loop-bar");
+  const txt = $("tx-loop-txt");
+  const applyBtn = $("tx-loop-apply");
+  if ($("loop")) $("loop").checked = !!st?.active;
+  if (bar) bar.hidden = !st?.active;
+  if (txt && st?.active) {
+    const modeTag = st.txMode === "hex" ? "HEX" : `TXT`;
+    txt.textContent = st.dirty
+      ? `${en("循环发送中（已锁定原报文）")} · ${st.intervalMs}ms · ${modeTag}`
+      : `${en("循环中")} ${st.intervalMs}ms · ${modeTag}`;
+  }
+  if (applyBtn) applyBtn.hidden = !st?.active || !st?.dirty;
+  refreshTransferPills();
+}
+function refreshTransferPills() {
+  const host = $("xfer-pills");
+  if (!host || !xferUx) return;
+  const sid = activeMainSlotId();
+  const framing = rxFramingApi?.getSlotFraming ? rxFramingApi.getSlotFraming(sid) : { mode: "auto", gap: 20 };
+  const framingConfigurable = mode === "serial" || mode.startsWith("tcp_");
+  xferUx.renderTransferStatusPills(host, {
+    rxPaused,
+    pausedCount: rxPausedQueue.length,
+    rxOnly,
+    loop: xferLoopCtrl?.state?.() || { active: false, dirty: false },
+    encoding: encMode,
+    asciiMode,
+    txMode: txMode(),
+    lineEnding: $("line-ending")?.value || "crlf",
+    termEol: $("term-eol")?.value || "cr",
+    transportMode: mode,
+    showTs: !!$("show-ts")?.checked,
+    showDelta,
+    showCtrl,
+    framingConfigurable,
+    framingMode: framing.mode,
+    framingGap: framing.gap,
+  }, {
+    onClearPause: () => {
+      if ($("pause")) {
+        $("pause").checked = false;
+        $("pause").dispatchEvent(new Event("change"));
+      }
+    },
+    onClearRxOnly: () => {
+      if ($("rx-only")) {
+        $("rx-only").checked = false;
+        $("rx-only").dispatchEvent(new Event("change"));
+      }
+    },
+    onStopLoop: () => {
+      stopLoop();
+      toast(en("循环发送已停止"));
+    },
+    onResetEncoding: () => {
+      if ($("encoding")) {
+        $("encoding").value = "utf-8";
+        $("encoding").dispatchEvent(new Event("change"));
+      }
+    },
+    onClearCtrl: () => {
+      if ($("show-ctrl")) {
+        $("show-ctrl").checked = false;
+        $("show-ctrl").dispatchEvent(new Event("change"));
+      }
+    },
+    onOpenMore: () => {
+      const m = $("more-panel");
+      if (m) m.open = !m.open;
+    },
+  }, en);
+}
+function recordSendHistory(slotId, entry) {
+  const sid = Number(slotId) || activeMainSlotId();
+  if (xferHistoryStore) {
+    xferHistoryStore.record(sid, entry);
+    if (sid === activeMainSlotId()) {
+      history = xferHistoryStore.get(sid);
+      refreshHistory();
+    } else {
+      const t = xferTabs?.manager.getLinkTab(sid);
+      if (t) t.history = xferHistoryStore.get(sid);
+    }
+    return;
+  }
+  if (sid === activeMainSlotId() && entry?.payload) {
+    history.unshift(entry);
+    history = history.slice(0, 30);
+    refreshHistory();
+  }
 }
 function beginTxLog(text) {
-  if (rxPaused) return null;
   const entry = {
     dir: "TX",
     ts_ms: liveTs(Date.now()),
@@ -1310,77 +1608,123 @@ function finishTxLog(entry, ack) {
   entry.hex = ack.hex;
   entry.ascii = ack.ascii;
   entry.awaitingAck = false;
-  redrawRx();
+  if (!rxPaused) redrawRx();
 }
 function cancelTxLog(entry) {
   if (!entry) return;
   removeTransferEntry(rxPending, entry);
   removeTransferEntry(rxBuffer, entry);
-  redrawRx();
+  removeTransferEntry(rxPausedQueue, entry);
+  if (!rxPaused) redrawRx();
 }
-async function doSend() {
-  const payload = $("tx").value;
-  const txm = txMode();
-  const le = txm === "hex" ? "none" : $("line-ending").value;
-  if (!payload.trim()) return toast(en("没有可发送的内容"));
-  const sid = activeMainSlotId();
-  const txEntry = beginTxLog(payload);
+async function sendFrozenPacket({ payload, txMode: modeArg, lineEnding, slotId, source = "loop", silentToast = false }) {
+  const sid = Number(slotId) || activeMainSlotId();
+  const txm = modeArg === "hex" ? "hex" : "text";
+  const le = txm === "hex" ? "none" : (lineEnding || "crlf");
+  if (xferUx?.encodeTransferPayload) {
+    const check = xferUx.encodeTransferPayload({ payload, txMode: txm, lineEnding: le, raw: false });
+    if (!check.valid) {
+      toast(`${en("HEX 格式有误：")}${check.error}`, true);
+      recordSendHistory(sid, { payload, mode: txm, lineEnding: le, status: "err", bytes: 0, ts: Date.now(), source });
+      return false;
+    }
+    if (!check.bytes.length) {
+      if (!silentToast) toast(en("没有可发送的内容"));
+      return false;
+    }
+  }
+  const isMounted = sid === activeMainSlotId();
+  const txEntry = isMounted ? beginTxLog(payload) : null;
   try {
-    // 后端返回真正写到线上的字节，TX 行直接用它渲染
     const ack = await invoke("write_data", { payload, mode: txm, lineEnding: le, slotId: sid });
     if (sid === activeMainSlotId()) {
       finishTxLog(txEntry, ack);
-      if (payload && history[0] !== payload) {
-        history.unshift(payload);
-        history = history.slice(0, 30);
-        refreshHistory();
-      }
     } else if (txEntry) {
       txEntry.text = ack.text;
       txEntry.hex = ack.hex;
       txEntry.ascii = ack.ascii;
       txEntry.awaitingAck = false;
+      xferTabs?.noteSourceUpdated?.(sid);
+    } else if (!xferTabs || xferTabs.manager.getLinkTab(sid)) {
+      xferTabs?.pushBgEntry(sid, {
+        dir: "TX", ts_ms: Date.now(), text: ack?.text ?? payload, hex: ack?.hex || "", ascii: ack?.ascii || "",
+      });
     }
-    toast(`${en("已发送")} ${ack.bytes} B`);
+    recordSendHistory(sid, { payload, mode: txm, lineEnding: le, status: "ok", bytes: ack.bytes, ts: Date.now(), source });
+    if (!silentToast) toast(`${en("已发送")} ${ack.bytes} B`);
     return true;
   } catch (e) {
     if (sid === activeMainSlotId()) cancelTxLog(txEntry);
+    else if (txEntry) xferTabs?.removeBgEntry?.(sid, txEntry);
+    recordSendHistory(sid, { payload, mode: txm, lineEnding: le, status: "err", bytes: 0, ts: Date.now(), source });
     toast(String(e), true);
     return false;
   }
 }
+async function doSend() {
+  if (xferTabs?.isCompareActive?.()) return false;
+  const payload = $("tx").value;
+  const txm = txMode();
+  const le = txm === "hex" ? "none" : $("line-ending").value;
+  if (!xferUx && !payload) return toast(en("没有可发送的内容"));
+  const sid = activeMainSlotId();
+  return sendFrozenPacket({ payload, txMode: txm, lineEnding: le, slotId: sid, source: "send" });
+}
 
-let loopBusy = false;
-let loopGen = 0;
 function stopLoop() {
-  loopGen++;
+  if (xferLoopCtrl) {
+    xferLoopCtrl.stop("manual");
+  }
   if (loopTimer) {
     clearInterval(loopTimer);
     loopTimer = null;
   }
-  loopBusy = false;
   if ($("loop")) $("loop").checked = false;
+  paintLoopBar({ active: false, dirty: false });
 }
 function toggleLoop() {
-  loopGen++;
-  if (loopTimer) {
-    clearInterval(loopTimer);
-    loopTimer = null;
+  const want = !!$("loop")?.checked;
+  if (!want) {
+    stopLoop();
+    return;
   }
-  if ($("loop").checked) {
-    const gen = loopGen;
-    const ms = Math.max(10, Number($("loop-ms").value) || 1000);
-    loopTimer = setInterval(async () => {
-      if (gen !== loopGen || loopBusy) return;
-      loopBusy = true;
-      try {
-        const ok = await doSend();
-        if (gen === loopGen && !ok) stopLoop();
-      } finally {
-        loopBusy = false;
-      }
-    }, ms);
+  if (xferTabs?.isCompareActive?.()) {
+    if ($("loop")) $("loop").checked = false;
+    toast(en("比对视图下不能开启循环发送"), true);
+    return;
   }
+  const sid = activeMainSlotId();
+  const draft = currentLoopDraft();
+  if (xferLoopCtrl) {
+    const res = xferLoopCtrl.start({
+      slotId: sid,
+      epoch: asciiRawQueue.generation(sid),
+      ...draft,
+    });
+    if (!res.ok) {
+      if ($("loop")) $("loop").checked = false;
+      if (res.reason === "invalid-hex") toast(`${en("HEX 格式有误：")}${res.error || draft.payload}`, true);
+      else if (res.reason === "disconnected") toast(en("请先连接后再开启循环发送"), true);
+      else toast(en("没有可发送的内容"));
+      return;
+    }
+  }
+}
+function applyLoopDraft() {
+  if (!xferLoopCtrl?.isActive()) return;
+  const sid = activeMainSlotId();
+  const draft = currentLoopDraft();
+  const res = xferLoopCtrl.applyDraft({
+    slotId: sid,
+    epoch: asciiRawQueue.generation(sid),
+    ...draft,
+  });
+  if (!res.ok) {
+    if (res.reason === "invalid-hex") toast(`${en("HEX 格式有误：")}${res.error || draft.payload}`, true);
+    else if (res.reason === "empty") toast(en("没有可发送的内容"));
+    return;
+  }
+  toast(en("已应用新的循环发送报文"), false);
 }
 
 async function reloadFromBackend() {
@@ -2261,8 +2605,8 @@ function showPane(tab, markRead = true) {
   if (tab === "chart") void ensureLiveChart().then((api) => api?.onShow());
   // 网卡可能在软件运行期间插拔（USB 网卡 / 切换 Wi-Fi），进这几个页面时顺手刷新一次
   if (["link", "flow", "upgrade", "flash", "files"].includes(tab)) refreshNetIfaces();
-  if (tab === "flash") { flashSync(); flashBootstrap(); }
-  if (tab === "capture" && capRefresh) capRefresh();
+  if (tab === "flash") void ensureFlashPage().then((api) => api?.onShow());
+  if (tab === "capture") void ensureCapturePage().then((api) => api?.onShow());
   if (tab === "agent") agOnShow();
   if (tab === "talk") openTalk();
   if (tab === "batch") void initToolsPage("batch");
@@ -2271,8 +2615,9 @@ function showPane(tab, markRead = true) {
   // 切页保持缓存，避免每次进入都重扫整套驱动/工具链；
   // 外部安装或卸载驱动后，用页面上的「扫描本机 / 重新扫描」强制同步。
   if (tab === "env") envRefresh();
-  if (tab === "usb") usbOnShow();
-  if (tab === "scope") { scSetView(scView); scResizePlot(); }
+  if (tab === "usb") void ensureUsbPage().then((api) => api?.onShow());
+  if (tab === "scope") void ensureScopePage().then((api) => api?.onShow());
+  if (tab === "debug") void ensureDebugPage().then((api) => api?.ensureListeners());
   kbSyncSoon();                                 // 浏览器页：进来就贴、离开就收（详见 kbSync）
   if (LANG === "en") langWalk();   // 这一页里"切过来才渲染"的文字（提示语/空态）再扫一遍
 }
@@ -2806,7 +3151,12 @@ function bindKb() {
   if (me) {
     me.onclick = () => kbShowAddressEditor(true);
   }
-  if ($("set-kb-home")) $("set-kb-home").value = localStorage.getItem(KB_HOME_KEY) || "";
+  if ($("set-kb-home")) {
+    $("set-kb-home").value = localStorage.getItem(KB_HOME_KEY) || "";
+    $("set-kb-home").addEventListener("input", () => {
+      if ($("set-kb-state")) $("set-kb-state").textContent = "";
+    });
+  }
   if ($("set-kb-save")) {
     $("set-kb-save").onclick = () => {
       const u = kbNorm($("set-kb-home").value);
@@ -2816,6 +3166,7 @@ function bindKb() {
       $("set-kb-home").value = u;
       if (u) { kbUrl = u; urlIn.value = u; }
       if ($("set-kb-state")) $("set-kb-state").textContent = en("已保存");
+      emitSettingsSaveStatus("saved", "已保存", "Saved");
       toast(en("共享浏览器首页已保存"));
     };
   }
@@ -2973,1503 +3324,108 @@ function bindChart() {
   window.addEventListener("resize", () => { liveChartApi?.resize(); });
 }
 
-// ---------------- 烧录：拉外部烧录器（openocd / J-Link / STM32CubeProgrammer） ----------------
-// 只负责拼命令行 + 把输出流回中间那块日志；烧录器自己会去连探针。
-const FL_TOOLS = {
-  openocd: {
-    exe: "openocd",
-    mk: (o) => {
-      const a = ["-f", `interface/${o.adapter}.cfg`, "-c", `adapter speed ${o.speed}`, "-f", `target/${o.target}.cfg`];
-      const file = o.file ? o.file.replace(/\\/g, "/") : "";
-      // 地址只对裸 .bin 有意义（hex/elf 自带地址），没选文件时也不拼
-      const addr = o.file && /\.bin$/i.test(o.file) && o.addr ? ` ${o.addr}` : "";
-      if (o.action === "flash") a.push("-c", `program ${file}${addr} verify reset exit`);
-      else if (o.action === "erase") a.push("-c", "reset halt", "-c", `flash erase_address ${o.addr} 0x200000`, "-c", "exit");
-      else if (o.action === "verify") a.push("-c", `verify_image ${file}${addr}`, "-c", "exit");
-      else a.push("-c", "reset run", "-c", "exit");
-      return a;
-    },
-  },
-  jlink: {
-    // 标准安装位置；版本号目录各家不同，界面上可以直接改（存 localStorage）
-    exe: "C:/Program Files/SEGGER/JLink/JLink.exe",
-    script: (o) => {
-      const isBin = /\.bin$/i.test(o.file || "");
-      const lines = [`device ${o.jlinkDev}`, `si ${o.iface.toUpperCase()}`, `speed ${o.speed}`, "connect"];
-      const file = o.file;
-      if (o.action === "flash") {
-        lines.push(`loadfile ${file}${isBin ? " " + o.addr : ""}`);
-        // .hex/.elf 的 loadfile 本身就会读回比对；只有 .bin 需要单独 VerifyBin
-        if (isBin) lines.push(`verifybin ${file}, ${o.addr}`);
-      } else if (o.action === "erase") {
-        lines.push("erase");
-      } else if (o.action === "verify") {
-        if (isBin) lines.push(`verifybin ${file}, ${o.addr}`);
-        else lines.push(`// ${file} 是 hex/elf，LoadFile 会自带校验，无需单独 verify`);
-      }
-      lines.push(o.action === "reset" ? "r" : "r", "go", "qc");
-      return lines.filter(Boolean).join("\n");
-    },
-  },
-  stm32cli: {
-    exe: "STM32_Programmer_CLI",
-    mk: (o) => {
-      const a = ["-c", `port=${o.iface.toUpperCase()} mode=UR`];
-      const isBin = /\.bin$/i.test(o.file || "");
-      if (o.action === "flash") {
-        a.push("-w", o.file);
-        if (isBin) a.push(String(o.addr || "0x08000000").trim());
-        a.push("-v", "-rst");
-      } else if (o.action === "erase") {
-        a.push("-e", "all", "-rst");
-      } else if (o.action === "verify") {
-        a.push("-v", o.file);
-        if (isBin) a.push(String(o.addr || "0x08000000").trim());
-      } else if (o.action === "reset") {
-        a.push("-rst");
-      }
-      return a;
-    },
-  },
-  pyocd: {
-    exe: "pyocd",
-    mk: (o) => {
-      const isBin = /\.bin$/i.test(o.file || "");
-      const target = (o.jlinkDev || o.target || "").trim();
-      if (!target) throw new Error("pyOCD 需要目标芯片型号（fl-target）");
-      if (o.action === "erase") {
-        const a = ["erase", "-c", "-t", target];
-        if (o.probe) a.push("-u", o.probe);
-        return a;
-      }
-      if (o.action === "reset") {
-        const a = ["reset", "-t", target];
-        if (o.probe) a.push("-u", o.probe);
-        return a;
-      }
-      if (o.action !== "flash") throw new Error("pyOCD 只支持烧录 / 擦除 / 复位");
-      const a = ["flash", "-t", target];
-      if (o.probe) a.push("-u", o.probe);
-      if (isBin) a.push("-a", o.addr || "0x08000000");
-      a.push(o.file);
-      return a;
-    },
-  },
-  netudp: {
-    exe: "UDP 服务通道",
-    mk: () => [],
-  },
-  wchlink: {
-    exe: "wlink.exe",
-    mk: (o) => {
-      // wlink 的全局参数要放在子命令前面；--chip 可省略（自动识别）
-      const chip = /^CH[0-9A-Z]+$/i.test(o.rawTarget || "") ? ["--chip", String(o.rawTarget).toUpperCase()] : [];
-      if (o.action === "erase") return [...chip, "erase"];
-      if (o.action === "reset") return [...chip, "reset"];
-      if (o.action !== "flash") throw new Error("wlink 只支持烧录 / 擦除 / 复位");
-      const a = [...chip, "flash"];
-      if (/\.bin$/i.test(o.file)) a.push("-a", o.addr || "0x08000000");
-      a.push(o.file);
-      return a;
-    },
-  },
-  aurix: {
-    exe: "AURIXFlasher.exe",
-    mk: (o) => {
-      const a = ["-hex", o.file];
-      if (o.target) a.push("-device", o.target);
-      return a;
-    },
-  },
-};
-Object.assign(FL_TOOLS, FLASH_ROM_TOOLS);
-
-// ---- 烧录工具路径：换电脑时可以在界面上指定，存 localStorage ----
-const FL_CFG_KEYS = ["openocd", "openocd_scripts", "jlink", "stm32cli", "pyocd", "esptool", "wchlink", "aurix", "extra"];
-let FL_CFG = {};
-function flCfgLoad() {
-  try { FL_CFG = JSON.parse(localStorage.getItem("kdock_flash_tools") || "{}") || {}; } catch (_) { FL_CFG = {}; }
-  for (const k of FL_CFG_KEYS) if (typeof FL_CFG[k] !== "string") FL_CFG[k] = "";
-  $("fl-tool-openocd").value = FL_CFG.openocd;
-  $("fl-tool-scripts").value = FL_CFG.openocd_scripts;
-  $("fl-tool-jlink").value = FL_CFG.jlink;
-  $("fl-tool-stm32").value = FL_CFG.stm32cli;
-  $("fl-tool-pyocd").value = FL_CFG.pyocd;
-  $("fl-tool-esptool").value = FL_CFG.esptool;
-  $("fl-tool-wch").value = FL_CFG.wchlink;
-  $("fl-tool-aurix").value = FL_CFG.aurix;
-  $("fl-extra").value = FL_CFG.extra;
-}
-function flCfgSave() {
-  FL_CFG = {
-    openocd: $("fl-tool-openocd").value.trim(),
-    openocd_scripts: $("fl-tool-scripts").value.trim(),
-    jlink: $("fl-tool-jlink").value.trim(),
-    stm32cli: $("fl-tool-stm32").value.trim(),
-    pyocd: $("fl-tool-pyocd").value.trim(),
-    esptool: $("fl-tool-esptool").value.trim(),
-    wchlink: $("fl-tool-wch").value.trim(),
-    aurix: $("fl-tool-aurix").value.trim(),
-    extra: $("fl-extra").value.trim(),
-  };
-  localStorage.setItem("kdock_flash_tools", JSON.stringify(FL_CFG));
-}
-/** 检测/校验烧录工具：结果回填到输入框，并把"找没找到/版本/来源"写到状态行 */
-async function flDetectTools(clearFirst) {
-  if (clearFirst) {
-    for (const id of ["fl-tool-openocd", "fl-tool-scripts", "fl-tool-jlink", "fl-tool-stm32", "fl-tool-pyocd", "fl-tool-esptool", "fl-tool-wch", "fl-tool-aurix", "fl-extra"]) $(id).value = "";
-  }
-  flCfgSave();
-  $("fl-tool-state").textContent = en("检测中…");
-  try {
-    flBootSet(30, en("检测烧录器…"));
-    const r = await invoke("flash_tools", { overrides: FL_CFG });
-    const seg = [];
-    const map = [
-      ["openocd", "fl-tool-openocd"], ["jlink", "fl-tool-jlink"], ["stm32cli", "fl-tool-stm32"],
-      ["pyocd", "fl-tool-pyocd"], ["esptool", "fl-tool-esptool"], ["wchlink", "fl-tool-wch"], ["aurix", "fl-tool-aurix"],
-    ];
-    for (const pair of map) {
-      const key = pair[0], id = pair[1];
-      const t = r[key] || {};
-      if (t.found) $(id).value = t.exe;
-      const from = t.from === "manual" ? en("手动") : t.from === "path" ? "PATH" : en("自动找到");
-      seg.push(key + (t.found ? " ✓ " + (t.version || "") + " (" + from + ")" : " ✗ " + en("没找到")));
-    }
-    const sc = (r.openocd || {}).scripts || "";
-    if (sc) $("fl-tool-scripts").value = sc;
-    seg.push("scripts" + (sc ? " ✓" : " ✗"));
-    flBootSet(40, en("枚举探针…"));
-    try {
-      // 串口枚举和 pyOCD 探针查询互不依赖：并行跑，别让 Python 启动时间叠加
-      const [ports, cmsis] = await Promise.all([
-        invoke("list_ports").catch(() => []),
-        invoke("cmsis_probe_detail").catch(() => null),
-      ]);
-      const das = (ports || []).find((p) => /Infineon DAS JDS/i.test(`${p.friendly || ""} ${p.description || ""}`));
-      seg.push(das ? `DAS ✓ ${das.port_name}` : "DAS ✗");
-      const jlink = (ports || []).find((p) => /J-?Link/i.test(`${p.friendly || ""} ${p.description || ""}`));
-      seg.push(jlink ? `J-Link probe ✓ ${jlink.port_name}` : "J-Link probe ✗");
-      seg.push(cmsis ? `CMSIS-DAP ✓ ${cmsis}` : "CMSIS-DAP ✗");
-    } catch (_) {
-      seg.push("DAS ✗");
-    }
-    flCfgSave();
-    $("fl-tool-state").textContent = seg.join("  ·  ");
-  } catch (e) {
-    $("fl-tool-state").textContent = en("检测失败: ") + e;
-  }
-}
-
-function flashOpts(action) {
-  return {
-    tool: $("fl-tool").value,
-    adapter: $("fl-adapter") ? $("fl-adapter").value : "cmsis-dap",
-    iface: ($("fl-swd-iface") ? $("fl-swd-iface").value : "swd"),
-    speed: Number($("fl-speed").value) || 4000,
-    target: $("fl-target").value.trim() || "stm32f4x",
-    rawTarget: $("fl-target").value.trim(),
-    jlinkDev: ($("fl-target").value.trim() || "STM32F407VG").toUpperCase(),
-    file: $("fl-path").value.trim(),
-    addr: $("fl-addr").value.trim(),
-    action,
-    netHost: $("fl-netudp-host") ? $("fl-netudp-host").value.trim() : "",
-    netPort: $("fl-netudp-port") ? Number($("fl-netudp-port").value) || 6666 : 6666,
-    netIface: $("fl-netudp-iface") ? $("fl-netudp-iface").value || null : null,
-    probe: $("fl-probe") ? $("fl-probe").value.trim() : "",
-    extra: $("fl-extra") ? $("fl-extra").value.trim() : "",
-    port: $("fl-rom-port") ? $("fl-rom-port").value : "",
-    baud: $("fl-rom-baud") ? Number($("fl-rom-baud").value) || 460800 : 460800,
-  };
-}
-
-let FL_DEVS = [];          // 合并后的器件清单：{name, desc, group, src, path?, vendor?, core?}
-let FL_DEVS_SRC = "";
-let FL_PICK = null;        // 当前选中的器件
-let FL_JLINK_PATH = "";
-
-const flBadge = (x) => (x.src === "jlink" ? "J-Link"
-  : en(x.group === "target" ? "openocd 芯片" : x.group === "board" ? "openocd 开发板" : "openocd 适配器"));
-
-async function flLoadDevs(quiet) {
-  $("fl-dev-src").textContent = en("读取中…");
-  flBootSet(50, "扫描 OpenOCD 器件库…");
-  const out = [];
-  const srcTxt = [];
-  // 1) openocd scripts（芯片 / 开发板 / 适配器）
-  try {
-    const list = await invoke("flash_scripts", { kind: "all", scriptsDir: FL_CFG.openocd_scripts || null });
-    const GORD = { target: 0, board: 1, interface: 2 };
-    list.sort((a, b) => ((GORD[a.group] == null ? 9 : GORD[a.group]) - (GORD[b.group] == null ? 9 : GORD[b.group]))
-      || String(a.name).localeCompare(String(b.name)));
-    for (const x of list) out.push({ ...x, src: "openocd" });
-    const n = { target: 0, board: 0, interface: 0 };
-    list.forEach((x) => { n[x.group] = (n[x.group] || 0) + 1; });
-    srcTxt.push(`${en("openocd：芯片")} ${n.target} / ${en("开发板")} ${n.board} / ${en("适配器")} ${n.interface}`);
-    // 适配器下拉顺便用 interface 列表填
-    const sel = $("fl-adapter");
-    const cur = sel.value;
-    sel.innerHTML = "";
-    list.filter((x) => x.group === "interface").forEach((x) => {
-      const o = document.createElement("option");
-      o.value = x.name; o.textContent = x.name;
-      sel.appendChild(o);
-    });
-    if (Array.from(sel.options).some((o) => o.value === cur)) sel.value = cur;
-  } catch (e) {
-    if (!quiet) { flashLog(`[openocd] 器件库读取失败: ${e}\n`); toast(String(e), true); }
-  }
-  flBootSet(68, "枚举 J-Link / CMSIS-DAP…");
-  // 2) J-Link 的 JLinkDevices.xml
-  try {
-    const r = await invoke("flash_jlink_devices", { path: null, exe: FL_CFG.jlink || null });
-    const devs = (r && r.devices) || [];
-    for (const d of devs) {
-      const desc = [d.vendor, d.core, d.ram_addr ? `RAM ${d.ram_addr}/${d.ram_size}` : ""].filter(Boolean).join(" · ");
-      out.push({ name: d.name, desc, group: "jlink", src: "jlink", vendor: d.vendor, core: d.core });
-    }
-    FL_JLINK_PATH = (r && r.path) || "";
-    srcTxt.push(en("J-Link：") + devs.length + en("（") + en(String((r && r.source) || "库")) + en("）"));
-    $("fl-dev-src").title = FL_JLINK_PATH ? `J-Link device DB: ${FL_JLINK_PATH}` : en("没找到 J-Link 器件库");
-  } catch (e) {
-    srcTxt.push(en("J-Link 器件库：没找到 JLinkDevices.xml"));
-  }
-  FL_DEVS = out;
-  FL_DEVS_SRC = srcTxt.join("  |  ");
-  flBootSet(88, "整理器件列表…");
-  $("fl-dev-src").textContent = FL_DEVS_SRC;
-  $("fl-dev-src").title = FL_DEVS_SRC;        // 窄窗会截断成省略号，悬停能看全
-  if (!quiet) flashLog(`${FL_DEVS_SRC}\n`);
-  flRenderDevs();
-}
-
-function flRenderDevs() {
-  const box = $("fl-dev-list");
-  if (!box) return;
-  const kw = ($("fl-dev-filter").value || "").trim().toLowerCase();
-  const src = $("fl-src").value;
-  box.innerHTML = "";
-  if (!FL_DEVS.length) {
-    box.innerHTML = '<p class="hint">' + en("还没有器件库，点右上角「↻ 刷新」。") + '</p>';
-    return;
-  }
-  const frag = document.createDocumentFragment();
-  let shown = 0;
-  for (const x of FL_DEVS) {
-    if (src === "jlink" ? x.src !== "jlink" : (src !== "all" && !(x.src === "openocd" && x.group === src))) continue;
-    if (kw && !(x.name.toLowerCase().includes(kw) || (x.desc || "").toLowerCase().includes(kw))) continue;
-    if (shown++ >= 600) break;
-    const b = document.createElement("button");
-    b.className = "devitem";
-    b.title = x.desc || x.path || "";
-    const n = document.createElement("span"); n.className = "dn"; n.textContent = x.name;
-    const d = document.createElement("span"); d.className = "dd"; d.textContent = x.desc || (x.path || "");
-    const g = document.createElement("span"); g.className = "badge" + (x.src === "jlink" ? " jlink" : " openocd"); g.textContent = flBadge(x);
-    b.appendChild(n); b.appendChild(d); b.appendChild(g);
-    b.onclick = () => flPickDev(x);
-    frag.appendChild(b);
-  }
-  box.appendChild(frag);   // 一次性挂载，避免 600 次重排
-  if (!shown) box.innerHTML = '<p class="hint">没匹配的型号（换个来源或关键字试试）。</p>';
-}
-
-/** 点器件：J-Link 器件 = 用 J-Link Commander 烧；openocd 芯片 = 目标芯片；开发板 = 读它的 cfg 反查 */
-async function flPickDev(x) {
-  FL_PICK = x;
-  $("fl-dev-pick").textContent = x.src === "jlink" ? `J-Link · ${x.name}` : `${x.group} · ${x.name}`;
-  if (x.src === "jlink") {
-    $("fl-tool").value = "jlink";
-    $("fl-target").value = x.name;
-    flashSync();
-    return toast(`J-Link 器件 = ${x.name}`);
-  }
-  if (x.group === "target") {
-    $("fl-target").value = x.name;
-    flashSync();
-    return toast(`目标芯片 = ${x.name}`);
-  }
-  if (x.group === "interface") {
-    $("fl-adapter").value = x.name;
-    flashSync();
-    return toast(`适配器 = ${x.name}`);
-  }
-  try {
-    const txt = await invoke("flash_cfg_text", { path: x.path });
-    const t = txt.match(/target\/([\w.\-]+)\.cfg/);
-    const i = txt.match(/interface\/([\w.\-]+)\.cfg/);
-    const got = [];
-    if (t) { $("fl-target").value = t[1]; got.push(`芯片 ${t[1]}`); }
-    if (i && Array.from($("fl-adapter").options).some((o) => o.value === i[1])) { $("fl-adapter").value = i[1]; got.push(`适配器 ${i[1]}`); }
-    flashSync();
-    toast(got.length ? `开发板 ${x.name}: 已选 ${got.join(" / ")}` : `开发板 ${x.name} 里没写 target/interface，芯片得手选`);
-  } catch (e) { toast("读板级 cfg 失败: " + e); }
-}
-
-function flashSync() {
-  $("fl-path").title = $("fl-path").value;
-  $("flash-copy").disabled = !$("fl-path").value.trim();
-  const o = flashOpts("flash");
-  const t = FL_TOOLS[o.tool];
-  const ui = flashToolUi(o.tool);
-  for (const el of document.querySelectorAll(".fl-probe-only")) el.hidden = !ui.probe;
-  if ($("fl-netudp-row")) $("fl-netudp-row").hidden = !ui.kdockOta;
-  if ($("fl-rom-serial-row")) $("fl-rom-serial-row").hidden = !ui.serialRom;
-  if ($("fl-rom-dfu-note")) $("fl-rom-dfu-note").hidden = !ui.dfu;
-  if ($("fl-file-addr-row")) $("fl-file-addr-row").hidden = ui.kdockOta;
-  if ($("fl-addr-label")) $("fl-addr-label").textContent = en(o.tool === "esprom" ? "Flash 偏移" : "地址");
-  if ($("fl-rom-port")) $("fl-rom-port").disabled = !ui.serialRom;
-  const hints = {
-    stm32dfu: "STM32 系统 Bootloader · USB DFU：BOOT0=1 后复位/上电，使用 CubeProgrammer 的 USB1。",
-    stm32uart: "STM32 系统 Bootloader · UART：BOOT0=1 后复位/上电，连接芯片指定的 USART。",
-    esprom: "ESP32 / ESP8266 串口 ROM：拉低 GPIO0（BOOT）后复位；只烧 .bin，合并镜像通常从 0x0 开始。",
-    netudp: "这是 KDock 自有 OTA（SVC1 + .fw），不是厂商出厂 ROM Bootloader。",
-  };
-  if ($("fl-route-hint")) $("fl-route-hint").textContent = en(hints[o.tool]
-    || "调试探针直接通过 SWD/JTAG 写片上 Flash，不依赖设备里的 bootloader。");
-  if ($("fl-fw-hint")) {
-    $("fl-fw-hint").textContent = en(o.tool === "esprom"
-      ? "ESP ROM 只接受 .bin；多镜像请先用 esptool merge_bin 合并，再填写合并后的起始偏移。"
-      : ui.rom
-        ? ".hex / .elf 自带地址；.bin 需要填写芯片 Flash 地址。此路径使用厂商出厂 ROM Bootloader。"
-        : ".hex / .elf 自带地址；.bin 需填写起始地址。.fw 请在「固件升级」页使用。");
-  }
-  let preview = "";
-  try {
-    if (ui.kdockOta) preview = `KDock OTA · UDP ${o.netHost}:${o.netPort} · ${o.file || "<选择 .fw 固件>"}`;
-    else if (o.tool === "jlink") preview = `${t.exe} -CommanderScript <临时脚本>\n脚本内容:\n${t.script(o)}`;
-    else preview = `${t.exe} ${t.mk(o).join(" ") }`;
-  } catch (e) {
-    preview = `${en("配置未完成")}: ${e.message || e}`;
-  }
-  $("fl-cmd").textContent = preview;
-}
-
-/** 烧录日志：一行一行进，每行带行号（清空后从 1 重数） */
-function flashLog(text) {
-  const el = $("fl-log");
-  if (!el) return;
-  el.classList.toggle("with-no", logNoOn());
-  const lines = String(text == null ? "" : text).split("\n");
-  while (lines.length && lines[0] === "" && !el.childElementCount) lines.shift();   // 开头那个换行不留空行
-  let html = "";
-  for (const line of lines) html += line.trim() === "" ? logRowHtml(null, "") : logRowHtml(++flLogNo, escapeHtml(line));   // 空行不占号（跟传输页的多行日志一致）
-  applyLogNoWidth(el, flLogNo);
-  el.insertAdjacentHTML("beforeend", html);
-  el.scrollTop = el.scrollHeight;
-}
-
-function flBootShow(text) {
-  const box = $("fl-boot");
-  if (!box) return;
-  box.hidden = false;
-  $("fl-boot-text").textContent = en(text);
-  $("fl-boot-bar").style.width = "5%";
-  if ($("fl-boot-pct")) $("fl-boot-pct").textContent = "5%";
-}
-function flBootSet(pct, text) {
-  const p = Math.max(0, Math.min(100, Math.round(pct)));
-  if ($("fl-boot-bar")) $("fl-boot-bar").style.width = `${p}%`;
-  if ($("fl-boot-pct")) $("fl-boot-pct").textContent = `${p}%`;
-  if ($("fl-boot-text") && text) $("fl-boot-text").textContent = en(text);
-}
-function flBootHide() {
-  const box = $("fl-boot");
-  if (box) box.hidden = true;
-}
-const flYield = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
-
-async function flashAction(action) {
-  const o = flashOpts(action);
-  const t = FL_TOOLS[o.tool];
-  if (isSerialRomTool(o.tool) && !o.port) return toast("先选择串口");
-  if (o.tool === "esprom" && ["flash", "verify"].includes(action)) {
-    if (!o.file) return toast("先选择固件文件");
-    if (!/\.bin$/i.test(o.file)) return toast("ESP ROM 烧录只接受 .bin；多镜像请先合并");
-  }
-  if (o.tool === "netudp") {
-    if (action !== "flash") return toast("UDP 网络设备只支持烧录");
-    if (!o.file) return toast("先选 .fw 固件");
-    if (!/\.fw$/i.test(o.file)) return toast("UDP 网络设备烧录只接受 .fw 包");
-    if (!o.netHost) return toast("填目标 IP");
-    try {
-      $("mode").value = "udp";
-      switchMode("udp");
-      $("udp-local-port").value = "0";
-      $("udp-remote-host").value = o.netHost;
-      $("udp-remote-port").value = String(o.netPort);
-      if ($("udp-iface") && o.netIface) $("udp-iface").value = o.netIface;
-      const opened = await doOpen();
-      if (!opened) return;
-      const buf = await readFile(o.file);
-      const name = o.file.replace(/^.*[\\/]/, "");
-      pushSys(`[烧录] UDP 服务通道 ${o.netHost}:${o.netPort}，发送 ${name}`);
-      await invoke("start_upgrade", { source: "local", url: "", name, data: Array.from(buf) });
-    } catch (e) {
-      flashLog(`启动失败: ${e}\n`);
-      toast(String(e), true);
-    }
-    return;
-  }
-  if ((action === "flash" || action === "verify") && !o.file) return toast("先选固件文件");
-  flashLog(`\n===== ${action} =====\n`);
-  $("fl-log").classList.remove("err");
-  try {
-    let args = t.mk ? t.mk(o) : [];
-    if (o.tool === "jlink") {
-      const path0 = await invoke("write_temp_file", { name: "kdock.jlink", content: t.script(o) });
-      args = ["-CommanderScript", path0, "-ExitOnError", "1"];
-    }
-    // 工具路径：界面上填了就用界面上的（换电脑时用），否则用默认/自动检测结果
-    const exe = o.tool === "openocd" ? (FL_CFG.openocd || t.exe)
-      : o.tool === "jlink" ? (FL_CFG.jlink || t.exe)
-      : o.tool === "pyocd" ? (FL_CFG.pyocd || t.exe)
-      : o.tool === "esprom" ? (FL_CFG.esptool || t.exe)
-      : o.tool === "wchlink" ? (FL_CFG.wchlink || t.exe)
-      : o.tool === "aurix" ? (FL_CFG.aurix || t.exe)
-      : (FL_CFG.stm32cli || t.exe);
-    if (o.tool === "openocd" && FL_CFG.openocd_scripts) args = ["-s", FL_CFG.openocd_scripts, ...args];
-    if (o.extra) args = [...args, ...o.extra.split(/\s+/).filter(Boolean)];
-    flashLog(`> ${exe} ${args.join(" ")}\n`);
-    await invoke("flash_run", { exe, args });
-  } catch (e) {
-    flashLog(`启动失败: ${e}\n`);
-    toast(String(e));
-  }
-}
-
-function bindFlash() {
-  $("flash-copy").onclick = async () => {
-    try { await navigator.clipboard.writeText($("fl-path").value); toast(en("已复制路径"), false); }
-    catch (e) { toast(String(e), true); }
-  };
-  const on = () => flashSync();
-  ["fl-tool", "fl-adapter", "fl-swd-iface", "fl-speed", "fl-target", "fl-probe", "fl-path", "fl-addr", "fl-extra", "fl-rom-port", "fl-rom-baud", "fl-netudp-host", "fl-netudp-port", "fl-netudp-iface"].forEach((id) => {
-    const el = $(id);
-    if (el) { el.onchange = on; el.oninput = on; }
-  });
-  if ($("fl-tool")) $("fl-tool").onchange = () => {
-    const tool = $("fl-tool").value;
-    const addr = $("fl-addr").value.trim();
-    if (tool === "esprom" && (!addr || addr === "0x08000000")) $("fl-addr").value = "0x0";
-    else if (tool !== "esprom" && addr === "0x0") $("fl-addr").value = "0x08000000";
-    const baud = Number($("fl-rom-baud").value) || 0;
-    if (tool === "esprom" && (!baud || baud === 115200)) $("fl-rom-baud").value = "460800";
-    else if (tool === "stm32uart" && (!baud || baud === 460800)) $("fl-rom-baud").value = "115200";
-    if (isFlashRomTool(tool)) $("fl-dev-pick").textContent = en("ROM Bootloader");
-    flashSync();
-  };
-  if ($("fl-rom-refresh")) $("fl-rom-refresh").onclick = refreshPorts;
-  $("fl-fw").onclick = async () => {
-    try {
-      const p = await dlgOpen({ title: "选择固件（.hex / .elf / .bin / .fw）", multiple: false, directory: false,
-        filters: [{ name: "固件", extensions: ["hex", "elf", "bin", "fw"] }, { name: "所有文件", extensions: ["*"] }] });
-      if (!p) return;
-      const path0 = typeof p === "string" ? p : p.path;
-      $("fl-path").value = path0;
-      if (/\.bin$/i.test(path0) && !$("fl-addr").value) {
-        $("fl-addr").value = $("fl-tool").value === "esprom" ? "0x0" : "0x08000000";
-      }
-      // 选完给个反馈：大小 + 需不需要地址
-      invoke("file_size", { path: path0 }).then((n) => {
-        const kb = (n / 1024).toFixed(1);
-        const isBin = /\.bin$/i.test(path0);
-        toast(`已选 ${path0.replace(/^.*[\\/]/, "")}（${kb} KB）${isBin ? " · bin 需要地址 " + $("fl-addr").value : " · 自带地址"}`, false);
-      }).catch(() => {
-        toast("已选 " + path0, false);
-      });
-      flashSync();
-    } catch (e) { toast("选文件失败: " + e); }
-  };
-  $("fl-do").onclick = () => flashAction("flash");
-  $("fl-erase").onclick = async () => {
-    if (!(await agConfirm(en("确定擦除芯片闪存？此操作不可撤销。"), en("擦除芯片"), true, en("擦除")))) return;
-    flashAction("erase");
-  };
-  $("fl-verify").onclick = () => flashAction("verify");
-  $("fl-reset").onclick = () => flashAction("reset");
-  $("fl-path").oninput = () => {
-    const p = $("fl-path").value.trim();
-    if (/\.bin$/i.test(p) && !$("fl-addr").value) {
-      $("fl-addr").value = $("fl-tool").value === "esprom" ? "0x0" : "0x08000000";
-    }
-    flashSync();
-  };
-  $("fl-dev-filter").oninput = flRenderDevs;
-  $("fl-src").onchange = flRenderDevs;
-  $("fl-dev-reload").onclick = async () => {
-    flBootShow("刷新器件库…");
-    try { await flLoadDevs(false); }
-    finally { flBootHide(); }
-  };
-  $("fl-log-clear").onclick = () => { $("fl-log").innerHTML = ""; flLogNo = 0; };
-  $("fl-dev-goto").onclick = () => { $("fl-dev-filter").focus(); $("fl-dev-filter").select(); };
-  // 烧录工具路径：浏览 / 自动检测 / 清空
-  const browseTool = (btnId, inputId, dir) => {
-    $(btnId).onclick = async () => {
-      try {
-        const p = await dlgOpen({ title: dir ? "选择目录" : "选择可执行文件", multiple: false, directory: !!dir,
-          filters: dir ? undefined : [{ name: "可执行文件", extensions: ["exe"] }, { name: "所有文件", extensions: ["*"] }] });
-        if (!p) return;
-        const path0 = typeof p === "string" ? p : p.path;
-        $(inputId).value = path0;
-        flCfgSave();
-        await flDetectTools(false);
-      } catch (e) { toast(String(e)); }
-    };
-  };
-  browseTool("fl-browse-openocd", "fl-tool-openocd", false);
-  browseTool("fl-browse-scripts", "fl-tool-scripts", true);
-  browseTool("fl-browse-jlink", "fl-tool-jlink", false);
-  browseTool("fl-browse-stm32", "fl-tool-stm32", false);
-  browseTool("fl-browse-pyocd", "fl-tool-pyocd", false);
-  browseTool("fl-browse-esptool", "fl-tool-esptool", false);
-  browseTool("fl-browse-wch", "fl-tool-wch", false);
-  browseTool("fl-browse-aurix", "fl-tool-aurix", false);
-  for (const id of ["fl-tool-openocd", "fl-tool-scripts", "fl-tool-jlink", "fl-tool-stm32", "fl-tool-pyocd", "fl-tool-esptool", "fl-tool-wch", "fl-tool-aurix"]) $(id).oninput = () => flCfgSave();
-  if ($("fl-extra")) $("fl-extra").oninput = () => { flCfgSave(); flashSync(); };
-  $("fl-tool-detect").onclick = () => flDetectTools(false);
-  $("fl-tool-clear").onclick = () => flDetectTools(true);
-  flashSync();
-  flCfgLoad();
-  // 工具检测 + 器件库（要跑 `openocd --version`、甚至让 JLink.exe 导出器件库，很慢）
-  // 改成**第一次打开「烧录」页**时才做，别拖慢启动 —— 见 flashBootstrap()
-}
-
-let flashBootstrapped = false;
-/** 首次进「烧录」页时才做的重活：找烧录工具 → 拉器件库（J-Link 那步会真的起 JLink.exe） */
-function flashBootstrap() {
-  if (flashBootstrapped) return;
-  flashBootstrapped = true;
-  (async () => {
-    flBootShow("准备烧录工具…");
-    await flYield();
-    flBootSet(18, en("检测烧录器…"));
-    await flDetectTools(false);
-    await flYield();
-    flBootSet(48, "扫描 openocd 器件库…");
-    await flYield();
-    await flLoadDevs(true);
-    flLoadPyocdTargets();            // 后台补 pyOCD 芯片名，不拖慢进度条
-    flBootSet(92, "整理器件列表…");
-    await flYield();
-  flBootSet(100, en("器件库就绪"));
-    await new Promise((r) => setTimeout(r, 250));
-    flBootHide();
-  })().catch((e) => {
-    flBootSet(100, "加载失败: " + e);
-    flashLog(`器件库加载失败: ${e}\n`);
-    toast(String(e), true);
-    setTimeout(flBootHide, 1200);
-  });
-}
-
-let flPyocdLoaded = false;
-/** pyOCD 的芯片名和 OpenOCD 的 cfg 名不是一套，挂成 datalist 供目标芯片输入联想。 */
-async function flLoadPyocdTargets() {
-  if (flPyocdLoaded) return;
-  flPyocdLoaded = true;
-  try {
-    const list = await invoke("pyocd_targets", { exe: FL_CFG.pyocd || null });
-    const dl = $("fl-pyocd-targets");
-    if (!dl || !Array.isArray(list) || !list.length) return;
-    const frag = document.createDocumentFragment();
-    for (const t of list) {
-      const o = document.createElement("option");
-      o.value = t.name;
-      o.label = t.vendor || "pyOCD";
-      frag.appendChild(o);
-    }
-    dl.appendChild(frag);
-  } catch (_) { flPyocdLoaded = false; }
-}
-
-// ---------------- 示波器：SCPI（Rigol DS1000Z 那套） ----------------
-let scPlot = null;
-let scDrawPromise = null;
-let scWaves = {};           // ch -> { x: [], y: [] }
-let scInfo = null;          // scope_info 的结果
-let scShotData = null;      // 最近一次截屏 { path, dataUrl, bytes }
-let scMeasTimer = null;
-let scWaveTimer = null;
-let scView = "wave";
-
-const SC_COLORS = { 1: "#ffc857", 2: "#4f8cff", 3: "#3ddc97", 4: "#ff6b6b" };
-const SC_SCALES = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10];
-const SC_TB = [1e-9, 2e-9, 5e-9, 1e-8, 2e-8, 5e-8, 1e-7, 2e-7, 5e-7, 1e-6, 2e-6, 5e-6, 1e-5, 2e-5, 5e-5,
-               1e-4, 2e-4, 5e-4, 1e-3, 2e-3, 5e-3, 1e-2, 2e-2, 5e-2, 0.1, 0.2, 0.5, 1];
-// 测量项（短名 → 中文名）；单位/小数位统一在 scMeasValue 里定
-const SC_MEAS_ITEMS = [["FREQ", "频率"], ["PER", "周期"], ["VPP", "峰峰值"], ["VMAX", "最大值"],
-                       ["VMIN", "最小值"], ["VAVG", "平均值"], ["VRMS", "有效值"], ["VTOP", "顶电平"],
-                       ["VBASE", "底电平"], ["RTIM", "上升时间"], ["FTIM", "下降时间"],
-                       ["PDUT", "正占空"], ["NDUT", "负占空"]];
-
-/** 秒 → 顺眼的单位（时基、周期、跨度都用它） */
-function scFmtTime(v) {
-  if (!Number.isFinite(v)) return "—";
-  const a = Math.abs(v);
-  if (a >= 1) return v.toFixed(4) + " s";
-  if (a >= 1e-3) return (v * 1e3).toFixed(4) + " ms";
-  if (a >= 1e-6) return (v * 1e6).toFixed(4) + " µs";
-  return (v * 1e9).toFixed(1) + " ns";
-}
-
-/** 伏 → 顺眼的单位（档位显示用） */
-function scFmtV(v) {
-  if (!Number.isFinite(v)) return "—";
-  const a = Math.abs(v);
-  if (a >= 1) return (v === Math.round(v) ? v.toFixed(0) : v.toFixed(2)) + " V";
-  return (v * 1e3).toFixed(0) + " mV";
-}
-
-/** 测量项的显示值；null = 这一路没信号 / 测不到 */
-function scMeasValue(item, v) {
-  if (v == null) return "—";
-  switch (item) {
-    case "FREQ": return v >= 1000 ? (v / 1e3).toFixed(4) + " kHz" : v.toFixed(4) + " Hz";
-    case "PER": case "RTIM": case "FTIM": return scFmtTime(v);
-    case "PDUT": case "NDUT": return v.toFixed(2) + " %";
-    default: return v.toFixed(4) + " V";
-  }
-}
-
-/** 这页现在露着吗（自动刷新只在露着的时候干活） */
-function scPaneVisible() {
-  const p = document.querySelector('[data-work="scope"]');
-  return !!p && !p.hidden;
-}
-
-function scRow(k, v, cls) {
-  const r = document.createElement("div");
-  r.className = "row";
-  const a = document.createElement("span");
-  a.className = "k"; a.textContent = k;
-  const b = document.createElement("span");
-  b.className = "v" + (cls ? " " + cls : "");
-  b.textContent = v;
-  r.append(a, b);
-  return r;
-}
-
-function scStatus(t, cls) {
-  const el = $("sc-state");
-  if (el) {
-    el.textContent = t;
-    el.className = "dot" + (cls ? " " + cls : "");
-  }
-  const stage = $("sc-stage-status");
-  if (stage) {
-    stage.textContent = t;
-    stage.className = "scopelive" + (cls ? " " + cls : "");
-  }
-}
-
-/** SCPI 控制台的记录（只留最后 80 条，免得越堆越多） */
-let scLogLines = [];
-function scLog(line) {
-  scLogLines.push(line);
-  if (scLogLines.length > 80) scLogLines = scLogLines.slice(-80);
-  const box = $("sc-log");
-  if (!box) return;
-  box.textContent = scLogLines.join("\n");
-  box.scrollTop = box.scrollHeight;
-}
-
-/** 通道下拉（测量通道 / 触发源）按机型能拿到几个通道就填几个 */
-function scChannelNumbers() {
-  const chs = (scInfo && scInfo.channels) || [];
-  return chs.length ? chs.map((c) => c.n) : [1, 2];
-}
-
-function scFillSelects() {
-  const chans = scChannelNumbers();
-  const meas = $("sc-meas-ch");
-  if (meas && scInfo) {
-    const old = Number(meas.value) || 0;
-    meas.innerHTML = "";
-    for (const n of chans) {
-      const o = document.createElement("option");
-      o.value = String(n);
-      o.textContent = "CH" + n;
-      meas.appendChild(o);
-    }
-    const opened = (scInfo.channels || []).filter((c) => c.display).map((c) => c.n);
-    const want = chans.includes(old) ? old : (opened[0] || chans[0]);
-    meas.value = String(want);
-  }
-  const src = $("sc-trig-src");
-  if (src && scInfo) {
-    src.innerHTML = "";
-    for (const n of chans) {
-      const o = document.createElement("option");
-      o.value = "CHAN" + n;
-      o.textContent = "CH" + n;
-      src.appendChild(o);
-    }
-    const cur = (scInfo.trigger && scInfo.trigger.source) || "";
-    if (cur) src.value = cur;
-  }
-  const tb = $("sc-tb");
-  if (tb && !tb.options.length) {
-    for (const v of SC_TB) {
-      const o = document.createElement("option");
-      o.value = String(v);
-      o.textContent = scFmtTime(v) + "/div";
-      tb.appendChild(o);
-    }
-  }
-  if (tb && scInfo && scInfo.timebase) {
-    // 档位是 1-2-5 序列，浮点相等靠不住：挑对数上最近的那个
-    let best = null, bestD = Infinity;
-    for (const o of tb.options) {
-      const d = Math.abs(Math.log(Number(o.value) / scInfo.timebase));
-      if (d < bestD) { bestD = d; best = o; }
-    }
-    if (best) tb.value = best.value;
-  }
-  const lev = $("sc-trig-lev");
-  if (lev && scInfo && scInfo.trigger && scInfo.trigger.level != null && document.activeElement !== lev) {
-    lev.value = String(Number(scInfo.trigger.level.toFixed(3)));
-  }
-}
-
-function scRenderInfo() {
-  const box = $("sc-info");
-  if (!box) return;
-  box.innerHTML = "";
-  if (!scInfo) {
-    box.appendChild(scRow(en("状态"), en("还没连上（点上面的「连接」）"), "warn"));
-    if ($("sc-model")) $("sc-model").textContent = "";
-    return;
-  }
-  if ($("sc-model")) $("sc-model").textContent = scInfo.model || "";
-  box.appendChild(scRow(en("型号"), scInfo.idn || "?"));
-  box.appendChild(scRow(en("时基"), scFmtTime(scInfo.timebase) + " /div"));
-  box.appendChild(scRow(en("采样率"), scInfo.sample_rate ? scInfo.sample_rate.toExponential(3) + " Sa/s" : "—"));
-  if (scInfo.memory_depth && String(scInfo.memory_depth).trim()) {
-    box.appendChild(scRow(en("存储深度"), String(scInfo.memory_depth).trim()));
-  }
-  const t = scInfo.trigger || {};
-  box.appendChild(scRow(en("触发"),
-    `${t.source || "?"} · ${t.level != null ? t.level.toFixed(3) + " V" : "—"} · ${t.sweep || "?"} · ${t.status || "?"}`));
-}
-
-/** 通道卡片：显示开关 / 档位 / 偏移 / 应用 */
-function scRenderChannels() {
-  const box = $("sc-channels");
-  if (!box) return;
-  box.innerHTML = "";
-  if (!scInfo) {
-    box.innerHTML = '<p class="hint">' + en("连上之后这里会列出通道。") + "</p>";
-    return;
-  }
-  for (const c of scInfo.channels) {
-    const card = document.createElement("div");
-    card.className = "scchan" + (c.display ? "" : " off");
-    const head = document.createElement("div");
-    head.className = "scchan-head";
-    const nm = document.createElement("b");
-    nm.textContent = "CH" + c.n;
-    nm.style.color = SC_COLORS[c.n] || "";
-    const state = document.createElement("span");
-    state.className = "lb";
-    state.textContent = c.display ? en("开") : en("关");
-    const sp = document.createElement("span");
-    sp.className = "grow";
-    const cbx = document.createElement("input");
-    cbx.type = "checkbox";
-    cbx.checked = !!c.display;
-    const lbl = document.createElement("label");
-    lbl.className = "chk";
-    lbl.append(cbx, document.createTextNode(en("显示")));
-    head.append(nm, state, sp, lbl);
-    card.appendChild(head);
-
-    const row = document.createElement("div");
-    row.className = "trow";
-    const sel = document.createElement("select");
-    sel.className = "tight grow";
-    for (const v of SC_SCALES) {
-      const o = document.createElement("option");
-      o.value = String(v);
-      o.textContent = scFmtV(v) + "/div";
-      sel.appendChild(o);
-    }
-    if (c.scale) {
-      sel.value = String(SC_SCALES.reduce((a, b) => (Math.abs(b - c.scale) < Math.abs(a - c.scale) ? b : a)));
-    }
-    const off = document.createElement("input");
-    off.type = "number";
-    off.className = "num";
-    off.step = "0.1";
-    off.style.width = "76px";
-    off.value = c.offset != null ? c.offset : 0;
-    off.title = en("垂直偏移（V）");
-    const ap = document.createElement("button");
-    ap.className = "btn small";
-    ap.textContent = en("应用");
-    row.append(sel, off, ap);
-    card.appendChild(row);
-    if (c.coupling || c.probe) {
-      const extra = document.createElement("div");
-      extra.className = "lb";
-      extra.textContent = `${c.coupling || ""}${c.probe ? " · " + en("探头") + " " + c.probe.toFixed(0) + "x" : ""}`;
-      card.appendChild(extra);
-    }
-    const apply = async () => {
-      try {
-        await invoke("scope_control", {
-          args: { channel: c.n, display: cbx.checked, scale: Number(sel.value), offset: Number(off.value) },
+// ---------------- 烧录（懒加载 src/flash-page.js） ----------------
+let flashPageApi = null;
+let flashPagePromise = null;
+function ensureFlashPage() {
+  if (flashPageApi) return Promise.resolve(flashPageApi);
+  if (!flashPagePromise) {
+    flashPagePromise = loadFlashPage()
+      .then(({ createFlashPage }) => {
+        flashPageApi = createFlashPage({
+          $,
+          invoke,
+          listen,
+          readFile,
+          dlgOpen,
+          toast,
+          notify,
+          en,
+          escapeHtml,
+          agConfirm,
+          logNoOn,
+          logRowHtml,
+          applyLogNoWidth,
+          logPlainText,
+          refreshPorts,
+          switchMode,
+          doOpen,
+          pushSys,
+          getCurrentSlotId: () => activeMainSlotId(),
+          getSlotEpoch: (sid) => asciiRawQueue.generation(sid),
         });
-        await scRefreshInfo(true);
-      } catch (e) { toast(String(e)); }
-    };
-    ap.onclick = apply;
-    cbx.onchange = apply;
-    box.appendChild(card);
-  }
-}
-
-async function scRefreshInfo(silent) {
-  if (!silent) scStatus(en("读取状态…"));
-  try {
-    scInfo = await invoke("scope_info");
-    scStatus(scInfo.model || en("已连接"), "ok");
-    scRenderInfo();
-    scRenderChannels();
-    scFillSelects();
-  } catch (e) {
-    scStatus(en("读不到状态"), "err");
-    scLog(String(e));
-    if (!silent) toast(String(e));
-  }
-}
-
-/** 自动测量：一次读全 13 项（测不到的项显示 —） */
-/** 示波器的 socket 同时只认一个客户端：被别人抢走、或者它自己把空闲连接断了，
- *  就会突然"还没连接"。这里自动连回去一次（用页面上填的 IP/端口）。 */
-let scReconnecting = false;
-async function scAutoReconnect() {
-  if (scReconnecting) return false;
-  scReconnecting = true;
-  try {
-    // 默认值只做占位，别写死某个具体机器（仓库是公开的）
-    const host = ($("sc-host").value || "").trim() || "192.168.1.100";
-    const port = Number($("sc-port").value) || 5555;
-    const idn = await invoke("scope_open", { host, port });
-    scLog(`自动重连 ${host}:${port} → ${idn}`);
-    scStatus(idn || en("已连接"), "ok");
-    return true;
-  } catch (e) {
-    scLog("自动重连失败：" + String(e));
-    return false;
-  } finally {
-    scReconnecting = false;
-  }
-}
-
-/** 掉线了就先连回来，再把这个动作重做一次 */
-async function scRetryOnDrop(e, again) {
-  if (!/还没连接|没连接/.test(String(e))) return false;
-  if (!(await scAutoReconnect())) return false;
-  try { await again(); return true; } catch (e2) { toast(String(e2)); return false; }
-}
-
-async function scMeasureNow() {
-  const box = $("sc-meas-out");
-  if (!box) return;
-  if (window.__scMeasBusy) return;      // 连续模式 2 秒一次，别叠起来
-  window.__scMeasBusy = true;
-  const ch = Number($("sc-meas-ch").value) || 1;
-  try {
-    await scMeasureNow2(ch, box);
-  } catch (e) {
-    if (!(await scRetryOnDrop(e, () => scMeasureNow2(ch, box)))) {
-      box.innerHTML = "";
-      box.appendChild(scRow(en("出错"), String(e), "bad"));
-    }
-  } finally {
-    window.__scMeasBusy = false;
-  }
-}
-
-/** 测量渲染本体（单独拆出来，方便掉线重连后重做一次） */
-async function scMeasureNow2(ch, box) {
-  const items = SC_MEAS_ITEMS.map(([k]) => k);
-  const r = await invoke("scope_measure", { channel: ch, items });
-  const m = (r && r.items) || {};
-  box.innerHTML = "";
-  for (const [k, name] of SC_MEAS_ITEMS) {
-    const key = k === "RTIM" ? "RIS" : k === "FTIM" ? "FALL" : k;
-    const v = m[key];
-    box.appendChild(scRow(en(name), scMeasValue(k, v == null ? null : Number(v)), v == null ? "" : "ok"));
-  }
-}
-
-/** 读波形：开着的通道各读一份（点数 >1200 自动走深存储） */
-async function scReadWave() {
-  const st = $("sc-wave-state");
-  if (window.__scWaveBusy) return;      // 自动刷新别和手点叠在一起
-  window.__scWaveBusy = true;
-  const points = Number($("sc-wave-points").value) || 1200;
-  const mode = points > 1200 ? "RAW" : "NORM";
-  const chans = scInfo && scInfo.channels ? scInfo.channels.filter((c) => c.display).map((c) => c.n) : [1];
-  if (!chans.length) { window.__scWaveBusy = false; toast(en("示波器上现在没有打开的通道")); return; }
-  if (st) st.textContent = en("读取中…");
-  try {
-    await scReadWave2(chans, points, mode, st);
-  } catch (e) {
-    if (!(await scRetryOnDrop(e, () => scReadWave2(chans, points, mode, st)))) {
-      if (st) st.textContent = "";
-      toast(String(e));
-    }
-    if (points > 1200) $("sc-wave-points").value = "1200";   // 深存储读不动就退回屏幕数据
-  } finally {
-    window.__scWaveBusy = false;
-  }
-}
-
-/** 读波形的本体（掉线重连后要能重做一次，所以单独拆出来） */
-async function scReadWave2(chans, points, mode, st) {
-  const t0 = Date.now();
-  const next = {};
-  for (const n of chans) {
-    const d = await invoke("scope_waveform", { channel: n, points, mode });
-    next[n] = { x: d.x || [], y: d.y || [], acquired: d.acquired, stride: d.stride };
-  }
-  scWaves = next;
-  scSetView("wave");
-  scDraw();
-  const first = next[chans[0]] || { y: [] };
-  const acq = first.acquired || first.y.length;
-  if (st) st.textContent = `${acq} ${en("点")} · ${Date.now() - t0} ms`;
-  if (mode === "RAW" && acq < points) {
-    // 存储深度是 AUTO 的时候，深存储也只给屏幕那 1200 点 —— 说清楚，别让人以为读坏了
-    toast(`${en("示波器只给了")} ${acq} ${en("点（存储深度 AUTO）；想真深存储：先在示波器上按 STOP，把存储深度调大")}`);
-  }
-}
-
-function scResizePlot() {
-  const box = $("sc-plot");
-  if (!scPlot || !box) return;
-  scPlot.setSize({ width: box.clientWidth || 600, height: box.clientHeight || 300 });
-}
-
-/** 画波形：一个通道一条线（颜色跟通道卡片一致），鼠标悬停看读数 */
-async function scDraw() {
-  if (scDrawPromise) return scDrawPromise;
-  scDrawPromise = (async () => {
-  try {
-  const box = $("sc-plot");
-  if (!box) return;
-  const nums = Object.keys(scWaves).map(Number).sort((a, b) => a - b);
-  const empty = $("sc-empty");
-  if (empty) empty.hidden = nums.length > 0;
-  if (!nums.length) return;
-  let Plot;
-  try {
-    Plot = await ensureUPlot();
-  } catch (error) {
-    lazyPageError("scope", error);
-    return;
-  }
-  const w = box.clientWidth || 600, h = box.clientHeight || 300;
-  const base = scWaves[nums[0]];
-  const data = [base.x];
-  const series = [{ label: "t", value: (u, v) => (v == null ? "—" : scFmtTime(v)) }];
-  for (const n of nums) {
-    const d = scWaves[n];
-    const y = new Array(base.x.length);
-    for (let i = 0; i < base.x.length; i++) y[i] = d.y[i] == null ? null : d.y[i];
-    data.push(y);
-    series.push({
-      label: "CH" + n,
-      stroke: SC_COLORS[n] || "#4f8cff",
-      width: 1.6,
-      value: (u, v) => (v == null ? "—" : v.toFixed(4) + " V"),
-    });
-  }
-  if (scPlot) scPlot.destroy();
-  scPlot = new Plot({
-    width: w, height: h, series,
-    axes: [
-      { stroke: "#8b98a8", grid: { stroke: "rgba(139,152,168,.15)" }, values: (u, sp) => sp.map(scFmtTime) },
-      { stroke: "#8b98a8", grid: { stroke: "rgba(139,152,168,.15)" }, size: 56,
-        values: (u, sp) => sp.map((v) => v.toFixed(3)) },
-    ],
-    legend: { show: true, live: true },
-    cursor: { points: { size: 6 } },
-  }, data, box);
-  } catch (error) {
-    lazyPageError("scope", error);
-  }
-  })().finally(() => { scDrawPromise = null; });
-  return scDrawPromise;
-}
-
-/** 波形 / 截屏 两个视图来回切 */
-function scSetView(name) {
-  scView = name;
-  if ($("sc-plot-wrap")) $("sc-plot-wrap").hidden = name !== "wave";
-  if ($("sc-plot")) $("sc-plot").hidden = name !== "wave";
-  if ($("sc-shot")) $("sc-shot").hidden = name !== "shot";
-  if ($("sc-shot-bar")) $("sc-shot-bar").hidden = name !== "shot" || !scShotData;
-  if ($("sc-empty")) $("sc-empty").hidden = name !== "wave" || Object.keys(scWaves).length > 0;
-  if ($("sc-view-wave")) $("sc-view-wave").classList.toggle("primary", name === "wave");
-  if ($("sc-view-shot")) $("sc-view-shot").classList.toggle("primary", name === "shot");
-  if (name === "wave") scResizePlot();
-}
-
-/** 截屏：后端读 TMC 里的二进制 PNG、存文件，这里直接显示（CSP 允许 data:） */
-async function scShotGo() {
-  try {
-    const r = await invoke("scope_screenshot", {});
-    scShotData = r;
-    const img = $("sc-shot");
-    img.src = r.dataUrl;
-    img.hidden = false;
-    // 只显示文件名（完整路径放 title）：界面上没必要铺一串本地路径
-    const short = String(r.path || "").split(/[\\/]/).pop() || "(截图)";
-    $("sc-shot-info").textContent = `${short} · ${(r.bytes / 1024).toFixed(1)} KB`;
-    $("sc-shot-info").title = r.path || "";
-    scSetView("shot");
-    scLog(`截屏 → ${r.path}`);
-  } catch (e) { toast(String(e)); }
-}
-
-async function scShotSave() {
-  if (!scShotData) return;
-  try {
-    const p = await dlgSave({
-      title: en("保存示波器截屏"), defaultPath: "scope.png",
-      filters: [{ name: "PNG", extensions: ["png"] }],
-    });
-    if (!p) return;
-    const saved = await invoke("scope_save_png", {
-      path: typeof p === "string" ? p : p.path, dataUrl: scShotData.dataUrl,
-    });
-    toast(en("已保存：") + saved);
-  } catch (e) { toast(String(e)); }
-}
-
-async function scAsk(cmd) {
-  const r = await invoke("scope_cmd", { cmd });
-  scLog(`${cmd} -> ${r || "(无回复)"}`);
-  return r;
-}
-
-function bindScope() {
-  $("sc-open").onclick = async () => {
-    const host = $("sc-host").value.trim();
-    const port = Number($("sc-port").value) || 5555;
-    scStatus(en("连接中…"));
-    try {
-      const idn = await invoke("scope_open", { host, port });
-      scStatus(idn || en("已连接"), "ok");
-      scLog(`已连接 ${host}:${port} → ${idn}`);
-      void notify({ level: "success", title: en("示波器"), message: idn || `${host}:${port}`, duration: 3200, dedupeKey: "scope-link" });
-      devHistRemember("sc-host", host);
-      devHistRemember("sc-port", String(port));
-      await new Promise((r) => setTimeout(r, 150));   // 让示波器把命令队列消化一下
-      await scRefreshInfo(true);
-      if (!scInfo) { await new Promise((r) => setTimeout(r, 500)); await scRefreshInfo(true); }
-      if (!scInfo) toast(en("连上了，但状态没读到（示波器在忙？再点一次「连接」）"));
-      await scMeasureNow();
-    } catch (e) {
-      scStatus(en("连接失败"), "err");
-      toast(String(e), true);
-      scLog(String(e));
-    }
-  };
-  $("sc-close").onclick = async () => {
-    if (scMeasTimer) { clearInterval(scMeasTimer); scMeasTimer = null; }
-    if (scWaveTimer) { clearInterval(scWaveTimer); scWaveTimer = null; }
-    if ($("sc-meas-auto")) $("sc-meas-auto").checked = false;
-    if ($("sc-wave-auto")) $("sc-wave-auto").checked = false;
-    await invoke("scope_close").catch(() => {});
-    scStatus(en("未连接"));
-    scInfo = null;
-    scWaves = {};
-    if (scPlot) { scPlot.destroy(); scPlot = null; }
-    scRenderInfo();
-    scRenderChannels();
-  };
-  $("sc-idn").onclick = () => scAsk("*IDN?").catch((e) => toast(String(e)));
-  $("sc-send").onclick = () => {
-    const c = $("sc-cmd").value.trim();
-    if (c) scAsk(c).catch((e) => { toast(String(e)); scLog(String(e)); });
-  };
-  $("sc-meas").onclick = () => scMeasureNow();
-  $("sc-meas-auto").onchange = (e) => {
-    if (scMeasTimer) { clearInterval(scMeasTimer); scMeasTimer = null; }
-    if (e.target.checked) scMeasTimer = setInterval(() => { if (scPaneVisible()) scMeasureNow(); }, 2000);
-  };
-  $("sc-meas-ch").onchange = () => { if ($("sc-meas-auto").checked) scMeasureNow(); };
-  $("sc-wave").onclick = () => scReadWave();
-  $("sc-wave-auto").onchange = (e) => {
-    if (scWaveTimer) { clearInterval(scWaveTimer); scWaveTimer = null; }
-    if (e.target.checked) scWaveTimer = setInterval(() => { if (scPaneVisible()) scReadWave(); }, 2000);
-  };
-  $("sc-wave-points").onchange = () => { if (scWaveTimer) scReadWave(); };
-  $("sc-view-wave").onclick = () => scSetView("wave");
-  $("sc-view-shot").onclick = () => scSetView("shot");
-  $("sc-shot-btn").onclick = () => scShotGo();
-  $("sc-shot-save").onclick = () => scShotSave();
-  $("sc-tb-apply").onclick = async () => {
-    try {
-      await invoke("scope_control", { args: { timebase: Number($("sc-tb").value) } });
-      toast(en("时基已改"));
-      await scRefreshInfo(true);
-    } catch (e) { toast(String(e)); }
-  };
-  $("sc-trig-apply").onclick = async () => {
-    try {
-      await invoke("scope_control", {
-        args: { trigger_source: $("sc-trig-src").value, trigger_level: Number($("sc-trig-lev").value) },
+        if (LANG === "en") langWalk();
+        return flashPageApi;
+      })
+      .catch((error) => {
+        flashPagePromise = null;
+        lazyPageError("flash", error);
+        return null;
       });
-      toast(en("触发已改"));
-      await scRefreshInfo(true);
-    } catch (e) { toast(String(e)); }
-  };
-  $("sc-run").onclick = () => invoke("scope_control", { args: { run: true } })
-    .then(() => { toast("RUN"); return scRefreshInfo(true); }).catch((e) => toast(String(e)));
-  $("sc-stop").onclick = () => invoke("scope_control", { args: { run: false } })
-    .then(() => { toast("STOP"); return scRefreshInfo(true); }).catch((e) => toast(String(e)));
-  $("sc-aut").onclick = async () => {
-    try {
-      toast(en("自动设置中…（示波器要几秒）"));
-      await invoke("scope_control", { args: { autoset: true } });
-      await scRefreshInfo(true);
-      await scReadWave();
-      await scMeasureNow();
-    } catch (e) { toast(String(e)); }
-  };
-  scRenderInfo();
-  scRenderChannels();
-}
-
-// ---------------- 屏幕捕获：DXGI 抓屏 → JPEG → 显示 ----------------
-// 后端给的是**原始分辨率**的 JPEG；1:1 模式就让 img 用原始尺寸放在 overflow:hidden 的
-// 容器里（窗口没那么大时自然只露左上角），"适应窗口"模式给容器加 .fit 让 img 缩放进窗口。
-let capImg = null;
-let capLatest = null;
-let capApplying = false;
-let capFrames = 0;
-let capFpsT0 = 0;
-let capFps = 0;
-let capRunning = false;
-let capSession = 0;        // 当前这一路捕获的会话号（后端每开一路给一个）
-let capRefresh = null;     // 枚举显示器的函数（第一次进「屏幕共享」页才跑）
-let capBackend = "desktop";     // desktop（DXGI）| rs（VNC / RTSP / RTMP / H.264）
-let capWH = { w: 0, h: 0 };     // 最近一帧的原始尺寸（VNC 回传坐标要用它换算）
-let capFs = false;              // 是不是全屏中
-let capWanted = false;          // 这一次"开始"我们还在等后端把会话号给我们
-
-/** 事件是不是属于"当前这一次"的？
- *  后端的线程一起就会发事件（错误/首帧），那时候 rs_open 的返回值还没回到 JS，
- *  我们手里的会话号还是 0 —— 所以"还没拿到号"的那一小段时间要**先收下**，
- *  否则第一个错误（比如 VNC 密码不对）会被当成旧会话丢掉，界面一直卡在"连接中…"。 */
-function capEventMine(p) {
-  if (!capWanted) return false;
-  const sid = Number(p && p.session) || 0;
-  if (!sid) return true;
-  return !capSession || sid === capSession;
-}
-
-/** 当前的"来源"：desktop / vnc / rtsp / rtmp / h264 */
-function capSrcName() { return $("cap-src").value; }
-const CAP_SRC_LABEL = { desktop: "本机桌面", vnc: "VNC", rtsp: "RTSP", rtmp: "RTMP", h264: "H.264" };
-const CAP_SRC_BACKEND = { desktop: "desktop", vnc: "rs", rtsp: "rs", rtmp: "rs", h264: "rs" };
-
-/** 切来源：显示/隐藏各组字段，工具栏标签也跟着变 */
-function capSetSrc(src) {
-  capBackend = CAP_SRC_BACKEND[src] || "desktop";
-  document.querySelectorAll("[data-caps]").forEach((el) => {
-    el.hidden = !String(el.dataset.caps || "").split(/\s+/).includes(src);
-  });
-  if ($("cap-src-label")) $("cap-src-label").textContent = en(CAP_SRC_LABEL[src] || src);
-  if ($("cap-ctl-wrap")) $("cap-ctl-wrap").hidden = src !== "vnc";
-  const view = $("cap-view");
-  if (view) view.classList.toggle("remote", capBackend === "rs" && src === "vnc");
-}
-
-/** rs_open 的参数（VNC / RTSP / RTMP / H.264 共用） */
-function capRsArgs() {
-  const src = capSrcName();
-  const [sw, sh] = String($("cap-size").value || "1280x720").split("x").map(Number);
-  const scale = Number($("cap-scale").value) || 1;
-  const base = {
-    kind: src === "vnc" ? "vnc" : src,
-    fps: Number($("cap-fps").value) || 8,
-    quality: Number($("cap-q").value) || 70,
-    scale,
-  };
-  if (src === "vnc") {
-    return { ...base, host: $("cap-vnc-host").value.trim(), port: Number($("cap-vnc-port").value) || 5900,
-      password: $("cap-vnc-pass").value, viewOnly: !($("cap-ctl") && $("cap-ctl").checked) };
   }
-  const url = src === "rtsp" ? $("cap-rtsp-url").value.trim()
-    : src === "rtmp" ? $("cap-rtmp-url").value.trim()
-    : $("cap-h264-url").value.trim();
-  return { ...base, url, sizeW: sw || 1280, sizeH: sh || 720,
-    transport: src === "rtsp" ? $("cap-rtsp-tr").value : "auto" };
+  return flashPagePromise;
 }
 
-function capState(t, cls) {
-  $("cap-state").textContent = t;
-  $("cap-state").className = "dot" + (cls ? " " + cls : "");
-}
-
-function capApplyLatest() {
-  if (!capImg || !capLatest) { capApplying = false; return; }
-  const f = capLatest;
-  capLatest = null;
-  capWH = { w: Number(f.w) || 0, h: Number(f.h) || 0 };
-  capImg.src = "data:image/jpeg;base64," + f.data;
-  capFrames += 1;
-  const now = Date.now();
-  if (now - capFpsT0 >= 500) {              // 半秒一算，别等一秒（首帧不至于显示 0.0）
-    capFps = capFrames * 1000 / (now - capFpsT0);
-    capFrames = 0;
-    capFpsT0 = now;
-  }
-  const fpsTxt = capFps >= 0.1 ? `${capFps.toFixed(1)} fps` : "统计中…";
-  if (capRunning) capState(`${f.w}x${f.h} · ${fpsTxt} · ${Math.round(f.bytes / 1024)} KB/帧`, "ok");
-  // 下一帧用 rAF 应用：一来跟渲染节奏对齐，二来**自动丢旧帧**（抓得比画得快时不积压）
-  requestAnimationFrame(() => { capApplying = false; if (capLatest) { capApplying = true; capApplyLatest(); } });
-}
-
-/** 确保 #cap-view 里已经挂上 <img>，让 capture://frame 推送的帧不会被静默丢弃 */
-function capEnsureImg() {
-  const view = $("cap-view");
-  if (!view) return null;
-  if (capImg && capImg.isConnected) return capImg;
-  view.innerHTML = "";
-  capImg = document.createElement("img");
-  view.appendChild(capImg);
-  return capImg;
-}
-
-/** 统一入口：桌面捕获（capture://frame）和远端画面（rs://frame）都走这里 */
-function capPushFrame(f) {
-  capLatest = f;
-  if (!capApplying && capImg) { capApplying = true; capApplyLatest(); }
-}
-
-/** 把当前这一帧另存为 PNG（走 canvas 转 PNG，复用后端那个"写 PNG"命令） */
-async function capSaveShot() {
-  const img = $("cap-view") && $("cap-view").querySelector("img");
-  if (!img || !img.src.startsWith("data:")) { toast(en("还没有画面可存")); return; }
-  const picked = await dlgSave({ title: en("把当前画面另存为"), defaultPath: "kdock-screen.png",
-    filters: [{ name: "PNG", extensions: ["png"] }] });
-  if (!picked) return;
-  const cv = document.createElement("canvas");
-  cv.width = img.naturalWidth || capWH.w || 1;
-  cv.height = img.naturalHeight || capWH.h || 1;
-  cv.getContext("2d").drawImage(img, 0, 0);
-  try {
-    const path = await invoke("scope_save_png", { path: picked, dataUrl: cv.toDataURL("image/png") });
-    toast(en("已保存：") + path, false);
-    void notify({ level: "success", title: en("屏幕共享"), message: path, duration: 3200, dedupeKey: "cap-save" });
-  } catch (e) { toast(String(e)); }
-}
-
-/** 全屏：窗口级全屏 + 隐藏我们的标题栏/导航（Esc / F11 退出） */
-async function capSetFullscreen(on) {
-  capFs = !!on;
-  try { await invoke("win_ctl", { action: on ? "fullscreen" : "unfullscreen" }); } catch (_) {}
-  document.documentElement.dataset.fs = on ? "1" : "0";
-  const hint = $("cap-fs-hint");
-  if (hint) hint.hidden = !on;
-  if ($("cap-fs")) $("cap-fs").textContent = on ? en("⛶ 退出全屏") : en("⛶ 全屏");
-  setTimeout(() => { if (capRunning && capBackend === "desktop") capRefresh && 0; }, 50);
-}
-
-/** 画面上的鼠标 → VNC PointerEvent：把浏览器坐标换算成远端帧坐标 */
-function capRemoteXY(ev) {
-  const img = $("cap-view") && $("cap-view").querySelector("img");
-  if (!img || !capWH.w || !capWH.h) return null;
-  const box = img.getBoundingClientRect();
-  const iw = capWH.w, ih = capWH.h;
-  // object-fit: contain —— 先算出真实显示的内容区（可能有黑边）
-  const k = Math.min(box.width / iw, box.height / ih);
-  const cw = iw * k, ch = ih * k;
-  const ox = box.left + (box.width - cw) / 2, oy = box.top + (box.height - ch) / 2;
-  let x = Math.round((ev.clientX - ox) / k);
-  let y = Math.round((ev.clientY - oy) / k);
-  x = Math.max(0, Math.min(iw - 1, x));
-  y = Math.max(0, Math.min(ih - 1, y));
-  return { x, y };
-}
-
-/** 浏览器按键 → X11 keysym（VNC 键事件用） */
-function capKeysym(e) {
-  const k = e.key;
-  const sp = {
-    Backspace: 0xff08, Tab: 0xff09, Enter: 0xff0d, Escape: 0xff1b, " ": 0x20,
-    Delete: 0xffff, Insert: 0xff63, Home: 0xff50, End: 0xff57,
-    PageUp: 0xff55, PageDown: 0xff56, ArrowLeft: 0xff51, ArrowUp: 0xff52,
-    ArrowRight: 0xff53, ArrowDown: 0xff54, Shift: 0xffe1, Control: 0xffe3,
-    Alt: 0xffe9, Meta: 0xffeb, CapsLock: 0xffe5, NumLock: 0xff7f, ScrollLock: 0xff14,
-    ContextMenu: 0xff67, PrintScreen: 0xff61, Pause: 0xff13,
-  };
-  if (sp[k] != null) return sp[k];
-  if (/^F\d{1,2}$/.test(k)) return 0xffbe + (Number(k.slice(1)) - 1);
-  if (k.length === 1) {
-    const cp = k.codePointAt(0);
-    return cp <= 0xff ? cp : 0x01000000 | cp;   // X11 keysym: Latin-1 直接映射，其余 Unicode 加 0x01000000
-  }
-  return 0;
-}
-
-function capCtlOn() { return $("cap-ctl") && $("cap-ctl").checked; }
-let capBtnMask = 0;
-function capSendPointer(ev, mask) {
-  if (!capRunning || capSrcName() !== "vnc" || !capCtlOn()) return;
-  const p = capRemoteXY(ev);
-  if (!p) return;
-  invoke("rs_pointer", { id: capSession, x: p.x, y: p.y, mask: mask == null ? capBtnMask : mask }).catch(() => {});
-}
-
-function capSyncButtons() {
-  if ($("cap-shot")) $("cap-shot").disabled = !capRunning;
-  if ($("cap-stop")) $("cap-stop").disabled = !capRunning;
-}
-
-async function capStopShared(quiet) {
-  capRunning = false;
-  capWanted = false;
-  capSyncButtons();
-  const sid = capSession;
-  capSession = 0;
-  if (capBackend === "desktop") await invoke("capture_stop").catch(() => {});
-  else if (sid) await invoke("rs_stop", { id: sid }).catch(() => {});
-  if (!quiet) {
-    capState(en("已停止"));
-    void notify({ level: "info", title: en("屏幕共享"), message: en("已停止"), duration: 2400, dedupeKey: "cap-state" });
-  }
-}
-
-async function bindCapture() {
-  const view = $("cap-view");
-  view.innerHTML = '<div class="placeholder">点右边【开始】后这里显示屏幕画面</div>';
-  const refresh = async () => {
-    try {
-      const list = await invoke("capture_list");
-      const sel = $("cap-mon");
-      sel.innerHTML = "";
-      list.forEach((m) => {
-        const o = document.createElement("option");
-        o.value = String(m.id);
-        o.textContent = en("显示器 ") + (m.id + 1) + " · " + m.width + "x" + m.height;
-        sel.appendChild(o);
+// ---------------- 示波器（懒加载 src/scope-page.js） ----------------
+let scopePageApi = null;
+let scopePagePromise = null;
+function ensureScopePage() {
+  if (scopePageApi) return Promise.resolve(scopePageApi);
+  if (!scopePagePromise) {
+    scopePagePromise = loadScopePage()
+      .then(({ createScopePage }) => {
+        scopePageApi = createScopePage({
+          $,
+          invoke,
+          toast,
+          notify,
+          en,
+          dlgSave,
+          devHistRemember,
+          ensureUPlot,
+          lazyPageError,
+        });
+        if (LANG === "en") langWalk();
+        return scopePageApi;
+      })
+      .catch((error) => {
+        scopePagePromise = null;
+        lazyPageError("scope", error);
+        return null;
       });
-      if (!list.length) sel.innerHTML = '<option value="0">' + en("（没找到显示器）") + '</option>';
-    } catch (e) {
-      $("cap-mon").innerHTML = `<option value="0">${escapeHtml(String(e))}</option>`;
-    }
-  };
-  $("cap-start").onclick = async () => {
-    try {
-      await capStopShared(true);                  // 先把上一路停干净（它的收尾事件不该串到这一次）
-      await new Promise((r) => setTimeout(r, 150));
-      view.classList.toggle("fit", $("cap-mode").value === "fit");
-      view.innerHTML = "";
-      capImg = document.createElement("img");
-      view.appendChild(capImg);
-      capRunning = true;
-      capWanted = true;                           // 后端线程一启动就会推事件，先"开门收着"
-      capSyncButtons();
-      capFrames = 0; capFpsT0 = Date.now();
-      // 会话号：后端每开一路捕获就给一个，帧/出错/停止事件都带着它。
-      // 上一路线程退出时也会发 stopped，必须按会话过滤 —— 否则"先开 1 号屏、再开 2 号屏"
-      // 时，1 号屏线程退出的那个 stopped 会把刚起来的 2 号屏顶成"已停止"（画面却还在刷）。
-      capSession = 0;
-      // 注意：capture_start 直接返回会话号；rs_open 返回的是 {id,label,…} 这个对象
-      // （曾经这里统一按数字取，rs 那路取到 NaN → 会话号一直是 0 → 键鼠回传全被后端拒掉）
-      const sid = capBackend === "desktop"
-        ? await invoke("capture_start", {
-            monitor: Number($("cap-mon").value) || 0,
-            fps: Number($("cap-fps").value) || 8,
-            quality: Number($("cap-q").value) || 70,
-          })
-        : (await invoke("rs_open", capRsArgs())).id;
-      capSession = Number(sid) || 0;
-      capState(capBackend === "desktop" ? "采集中…" : "连接中…", "ok");
-      void notify({
-        level: "success",
-        title: en("屏幕共享"),
-        message: capBackend === "desktop"
-          ? `${en("显示器 ")}${$("cap-mon").value} · ${$("cap-fps").value}fps`
-          : `${CAP_SRC_LABEL[capSrcName()]} · ${capRsArgs().url || $("cap-vnc-host").value}`,
-        duration: 2800,
-        dedupeKey: "cap-state",
+  }
+  return scopePagePromise;
+}
+
+// ---------------- 屏幕捕获（懒加载模块 src/capture-page.js） ----------------
+let capturePageApi = null;
+let capturePagePromise = null;
+function ensureCapturePage() {
+  if (capturePageApi) return Promise.resolve(capturePageApi);
+  if (!capturePagePromise) {
+    capturePagePromise = loadCapturePage()
+      .then(({ createCapturePage }) => {
+        capturePageApi = createCapturePage({
+          $,
+          invoke,
+          listen,
+          toast,
+          notify,
+          en,
+          escapeHtml,
+          dlgOpen,
+          dlgSave,
+        });
+        if (LANG === "en") langWalk();
+        return capturePageApi;
+      })
+      .catch((error) => {
+        capturePagePromise = null;
+        lazyPageError("capture", error);
+        return null;
       });
-    } catch (e) {
-      capRunning = false;
-      capWanted = false;
-      capSyncButtons();
-      capState(en("启动失败: ") + e, "err");
-      toast(String(e));
-    }
-  };
-  $("cap-stop").onclick = () => capStopShared();
-  $("cap-mode").onchange = () => view.classList.toggle("fit", $("cap-mode").value === "fit");
-  $("cap-reload").onclick = async () => { await refresh(); toast(`显示器列表已刷新（${$("cap-mon").options.length} 个）`); };
-  $("cap-src").onchange = () => capSetSrc($("cap-src").value);
-  $("cap-ctl").onchange = () => { if (!capCtlOn()) capSetFullscreen(capFs); };
-  $("cap-fs").onclick = () => capSetFullscreen(!capFs);
-  $("cap-shot").onclick = capSaveShot;
-  capSyncButtons();
-  $("cap-h264-pick").onclick = async () => {
-    const p = await dlgOpen({ title: en("选一个 H.264 / 视频文件"), multiple: false, directory: false,
-      filters: [{ name: "视频 / 裸流", extensions: ["h264", "264", "hevc", "mp4", "ts", "mkv", "flv", "avi"] }, { name: "全部", extensions: ["*"] }] });
-    if (p) $("cap-h264-url").value = typeof p === "string" ? p : p.path;
-  };
-  // 画面上的鼠标 / 键盘 → 被控端（只在 VNC + 打开「允许控制键鼠」时发）
-  view.addEventListener("mousemove", (e) => capSendPointer(e));
-  view.addEventListener("mousedown", (e) => {
-    capBtnMask |= e.button === 0 ? 1 : e.button === 1 ? 2 : e.button === 2 ? 4 : 0;
-    capSendPointer(e);
-    if (capSrcName() === "vnc" && capCtlOn()) e.preventDefault();
-  });
-  view.addEventListener("mouseup", (e) => {
-    capBtnMask &= ~(e.button === 0 ? 1 : e.button === 1 ? 2 : e.button === 2 ? 4 : 0);
-    capSendPointer(e);
-  });
-  window.addEventListener("mouseup", () => { capBtnMask = 0; });
-  window.addEventListener("blur", () => { capBtnMask = 0; });
-  view.addEventListener("contextmenu", (e) => { if (capSrcName() === "vnc" && capCtlOn()) e.preventDefault(); });
-  view.addEventListener("wheel", (e) => {
-    if (capSrcName() !== "vnc" || !capCtlOn() || !capRunning) return;
-    const bit = e.deltaY < 0 ? 8 : 16;                 // VNC：8=滚上，16=滚下
-    const p = capRemoteXY(e);
-    if (!p) return;
-    invoke("rs_pointer", { id: capSession, x: p.x, y: p.y, mask: capBtnMask | bit }).catch(() => {});
-    setTimeout(() => invoke("rs_pointer", { id: capSession, x: p.x, y: p.y, mask: capBtnMask }).catch(() => {}), 30);
-    e.preventDefault();
-  }, { passive: false });
-  view.addEventListener("keydown", (e) => {
-    if (capSrcName() !== "vnc" || !capCtlOn() || !capRunning) return;
-    const ks = capKeysym(e);
-    if (!ks) return;
-    invoke("rs_key", { id: capSession, keysym: ks, down: true }).catch(() => {});
-    if (e.key.length === 1 || ["Backspace", "Enter", "Tab"].includes(e.key)) e.preventDefault();
-  });
-  view.addEventListener("keyup", (e) => {
-    if (capSrcName() !== "vnc" || !capCtlOn() || !capRunning) return;
-    const ks = capKeysym(e);
-    if (ks) invoke("rs_key", { id: capSession, keysym: ks, down: false }).catch(() => {});
-  });
-  // F11 / Esc：全屏切换（只在「屏幕共享」页生效，输入框里打字不抢键）
-  document.addEventListener("keydown", (e) => {
-    if (document.documentElement.dataset.tab !== "capture") return;
-    const t = e.target;
-    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-    if (e.key === "Escape" && capFs) { e.preventDefault(); capSetFullscreen(false); }
-  });
-  capSetSrc($("cap-src").value);
-  // 枚举显示器要过 DXGI，启动时也要花点时间 —— 留到第一次进「屏幕共享」页再列（见 showPane）
-  capRefresh = refresh;
+  }
+  return capturePagePromise;
 }
 
 /* ══════════ 安卓 ADB：设备 / shell / 推拉 / APK / 投屏（内置轮询 + scrcpy）══════════
@@ -4658,7 +3614,6 @@ function adbApplyLatest() {
   }
   requestAnimationFrame(() => { adbApplying = false; if (adbLatest) { adbApplying = true; adbApplyLatest(); } });
 }
-/** 画面坐标 → 手机坐标（缩放后要乘回去） */
 function adbRemoteXY(ev) {
   const img = $("adb-view") && $("adb-view").querySelector("img");
   if (!img || !adbWH.w || !adbWH.h) return null;
@@ -4819,7 +3774,6 @@ function bindAdb() {
   });
   showAdbPage(localStorage.getItem("kdock_adb_page") || "connect");
   $("adb-refresh").onclick = () => adbRefreshDevices();
-  // ── 无线调试（Android 11+）：配对 → 等连接广播 → connect ──
   const wlLog = (t) => {
     const box = $("adb-wl-log");
     if (!box) return;
@@ -4917,7 +3871,6 @@ function bindAdb() {
     catch (e) { adbLog("输入失败：" + e); }
   };
   $("adb-text").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") $("adb-text-send").click(); };
-  // 传文件
   $("adb-pick").onclick = async () => {
     const p = await dlgOpen({ title: en("选要推到设备的文件"), multiple: false, directory: false });
     if (!p) return;
@@ -4955,7 +3908,6 @@ function bindAdb() {
       adbLog(`截图已存：${r.path}（${r.bytes} B）`);
     } catch (e) { adbLog("截图失败：" + e); }
   };
-  // APK
   $("adb-apk-pick").onclick = async () => {
     const p = await dlgOpen({ title: en("选 APK"), multiple: false, directory: false,
       filters: [{ name: "APK", extensions: ["apk"] }] });
@@ -4985,7 +3937,6 @@ function bindAdb() {
     try { adbLog((await invoke("adb_uninstall", { serial: adbSerial(), pkg })).text || "ok"); }
     catch (e) { adbLog("卸载失败：" + e); }
   };
-  // 常用命令
   const QUICK = [
     ["型号", "getprop ro.product.model"],
     ["安卓版本", "getprop ro.build.version.release"],
@@ -5008,7 +3959,6 @@ function bindAdb() {
     b.onclick = () => { $("adb-cmd").value = cmd; $("adb-run").click(); };
     box.appendChild(b);
   }
-  // 画面里点一下 = 点手机；拖动 = 滑动
   const view = $("adb-view");
   let down = null;
   view.addEventListener("mousedown", (e) => {
@@ -6517,20 +5467,11 @@ function qsSave() { localStorage.setItem("kdock_quick", JSON.stringify(qsItems))
 
 async function sendPayload(payload, hex) {
   if (!payload) return;
-  const txEntry = beginTxLog(payload);
-  try {
-    const le = hex ? "none" : $("line-ending").value;
-    const ack = await invoke("write_data", { payload, mode: hex ? "hex" : "text", lineEnding: le, slotId: activeMainSlotId() });
-    finishTxLog(txEntry, ack);
-    if ($("history") && !hex && history[0] !== payload) {
-      history.unshift(payload);
-      history = history.slice(0, 30);
-      refreshHistory();
-    }
-  } catch (e) {
-    cancelTxLog(txEntry);
-    toast(String(e), true);
-  }
+  if (xferTabs?.isCompareActive?.()) return;
+  const sid = activeMainSlotId();
+  const txm = hex ? "hex" : "text";
+  const le = hex ? "none" : $("line-ending").value;
+  await sendFrozenPacket({ payload, txMode: txm, lineEnding: le, slotId: sid, source: "quick", silentToast: true });
 }
 
 function refreshHistory() {
@@ -6540,7 +5481,12 @@ function refreshHistory() {
   history.forEach((h, i) => {
     const o = document.createElement("option");
     o.value = String(i);
-    o.textContent = h.length > 60 ? h.slice(0, 60) + "…" : h;
+    if (xferUx?.formatHistoryLabel) {
+      o.textContent = xferUx.formatHistoryLabel(h, en);
+    } else {
+      const s = typeof h === "string" ? h : String(h?.payload || "");
+      o.textContent = s.length > 60 ? s.slice(0, 60) + "…" : s;
+    }
     sel.appendChild(o);
   });
 }
@@ -6725,16 +5671,9 @@ function bindQuickSend() {
   if ($("qs-filter")) $("qs-filter").oninput = () => qsRender();
 }
 
-/* ══════════ USB 诊断：设备树 / 描述符 / 热插拔（免驱，不装过滤驱动） ══════════
-   SetupAPI 列设备（普通权限即可）；Hub IOCTL 读端口拓扑 + 设备/配置/接口/端点描述符
-   （Windows 要求管理员 —— 点「以管理员读取端口」会拉起自己（--usb-dump）读一次再返回）。 */
-/** 这个模块沿用 T() 的写法；en 在文件后面才定义，所以这里包一层惰性调用 */
+/* ══════════ USB 诊断与网络抓包（懒加载 src/usb-page.js） ══════════ */
+/** 下方 env/usb 沿用 T() 的写法；en 在文件后面才定义，所以这里包一层惰性调用 */
 const T = (s) => en(s);
-let usbData = null;
-let usbBusy = false;
-let usbScanErr = "";
-let usbSel = null;          // { kind: "port" | "dev", key }
-let usbAutoTimer = null;
 
 function openEnvWithQuery(query) {
   showPane("env");
@@ -6749,714 +5688,38 @@ function openEnvWithQuery(query) {
   }
 }
 
-function setMonAction(id, label, onClick) {
-  const btn = $(id);
-  if (!btn) return;
-  if (!label) {
-    btn.hidden = true;
-    btn.onclick = null;
-    return;
+let usbPageApi = null;
+let usbPagePromise = null;
+function ensureUsbPage() {
+  if (usbPageApi) return Promise.resolve(usbPageApi);
+  if (!usbPagePromise) {
+    usbPagePromise = loadUsbPage()
+      .then(({ createUsbPage }) => {
+        usbPageApi = createUsbPage({
+          $,
+          invoke,
+          listen,
+          dlgSave,
+          toast,
+          T,
+          openEnvWithQuery,
+        });
+        if (LANG === "en") langWalk();
+        return usbPageApi;
+      })
+      .catch((error) => {
+        usbPagePromise = null;
+        lazyPageError("usb", error);
+        return null;
+      });
   }
-  btn.textContent = label;
-  btn.onclick = onClick;
-  btn.hidden = false;
-}
-
-/** Windows 设备问题码（CM_PROB_*）的常见几项 */
-const USB_PROBLEM = { 1: "设备未配置", 10: "无法启动", 22: "已停用", 24: "设备未安装", 28: "没有驱动", 31: "驱动加载失败", 43: "驱动故障" };
-const usbProblemText = (c) => (c ? (USB_PROBLEM[c] ? T(USB_PROBLEM[c]) : T("问题码") + " " + c) : "");
-
-function usbMsg(t, bad) {
-  const n = $("usb-sum");
-  if (!n) return;
-  n.textContent = t || "";
-  n.style.color = bad ? "hsl(var(--destructive))" : "";
-}
-
-async function usbRefresh() {
-  if (usbBusy) return;
-  usbBusy = true;
-  try {
-    const fresh = await invoke("usb_diag");
-    usbScanErr = "";
-    // 若用户之前通过 UAC「管理员读取」拿到了 Hub 端口拓扑，定期无权限轮询绝不能把 hubs 清空覆盖掉
-    if (usbData && usbData.admin && (!fresh.hubs || !fresh.hubs.length)) {
-      usbData = { ...fresh, admin: true, hubs: usbData.hubs };
-    } else {
-      usbData = fresh;
-    }
-    usbRenderAll();
-  } catch (e) {
-    usbScanErr = String(e && e.message ? e.message : e);
-    usbMsg(usbScanErr, true);
-    usbRenderList();
-  } finally { usbBusy = false; }
-}
-
-async function usbElevate() {
-  if (usbBusy) return;
-  usbBusy = true;
-  usbMsg(T("等待 UAC 授权…"));
-  try {
-    usbData = await invoke("usb_diag_elevated");
-    usbRenderAll();
-    toast(T("已读到端口 / 描述符"));
-  } catch (e) {
-    const m = String(e && e.message ? e.message : e);
-    usbMsg(m, true);
-    toast(m);
-  } finally { usbBusy = false; }
-}
-
-function usbRenderSummary() {
-  if (!usbData) return;
-  const devs = usbData.devices || [];
-  const hubs = usbData.hubs || [];
-  const ports = hubs.reduce((n, h) => n + ((h.ports || []).length), 0);
-  let text = T("USB 设备 {n} · 端口设备 {m} · 串口 {s}")
-    .replace("{n}", devs.length)
-    .replace("{m}", ports)
-    .replace("{s}", ((usbData.serial || []).length));
-  if (!usbData.admin) text += " · " + T("只读设备列表");
-  const warns = (usbData.warnings || []).length;
-  if (warns) text += " · " + T("警告 {n}").replace("{n}", warns);
-  usbMsg(text);
-}
-
-/** 设备类型标签：COM / Hub / 蓝牙 / HID / 存储 / 网络 / 调试器 … */
-function usbKindTags(d, coms) {
-  const out = [];
-  const add = (cls, text) => {
-    if (text && !out.some((x) => x.cls === cls && x.text === text)) out.push({ cls, text });
-  };
-  if (coms && coms.length) add("com", coms.join("/"));
-  const cls = String(d.class || "").toLowerCase();
-  const service = String(d.service || "").toLowerCase();
-  const name = String(d.name || "").toLowerCase();
-  const inst = String(d.instance || "").toLowerCase();
-  const all = name + " " + inst;
-  if (all.includes("hub") || inst.includes("root_hub")) add("hub", T("Hub"));
-  if (cls.includes("bluetooth") || name.includes("bluetooth")) add("bt", "BT");
-  else if (cls.includes("hid") || name.includes("input device")) add("hid", "HID");
-  else if (cls.includes("usbstor") || name.includes("mass storage")) add("storage", T("存储"));
-  else if (cls.includes("net") || name.includes("ethernet") || name.includes("wi-fi")) add("net", T("网络"));
-  else if (cls.includes("audio")) add("audio", T("音频"));
-  else if (cls.includes("image") || name.includes("camera")) add("cam", T("相机"));
-  else if (cls.includes("printer")) add("prn", T("打印机"));
-  if (name.includes("j-link") || name.includes("st-link") || name.includes("cmsis-dap") || name.includes("debug probe")) add("debug", T("调试器"));
-  if (name.includes("host controller")) add("host", "HOST");
-  if (service === "usbccgp" || name.includes("composite device")) add("composite", T("复合"));
-  return out;
-}
-/** 右侧设备管理器：串口 / Hub 端口树 / SetupAPI 设备列表 */
-function usbRenderList() {
-  const box = $("usb-list");
-  if (!box) return;
-  const keepTop = box.scrollTop;
-  box.textContent = "";
-  const serials = (usbData && usbData.serial) || [];
-  const hubs = (usbData && usbData.hubs) || [];
-  const devices = (usbData && usbData.devices) || [];
-  if (!serials.length && !hubs.length && !devices.length) {
-    const empty = document.createElement("div");
-    empty.className = "mon-empty";
-    const title = document.createElement("strong");
-    const desc = document.createElement("p");
-    desc.className = "hint";
-    if (usbScanErr) {
-      title.textContent = T("设备扫描失败");
-      desc.textContent = usbScanErr;
-      const retry = document.createElement("button");
-      retry.className = "btn small";
-      retry.textContent = T("重试");
-      retry.onclick = () => usbRefresh();
-      empty.append(title, desc, retry);
-    } else if (!usbData) {
-      title.textContent = T("正在扫描设备…");
-      desc.textContent = T("点击右上「重新扫描」可立即刷新设备列表。");
-      empty.append(title, desc);
-    } else {
-      title.textContent = T("未检测到设备");
-      desc.textContent = T("请确认 USB 设备已接入并供电，或点右上按钮重新扫描。");
-      const retry = document.createElement("button");
-      retry.className = "btn small";
-      retry.textContent = T("重新扫描");
-      retry.onclick = () => usbRefresh();
-      empty.append(title, desc, retry);
-    }
-    box.appendChild(empty);
-    return;
-  }
-  if (serials.length) {
-    const sh = document.createElement("div");
-    sh.className = "usbhub";
-    sh.textContent = T("串口（COM）");
-    box.appendChild(sh);
-    for (const sp of serials) {
-      const row = document.createElement("div");
-      const sel = usbSel && usbSel.kind === "com" && usbSel.key === sp.port;
-      row.className = "usbrow usbcom" + (sel ? " sel" : "");
-      row.title = sp.product || sp.port;
-      const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = sp.port;
-      const id = document.createElement("span"); id.className = "id";
-      id.textContent = sp.vid ? sp.vid + ":" + sp.pid : T("非 USB");
-      row.append(nm, id);
-      row.onclick = () => { usbSel = { kind: "com", key: sp.port }; usbRenderList(); };
-      box.appendChild(row);
-    }
-  }
-  if (hubs.length) {
-    for (const h of hubs) {
-      const head = document.createElement("div");
-      head.className = "usbhub";
-      head.textContent = T("Hub") + " · " + (h.instance || "");
-      box.appendChild(head);
-      for (const p of (h.ports || [])) {
-        const key = (h.instance || "") + "#" + p.port;
-        const row = document.createElement("div");
-        row.className = "usbrow usbport" + (usbSel && usbSel.kind === "port" && usbSel.key === key ? " sel" : "");
-        row.title = T("端口 {n} · {s}").replace("{n}", p.port).replace("{s}", p.speed);
-        const nm = document.createElement("span"); nm.className = "nm";
-        nm.textContent = "Port " + p.port + (p.isHub ? " · " + T("Hub") : "");
-        const id = document.createElement("span"); id.className = "id";
-        id.textContent = p.vid + ":" + p.pid;
-        row.append(nm, id);
-        row.onclick = () => { usbSel = { kind: "port", key }; usbRenderList(); };
-        box.appendChild(row);
-      }
-    }
-  } else {
-    const d = document.createElement("p"); d.className = "hint";
-    d.textContent = T("端口拓扑要管理员权限：点上面的「以管理员读取端口」。");
-    box.appendChild(d);
-  }
-  const head2 = document.createElement("div");
-  head2.className = "usbhub";
-  head2.textContent = T("所有 USB 设备（SetupAPI）");
-  box.appendChild(head2);
-  const comMap = new Map();
-  for (const sp of ((usbData && usbData.serial) || [])) {
-    if (!sp.vid || !sp.pid) continue;
-    const k = sp.vid + ":" + sp.pid;
-    comMap.set(k, (comMap.get(k) || []).concat([sp.port]));
-  }
-  for (const d of ((usbData && usbData.devices) || [])) {
-    const row = document.createElement("div");
-    const sel = usbSel && usbSel.kind === "dev" && usbSel.key === d.instance;
-    const bad = !!d.problem;
-    row.className = "usbrow" + (sel ? " sel" : "") + (bad ? " problem" : "");
-    row.title = d.instance;
-    const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = d.name || d.instance;
-    const id = document.createElement("span"); id.className = "id";
-    id.textContent = (d.vid || "----") + ":" + (d.pid || "----");
-    row.append(nm, id);
-    const coms = comMap.get((d.vid || "") + ":" + (d.pid || ""));
-    for (const tagInfo of usbKindTags(d, coms)) {
-      const tag = document.createElement("span");
-      tag.className = "tag " + tagInfo.cls;
-      tag.textContent = tagInfo.text;
-      row.appendChild(tag);
-    }
-    if (bad) {
-      const tag = document.createElement("span");
-      tag.className = "tag bad";
-      tag.textContent = usbProblemText(d.problem);
-      row.appendChild(tag);
-    }
-    row.onclick = () => { usbSel = { kind: "dev", key: d.instance }; usbRenderList(); };
-    box.appendChild(row);
-  }
-  box.scrollTop = keepTop;
-}
-
-function usbRenderAll() {
-  usbRenderList();
-  usbCapFillTargets();
-  usbRenderSummary();
-}
-/* ────────── USBPcap 抓包：解析 pcap 里的 USB 传输 ────────── */
-let usbCapInit = false;
-let usbCapRunning = false;
-let usbCapStopTimer = null;
-let usbCapSeq = 0;
-let usbCapFilter = "";
-let usbCapFull = localStorage.getItem("kdock_usb_full_data") === "1";
-let usbCapDevices = [];
-const usbCapRecords = [];     // 原始记录（保存用）
-const USB_CAP_MAX = 50000;
-
-function usbCapState(kind, text) {
-  const n = $("usb-cap-state");
-  if (!n) return;
-  n.textContent = text || "";
-  n.style.color = kind === "on" ? "hsl(var(--success))" : kind === "bad" ? "hsl(var(--destructive))" : "";
-}
-
-function usbCapTargets() {
-  const out = [];
-  for (const h of ((usbData && usbData.hubs) || [])) {
-    for (const p of (h.ports || [])) {
-      if (!p.addr) continue;
-      const dev = ((usbData.devices || []).find((d) => d.vid === p.vid && d.pid === p.pid));
-      const sp = ((usbData.serial || []).find((x) => x.vid === p.vid && x.pid === p.pid));
-      out.push({ addr: p.addr, vid: p.vid, pid: p.pid, name: dev ? dev.name : "", com: sp ? sp.port : "" });
-    }
-  }
-  return out;
-}
-
-/** 设备下拉：默认选 COM 对应的那个 USB 节点 */
-function usbCapFillTargets() {
-  const sel = $("usb-cap-target");
-  if (!sel) return;
-  const cur = sel.value;
-  sel.textContent = "";
-  const all = document.createElement("option");
-  all.value = ""; all.textContent = T("全部设备"); sel.appendChild(all);
-  for (const t of usbCapTargets()) {
-    const o = document.createElement("option");
-    o.value = String(t.addr);
-    o.textContent = T("地址") + " " + t.addr + " · " + t.vid + ":" + t.pid
-      + (t.com ? " · " + t.com : "") + (t.name ? " · " + t.name : "");
-    sel.appendChild(o);
-  }
-  const com = [...sel.options].find((o) => /COM\d+/.test(o.textContent));
-  if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
-  else if (com) sel.value = com.value;
-}
-
-function usbTraceMark(text) {
-  const box = $("usb-trace");
-  if (!box) return;
-  const row = document.createElement("div");
-  row.className = "trmark";
-  row.textContent = text;
-  box.appendChild(row);
-  if ($("usb-autoscroll") && $("usb-autoscroll").checked) box.scrollTop = box.scrollHeight;
-}
-
-function usbHexStr(u8, max) {
-  const n = Math.min(u8.length, max);
-  const parts = new Array(n);
-  for (let i = 0; i < n; i++) parts[i] = u8[i].toString(16).padStart(2, "0");
-  let s = parts.join(" ");
-  if (u8.length > n) s += " … (+" + (u8.length - n) + ")";
-  return s;
-}
-
-function usbAsciiStr(u8, max) {
-  const n = Math.min(u8.length, max);
-  const parts = new Array(n);
-  for (let i = 0; i < n; i++) parts[i] = (u8[i] >= 32 && u8[i] < 127) ? String.fromCharCode(u8[i]) : ".";
-  return parts.join("");
-}
-
-function usbCapTime(us) {
-  const d = new Date(Math.floor(us / 1000));
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  const ss = String(d.getSeconds()).padStart(2, "0");
-  const ms = String(Math.floor((us % 1000000) / 1000)).padStart(3, "0");
-  return hh + ":" + mm + ":" + ss + "." + ms;
-}
-
-function usbCapRow(r) {
-  const row = document.createElement("div");
-  row.className = "trrow cap " + (r.dir === "IN" ? "in" : "out") + (usbCapFilter ? "" : " all-dev");
-  const u8 = Uint8Array.from(atob(r.data || ""), (c) => c.charCodeAt(0));
-  const no = document.createElement("span"); no.className = "no"; no.textContent = r.n == null ? "" : r.n;
-  const t = document.createElement("span"); t.className = "t"; t.textContent = usbCapTime(r.t);
-  const epAddr = parseInt(r.ep, 16);
-  const epNo = Number.isFinite(epAddr) ? (epAddr & 0x0F) : r.ep;
-  const ep = document.createElement("span"); ep.className = "ep"; ep.textContent = "EP" + epNo;
-  ep.title = T("端点") + " " + r.ep;
-  const ty = document.createElement("span"); ty.className = "ty"; ty.textContent = r.dir;
-  ty.title = ({ ctl: "Control", bulk: "Bulk", int: "Interrupt", iso: "Isochronous" }[r.xfer] || r.xfer) + " " + r.dir;
-  const st = document.createElement("span"); st.className = "st" + (r.status ? " bad" : "");
-  st.textContent = r.status ? "✕" : "✓";
-  st.title = r.status ? T("传输失败") + " · status 0x" + r.status.toString(16).toUpperCase() : T("传输成功") + " · status 0";
-  const limit = usbCapFull ? Infinity : 128;
-  const h = document.createElement("span"); h.className = "h"; h.textContent = usbHexStr(u8, limit);
-  const a = document.createElement("span"); a.className = "a";
-  if (r.setup) {
-    a.textContent = r.setup.type + " " + r.setup.dir
-      + " bm=" + r.setup.bmRequestType + " bReq=" + r.setup.bRequest
-      + " wV=" + r.setup.wValue + " wI=" + r.setup.wIndex + " wL=" + r.setup.wLength;
-  } else {
-    a.textContent = usbAsciiStr(u8, limit);
-  }
-  row.title = T("总线") + " " + r.bus + " · " + T("设备") + " " + r.dev + " · " + T("端点") + " " + r.ep
-    + " · " + (r.xfer || "") + " " + r.dir
-    + (r.status ? " · status 0x" + r.status.toString(16).toUpperCase() : " · status 0");
-  if (usbCapFilter) {
-    row.append(no, t, ep, ty, st, h, a);
-  } else {
-    const dev = document.createElement("span"); dev.className = "dev"; dev.textContent = r.bus + "." + r.dev;
-    row.append(no, t, dev, ep, ty, st, h, a);
-  }
-  return row;
-}
-
-function usbCapAddMany(list) {
-  if (!list || !list.length) return;
-  for (const r of list) { if (r.n == null) r.n = ++usbCapSeq; usbCapRecords.push(r); }
-  if (usbCapRecords.length > USB_CAP_MAX) usbCapRecords.splice(0, usbCapRecords.length - USB_CAP_MAX);
-  const box = $("usb-trace");
-  if (!box) return;
-  const onlyCtl = $("usb-ctl-only") && $("usb-ctl-only").checked;
-  const frag = document.createDocumentFragment();
-  for (const r of list) {
-    if (onlyCtl && r.xfer !== "ctl") continue;
-    frag.appendChild(usbCapRow(r));
-  }
-  box.appendChild(frag);
-  // DOM 只保留最近 2000 行（记录本身保留，用于保存 / 过滤重绘）
-  while (box.children.length > 2000) box.firstChild.remove();
-  if ($("usb-autoscroll") && $("usb-autoscroll").checked) box.scrollTop = box.scrollHeight;
-}
-
-function usbCapRedraw() {
-  const box = $("usb-trace");
-  if (!box) return;
-  box.textContent = "";
-  const onlyCtl = $("usb-ctl-only") && $("usb-ctl-only").checked;
-  const list = usbCapRecords.filter((r) => !onlyCtl || r.xfer === "ctl");
-  for (const r of list.slice(-2000)) box.appendChild(usbCapRow(r));
-  if ($("usb-autoscroll") && $("usb-autoscroll").checked) box.scrollTop = box.scrollHeight;
-}
-
-async function usbCapInfo() {
-  setMonAction("usb-cap-action", null);
-  try {
-    const d = await invoke("usbpcap_info");
-    usbCapDevices = d.devices || [];
-    if (!d.commandInstalled && !d.installed) {
-      usbCapState("bad", T("未安装 USBPcap"));
-      setMonAction("usb-cap-action", T("前往环境配置"), () => openEnvWithQuery("USBPcap"));
-      if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
-      return;
-    }
-    // 驱动是否加载要看设备节点，不要看系统级“有待重启的更新”：
-    // 那个标志与 USBPcap 无关，重启后也可能被别的更新重新种上。
-    if (!d.driverReady && d.driverState === "missing") {
-      usbCapState("bad", T("已安装 · 需要重启一次"));
-      if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
-      return;
-    }
-    if (!d.driverReady) {
-      usbCapState("bad", T("USBPcap 驱动状态未知，请重新插拔设备或重启电脑"));
-      setMonAction("usb-cap-action", T("重试"), () => usbCapInfo());
-      if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
-      return;
-    }
-    if (!usbCapDevices.length) {
-      usbCapState("bad", T("没有可用的根 Hub"));
-      setMonAction("usb-cap-action", T("重试"), () => usbCapInfo());
-      if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
-      return;
-    }
-    if ($("usb-cap-start")) $("usb-cap-start").disabled = false;
-    // elevation-required 是正常状态：控制设备存在，但当前进程没提权，
-    // 真正开始抓包时会弹一次 UAC。不要把它当成故障拦下来。
-    usbCapState("off", d.driverState === "elevation-required"
-      ? T("已就绪（开始抓包时会请求管理员权限）")
-      : T("已就绪"));
-  } catch (e) {
-    usbCapState("bad", String(e && e.message ? e.message : e));
-    setMonAction("usb-cap-action", T("重试"), () => usbCapInfo());
-    if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
-  }
-}
-
-async function usbCapStart() {
-  const dev = usbCapDevices[0];
-  if (!dev) return toast(T("没有可抓包的根 Hub"));
-  if (usbCapRunning) return;
-  usbCapRunning = true;
-  if ($("usb-cap-start")) $("usb-cap-start").disabled = true;
-  usbCapState("off", T("正在启动抓包…"));
-  try {
-    const target = $("usb-cap-target") && $("usb-cap-target").value;
-    await invoke("usbpcap_start", { device: dev, devices: target || null });
-    if (!usbCapRunning) {
-      invoke("usbpcap_stop").catch(() => {});
-      return;
-    }
-    const nextFilter = target || "";
-    if (nextFilter !== usbCapFilter) { usbCapFilter = nextFilter; usbCapRedraw(); }
-    usbCapState("on", T("抓包中 · 实时"));
-    usbTraceMark(T("—— 开始抓包 ") + dev + " ——");
-  } catch (e) {
-    usbCapRunning = false;
-    if ($("usb-cap-start")) $("usb-cap-start").disabled = false;
-    usbCapState("bad", String(e && e.message ? e.message : e));
-    toast(String(e && e.message ? e.message : e));
-  }
-}
-
-async function usbCapStop() {
-  if (!usbCapRunning) return;
-  usbCapRunning = false;
-  if ($("usb-cap-start")) $("usb-cap-start").disabled = false;
-  usbCapState("off", T("正在停止…"));
-  if (usbCapStopTimer) clearTimeout(usbCapStopTimer);
-  usbCapStopTimer = setTimeout(() => {
-    usbCapStopTimer = null;
-    usbCapState("bad", T("停止超时（看 %TEMP% 下 kdock-usbpcap-*.err）"));
-  }, 10000);
-  try { await invoke("usbpcap_stop"); } catch (e) {
-    if (usbCapStopTimer) clearTimeout(usbCapStopTimer);
-    usbCapStopTimer = null;
-    usbCapState("bad", String(e));
-  }
-  usbTraceMark(T("—— 已停止抓包 ——"));
-}
-
-function usbCapClear() {
-  usbCapRecords.length = 0;
-  usbCapSeq = 0;
-  const box = $("usb-trace");
-  if (box) box.textContent = "";
-}
-
-async function usbCapSave() {
-  if (!usbCapRecords.length) return toast(T("还没有数据"));
-  const p = await dlgSave({
-    defaultPath: "usb-capture.txt",
-    filters: [{ name: T("文本"), extensions: ["txt"] }],
-  });
-  const path = typeof p === "string" ? p : (p && p.path);
-  if (!path) return;
-  let out = "KDock USB capture — " + new Date().toLocaleString() + "\n";
-  out += "# time            bus.dev ep     type      status data | ascii/setup\n";
-  const hexLimit = usbCapFull ? Infinity : 128;
-  const asciiLimit = usbCapFull ? Infinity : 256;
-  for (const r of usbCapRecords) {
-    const u8 = Uint8Array.from(atob(r.data || ""), (c) => c.charCodeAt(0));
-    const extra = r.setup
-      ? r.setup.type + " " + r.setup.dir + " bm=" + r.setup.bmRequestType + " bReq=" + r.setup.bRequest
-        + " wValue=" + r.setup.wValue + " wIndex=" + r.setup.wIndex + " wLength=" + r.setup.wLength
-      : usbAsciiStr(u8, asciiLimit);
-    out += usbCapTime(r.t) + "  " + (r.bus + "." + r.dev).padEnd(7) + " " + r.ep.padEnd(6) + " "
-      + (r.xfer + " " + r.dir).padEnd(9) + " " + (r.status ? "0x" + r.status.toString(16) : "OK").padEnd(6)
-      + " " + usbHexStr(u8, hexLimit) + " |" + extra + "|\n";
-  }
-  try {
-    await invoke("file_write_text", { path, content: out });
-    toast(T("已保存：") + path);
-  } catch (e) { toast(String(e)); }
-}
-
-/* ────────── 网络抓包（tshark） ────────── */
-let monMode = "local";
-let netInit = false;
-let netSeq = 0;
-const netRecords = [];
-const NET_MAX = 4000;
-
-function netState(kind, text) {
-  const n = $("net-state");
-  if (!n) return;
-  n.textContent = text || "";
-  n.style.color = kind === "on" ? "hsl(var(--success))" : kind === "bad" ? "hsl(var(--destructive))" : "";
-}
-
-function netRow(r) {
-  const row = document.createElement("div");
-  row.className = "trrow net";
-  const no = document.createElement("span"); no.className = "no"; no.textContent = r.n == null ? "" : r.n;
-  const t = document.createElement("span"); t.className = "t"; t.textContent = usbCapTime(r.t);
-  const src = document.createElement("span"); src.className = "src"; src.textContent = r.src || "";
-  const dst = document.createElement("span"); dst.className = "dst"; dst.textContent = r.dst || "";
-  const proto = document.createElement("span"); proto.className = "proto"; proto.textContent = r.proto || "";
-  const len = document.createElement("span"); len.className = "len"; len.textContent = r.len || "";
-  const info = document.createElement("span"); info.className = "info"; info.textContent = r.info || "";
-  row.append(no, t, src, dst, proto, len, info);
-  return row;
-}
-
-function netAdd(r) {
-  r.n = ++netSeq;
-  netRecords.push(r);
-  if (netRecords.length > NET_MAX) netRecords.shift();
-  const box = $("net-trace");
-  if (!box) return;
-  box.appendChild(netRow(r));
-  while (box.children.length > NET_MAX) box.firstChild.remove();
-  if ($("usb-autoscroll") && $("usb-autoscroll").checked) box.scrollTop = box.scrollHeight;
-}
-
-function netClear() {
-  netRecords.length = 0;
-  netSeq = 0;
-  const box = $("net-trace");
-  if (box) box.textContent = "";
-}
-
-function netSave() {
-  if (!netRecords.length) return toast(T("还没有数据"));
-  dlgSave({ defaultPath: "net-capture.txt", filters: [{ name: T("文本"), extensions: ["txt"] }] }).then(async (p) => {
-    const path = typeof p === "string" ? p : (p && p.path);
-    if (!path) return;
-    let out = "KDock network capture — " + new Date().toLocaleString() + "\n";
-    out += "# time            src                          dst                          proto   len  info\n";
-    for (const r of netRecords) {
-      out += usbCapTime(r.t) + "  " + String(r.src || "").padEnd(28) + " " + String(r.dst || "").padEnd(28)
-        + " " + String(r.proto || "").padEnd(7) + " " + String(r.len || "").padStart(5) + "  " + (r.info || "") + "\n";
-    }
-    try {
-      await invoke("file_write_text", { path, content: out });
-      toast(T("已保存：") + path);
-    } catch (e) { toast(String(e)); }
-  });
-}
-
-async function netInfo() {
-  const sel = $("net-iface");
-  if (!sel) return;
-  setMonAction("net-action", null);
-  try {
-    const d = await invoke("tshark_info");
-    sel.textContent = "";
-    if (!d.installed) {
-      const o = document.createElement("option"); o.textContent = T("未安装 tshark"); sel.appendChild(o);
-      netState("bad", T("未安装 tshark"));
-      setMonAction("net-action", T("前往环境配置"), () => openEnvWithQuery("tshark"));
-      if ($("net-start")) $("net-start").disabled = true;
-      return;
-    }
-    if (!d.interfaces.length) {
-      const o = document.createElement("option"); o.textContent = T("没有网卡"); sel.appendChild(o);
-      netState("bad", T("没有网卡"));
-      setMonAction("net-action", T("重试"), () => netInfo());
-      if ($("net-start")) $("net-start").disabled = true;
-      return;
-    }
-    for (const it of d.interfaces) {
-      const o = document.createElement("option");
-      o.value = it.device;
-      o.textContent = it.name || it.device;
-      sel.appendChild(o);
-    }
-    if ($("net-start")) $("net-start").disabled = false;
-    netState("off", T("未抓包"));
-  } catch (e) {
-    netState("bad", String(e && e.message ? e.message : e));
-    setMonAction("net-action", T("重试"), () => netInfo());
-    if ($("net-start")) $("net-start").disabled = true;
-  }
-}
-
-let netRunning = false;
-async function netStart() {
-  if (netRunning) return;
-  const dev = $("net-iface") && $("net-iface").value;
-  if (!dev) return toast(T("没有网卡"));
-  netRunning = true;
-  if ($("net-start")) $("net-start").disabled = true;
-  try {
-    await invoke("tshark_start", { iface: dev });
-    netState("on", T("抓包中"));
-  } catch (e) {
-    netRunning = false;
-    if ($("net-start")) $("net-start").disabled = false;
-    netState("bad", String(e && e.message ? e.message : e));
-    toast(String(e && e.message ? e.message : e));
-  }
-}
-
-async function netStop() {
-  if (!netRunning) return;
-  netRunning = false;
-  if ($("net-start")) $("net-start").disabled = false;
-  try { await invoke("tshark_stop"); } catch (_) {}
-  netState("off", T("未抓包"));
-}
-
-function monSetMode(m) {
-  monMode = m === "net" ? "net" : "local";
-  if ($("usb-local-bar")) $("usb-local-bar").hidden = monMode !== "local";
-  if ($("net-bar")) $("net-bar").hidden = monMode !== "net";
-  if ($("usb-trace")) $("usb-trace").hidden = monMode !== "local";
-  if ($("net-trace")) $("net-trace").hidden = monMode !== "net";
-  if (monMode === "net" && !netInit) { netInit = true; netInfo(); }
-}
-
-function usbOnShow() {
-  if (!usbData) usbRefresh();
-  if (!usbCapInit) { usbCapInit = true; usbCapInfo(); }
-  if (usbAutoTimer) clearInterval(usbAutoTimer);
-  usbAutoTimer = setInterval(() => {
-    if (document.hidden || document.documentElement.dataset.tab !== "usb") return;
-    const auto = $("usb-auto");
-    if (auto && !auto.checked) return;
-    usbRefresh();
-  }, 3000);
+  return usbPagePromise;
 }
 
 // 便于自测 / 排障：手动触发一次设备管理器与概要重绘
-window.__usbRender = () => usbRenderAll();
-window.__usbRefresh = () => usbRefresh();
-window.__usbTimer = () => usbAutoTimer;
-
-function bindUsb() {
-  if ($("usb-rescan2")) $("usb-rescan2").onclick = () => usbRefresh();
-  if ($("usb-elev2")) $("usb-elev2").onclick = () => usbElevate();
-  if ($("usb-cap-start")) $("usb-cap-start").onclick = () => usbCapStart();
-  if ($("usb-cap-stop")) $("usb-cap-stop").onclick = () => usbCapStop();
-  if ($("usb-ctl-only")) $("usb-ctl-only").onchange = () => usbCapRedraw();
-  const fullData = $("usb-full-data");
-  if (fullData) {
-    fullData.checked = usbCapFull;
-    fullData.onchange = () => {
-      usbCapFull = fullData.checked;
-      localStorage.setItem("kdock_usb_full_data", usbCapFull ? "1" : "0");
-      usbCapRedraw();
-    };
-  }
-  if ($("usb-trace-clear")) $("usb-trace-clear").onclick = () => (monMode === "net" ? netClear() : usbCapClear());
-  if ($("usb-trace-save")) $("usb-trace-save").onclick = () => (monMode === "net" ? netSave() : usbCapSave());
-  if ($("net-start")) $("net-start").onclick = () => netStart();
-  if ($("net-stop")) $("net-stop").onclick = () => netStop();
-  document.querySelectorAll('#mon-mode input').forEach((i) => { i.onchange = () => monSetMode(i.value); });
-  for (const id of ["usb-trace", "net-trace"]) {
-    const el = $(id);
-    if (!el) continue;
-    el.addEventListener("wheel", (e) => {
-      const chk = $("usb-autoscroll");
-      if (!chk) return;
-      if (e.deltaY < 0 && chk.checked) chk.checked = false;
-      else if (e.deltaY > 0 && !chk.checked && el.scrollTop + el.clientHeight >= el.scrollHeight - 40) chk.checked = true;
-    }, { passive: true });
-  }
-  monSetMode("local");
-  listen("usb://cap", (ev) => {
-    const list = (ev.payload && ev.payload.records) || [];
-    usbCapAddMany(list);
-  });
-  listen("usb://cap-end", (ev) => {
-    if (usbCapStopTimer) clearTimeout(usbCapStopTimer);
-    usbCapStopTimer = null;
-    usbCapRunning = false;
-    if ($("usb-cap-start")) $("usb-cap-start").disabled = !usbCapDevices.length;
-    const err = ev.payload && ev.payload.error;
-    if (err) {
-      usbCapState("bad", String(err));
-      toast(String(err));
-    } else {
-      usbCapState("off", T("已停止 · {n} 条").replace("{n}", usbCapRecords.length));
-    }
-  });
-  listen("net://cap", (ev) => {
-    const r = ev.payload && ev.payload.record;
-    if (r) netAdd(r);
-  });
-  listen("net://cap-end", () => {
-    netRunning = false;
-    if ($("net-start")) $("net-start").disabled = false;
-    netState("off", T("未抓包"));
-  });
-}
+window.__usbRender = () => void ensureUsbPage().then((api) => api?.renderAll());
+window.__usbRefresh = () => ensureUsbPage().then((api) => api?.refresh());
+window.__usbTimer = () => (usbPageApi ? usbPageApi.timer() : null);
 
 /* ══════════ 环境配置：驱动 / 工具链 的检测与一键安装 ══════════
    后端（env_setup.rs）负责真干活：扫描（PATH / 注册表 / pnputil / 各盘常见目录）、
@@ -8021,17 +6284,27 @@ function bindGutter() {
 }
 
 // ---------------- 工具选项：关闭到托盘 / 开机自启 ----------------
+function emitSettingsSaveStatus(state, zh, enText) {
+  window.dispatchEvent(new CustomEvent("kdock:settings-save-status", { detail: { state, zh, en: enText } }));
+}
+
 async function bindToolOptions() {
   const trayOn = localStorage.getItem("kdock_tray") === "1";
+
   $("opt-tray").checked = trayOn;
   try { await invoke("set_close_to_tray", { v: trayOn }); } catch (_) {}
   $("opt-tray").onchange = async () => {
     const on = $("opt-tray").checked;
-    localStorage.setItem("kdock_tray", on ? "1" : "0");
     try {
       await invoke("set_close_to_tray", { v: on });
+      localStorage.setItem("kdock_tray", on ? "1" : "0");
+      emitSettingsSaveStatus("saved", "已自动保存", "Auto-saved");
       toast(on ? "已开启关闭到托盘（托盘图标右键可退出）" : "关闭窗口即退出");
-    } catch (e) { toast(String(e)); }
+    } catch (e) {
+      $("opt-tray").checked = !on;
+      emitSettingsSaveStatus("error", "保存失败（已还原）", "Save failed (reverted)");
+      toast(String(e));
+    }
   };
 
   const rcOn = localStorage.getItem("kdock_reconnect") !== "0";
@@ -8039,9 +6312,16 @@ async function bindToolOptions() {
   try { await invoke("set_auto_reconnect", { v: rcOn }); } catch (_) {}
   $("opt-reconnect").onchange = async () => {
     const on = $("opt-reconnect").checked;
-    localStorage.setItem("kdock_reconnect", on ? "1" : "0");
-    try { await invoke("set_auto_reconnect", { v: on }); toast(on ? "已开启断线自动重连" : "已关闭断线自动重连"); }
-    catch (e) { toast(String(e)); }
+    try {
+      await invoke("set_auto_reconnect", { v: on });
+      localStorage.setItem("kdock_reconnect", on ? "1" : "0");
+      emitSettingsSaveStatus("saved", "已自动保存", "Auto-saved");
+      toast(on ? "已开启断线自动重连" : "已关闭断线自动重连");
+    } catch (e) {
+      $("opt-reconnect").checked = !on;
+      emitSettingsSaveStatus("error", "保存失败（已还原）", "Save failed (reverted)");
+      toast(String(e));
+    }
   };
 
   if ($("opt-ascii-default")) {
@@ -8059,10 +6339,12 @@ async function bindToolOptions() {
       const want = $("opt-autostart").checked;
       try {
         if (want) await enable(); else await disable();
+        emitSettingsSaveStatus("saved", "已自动保存", "Auto-saved");
         toast(want ? "已设置开机自启" : "已关闭开机自启");
       } catch (e) {
         toast("自启设置失败: " + e);
         $("opt-autostart").checked = !want;
+        emitSettingsSaveStatus("error", "自启保存失败（已还原）", "Autostart failed (reverted)");
       }
     };
   } catch (e) {
@@ -8405,11 +6687,21 @@ function syncAsciiScopeLabels() {
   const customOpt = sel.querySelector('option[value="custom"]');
   if (customOpt) customOpt.textContent = en("自定义（此连接）");
 }
+function syncWorkModeUi(on) {
+  const direct = !!on;
+  const host = $("xfer-terminal-host");
+  if (host) host.classList.toggle("term-direct", direct);
+  if ($("xfer-term-bar")) $("xfer-term-bar").hidden = !direct;
+  if ($("ascii-mode")) $("ascii-mode").checked = direct;
+  const r = document.querySelector(`input[name="xfer-work-mode"][value="${direct ? "terminal" : "debug"}"]`);
+  if (r) r.checked = true;
+  $("rx")?.classList.toggle("typing", direct);
+  if ($("rx-hint")) $("rx-hint").hidden = !direct;
+  refreshTransferPills();
+}
 function applyMountedAsciiState(on, slotId = activeMainSlotId()) {
   asciiMode = !!on;
-  if ($("ascii-mode")) $("ascii-mode").checked = asciiMode;
-  $("rx")?.classList.toggle("typing", asciiMode);
-  if ($("rx-hint")) $("rx-hint").hidden = !asciiMode;
+  syncWorkModeUi(asciiMode);
   void invoke("set_ascii_mode", { enabled: asciiMode, slotId }).catch(() => {});
   if (asciiMode && !termRenderer) {
     void ensureTerminalKeys().then(() => { if (asciiMode) redrawRx(true); });
@@ -8465,9 +6757,23 @@ async function uiPrefsLoad() {
   syncThemeStudioRuntimeIfNeeded(true);
 }
 async function initTransferTabs() {
-  const [{ createTransferTabsBridge }, { bindTransferLayout }] = await Promise.all([
-    import("./transfer-tabs.js"), import("./transfer-layout.js"),
+  const [{ createTransferTabsBridge }, { bindTransferLayout }, uxMod] = await Promise.all([
+    import("./transfer-tabs.js"), import("./transfer-layout.js"), import("./transfer-ux.js"),
   ]);
+  xferUx = uxMod;
+  xferHistoryStore = uxMod.createSlotHistoryStore({ maxItems: 30 });
+  asciiSlotCtrl = uxMod.createSlotAsciiController({ storage: localStorage });
+  xferLoopCtrl = uxMod.createTransferLoopController({
+    send: (frozen) => sendFrozenPacket({ ...frozen, source: "loop", silentToast: true }),
+    isSlotSendable: (slotId, epoch) => (
+      !asciiClosingSlots.has(slotId) &&
+      !asciiDisconnectedSlots.has(slotId) &&
+      asciiRawQueue.generation(slotId) === epoch &&
+      (!xferTabs || !!xferTabs.manager.getLinkTab(slotId))
+    ),
+    isCompareActive: () => !!xferTabs?.isCompareActive?.(),
+    onStateChange: (st) => paintLoopBar(st),
+  });
   bindTransferLayout(en);
   if (!prefsMod) prefsMod = await import("./transfer-prefs.js");
   xferTabs = await createTransferTabsBridge({
@@ -8484,33 +6790,45 @@ async function initTransferTabs() {
       switchMode,
       setBaud: (v) => { currentBaud = v; },
       setRxMode: (v) => { rxMode = v; },
+      setTxMode: (v) => { syncTxModeUi(v); },
+      setTxLinkRx: (on) => { txLinkRx = !!on; },
+      setShowDelta: (on) => { showDelta = !!on; },
+      setShowCtrl: (on) => { showCtrl = !!on; },
       setShowNo: (on) => logNoSet(on, true),
       setEncoding: (v) => { encMode = v; gbkCache.clear(); },
       setRxOnly: (on) => { rxOnly = on; },
       redrawRx,
     }),
     captureRuntime: () => ({
-      rxBuffer, rxPending, tailEntry, rxEntryNo, clearFenceMs: rxClearAfter, history,
+      rxBuffer, rxPending, rxPausedQueue, rxPausedCompletedTail, rxPausedTail,
+      tailEntry, rxEntryNo, clearFenceMs: rxClearAfter, history,
       txDraft: $("tx") ? $("tx").value : "",
       sshPassDraft: $("ssh-pass") ? $("ssh-pass").value : "",
       rxPaused, asciiMode,
     }),
     restoreRuntime: (tab) => {
-      stopLoop(); stopReplay();
+      stopLoop(); stopReplay(); cancelActivePasteModal();
       if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
       if (rxRaf !== null) { cancelAnimationFrame(rxRaf); rxRaf = null; }
       rxDirty = false;
       rxBuffer = tab.rxBuffer || (tab.rxBuffer = []);
       rxPending = tab.rxPending || (tab.rxPending = []);
+      rxPausedQueue = tab.rxPausedQueue || (tab.rxPausedQueue = []);
+      rxPausedCompletedTail = !!tab.rxPausedCompletedTail;
+      rxPausedTail = tab.rxPausedTail || null;
       tailEntry = tab.tailEntry || null;
       rxEntryNo = tab.rxEntryNo || rxBuffer.length;
       rxClearAfter = tab.clearFenceMs || 0;
-      history = tab.history || (tab.history = []);
+      history = xferHistoryStore.hydrate(tab.id, tab.history || []);
+      tab.history = history;
       rxPaused = !!tab.rxPaused;
       asciiMode = !!tab.asciiMode;
       outLogPath = "";
       termRenderer?.reset();
+      syncWorkModeUi(asciiMode);
       refreshHistory();
+      refreshTxMeta();
+      refreshTransferPills();
       redrawRx(true);
       liveChartApi?.refreshSources();
     },
@@ -8525,194 +6843,73 @@ async function initTransferTabs() {
         void ensureTerminalKeys().then(() => { if (asciiMode) redrawRx(true); });
       }
     },
-    onSyncFraming: (save) => { void rxFramingSync(save); },
+    onSyncFraming: (save, slotId) => { void rxFramingSync(save, slotId); },
+    onSetSlotFraming: (slotId, m, g) => {
+      void rxFramingReady.then(() => {
+        rxFramingApi?.setSlotFraming(slotId, m, g, { push: false, transport: mode });
+        refreshTransferPills();
+      });
+    },
+    onEnterCompare: () => {
+      stopLoop();
+      cancelActivePasteModal();
+    },
+    onBeforeSwitchSlot: () => {
+      cancelActivePasteModal();
+    },
+    onAfterRestoreTab: (tab) => {
+      refreshTxMeta();
+      refreshTransferPills();
+      paintAsciiResend?.(tab?.id);
+    },
+    onBeforeCloseSlot: (slotId) => {
+      markSlotDisconnected(slotId, "closed", { closing: true });
+    },
+    onAfterCloseSlot: (slotId) => {
+      asciiClosingSlots.delete(slotId);
+      liveTermModes.removeSlot(slotId);
+      rxFramingApi?.clearSlotFraming(slotId);
+      asciiSlotCtrl?.removeSlot(slotId);
+      xferHistoryStore?.removeSlot(slotId);
+    },
     onUiPrefsSave: uiPrefsSave,
     onNamesChanged: () => { sqRender(); liveChartApi?.refreshSources(); void refreshStats(); },
   });
   prefsMod.bindTransferPrefListeners(saveTransferPrefs, document);
+  refreshTxMeta();
+  refreshTransferPills();
+  paintAsciiResend?.(activeMainSlotId());
   window.__xferTabs = xferTabs;
 }
 
-// ---------------- 内嵌调试（GDB/MI + GDB Server） ----------------
-// 前端负责：把 gdb 的 MI 输出解成人看的文本、认领面板查询的应答、记住路径与参数。
-// 后端只负责起进程和转发（见 src-tauri/src/debug.rs）。
-const miPairs = (s, key) => {
-  const out = [];
-  const re = new RegExp(key + "=\\{([^}]*)\\}", "g");
-  let m;
-  while ((m = re.exec(s))) {
-    const o = {};
-    const re2 = /([a-zA-Z_-]+)="((?:[^"\\]|\\.)*)"/g;
-    let x;
-    while ((x = re2.exec(m[1]))) o[x[1]] = x[2].replace(/\\(.)/g, "$1");
-    out.push(o);
-  }
-  return out;
-};
-// MI 里还有一类结果是没有逐项 key 的数组：
-//   variables=[{name="a",value="1"},…] / register-values=[{number="0",value="0x…"},…]
-// （真机验过：J-Link + arm-none-eabi-gdb 就是这么回的，所以这两种必须单独解）
-const miArray = (s, key) => {
-  const i = s.indexOf(key + "=[");
-  if (i < 0) return [];
-  const inner = s.slice(i + key.length + 2).split("]")[0];
-  const out = [];
-  const re = /\{([^}]*)\}/g;
-  let m;
-  while ((m = re.exec(inner))) {
-    const o = {};
-    const re2 = /([a-zA-Z_-]+)="((?:[^"\\]|\\.)*)"/g;
-    let x;
-    while ((x = re2.exec(m[1]))) o[x[1]] = x[2].replace(/\\(.)/g, "$1");
-    out.push(o);
-  }
-  return out;
-};
-// register-names=["r0","r1",…]：纯字符串数组
-const miNames = (s, key) => {
-  const i = s.indexOf(key + "=[");
-  if (i < 0) return [];
-  return s.slice(i + key.length + 2).split("]")[0].split(",").map((x) => x.trim().replace(/^"|"$/g, ""));
-};
-let dbgRegNames = [];
-const dbgRows = (box, rows, fmt) => {
-  const el = $(box);
-  if (!el) return;
-  el.innerHTML = rows.length
-    ? rows.map((r) => `<div class="r">${fmt(r)}</div>`).join("")
-    : '<div class="none">（空）</div>';
-};
-function dbgPrint(text) {
-  const o = $("dbg-out");
-  if (!o) return;
-  o.textContent += text;
-  o.scrollTop = o.scrollHeight;
-}
-function bindDebug() {
-  if (!$("dbg-out")) return;
-  const saved = (k, d) => localStorage.getItem("kdock_dbg_" + k) || d || "";
-  const wire = (id, key) => {
-    const el = $(id);
-    if (!el) return;
-    el.value = saved(key, el.value);
-    el.oninput = () => localStorage.setItem("kdock_dbg_" + key, el.value);
-  };
-  [["dbg-gdb-path", "gdb-path"], ["dbg-gdb-args", "gdb-args"], ["dbg-server-prog", "server-prog"],
-   ["dbg-server-args", "server-args"], ["dbg-elf", "elf"]].forEach(([id, k]) => wire(id, k));
-  const send = (line) => invoke("debug_gdb_cmd", { line }).catch((e) => dbgPrint(`\n[kdock] ${e}\n`));
-  const args = (v) => (v || "").match(/"[^"]*"|\S+/g)?.map((x) => x.replace(/^"|"$/g, "")) || [];
-  let dbgStarted = false;
-  const DBG_CTRL_IDS = ["dbg-cont", "dbg-halt", "dbg-step", "dbg-next", "dbg-finish", "dbg-reset",
-    "dbg-load", "dbg-refresh", "dbg-send", "dbg-bkpt-add", "dbg-gdb-stop"];
-  const paintState = (running) => {
-    const el = $("dbg-state");
-    if (el) {
-      el.textContent = !dbgStarted ? en("未启动") : (running ? en("运行中…") : en("已停下"));
-      el.className = "dot" + (dbgStarted && running ? " ok" : "");
-    }
-    for (const id of DBG_CTRL_IDS) if ($(id)) $(id).disabled = !dbgStarted;
-  };
-  const refreshAll = () => {
-    if (!dbgRegNames.length) send("-data-list-register-names");
-    ["-stack-list-frames", "-stack-list-variables --simple-values", "-data-list-register-values x", "-break-list"]
-      .forEach((mi) => send(mi));
-  };
-  const onGdb = (raw) => {
-    const m = /^([~@&])"(.*)"$/.exec(raw);
-    if (m) { dbgPrint(m[2].replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\"/g, '"').replace(/\\\\/g, "\\")); return; }
-    if (raw.startsWith("*running")) { dbgStarted = true; paintState(true); return; }
-    if (raw.startsWith("*stopped")) {
-      dbgStarted = true;
-      paintState(false);
-      if ($("dbg-auto") && $("dbg-auto").checked) setTimeout(refreshAll, 120);
-      return;
-    }
-    if (raw.startsWith("^done")) {
-      if (!dbgStarted) { dbgStarted = true; paintState(false); }
-      if (raw.includes("stack=[")) {
-        const rows = miPairs(raw, "frame");
-        dbgRows("dbg-stack", rows, (r) => `<span class="k">#${escapeHtml(r.level || "?")}</span><span class="v">${escapeHtml(r.func || "?")} ${escapeHtml(r.addr || "")} ${r.file ? escapeHtml(r.file + ":" + (r.line || "")) : ""}</span>`);
-      }
-      if (raw.includes("bkpt=")) {
-        const rows = miPairs(raw, "bkpt");
-        dbgRows("dbg-bkpt", rows, (r) => `<span class="k">${escapeHtml(r.number)}</span><span class="v">${r.enabled === "n" ? "（停用）" : ""}${escapeHtml(r.func || r.addr || "")} ${r.file ? escapeHtml(r.file + ":" + (r.line || "")) : ""} · ${escapeHtml(r.times || 0)} 次</span>`);
-      }
-      if (raw.includes("variables=[")) {
-        const rows = miArray(raw, "variables");
-        dbgRows("dbg-vars", rows, (r) => `<span class="k">${escapeHtml(r.name)}</span><span class="v">${escapeHtml(r.value || r.type || "")}</span>`);
-      }
-      if (raw.includes("register-names=[")) {
-        dbgRegNames = miNames(raw, "register-names");
-      }
-      if (raw.includes("register-values=[")) {
-        const rows = miArray(raw, "register-values");
-        dbgRows("dbg-regs", rows, (r) => {
-          const n = dbgRegNames[Number(r.number)];
-          return `<span class="k">${escapeHtml(n || "#" + r.number)}</span><span class="v">${escapeHtml(r.value || "")}</span>`;
+// ---------------- 内嵌调试（懒加载 src/debug-page.js） ----------------
+let debugPageApi = null;
+let debugPagePromise = null;
+function ensureDebugPage() {
+  if (debugPageApi) return Promise.resolve(debugPageApi);
+  if (!debugPagePromise) {
+    debugPagePromise = loadDebugPage()
+      .then(({ createDebugPage }) => {
+        debugPageApi = createDebugPage({
+          $,
+          invoke,
+          listen,
+          toast,
+          en,
+          escapeHtml,
+          dlgOpen,
+          kdForm,
         });
-      }
-      return;
-    }
-    if (raw.startsWith("^error")) { dbgPrint(`\n[kdock] gdb 报错：${raw.slice(6).trim()}\n`); return; }
-    dbgPrint(raw + "\n");
-  };
-  window.__dbgOnGdb = onGdb;
-  paintState(false);
-
-  if ($("dbg-gdb-start")) $("dbg-gdb-start").onclick = async () => {
-    try {
-      await invoke("debug_gdb_start", { path: $("dbg-gdb-path").value.trim(), args: args($("dbg-gdb-args").value), cwd: "" });
-      dbgStarted = true;
-      paintState(false);
-    } catch (e) { dbgPrint(`\n[kdock] ${e}\n`); }
-  };
-  if ($("dbg-gdb-stop")) $("dbg-gdb-stop").onclick = async () => {
-    await invoke("debug_gdb_stop").catch(() => {});
-    dbgStarted = false;
-    paintState(false);
-  };
-  if ($("dbg-server-start")) $("dbg-server-start").onclick = async () => {
-    try { await invoke("debug_server_start", { program: $("dbg-server-prog").value.trim(), args: args($("dbg-server-args").value), cwd: "" }); }
-    catch (e) { dbgPrint(`\n[kdock] ${e}\n`); }
-  };
-  if ($("dbg-server-stop")) $("dbg-server-stop").onclick = () => invoke("debug_server_stop").catch(() => {});
-  if ($("dbg-elf-pick")) $("dbg-elf-pick").onclick = async () => {
-    try {
-      const p = await dlgOpen({ title: "选择 ELF / axf", multiple: false, directory: false,
-        filters: [{ name: "固件", extensions: ["elf", "axf", "out", "bin"] }, { name: "全部", extensions: ["*"] }] });
-      if (!p) return;
-      const path0 = typeof p === "string" ? p : p.path;
-      $("dbg-elf").value = path0;
-      localStorage.setItem("kdock_dbg_elf", path0);
-    } catch (e) { toast(String(e)); }
-  };
-  if ($("dbg-load")) $("dbg-load").onclick = async () => {
-    const f = $("dbg-elf").value.trim();
-    if (!f) return toast("先选一个 ELF");
-    await send(`file ${f}`);
-    await send("load");
-  };
-  [["dbg-cont", "-exec-continue"], ["dbg-halt", "-exec-interrupt"], ["dbg-step", "-exec-step"],
-   ["dbg-next", "-exec-next"], ["dbg-finish", "-exec-finish"], ["dbg-reset", "monitor reset halt"]]
-    .forEach(([id, mi]) => { if ($(id)) $(id).onclick = () => send(mi); });
-  if ($("dbg-send")) $("dbg-send").onclick = async () => {
-    const v = $("dbg-in").value.trim();
-    if (!v) return;
-    $("dbg-in").value = "";
-    await send(v);
-  };
-  if ($("dbg-in")) $("dbg-in").addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("dbg-send").click(); }
-  });
-  if ($("dbg-clear")) $("dbg-clear").onclick = () => { $("dbg-out").textContent = ""; };
-  if ($("dbg-refresh")) $("dbg-refresh").onclick = () => refreshAll();
-  if ($("dbg-bkpt-add")) $("dbg-bkpt-add").onclick = async () => {
-    const v = await kdForm({ title: en("加断点"), fields: [{ id: "at", label: en("位置"), ph: "main / 文件:行号 / 地址" }] });
-    if (!v || !v.at.trim()) return;
-    await send(`break ${v.at.trim()}`);
-    await send("-break-list");
-  };
+        if (LANG === "en") langWalk();
+        return debugPageApi;
+      })
+      .catch((error) => {
+        debugPagePromise = null;
+        lazyPageError("debug", error);
+        return null;
+      });
+  }
+  return debugPagePromise;
 }
 // ---------------- 时间戳 / 方向标记开关 ----------------
 function bindTimestamp() {
@@ -8722,6 +6919,7 @@ function bindTimestamp() {
     $("show-ts").onchange = () => {
       localStorage.setItem("kdock_show_ts", $("show-ts").checked ? "1" : "0");
       redrawRx();
+      refreshTransferPills();
     };
   }
   if ($("show-no")) {
@@ -8743,106 +6941,167 @@ function bindTimestamp() {
 }
 
 // ---------------- ASCII 交互：直接在输出区敲键盘跟设备对话 ----------------
-async function sendRawText(text) {
+const asciiConnectedSlots = new Set();
+const asciiDisconnectedSlots = new Set();
+const asciiClosingSlots = new Set();
+
+function markSlotConnected(slotId, { allowSend = true, clearClosing = false } = {}) {
+  const sid = Number(slotId) || activeMainSlotId();
+  const nextEpoch = asciiRawQueue.advance(sid);
+  liveTermModes.reset(sid, nextEpoch);
+  asciiSlotCtrl?.resetLine(sid);
+  cancelActivePasteModal();
+  if (clearClosing) asciiClosingSlots.delete(sid);
+  if (!allowSend || asciiClosingSlots.has(sid)) {
+    asciiConnectedSlots.delete(sid);
+    asciiDisconnectedSlots.add(sid);
+  } else {
+    asciiDisconnectedSlots.delete(sid);
+    asciiConnectedSlots.add(sid);
+  }
+  statsSeq += 1;
+  return nextEpoch;
+}
+
+function markSlotDisconnected(slotId, reason = "closed", { closing = false } = {}) {
+  const sid = Number(slotId) || activeMainSlotId();
+  if (closing) asciiClosingSlots.add(sid);
+  asciiConnectedSlots.delete(sid);
+  asciiDisconnectedSlots.add(sid);
+  const nextEpoch = asciiRawQueue.clear(sid);
+  liveTermModes.reset(sid, nextEpoch);
+  asciiSlotCtrl?.resetLine(sid);
+  cancelActivePasteModal();
+  xferLoopCtrl?.handleSlotEvent(sid, reason);
+  statsSeq += 1;
+  return nextEpoch;
+}
+
+function isSlotAsciiConnected(slotId) {
+  const sid = Number(slotId) || activeMainSlotId();
+  if (!sid || asciiClosingSlots.has(sid) || asciiDisconnectedSlots.has(sid)) return false;
+  if (xferTabs && !xferTabs.manager.getLinkTab(sid)) return false;
+  return asciiConnectedSlots.has(sid);
+}
+
+async function sendRawText(text, slotId = activeMainSlotId(), { isCurrent = null } = {}) {
   if (!text) return;
-  const sid = activeMainSlotId();
-  try {
-    // raw:true —— 后端不做任何行尾加工，敲什么发什么（回车就是一个 \r）
-    const ack = await invoke("write_data", {
-      payload: text, mode: "text", lineEnding: "none", raw: true, slotId: sid,
-    });
-    if (sid !== activeMainSlotId()) {
+  const sid = Number(slotId) || activeMainSlotId();
+  if (!isSlotAsciiConnected(sid)) return;
+  if (isCurrent && !isCurrent()) return;
+  // raw:true —— 后端不做任何行尾加工，敲什么发什么（回车就是一个 \r）
+  // 错误向上抛给 asciiRawQueue，由队列按当前代次丢弃残尾并提示，防止旧残尾粘到下一次按键
+  const ack = await invoke("write_data", {
+    payload: text, mode: "text", lineEnding: "none", raw: true, slotId: sid,
+  });
+  if ((isCurrent && !isCurrent()) || !isSlotAsciiConnected(sid)) return;
+  if (sid !== activeMainSlotId()) {
+    if (!xferTabs || xferTabs.manager.getLinkTab(sid)) {
       xferTabs?.pushBgEntry(sid, {
         dir: "TX", ts_ms: Date.now(), text: ack?.text ?? text, hex: ack?.hex || "", ascii: ack?.ascii || "", interactive: true,
       });
-      return;
     }
-    if (!rxPaused) pushAsciiTx(text, ack);
-  } catch (e) {
-    toast(String(e));
+    return;
+  }
+  if (!rxPaused) pushAsciiTx(text, ack);
+  else {
+    rxPausedQueue.push({
+      dir: "TX", ts_ms: liveTs(Date.now()), text: ack?.text ?? text, hex: ack?.hex || "", ascii: ack?.ascii || "", interactive: true,
+    });
+    if (rxPausedQueue.length > MAX_RX) rxPausedQueue = rxPausedQueue.slice(-MAX_RX);
+    refreshTransferPills();
   }
 }
 
-function bindAsciiMode() {
-  const historyStore = loadAsciiHistory(localStorage);
-  const commandHistory = createAsciiHistory(historyStore);
-  let asciiLine = "";
-  let asciiCursor = 0;
-  let asciiLineKnown = true;
-  let rawBuf = "";
-  let rawBusy = false;
+const asciiRawQueue = createAsciiRawQueue({
+  send: (slotId, chunk, meta) => sendRawText(chunk, slotId, meta),
+  isSlotConnected: (slotId) => isSlotAsciiConnected(slotId),
+  onError: (err) => toast(String(err)),
+});
 
-  const lineEnding = () => {
-    // SSH 远端 PTY 会自行把 CR 映射成换行；发 \r\n 会导致双回车（重复提示符 / 跳过确认）
+function bindAsciiMode() {
+  const fallbackSlots = new Map();
+  let seededPrimary = false;
+  const slotState = (slotId = activeMainSlotId()) => {
+    if (asciiSlotCtrl) return asciiSlotCtrl.get(slotId);
+    const id = Number(slotId) || 1;
+    let st = fallbackSlots.get(id);
+    if (!st) {
+      const seed = !seededPrimary ? loadAsciiHistory(localStorage) : [];
+      seededPrimary = true;
+      st = { line: "", cursor: 0, lineKnown: true, history: createAsciiHistory(seed) };
+      fallbackSlots.set(id, st);
+    }
+    return st;
+  };
+
+  const termLineEnding = () => {
+    // SSH 远端 PTY 会自行把 CR 映射成换行；发 \r\n 会导致双回车
     if (mode === "ssh") return "\r";
-    const le = $("line-ending").value;
+    const le = $("term-eol")?.value || "cr";
     return le === "crlf" ? "\r\n" : le === "lf" ? "\n" : "\r";
   };
-  const drainRaw = async () => {
-    if (rawBusy) return;
-    rawBusy = true;
-    try {
-      while (rawBuf) {
-        const chunk = rawBuf;
-        rawBuf = "";
-        await sendRawText(chunk);
-      }
-    } finally {
-      rawBusy = false;
-    }
+  const queueRaw = (text, slotId = activeMainSlotId(), expectedEpoch = null) => {
+    if (!text) return false;
+    const sid = Number(slotId) || activeMainSlotId();
+    if ($("autoscroll")?.checked && sid === activeMainSlotId()) stickBottom = true;
+    return asciiRawQueue.enqueue(sid, text, expectedEpoch);
   };
-  const queueRaw = (text) => {
-    if (!text) return;
-    if ($("autoscroll")?.checked) stickBottom = true;
-    rawBuf += text;
-    void drainRaw();
-  };
-  const paintResend = () => {
+  const paintResend = (slotId = activeMainSlotId()) => {
     const button = $("ascii-resend");
     if (!button) return;
-    button.disabled = commandHistory.size === 0;
-    const last = commandHistory.entries[commandHistory.size - 1] || "";
+    const st = slotState(slotId);
+    button.disabled = st.history.size === 0;
+    const last = st.history.entries[st.history.size - 1] || "";
     button.title = last ? `重发上一条：${last}` : "还没有可重发的命令";
   };
-  const persistHistory = () => {
-    saveAsciiHistory(localStorage, commandHistory.entries);
-    paintResend();
+  paintAsciiResend = paintResend;
+  const persistHistory = (slotId = activeMainSlotId()) => {
+    if (asciiSlotCtrl) asciiSlotCtrl.persistHistory(slotId);
+    else saveAsciiHistory(localStorage, slotState(slotId).history.entries);
+    paintResend(slotId);
   };
-  const resetAsciiLine = () => {
-    asciiLine = "";
-    asciiCursor = 0;
-    asciiLineKnown = true;
-    commandHistory.reset();
+  const resetAsciiLine = (slotId = activeMainSlotId()) => {
+    if (asciiSlotCtrl) asciiSlotCtrl.resetLine(slotId);
+    else {
+      const st = slotState(slotId);
+      st.line = "";
+      st.cursor = 0;
+      st.lineKnown = true;
+      st.history.reset();
+    }
   };
   const replaceAsciiLine = (next) => {
-    const len = [...asciiLine].length;
-    const end = terminalKeys?.terminalKeySequence({ key: "End" }, currentTermModes) || "\u001b[F";
+    const sid = activeMainSlotId();
+    const st = slotState(sid);
+    const len = [...st.line].length;
+    const end = terminalKeys?.terminalKeySequence({ key: "End" }, slotTermModes(sid)) || "\u001b[F";
     const erase = len > 0 ? end + "\b".repeat(len) : "";
-    asciiLine = next;
-    asciiCursor = [...next].length;
-    asciiLineKnown = true;
+    st.line = next;
+    st.cursor = [...next].length;
+    st.lineKnown = true;
     if (erase || next) queueRaw(erase + next);
   };
   const submitAsciiLine = () => {
-    const submitted = asciiLineKnown ? asciiLine : "";
-    queueRaw(lineEnding());
+    const sid = activeMainSlotId();
+    const st = slotState(sid);
+    const submitted = st.lineKnown ? st.line : "";
+    queueRaw(termLineEnding(), sid);
     if (submitted.trim()) {
-      commandHistory.commit(submitted);
-      persistHistory();
+      st.history.commit(submitted);
+      persistHistory(sid);
     }
-    asciiLine = "";
-    asciiCursor = 0;
-    asciiLineKnown = true;
+    st.line = "";
+    st.cursor = 0;
+    st.lineKnown = true;
   };
 
   paintResend();
   syncAsciiScopeLabels();
   $("ascii-mode").onchange = async (e) => {
     asciiMode = e.target.checked;
-    // 在单个传输连接上直接切换开关时，自动切为「自定义（此连接）」，仅对该传输生效、不改动全局默认与其他标签
     if ($("ascii-scope")) $("ascii-scope").value = "custom";
-    $("rx").classList.toggle("typing", asciiMode);
-    $("rx-hint").hidden = !asciiMode;         // 顶栏那个小标只在真开着的时候亮
+    syncWorkModeUi(asciiMode);
     void invoke("set_ascii_mode", { enabled: asciiMode, slotId: activeMainSlotId() }).catch(() => {});
     saveTransferPrefs();
     if (asciiMode) {
@@ -8852,17 +7111,19 @@ function bindAsciiMode() {
         e.target.checked = false;
         asciiMode = false;
         void invoke("set_ascii_mode", { enabled: false, slotId: activeMainSlotId() }).catch(() => {});
-        $("rx").classList.remove("typing");
-        $("rx-hint").hidden = true;
+        syncWorkModeUi(false);
         saveTransferPrefs();
         toast(String(error));
         return;
       }
       if (!asciiMode) return;
       $("rx").focus();
-      void notify({ level: "info", title: "ASCII", message: en("ASCII 交互已开启"), duration: 2200, dedupeKey: "xfer-ascii" });
+      paintResend();
+      void notify({ level: "info", title: "ASCII", message: en("已进入终端直连模式"), duration: 2200, dedupeKey: "xfer-ascii" });
     } else {
-      void notify({ level: "info", title: "ASCII", message: en("ASCII 交互已关闭"), duration: 2200, dedupeKey: "xfer-ascii" });
+      cancelActivePasteModal();
+      asciiRawQueue.clear(activeMainSlotId());
+      void notify({ level: "info", title: "ASCII", message: en("已切回调试发送模式"), duration: 2200, dedupeKey: "xfer-ascii" });
       resetAsciiLine();
     }
     redrawRx();
@@ -8897,46 +7158,76 @@ function bindAsciiMode() {
   };
   if ($("local-echo")) $("local-echo").onchange = () => redrawRx();
   if ($("ascii-resend")) $("ascii-resend").onclick = async () => {
-    const last = commandHistory.entries[commandHistory.size - 1];
+    const sid0 = activeMainSlotId();
+    const st = slotState(sid0);
+    const last = st.history.entries[st.history.size - 1];
     if (!last) return;
     if (!asciiMode) {
       $("tx").value = last;
+      refreshTxMeta();
       $("tx").focus();
       toast("上一条命令已填入发送框");
       return;
     }
+    const snap = asciiRawQueue.capture(sid0);
+    if (!snap.validAtCapture) return;
     await ensureTerminalKeys();
-    const len = [...asciiLine].length;
+    if (!asciiMode || !snap.isValid(activeMainSlotId())) return;
+    const curSt = slotState(snap.slotId);
+    const len = [...curSt.line].length;
     const erase = len > 0
-      ? terminalKeys.terminalKeySequence({ key: "End" }, currentTermModes) + "\b".repeat(len)
+      ? terminalKeys.terminalKeySequence({ key: "End" }, slotTermModes(snap.slotId, snap.epoch)) + "\b".repeat(len)
       : "";
-    queueRaw(erase + last + lineEnding());
-    asciiLine = "";
-    asciiCursor = 0;
-    asciiLineKnown = true;
-    commandHistory.commit(last);
-    commandHistory.reset();
-    persistHistory();
+    if (!queueRaw(erase + last + termLineEnding(), snap.slotId, snap.epoch)) return;
+    curSt.line = "";
+    curSt.cursor = 0;
+    curSt.lineKnown = true;
+    curSt.history.commit(last);
+    curSt.history.reset();
+    persistHistory(snap.slotId);
   };
-  // 输出区顶栏那个小标：点一下就退出 ASCII 交互（不用再翻「更多」面板找开关）
+  // 输出区顶栏小标与终端底栏按钮：点一下切回调试发送模式
   $("rx-hint").onclick = () => {
     const cb = $("ascii-mode");
-    if (!cb.checked) return;
+    if (!cb?.checked) return;
     cb.checked = false;
     cb.dispatchEvent(new Event("change"));
   };
-  // ASCII 交互时，点右边这块任意空白也把焦点还给输出区（不然点完按钮就敲不动了）
+  if ($("term-back-debug")) $("term-back-debug").onclick = () => {
+    const cb = $("ascii-mode");
+    if (!cb?.checked) return;
+    cb.checked = false;
+    cb.dispatchEvent(new Event("change"));
+  };
+  document.querySelectorAll('input[name="xfer-work-mode"]').forEach((r) => {
+    r.addEventListener("change", () => {
+      const wantTerm = r.value === "terminal";
+      const cb = $("ascii-mode");
+      if (cb && cb.checked !== wantTerm) {
+        cb.checked = wantTerm;
+        cb.dispatchEvent(new Event("change"));
+      }
+    });
+  });
+  if ($("term-eol")) {
+    $("term-eol").onchange = () => {
+      saveTransferPrefs();
+      refreshTransferPills();
+    };
+  }
+  // ASCII 交互时，点右边这块任意空白也把焦点还给输出区
   document.querySelector(".work").addEventListener("mousedown", (ev) => {
     if (!asciiMode) return;
-    if (ev.target.closest("input, textarea, button, select")) return;
+    if (ev.target.closest("input, textarea, button, select, summary")) return;
     $("rx").focus();
   });
   $("rx").addEventListener("keydown", (ev) => {
     if (!asciiMode || ev.isComposing || ev.keyCode === 229) return;
-    // Let the shortcut manager handle find before terminal byte translation.
     const chord = eventToShortcut(ev);
     if (chord && (shortcutManager?.bindingFor("app.find") === chord || shortcutManager?.bindingFor("app.search") === chord)) return;
     if (!terminalKeys) { void ensureTerminalKeys(); return; }
+    const sid = activeMainSlotId();
+    const st = slotState(sid);
     const key = ev.key;
     const lowerKey = key.toLowerCase();
 
@@ -8955,16 +7246,15 @@ function bindAsciiMode() {
         return;
       }
     }
-    // Leave paste to the browser so the paste event can apply bracketed mode.
     if ((ev.ctrlKey || ev.metaKey) && lowerKey === "v") return;
 
-    // Local history is explicit; plain Up/Down go to the remote terminal.
+    // Local per-slot history is explicit; plain Up/Down go to the remote terminal.
     if (ev.ctrlKey && !ev.altKey && (key === "ArrowUp" || key === "ArrowDown")) {
       ev.preventDefault();
       ev.stopPropagation();
       const value = key === "ArrowUp"
-        ? commandHistory.previous(asciiLineKnown ? asciiLine : "")
-        : commandHistory.next();
+        ? st.history.previous(st.lineKnown ? st.line : "")
+        : st.history.next();
       if (value != null) replaceAsciiLine(value);
       return;
     }
@@ -8975,71 +7265,69 @@ function bindAsciiMode() {
       return;
     }
 
-    const sequence = terminalKeys.terminalKeySequence(ev, currentTermModes);
+    const sequence = terminalKeys.terminalKeySequence(ev, slotTermModes(sid));
     if (!sequence) return;
     ev.preventDefault();
     ev.stopPropagation();
 
     if (lowerKey === "c" && ev.ctrlKey && !ev.altKey) {
-      queueRaw(sequence);
-      resetAsciiLine();
+      queueRaw(sequence, sid);
+      resetAsciiLine(sid);
       return;
     }
     if (key === "Backspace") {
-      if (asciiLineKnown && asciiCursor > 0) {
-        const chars = [...asciiLine];
-        chars.splice(asciiCursor - 1, 1);
-        asciiLine = chars.join("");
-        asciiCursor -= 1;
+      if (st.lineKnown && st.cursor > 0) {
+        const chars = [...st.line];
+        chars.splice(st.cursor - 1, 1);
+        st.line = chars.join("");
+        st.cursor -= 1;
       }
-      queueRaw(sequence);
+      queueRaw(sequence, sid);
       return;
     }
     if (key === "Delete") {
-      if (asciiLineKnown && asciiCursor < [...asciiLine].length) {
-        const chars = [...asciiLine];
-        chars.splice(asciiCursor, 1);
-        asciiLine = chars.join("");
+      if (st.lineKnown && st.cursor < [...st.line].length) {
+        const chars = [...st.line];
+        chars.splice(st.cursor, 1);
+        st.line = chars.join("");
       }
-      queueRaw(sequence);
+      queueRaw(sequence, sid);
       return;
     }
     if (key === "ArrowLeft") {
-      if (asciiLineKnown) asciiCursor = Math.max(0, asciiCursor - 1);
-      queueRaw(sequence);
+      if (st.lineKnown) st.cursor = Math.max(0, st.cursor - 1);
+      queueRaw(sequence, sid);
       return;
     }
     if (key === "ArrowRight") {
-      if (asciiLineKnown) asciiCursor = Math.min([...asciiLine].length, asciiCursor + 1);
-      queueRaw(sequence);
+      if (st.lineKnown) st.cursor = Math.min([...st.line].length, st.cursor + 1);
+      queueRaw(sequence, sid);
       return;
     }
     if (key === "ArrowUp" || key === "ArrowDown") {
-      // The remote shell owns history navigation; local echo no longer knows
-      // which command line was recalled, so don't record a guessed value.
-      asciiLineKnown = false;
-      queueRaw(sequence);
+      st.lineKnown = false;
+      queueRaw(sequence, sid);
       return;
     }
     if (key === "Home" || key === "End") {
-      if (asciiLineKnown) asciiCursor = key === "Home" ? 0 : [...asciiLine].length;
-      queueRaw(sequence);
+      if (st.lineKnown) st.cursor = key === "Home" ? 0 : [...st.line].length;
+      queueRaw(sequence, sid);
       return;
     }
     if (ev.ctrlKey || ev.altKey || ev.key === "Tab" || ev.key === "Escape"
         || ev.key.startsWith("Page") || /^F\d+$/.test(ev.key)) {
-      asciiLineKnown = false;
-      queueRaw(sequence);
+      st.lineKnown = false;
+      queueRaw(sequence, sid);
       return;
     }
     if (key.length === 1) {
-      if (asciiLineKnown) {
-        const chars = [...asciiLine];
-        chars.splice(asciiCursor, 0, key);
-        asciiLine = chars.join("");
-        asciiCursor += 1;
+      if (st.lineKnown) {
+        const chars = [...st.line];
+        chars.splice(st.cursor, 0, key);
+        st.line = chars.join("");
+        st.cursor += 1;
       }
-      queueRaw(sequence);
+      queueRaw(sequence, sid);
     }
   });
   $("rx").addEventListener("paste", async (ev) => {
@@ -9047,32 +7335,65 @@ function bindAsciiMode() {
     const raw = ev.clipboardData?.getData("text") || "";
     if (!raw) return;
     ev.preventDefault();
-    const text = raw.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+    const sid0 = activeMainSlotId();
+    const snap = asciiRawQueue.capture(sid0);
+    if (!snap.validAtCapture) return;
     await ensureTerminalKeys();
-    queueRaw(terminalKeys.terminalPastePayload(text, currentTermModes));
-    if (!asciiLineKnown) return;
-    const chars = [...asciiLine];
-    const before = chars.slice(0, asciiCursor).join("");
-    const after = chars.slice(asciiCursor).join("");
+    if (!asciiMode || !snap.isValid(activeMainSlotId())) return;
+
+    let text = raw.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+    if (xferUx?.analyzeTerminalPaste) {
+      const liveModes = slotTermModes(snap.slotId, snap.epoch);
+      const analysis = xferUx.analyzeTerminalPaste(raw, { bracketedPaste: !!liveModes.bracketedPaste });
+      if (analysis.needsConfirm) {
+        const targetLabel = xferTabs ? xferTabs.formatSlotDisplay(snap.slotId) : `${en("主连接")}#${snap.slotId}`;
+        const choice = await xferUx.confirmTerminalPaste({
+          doc: document,
+          en,
+          targetLabel,
+          analysis,
+          onRegisterCancel: (fn) => { activePasteCancel = fn; },
+        });
+        activePasteCancel = null;
+        if (choice === "cancel") return;
+        if (!asciiMode || !snap.isValid(activeMainSlotId())) return;
+        text = choice === "strip" ? analysis.strippedTrailing : analysis.normalized;
+      } else {
+        text = analysis.normalized;
+      }
+    }
+    if (!text) return;
+    if (!queueRaw(terminalKeys.terminalPastePayload(text, slotTermModes(snap.slotId, snap.epoch)), snap.slotId, snap.epoch)) return;
+    const st = slotState(snap.slotId);
+    if (!st.lineKnown) return;
+    const chars = [...st.line];
+    const before = chars.slice(0, st.cursor).join("");
+    const after = chars.slice(st.cursor).join("");
     const lines = `${before}${text}${after}`.split("\r");
-    asciiLine = lines.pop() || "";
-    for (const line of lines) commandHistory.commit(line);
-    asciiCursor = [...asciiLine].length;
+    st.line = lines.pop() || "";
+    for (const line of lines) st.history.commit(line);
+    st.cursor = [...st.line].length;
     if (lines.length) {
-      commandHistory.reset();
-      persistHistory();
+      st.history.reset();
+      persistHistory(snap.slotId);
     }
   });
 }
 
-// ---------------- Ctrl+Enter 发送 ----------------
+// ---------------- Enter / Ctrl+Enter 发送（含长按 repeat 与 IME 选词保护） ----------------
 function bindSendShortcut() {
-  $("tx").addEventListener("keydown", (ev) => {
-    if (ev.isComposing || ev.keyCode === 229) return;
-    if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) {
-      ev.preventDefault();
-      doSend();
-    }
+  const tx = $("tx");
+  if (!tx) return;
+  const guard = createTransferEnterGuard();
+  tx.addEventListener("compositionstart", () => guard.onCompositionStart());
+  tx.addEventListener("compositionend", () => guard.onCompositionEnd(Date.now()));
+  tx.addEventListener("keydown", (ev) => {
+    const action = guard.classify(ev, Date.now());
+    if (action === "ignore") return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    if (action === "suppress-repeat") return;
+    doSend();
   });
 }
 
@@ -9341,7 +7662,7 @@ const PRIMARY_SHORTCUT_PAGES = ["link", "usb", "agent", "upgrade", "flash", "fil
 let shortcutManager = null;
 let pageFind;
 function findDialogInput() {
-  if (document.querySelector(".kdmodal, #ag-dlg:not([hidden]), #app-update-dlg:not([hidden])")) return null;
+  if (document.querySelector("dialog[open], .kdmodal, #ag-dlg:not([hidden]), #app-update-dlg:not([hidden])")) return null;
   return document.querySelector("#help-modal:not([hidden]) #help-search")
     || document.querySelector("#settings-modal:not([hidden]) #settings-search");
 }
@@ -9408,7 +7729,6 @@ function syncShortcutHints() {
   const fullscreen = shortcutManager.labelFor("capture.fullscreen");
   setTip("tb-settings", `${en("设置")} (${settingsKey})`);
   setTip("tb-search", `${en("全局搜索")} (${shortcutManager.labelFor("app.search")})`);
-  setTip("nav-settings", `${en("设置")} (${settingsKey})`);
   setTip("bt-diff-open", en("跟 IDE 一样把左右两份文本并排比对") + ` (${nextDiff} / ${prevDiff})`);
   setTip("bt-diff-prev", `${en("上一处")} (${prevDiff})`);
   setTip("bt-diff-next", `${en("下一处")} (${nextDiff})`);
@@ -9453,20 +7773,23 @@ function bindShortcuts() {
       },
       "batch.nextDiff": () => $("bt-diff-next").click(),
       "batch.prevDiff": () => $("bt-diff-prev").click(),
-      "capture.fullscreen": () => capSetFullscreen(!capFs),
+      "capture.fullscreen": () => void ensureCapturePage().then((api) => api?.toggleFullscreen()),
       "browser.reload": () => globalThis.__kdockBrowserReload?.(),
       "theme.nextBg": () => void ensureThemeStudio().then((api) => api.stepBg(1, true)),
     },
     canRun: (id) => {
+      // 原生 Top-Layer dialog 打开时，先于 app.find / app.help 拦截一切背后全局快捷键
+      if (document.querySelector("dialog[open]")) return false;
       if (id === "app.find" && findDialogInput()) return true;
       if (id === "app.help" && asciiMode && document.activeElement === $("rx")) return false;
       if (id === "app.help" && !$("settings-modal").hidden) {
-        return !document.querySelector(".kdmodal, .modal:not([hidden]):not(#settings-modal)");
+        return !document.querySelector("dialog[open], .kdmodal, .modal:not([hidden]):not(#settings-modal)");
       }
-      // 任何模态弹窗打开时禁止背后触发全局快捷键（避免在设置/退出确认下误清日志或切页）
-      if (document.querySelector(".modal:not([hidden]), .kdmodal")) return false;
+      // 任何模态弹窗打开时禁止背后触发全局快捷键
+      if (document.querySelector("dialog[open], .modal:not([hidden]), .kdmodal")) return false;
       const tab = shortcutCurrentTab();
-      if (id === "transfer.clear") return tab === "link";
+      if (id === "transfer.clear") return tab === "link" && !xferTabs?.isCompareActive?.();
+      if (id === "transfer.focus") return !xferTabs?.isCompareActive?.();
       if (id === "batch.nextDiff" || id === "batch.prevDiff") {
         return tab === "batch" && !!$("bt-diff") && !$("bt-diff").hidden;
       }
@@ -9828,6 +8151,76 @@ function agRenderPending() {
   agComposerApi?.renderPending(rows, busy);
 }
 
+const agFailedSends = createFailedSendStore();
+function agRenderFailedSend() {
+  const box = agEl("ag-send-fail");
+  if (!box) return;
+  const sid = agMeta?.id || "";
+  const entry = sid ? agFailedSends.get(sid) : null;
+  if (!entry) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  box.hidden = false;
+  const textWrap = document.createElement("span");
+  textWrap.className = "agsendfail-text";
+  const errSpan = document.createElement("span");
+  errSpan.className = "agsendfail-err";
+  errSpan.textContent = en("发送失败：");
+  const preview = document.createElement("span");
+  const cleanPreview = String(entry.text || "").replace(/\s+/g, " ").trim();
+  const basePreview = cleanPreview.length > 72 ? cleanPreview.slice(0, 72) + "…" : cleanPreview;
+  preview.textContent = entry.hasAttachments
+    ? (basePreview ? `${basePreview}（${en("含附件，请恢复后核对重发")}）` : en("含附件，请恢复后核对重发"))
+    : basePreview;
+  textWrap.title = `${entry.error || ""}\n\n${entry.text || ""}`.trim();
+  textWrap.append(errSpan, preview);
+
+  const acts = document.createElement("span");
+  acts.className = "agsendfail-acts";
+  if (entry.allowDirectRetry) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "btn small primary";
+    retry.disabled = Boolean(entry.retrying);
+    retry.textContent = entry.retrying ? en("重试中…") : en("重试发送");
+    retry.onclick = () => {
+      void agFailedSends.retry(
+        sid,
+        (failed) => agSend(failed.text, { targetSessionId: sid, retryToken: failed.token }),
+        agRenderFailedSend,
+      );
+    };
+    acts.append(retry);
+  }
+  const restore = document.createElement("button");
+  restore.type = "button";
+  restore.className = "btn small";
+  restore.textContent = en("恢复到输入框");
+  restore.onclick = () => {
+    const failed = agFailedSends.get(sid);
+    const input = agEl("ag-input");
+    if (!failed || !input) return;
+    input.value = mergeRecoveredDraft(input.value, failed.text);
+    agUxApi?.saveDraft(sid);
+    agFailedSends.delete(sid, failed.token);
+    agRenderFailedSend();
+    input.focus();
+  };
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "btn small";
+  close.textContent = "×";
+  close.title = en("忽略");
+  close.onclick = () => {
+    agFailedSends.delete(sid, entry.token);
+    agRenderFailedSend();
+  };
+  acts.append(restore, close);
+  box.replaceChildren(textWrap, acts);
+}
+
 /**
  * 自绘确认/输入弹窗。
  * 为什么不用 window.confirm / window.prompt：WebView2 里它们是**桩实现**，
@@ -9957,16 +8350,9 @@ function agEnsureUx() {
         agLoadTree();
       },
       deleteSession: async (sess) => {
+        if (!sess || !sess.id) return;
         if (!(await agConfirm(`删掉对话「${sess.title || "无标题"}」？`, en("删除对话"), true))) return;
-        try {
-          await invoke("agent_session_delete", { id: sess.id });
-          (await agMaterials()).forget(sess.id).catch(e=>toast(String(e)));
-        } catch (e) { toast(String(e)); return; }
-        agStatus.forget(sess.id);
-        agDock?.forget(sess.id);
-        agClearSessionApprovals(sess.id, en("已删除"));
-        if (agMeta && agMeta.id === sess.id) { agResetStreamState(); agSetMeta(null, "deleted"); agEvents = []; agRender(); }
-        agLoadTree();
+        await agDeleteSession(sess.id);
       },
       attachBytes: agAttachFiles,
       openGoalEditor: () => {
@@ -11173,6 +9559,7 @@ function agSetMeta(m, why) {
   agClearIdleStopping();
   agPaintRunUi();
   agRenderPending();
+  agRenderFailedSend();
 }
 let agOpenWs = {};          // 哪些工作区是展开的
 let agSessShown = {};       // 每个工作区先渲染多少个会话（会话多了别一次铺满 DOM）
@@ -11189,6 +9576,7 @@ async function agLoadTree() {
   if (!Object.keys(agOpenWs).length) agOpenWs[agWorkspaces[0].id] = true;
   agRenderTree();
   agUpdateHeader();
+  return { sessions: Array.isArray(ss) ? ss : null };
 }
 
 function agRenderTree() {
@@ -11756,6 +10144,7 @@ async function agRefreshBalance(force) {
   agRenderInfo();
 }
 
+const agLifecycle = createSessionLifecycleGuard();
 let agLoadSeq = 0;
 let agStreamRaf = 0;
 let agReasonRaf = 0;
@@ -11786,13 +10175,56 @@ function agResetStreamState() {
   agReasonText = "";
 }
 
+async function agCleanupDeletedSession(delId) {
+  agPending.delete(delId);
+  agPendingSending.delete(delId);
+  agFailedSends.delete(delId);
+  agStatus.forget(delId);
+  agDock?.forget(delId);
+  agClearSessionApprovals(delId, en("已删除"));
+  try {
+    await (await agMaterials()).forget(delId);
+  } catch (e) {
+    toast(String(e));
+  }
+  if (agLifecycle.shouldClearActiveView(agMeta?.id, delId)) {
+    agResetStreamState();
+    agSetMeta(null, "deleted");
+    agEvents = [];
+    agRender();
+  }
+}
+
+async function agDeleteSession(delId) {
+  if (!delId) return false;
+  agLifecycle.beginDelete(delId);
+  try {
+    await invoke("agent_session_delete", { id: delId });
+  } catch (e) {
+    const errMsg = String(e && e.message ? e.message : e);
+    toast(errMsg, true);
+    const tree = await agLoadTree().catch(() => null);
+    const reconciled = agLifecycle.reconcileDeleteFailure(delId, tree?.sessions);
+    if (reconciled.actuallyDeleted) {
+      await agCleanupDeletedSession(delId);
+    }
+    return false;
+  }
+  agLifecycle.confirmDeleted(delId);
+  await agCleanupDeletedSession(delId);
+  await agLoadTree().catch(() => {});
+  return true;
+}
+
 async function agOpenSession(id) {
+  const token = agLifecycle.beginLoad(id);
+  if (!token) return;
   const seq = ++agLoadSeq;
   const prevId = agMeta ? agMeta.id : null;
   if (prevId && prevId !== id) agUxApi?.saveDraft(prevId);
   try {
     const data = await invoke("agent_session_load", { id });
-    if (seq !== agLoadSeq) return;
+    if (seq !== agLoadSeq || !agLifecycle.isLoadValid(token)) return;
     agResetStreamState();
     agSetMeta(data.meta, "open:" + String(id).slice(-6));
     agPaintSessionStatus(true);
@@ -11821,7 +10253,7 @@ async function agOpenSession(id) {
     agRefreshBalance();
     agRefreshPricing();
   } catch (e) {
-    if (seq === agLoadSeq) toast(String(e));
+    if (seq === agLoadSeq && agLifecycle.isLoadValid(token)) toast(String(e));
   }
 }
 
@@ -12182,39 +10614,41 @@ async function agPendingSendNow() {
   }
 }
 
-async function agSend(forcedText = null) {
+async function agSend(forcedText = null, opts = {}) {
   const box = agEl("ag-input");
   const fromInput = typeof forcedText !== "string";
   const backup = fromInput ? box.value : "";
   let text = String(fromInput ? backup : forcedText).trim();
-  if (!text && (!fromInput || agEl("ag-attachments").hidden)) return toast("先写点东西");
-  if (!agMeta) { await agNewSession(undefined, { keepInput: true }); if (!agMeta) return; }
-  const sid = agMeta.id;
+  if (!text && (!fromInput || agEl("ag-attachments").hidden)) { toast("先写点东西"); return false; }
+  if (!agMeta) { await agNewSession(undefined, { keepInput: true }); if (!agMeta) return false; }
+  const sid = opts.targetSessionId ? String(opts.targetSessionId) : agMeta.id;
+  if (!fromInput && agMeta.id !== sid) return false;
   if (agStoppingSessions.has(sid)) {
     toast(en("正在停止…"));
-    return;
+    return false;
   }
   // 斜杠命令：本地处理，不走模型
   if (fromInput && text.startsWith("/")) {
     box.value = "";
     agUxApi?.saveDraft(sid);
     await agSlash(text);
-    return;
+    return true;
   }
   if (!agHasProvider()) {
     toast(en("先在设置里添加一个模型"));
     agSetSendDisabled(agRunning);
-    return;
+    return false;
   }
   const runningNow = agRunSessions.has(sid);
   let files;
   if (fromInput && !agEl("ag-attachments").hidden) {
     try {
       files = await (await agMaterials()).prepare(sid,agCfg,agMeta,runningNow);
-      if (!files || agMeta?.id !== sid || box.value !== backup) return;
+      if (!files || agMeta?.id !== sid || box.value !== backup) return false;
       text = [text,files.note].filter(Boolean).join("\n\n");
-    } catch(e) { return toast(String(e)); }
+    } catch(e) { toast(String(e)); return false; }
   }
+  const hadAttachments = Boolean(files);
   if (fromInput) {
     box.value = "";
     agUxApi?.saveDraft(sid);
@@ -12247,7 +10681,7 @@ async function agSend(forcedText = null) {
         if (sameView) agRender();
       }
       if (sameView) agRenderPending();
-      return;
+      return true;
     }
     if (runningNow) {
       // 竞态：发送前一轮刚好结束。消息没有排队，转为正常发送。
@@ -12261,8 +10695,17 @@ async function agSend(forcedText = null) {
       }
     }
   } catch (e) {
+    const errMsg = String(e && e.message ? e.message : e);
     const sameView = !!(agMeta && agMeta.id === sid);
     agPendingTake(sid, text);
+    const failedOriginal = fromInput ? backup : text;
+    const plan = resolveFailedSendDraft({
+      sameView,
+      currentDraft: sameView ? box.value : "",
+      failedText: failedOriginal,
+      fromInput,
+      hasAttachments: hadAttachments,
+    });
     if (sameView) {
       agRenderPending();
       const i = agEvents.length - 1;
@@ -12270,16 +10713,23 @@ async function agSend(forcedText = null) {
         agEvents.splice(i, 1);
       }
       agRender();
-      if (fromInput) {
-        box.value = backup;
+      if (fromInput && plan.action === "restore-inline") {
+        box.value = plan.nextDraft;
         agUxApi?.saveDraft(sid);
+      } else if (plan.showRecovery) {
+        if (!opts.retryToken) {
+          agFailedSends.record(sid, { text: plan.failedText, error: errMsg, hasAttachments: plan.hasAttachments });
+        }
+        agRenderFailedSend();
       }
       agRunning = false;
       agPaintRunUi();
+    } else if (plan.showRecovery && !opts.retryToken) {
+      agFailedSends.record(sid, { text: plan.failedText, error: errMsg, hasAttachments: plan.hasAttachments });
     }
     agSyncRunning();
-    toast(String(e));
-    return;
+    toast(errMsg);
+    return { ok: false, error: errMsg };
   }
   if (!agRunSessions.has(sid)) agStatus.start(sid);
   agRunSessions.add(sid);
@@ -12292,6 +10742,7 @@ async function agSend(forcedText = null) {
     agPaintRunUi();
     agUpdateHeader();
   }
+  return true;
 }
 
 function agEnsureStreamNode() {
@@ -12404,29 +10855,15 @@ async function bindAgent() {
     if (agMeta) (await agMaterials()).library(agMeta.id,toast);
   };
   if (agEl("ag-ws-new")) agEl("ag-ws-new").onclick = agNewWorkspace;
-  if (agEl("ag-more")) {
-    agEl("ag-more").onclick = (e) => {
-      e.stopPropagation();
-      const pop = agEl("ag-more-pop");
-      pop.hidden = !pop.hidden;
-      agUpdateHeader();
-    };
-  }
-  document.addEventListener("click", (e) => {
-    const pop = agEl("ag-more-pop");
-    if (pop && !pop.hidden && !e.target.closest(".aghistwrap")) pop.hidden = true;
+  const agMorePopover = bindHiddenPopover({
+    trigger: agEl("ag-more"),
+    popover: agEl("ag-more-pop"),
+    container: agEl("ag-more")?.closest(".aghistwrap"),
+    onOpen: () => agUpdateHeader(),
   });
-  document.addEventListener("keydown", (e) => {
-    const pop = agEl("ag-more-pop");
-    if (e.key === "Escape" && pop && !pop.hidden) {
-      pop.hidden = true;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-    }
-  }, true);
   if (agEl("ag-m-goal")) {
     agEl("ag-m-goal").onclick = () => {
-      agEl("ag-more-pop").hidden = true;
+      agMorePopover?.close();
       const card = agEl("ag-goal-card");
       const text = agEl("ag-goal-text");
       if (card) card.hidden = false;
@@ -12435,7 +10872,7 @@ async function bindAgent() {
   }
   if (agEl("ag-m-compact")) {
     agEl("ag-m-compact").onclick = async () => {
-      agEl("ag-more-pop").hidden = true;
+      agMorePopover?.close();
       if (!agMeta) return;
       const r = await invoke("agent_compact", { sessionId: agMeta.id }).catch((e) => ({ note: String(e) }));
       toast(r.note || "完成");
@@ -12444,7 +10881,7 @@ async function bindAgent() {
   }
   if (agEl("ag-m-rename")) {
     agEl("ag-m-rename").onclick = async () => {
-      agEl("ag-more-pop").hidden = true;
+      agMorePopover?.close();
       if (!agMeta) return;
       const name = await agAsk("给这个对话起个名字", agMeta.title || "", "重命名对话");
       if (!name) return;
@@ -12456,24 +10893,14 @@ async function bindAgent() {
   }
   if (agEl("ag-m-del")) {
     agEl("ag-m-del").onclick = async () => {
-      agEl("ag-more-pop").hidden = true;
-      if (!agMeta || !(await agConfirm("删掉这个对话？", "删除对话", true))) return;
-      const delId = agMeta.id;
-      try {
-        await invoke("agent_session_delete", { id: delId });
-          (await agMaterials()).forget(delId).catch(e=>toast(String(e)));
-      } catch (e) {
-        toast(String(e));
-        return;
-      }
-      agStatus.forget(delId);
-      agDock?.forget(delId);
-      agClearSessionApprovals(delId, en("已删除"));
-      agResetStreamState();
-      agSetMeta(null, "deleted");
-      agEvents = [];
-      agRender();
-      await agLoadTree();
+      agMorePopover?.close();
+      const target = freezeSessionDeleteTarget(agMeta);
+      if (!target) return;
+      const prompt = target.title
+        ? `${en("删掉对话")}「${target.title}」？`
+        : en("删掉这个对话？");
+      if (!(await agConfirm(prompt, en("删除对话"), true))) return;
+      await agDeleteSession(target.id);
     };
   }
   if (agEl("ag-stop")) agEl("ag-stop").onclick = agStopCurrent;
@@ -14260,60 +12687,11 @@ const AG_HOST = {
     return "已发停止";
   },
   async capture_save(a, ctx) {
-    const monitor = Number(a && a.monitor) || 0;
-    const rel = String((a && a.save_as) || "shot.png").replace(/[\\/]+/g, "/").replace(/^\/+/, "");
     const sid = (ctx && ctx.session) || (agMeta && agMeta.id) || "";
     if (!sid) return "没有可用的会话工作区";
-    const img = capEnsureImg();
-    if (!img) return "屏幕视图未初始化";
-    const alreadyRunning = !!capRunning;
-    let startedByAgent = false;
-    let src = alreadyRunning && img.src && img.src.startsWith("data:") ? img.src : "";
-    try {
-      if (!alreadyRunning) {
-        capBackend = "desktop";
-        capWanted = true;
-        img.src = "";
-        const capId = await invoke("capture_start", { monitor, fps: 6, quality: 80 });
-        capSession = Number(capId) || 0;
-        startedByAgent = true;
-        const deadline = Date.now() + 2400;
-        while (Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 120));
-          if (img.src && img.src.startsWith("data:")) { src = img.src; break; }
-        }
-      }
-    } finally {
-      if (startedByAgent) {
-        capWanted = false;
-        capSession = 0;
-        await invoke("capture_stop").catch(() => {});
-      }
-    }
-    if (!src.startsWith("data:")) return "抓屏没拿到帧";
-    let finalDataUrl = src;
-    if (/\.png$/i.test(rel) && !src.startsWith("data:image/png")) {
-      try {
-        if (!img.complete) await new Promise((r) => { img.onload = r; img.onerror = r; setTimeout(r, 600); });
-        const w = img.naturalWidth || capWH.w || 0;
-        const h = img.naturalHeight || capWH.h || 0;
-        if (w > 0 && h > 0) {
-          const cv = document.createElement("canvas");
-          cv.width = w; cv.height = h;
-          cv.getContext("2d").drawImage(img, 0, 0);
-          finalDataUrl = cv.toDataURL("image/png");
-        }
-      } catch (_) {}
-    }
-    const bin = atob(finalDataUrl.split(",")[1]);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const saved = await invoke("agent_workspace_write_bytes", {
-      sessionId: sid,
-      path: rel,
-      data: Array.from(bytes),
-    });
-    return "已存 " + saved + `（${bytes.length} 字节）`;
+    const api = await ensureCapturePage();
+    if (!api) return "屏幕视图未初始化";
+    return api.captureSave(a, sid);
   },
 };
 
@@ -14594,10 +12972,12 @@ async function bindAgentEvents() {
     agStreamText = "";
     // 收尾：按"落盘的事实"重画一遍（流式那棵树是临时的，跟会话文件对齐）
     const doneSid = agMeta.id;
-    const data = await invoke("agent_session_load", { id: doneSid }).catch(() => null);
-    if (data && agMeta && data.meta.id === agMeta.id && agMeta.id === doneSid) {
-      agSetMeta(data.meta, "done");
-      agEvents = data.events || [];
+    if (!agLifecycle.isDeleted(doneSid)) {
+      const data = await invoke("agent_session_load", { id: doneSid }).catch(() => null);
+      if (data && !agLifecycle.isDeleted(doneSid) && agMeta && data.meta.id === agMeta.id && agMeta.id === doneSid) {
+        agSetMeta(data.meta, "done");
+        agEvents = data.events || [];
+      }
     }
     agToolCards = {};
     agToolArgs = {};
@@ -14712,7 +13092,7 @@ function applyLang(lang) {
     safe(agRenderTree, "agRenderTree");    // 工作区/会话树里的固定文案
     safe(agRenderInfo, "agRenderInfo");    // Agent 信息面板
     safe(agRefreshBreakdown, "agRefreshBreakdown");
-    safe(() => { if (usbData) { usbRenderList(); usbCapFillTargets(); usbRenderSummary(); } }, "usb");
+    safe(() => usbPageApi?.onLangChange(), "usb");
     for (const fn of langHooks) safe(fn, "hook");
   } finally {
     window.__langBusy = false;
@@ -14790,7 +13170,7 @@ function tbMenuDefs() {
       { t: "复制全部输出", run: tbCopyRx },
       { t: "清空发送区", run: () => { $("tx").value = ""; } },
       { sep: 1 },
-      { t: "暂停接收", chk: () => $("pause") && $("pause").checked, run: () => tbToggle("pause") },
+      { t: "暂停显示", chk: () => $("pause") && $("pause").checked, run: () => tbToggle("pause") },
       { t: "自动滚动", chk: () => $("autoscroll") && $("autoscroll").checked, run: () => tbToggle("autoscroll") },
       { t: "ASCII 交互", chk: () => $("ascii-mode") && $("ascii-mode").checked, run: () => tbToggle("ascii-mode") },
     ]},
@@ -14886,7 +13266,6 @@ function bindTitleBar() {
   $("win-min").onclick = () => tbCmd("min");
   $("win-max").onclick = () => tbCmd("toggle_max");
   $("win-close").onclick = tbRequestClose;
-  if ($("nav-settings")) $("nav-settings").addEventListener("click", (e) => { e.stopPropagation(); openSettings("general"); });
   if ($("tb-settings")) $("tb-settings").onclick = () => openSettings("general");
   $("tb-search").onclick = openGlobalSearch;
   // 主题 / 翻译 / 帮助改由设置页和 F1 提供，右上角留给连接状态和 IP 归属地。
@@ -15093,10 +13472,10 @@ async function main() {
   bindGutter();
   bindAgentResize();
   bindDevHistory();             // 设备 IP / 端口历史（datalist 提示）
-  bindFlash();
+  // 烧录页已迁至懒加载模块 src/flash-page.js
   flRestorePrefs();             // 文件页：上次用的方式 / FTP 服务器 / 内置 TFTP 服务端参数
   flSyncButtons(false);
-  bindCapture();
+  // 屏幕共享页面已迁至懒加载模块 src/capture-page.js
   bindAdb();                    // 安卓 ADB：设备 / shell / 推拉 / APK / 投屏
   bindSettings();
   bindNetip();
@@ -15105,16 +13484,12 @@ async function main() {
   bindShortcuts();
   bindAgent();
   bindAgentEvents();
-  bindScope();
   bindKb();
-  bindDebug();
   bindEnv();                    // 环境配置：驱动 / 工具链
-  bindUsb();                    // USB 诊断
+  // USB 诊断与网络抓包页已迁至懒加载模块 src/usb-page.js
   setTimeout(envFirstRunCheck, 900);       // 首次运行检查：缺必需驱动才提示一次（不挡启动）
   setTimeout(checkAppUpdateOnStartup, 8000); // 启动后检查；在线/恢复窗口/每 6 小时再补查
   invoke("app_update_state").then((s) => { if (s?.active || s?.downloaded) checkAppUpdateOnStartup(false); }).catch(() => {});
-  listen("debug://gdb", (ev) => { if (window.__dbgOnGdb) window.__dbgOnGdb(String(ev.payload || "")); });
-  listen("debug://server", (ev) => { dbgPrint("[server] " + String(ev.payload || "") + "\n"); });
   bindScrollFollow();
   bindTabs();
   bindTimestamp();
@@ -15129,24 +13504,82 @@ async function main() {
   $("close").onclick = doClose;
   $("send").onclick = doSend;
   $("clear").onclick = async () => {
+    const sid = activeMainSlotId();
+    const clearEpoch = asciiRawQueue.generation(sid);
     clearRxView();
     try {
-      await invoke("clear_log", { slotId: activeMainSlotId() });
+      await invoke("clear_log", { slotId: sid });
     } catch (e) {
       toast(String(e));
     } finally {
-      // Data already in flight while the backend command was running belongs
-      // to the cleared view. Freeze it again after the round-trip completes.
-      clearRxView();
+      const act = resolveSlotClearAction({ slotId: sid, clearEpoch, currentEpoch: asciiRawQueue.generation(sid), activeSlotId: activeMainSlotId() });
+      if (act === "clear-active") clearRxView();
+      else if (act === "clear-bg") xferTabs?.clearBgSlotView?.(sid);
     }
-    if (asciiMode) $("rx").focus();     // ASCII 交互时别把焦点丢在按钮上，否则敲不动
+    if (asciiMode && activeMainSlotId() === sid) $("rx").focus();
   };
   $("pause").onchange = (e) => {
     rxPaused = e.target.checked;
-    if (!rxPaused) redrawRx();
+    if (!rxPaused) {
+      const res = flushPausedTransferQueue({
+        buffer: rxBuffer,
+        pending: rxPending,
+        pausedQueue: rxPausedQueue,
+        tail: tailEntry,
+        completedTail: rxPausedCompletedTail,
+        pausedTail: rxPausedTail,
+        nextNo: () => ++rxEntryNo,
+        maxRx: MAX_RX,
+      });
+      rxPausedQueue = [];
+      rxPausedCompletedTail = false;
+      rxPausedTail = null;
+      tailEntry = res.tail;
+      if (res.trimmed) rxTrimmed = true;
+      redrawRx();
+      toast(en("已恢复显示"), false);
+    } else {
+      toast(en("暂停显示已开启（恢复后自动补看）"), false);
+    }
+    refreshTransferPills();
   };
   $("loop").onchange = toggleLoop;
-  $("loop-ms").onchange = toggleLoop;
+  $("loop-ms").oninput = () => notifyLoopDraftChanged();
+  $("loop-ms").onchange = () => notifyLoopDraftChanged();
+  if ($("tx-loop-apply")) $("tx-loop-apply").onclick = applyLoopDraft;
+  if ($("tx-loop-stop")) $("tx-loop-stop").onclick = () => {
+    stopLoop();
+    toast(en("循环发送已停止"));
+  };
+  if ($("tx-eol")) $("tx-eol").onchange = () => syncEolControls($("tx-eol").value);
+  if ($("tx")) $("tx").addEventListener("input", () => {
+    refreshTxMeta();
+    notifyLoopDraftChanged();
+  });
+  document.querySelectorAll('input[name="tx-mode"]').forEach((r) =>
+    r.addEventListener("change", () => syncTxModeUi(r.value)),
+  );
+  if ($("tx-link-rx")) {
+    $("tx-link-rx").onchange = () => {
+      txLinkRx = $("tx-link-rx").checked;
+      if (txLinkRx) syncTxModeUi(rxMode);
+      saveTransferPrefs();
+    };
+  }
+  if ($("show-delta")) {
+    $("show-delta").onchange = () => {
+      showDelta = $("show-delta").checked;
+      redrawRx();
+      refreshTransferPills();
+    };
+  }
+  if ($("show-ctrl")) {
+    $("show-ctrl").onchange = () => {
+      showCtrl = $("show-ctrl").checked;
+      redrawRx();
+      refreshTransferPills();
+    };
+  }
 
   // 自定义波特率：勾上才让填；取消勾选就回到之前那个标准波特率
   // (不这样做的话，取消勾选后下拉里还选中着自定义那一项，看着是标准值、实际发的还是自定义)
@@ -15191,29 +13624,31 @@ async function main() {
 
   $("history").onchange = (e) => {
     if (e.target.value !== "") {
-      $("tx").value = history[Number(e.target.value)] ?? "";
+      const raw = history[Number(e.target.value)];
+      const item = xferUx?.normalizeHistoryEntry ? xferUx.normalizeHistoryEntry(raw) : null;
+      if (item) {
+        $("tx").value = item.payload;
+        syncTxModeUi(item.mode);
+        if (item.mode === "text") syncEolControls(item.lineEnding);
+        refreshTxMeta();
+        toast(en("已回填发送草稿（未自动发送）"), false);
+      } else {
+        $("tx").value = typeof raw === "string" ? raw : (raw?.payload ?? "");
+        refreshTxMeta();
+      }
       e.target.value = "";
+      $("tx").focus();
     }
   };
 
-  // Enter 发送 / Shift+Enter 换行（和主流串口工具一致；Ctrl/Meta+Enter 由 bindSendShortcut 处理，避免重复发两次）
-  $("tx").addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      doSend();
-    }
-  });
+  // Enter / Ctrl+Enter 发送与长按/IME 保护已统一收口至 bindSendShortcut()
 
   document.querySelectorAll('input[name="rx-mode"]').forEach((r) =>
     r.addEventListener("change", () => {
       rxMode = r.value;
       redrawRx();
-      // 显示模式也是发送模式：这里同步输入提示，避免用户以为还要再切一次。
-      if ($("tx")) $("tx").placeholder = rxMode === "hex"
-        ? en("HEX 输入：41 54 0D 0A")
-        : en("输入文本");
-      if ($("line-ending")) $("line-ending").disabled = rxMode === "hex";
+      // 显示与发送彻底解耦：仅当用户显式开启「跟随显示」时才同步发送编码
+      if (txLinkRx) syncTxModeUi(rxMode);
     })
   );
   if ($("rx-only")) {
@@ -15222,6 +13657,7 @@ async function main() {
       rxOnly = $("rx-only").checked;
       localStorage.setItem("kdock_rx_only", rxOnly ? "1" : "0");
       redrawRx();
+      refreshTransferPills();
     };
   }
   // 会话：保存/加载/导出 —— 默认按总文件夹 KDock-Sessions/<设备分类> 自动归类，并附带时间戳文件名便于追溯
@@ -15262,59 +13698,7 @@ async function main() {
       .catch(() => {});
   });
 
-  // 端口插拔由后端推事件，前端不再 1 秒轮询
-  await listen("capture://frame", (ev) => {
-    capPushFrame(ev.payload);                    // 只留最新的一帧
-  });
-  await listen("capture://error", (ev) => {
-    const p = ev.payload || {};
-    if (!capEventMine(p)) return;                 // 旧会话的错误，忽略
-    capRunning = false;
-    capSyncButtons();
-    capState("出错: " + (p.msg != null ? p.msg : p), "err");
-    void notify({ level: "error", title: en("屏幕共享"), message: String(p.msg != null ? p.msg : p), dedupeKey: "cap-err" });
-  });
-  await listen("capture://stopped", (ev) => {
-    const p = ev.payload || {};
-    if (!capEventMine(p)) return;                 // 旧会话线程退出的收尾事件，别动新会话的状态
-    capRunning = false;
-    capSyncButtons();
-    capState("已停止");
-  });
-  // 远端画面（VNC / RTSP / RTMP / H.264）：帧和错误走自己的事件，形状和 capture 一样
-  await listen("rs://frame", (ev) => {
-    const p = ev.payload || {};
-    if (!capEventMine(p)) return;
-    capPushFrame(p);
-  });
-  await listen("rs://info", (ev) => {
-    const p = ev.payload || {};
-    if (!capEventMine(p)) return;
-    if (p.w) capWH = { w: Number(p.w) || 0, h: Number(p.h) || 0 };
-    if (p.name) capState(`${p.name} · ${p.w}x${p.h}`, "ok");
-  });
-  await listen("rs://clipboard", (ev) => {
-    const p = ev.payload || {};
-    if (!capEventMine(p) || !p.text) return;
-    void notify({ level: "info", title: "VNC", message: String(p.text).slice(0, 160), duration: 3000, dedupeKey: "vnc-clip" });
-  });
-  await listen("rs://error", (ev) => {
-    const p = ev.payload || {};
-    if (!capEventMine(p)) return;
-    capRunning = false;
-    capWanted = false;
-    capSyncButtons();
-    capState("出错: " + (p.msg != null ? p.msg : p), "err");
-    void notify({ level: "error", title: en("屏幕共享"), message: String(p.msg != null ? p.msg : p), dedupeKey: "cap-err" });
-  });
-  await listen("rs://stopped", (ev) => {
-    const p = ev.payload || {};
-    if (!capEventMine(p)) return;
-    capRunning = false;
-    capWanted = false;
-    capSyncButtons();
-    capState("已停止");
-  });
+  // 屏幕共享 / 远端画面事件监听已随 src/capture-page.js 按需注册
   // 安卓投屏
   await listen("adb://frame", (ev) => {
     const p = ev.payload || {};
@@ -15342,26 +13726,7 @@ async function main() {
     tftpSrvOn = !!p.running;
     tftpSrvState(p.running ? `已启动 · UDP ${p.port} · ${p.root || ""}` : "未启动", p.running ? "ok" : "");
   });
-  await listen("flash://log", (ev) => {
-    const s = String(ev.payload || "");
-    flashLog(s);
-  });
-  await listen("flash://done", (ev) => {
-    // 常见坑：openocd(libusb 版) 认不到用 SEGGER 驱动的 J-Link —— 给一句可操作的提示
-    const lw = logPlainText("fl-log");
-    if (lw.includes("No J-Link device found") || lw.includes("LIBUSB_ERROR_NOT_SUPPORTED")) {
-      const hint = "[烧录] 提示：这个 openocd 是 libusb 版，认不到用 SEGGER 驱动的 J-Link；用 J-Link 探头时请把「工具」切成 J-Link Commander（openocd 适合 CMSIS-DAP / ST-Link 探头）";
-      flashLog(`${hint}\n`);
-      void notify({ level: "warn", title: en("烧录"), message: hint, duration: 7000, dedupeKey: "flash-jlink-hint" });
-    }
-    const code = ev.payload;
-    const okk = code === 0;
-    flashLog(`\n===== 结束，退出码 ${code} =====\n`);
-    $("fl-log").classList.toggle("err", !okk);
-    const doneMsg = okk ? en("烧录器正常结束") : `${en("烧录")} · exit ${code}`;
-    toast(doneMsg, !okk, true);
-    void notify({ level: okk ? "success" : "error", title: en("烧录"), message: doneMsg, duration: okk ? 3200 : 6500, dedupeKey: "flash-done" });
-  });
+  // 烧录日志与完成事件已随 src/flash-page.js 按需注册
   await listen("seq://data", (ev) => {
     const p = ev.payload || {};
     sqPushRx(p.id, p.text, p.hex);
@@ -15390,6 +13755,10 @@ async function main() {
     const p = ev.payload || {};
     const slotId = Number(p.slot_id) || activeMainSlotId();
     const isActive = slotId === activeMainSlotId();
+    // 实时按 (slotId, epoch) 追踪终端模式（含后台槽位与暂停显示期间），绝不依赖延迟渲染
+    if (!isActive || !isStaleRxEvent(p.ts_ms)) {
+      liveTermModes.feedRx(slotId, asciiRawQueue.generation(slotId), p.text || "");
+    }
     sqPushRx(`main#${slotId}`, p.text, p.hex);
     chartFeed(slotId, p.text);
     if (isActive) {
@@ -15407,11 +13776,16 @@ async function main() {
       xferTabs?.pushBgEntry(slotId, entry, { completeTail: completeTransferTail });
       return;
     }
-    if (rxPaused || isStaleRxEvent(p.ts_ms)) return;
+    if (isStaleRxEvent(p.ts_ms)) return;
+    if (rxPaused) {
+      pushPausedForeground(entry, { completesTail: true });
+      return;
+    }
     if (tailEntry) {
       completeTransferTail({ pending: rxPending, buffer: rxBuffer, tail: tailEntry, entry });
       tailEntry = null;
       rxDirty = true;
+      xferTabs?.noteSourceUpdated?.(slotId);
       scheduleRxFlush();
     } else {
       pushEntry(entry);
@@ -15421,6 +13795,7 @@ async function main() {
     const p = ev.payload || {};
     if (p.by !== "agent" || !p.endpoint) return;
     const slotId = Number(p.slot_id) || activeMainSlotId();
+    markSlotConnected(slotId, { allowSend: p.endpoint.mode !== "tcp_server" });
     chartOnSlotReconnected(slotId);
     if (xferTabs) xferTabs.syncAgentOpened(slotId, p.endpoint, applyEndpointToUi);
     else if (slotId === activeMainSlotId()) applyEndpointToUi(p.endpoint);
@@ -15440,7 +13815,6 @@ async function main() {
       xferTabs?.pushBgEntry(slotId, entry);
       return;
     }
-    if (rxPaused) return;
     pushEntry({ ...entry, ts_ms: liveTs(entry.ts_ms) });
   });
   await listen("link://tail", (ev) => {
@@ -15448,6 +13822,9 @@ async function main() {
     if (raw && typeof raw === "object" && "slot_id" in raw) { slotId = Number(raw.slot_id) || slotId; chunk = raw.chunk || null; }
     else if (typeof raw === "string" && raw) { try { chunk = JSON.parse(raw); } catch (_) {} }
     else if (raw && typeof raw === "object") chunk = raw;
+    if (chunk?.text) {
+      liveTermModes.peekTailDisable(slotId, asciiRawQueue.generation(slotId), chunk.text);
+    }
     if (slotId !== activeMainSlotId()) {
       xferTabs?.pushBgTail(slotId, chunk, updateTransferTail);
       return;
@@ -15462,6 +13839,7 @@ async function main() {
   };
   await listen("link://reconnecting", (ev) => {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
+    markSlotDisconnected(slotId, "reconnecting");
     const attempt = (raw && typeof raw === "object") ? raw.attempt : raw;
     const tag = mainSlotTag(slotId);
     const msg = LANG === "en" ? `${tag}Reconnecting (${attempt}/20)...` : `${tag}连接中断，1.5s 后重连（第 ${attempt}/20 次）…`;
@@ -15474,6 +13852,7 @@ async function main() {
   });
   await listen("link://reconnected", (ev) => {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
+    markSlotConnected(slotId, { allowSend: true });
     const attempt = (raw && typeof raw === "object") ? raw.attempt : raw;
     const tag = mainSlotTag(slotId);
     const msg = LANG === "en" ? `${tag}Reconnected automatically (attempt ${attempt})` : `${tag}断线后自动重连成功（第 ${attempt} 次）`;
@@ -15483,6 +13862,7 @@ async function main() {
   });
   await listen("link://error", (ev) => {
     const raw = ev.payload, slotId = (raw && typeof raw === "object" && Number(raw.slot_id)) || activeMainSlotId();
+    markSlotDisconnected(slotId, "error");
     const msg = (raw && typeof raw === "object" && "message" in raw) ? String(raw.message) : String(raw);
     const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
     const tag = mainSlotTag(slotId);
@@ -15497,12 +13877,15 @@ async function main() {
     const isActive = slotId === activeMainSlotId();
     const tag = mainSlotTag(slotId);
     if (s === "connected") {
+      markSlotConnected(slotId, { allowSend: true });
       void notify({ level: "success", title: en("客户端已接入"), message: tag + en("TCP 客户端已接入"), duration: 3200, dedupeKey: `main-link-state-${slotId}` });
     } else if (s === "closed") {
+      markSlotDisconnected(slotId, "closed");
       if (isActive) stopLoop();
       void xferTabs?.flushArchive(slotId, true);
       void notify({ level: "warn", title: en("连接已断开"), message: tag + en("对端已断开"), duration: 4200, dedupeKey: `main-link-state-${slotId}` });
     } else if (s === "reconnect-failed") {
+      markSlotDisconnected(slotId, "reconnect-failed");
       if (isActive) stopLoop();
       toast(en("自动重连失败，请手动重连"), true, true);
       void notify({ level: "error", title: en("自动重连失败"), message: tag + en("自动重连失败，请手动重连"), dedupeKey: `main-link-err-${slotId}` });

@@ -20,6 +20,11 @@ export const loadLiveChartPage = () => once("live-chart", () => import("./live-c
 export const loadLogicPage = () => once("logic", () => import("./logic-analyzer.js"));
 export const loadRuntimePage = () => once("runtime", () => import("./runtime-graph.js"));
 export const loadToolsPage = () => once("tools", () => import("./tools-batch-calc.js"));
+export const loadScopePage = () => once("scope", () => import("./scope-page.js"));
+export const loadDebugPage = () => once("debug", () => import("./debug-page.js"));
+export const loadCapturePage = () => once("capture", () => import("./capture-page.js"));
+export const loadFlashPage = () => once("flash", () => import("./flash-page.js"));
+export const loadUsbPage = () => once("usb", () => import("./usb-page.js"));
 
 export function loadUPlot() {
   return once("uplot", async () => {

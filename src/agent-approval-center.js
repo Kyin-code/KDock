@@ -112,11 +112,52 @@ export function createApprovalCenter({ items, session, decide, english }) {
     return results;
   }
 
+  function describeImpact(item, scope) {
+    const tool = String(item.tool || "");
+    const args = item.args && typeof item.args === "object" && !Array.isArray(item.args) ? item.args : {};
+    if (tool === "agent_wait") {
+      const sec = Number.isInteger(args.seconds) ? args.seconds : "?";
+      return {
+        tag: t("定时唤醒", "Wake timer"),
+        level: "warn",
+        detail: t(`将在 ${sec} 秒后唤醒本会话`, `Resumes this session in ${sec}s`),
+      };
+    }
+    if (tool === "workspace_read" || tool === "workspace_list") {
+      const target = typeof args.path === "string" && args.path.trim() ? args.path.trim() : ".";
+      return {
+        tag: scope ? t("工作区只读", "Workspace read") : t("单条核对", "Individual"),
+        level: scope ? "safe" : "warn",
+        detail: t(`读取路径：${target}`, `Read path: ${target}`),
+      };
+    }
+    if (tool.startsWith("mcp__")) {
+      return {
+        tag: t("外部 MCP · 逐条", "External MCP"),
+        level: "caution",
+        detail: t("调用外部 MCP 工具，需逐条核对参数", "External MCP tool; review arguments individually"),
+      };
+    }
+    if (/run|exec|shell|cmd|test|check|flash|write|delete|remove|edit/i.test(tool)) {
+      return {
+        tag: t("命令/写入 · 逐条", "Command / Write"),
+        level: "caution",
+        detail: t("可能修改文件、运行命令或操作设备，不可批量合并", "May run commands, modify files, or touch devices; individual review required"),
+      };
+    }
+    return {
+      tag: t("逐条核对", "Individual"),
+      level: "warn",
+      detail: t("此操作不在批量范围内，请单独核对参数", "Outside batch scope; review arguments individually"),
+    };
+  }
+
   function card(row, selectedScope) {
     const { item, title, workspace, args, scope, signature } = row;
+    const impact = describeImpact(item, scope);
     const el = node("article", "ac-request");
     el.dataset.request = item.id;
-    const head = node("div", "ac-line");
+    const head = node("div", "ac-line ac-card-head");
     const mismatch = !!selectedScope && scope !== selectedScope;
     if (!review && scope) {
       const tick = node("input");
@@ -132,15 +173,28 @@ export function createApprovalCenter({ items, session, decide, english }) {
       };
       head.append(tick);
     }
-    head.append(node("code", "", item.tool), node("span", "ac-id", "#" + item.id));
+    const badge = node("span", "ac-impact ac-impact-" + impact.level, impact.tag);
+    head.append(node("code", "", item.tool), node("span", "ac-id", "#" + item.id), badge);
     if (!review) {
+      const acts = node("div", "ac-acts");
       const deny = action("deny-" + item.id, t("拒绝", "Deny"), () => preview([row], false), "danger");
       const allow = action("allow-" + item.id, t("允许一次", "Allow once"), () => preview([row], true));
       deny.disabled = allow.disabled = item.busy;
-      head.append(deny, allow);
+      acts.append(deny, allow);
+      head.append(acts);
     }
+    const metaGrid = node("div", "ac-meta");
+    const addMeta = (k, v, cls = "") => {
+      const cell = node("div", "ac-meta-item" + (cls ? " " + cls : ""));
+      cell.append(node("span", "ac-meta-k", k), node("span", "ac-meta-v", v));
+      metaGrid.append(cell);
+    };
+    addMeta(t("会话", "Session"), title + " · " + item.session);
+    addMeta(t("工作区", "Workspace"), workspace);
+    addMeta(t("影响范围", "Impact"), impact.detail, "wide");
     const byline = node("div", "ac-source", title + " · " + item.session + " · " + workspace);
-    el.append(head, byline, node("pre", "", args));
+    byline.hidden = true;
+    el.append(head, metaGrid, byline, node("pre", "", args));
     if (item.tool === "agent_wait") el.append(node("small", "ac-warning", t(
       "计时结束将唤醒本会话，可能产生模型费用。", "The timer resumes this session and may incur model charges.")));
     if (!review) {

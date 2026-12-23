@@ -8,7 +8,7 @@
   grid-template-columns:minmax(0,1fr) auto;
   margin:8px 0;
 }
-#talk-root #talk-scopes .talk-scope-actions select { min-height:30px; padding:4px 6px; font-size:12px; }
+#talk-root #talk-scopes .talk-scope-actions select { min-height:30px; padding:4px 28px 4px 8px; font-size:12px; }
 #talk-root #talk-scope-list .talk-scope-row label {
   display:flex;
   gap:6px;
@@ -16,14 +16,8 @@
   cursor:pointer;
 }
 #talk-root #talk-scope-list input[type=checkbox] {
-  appearance:auto;
-  width:15px;
-  height:15px;
-  min-height:0;
   flex:none;
   margin:0;
-  padding:0;
-  accent-color:hsl(var(--primary));
 }
 #talk-scopes .talk-scope-row small { grid-column:1 / -1; }
 #talk-scopes .talk-scope-row small:empty, #talk-scopes .talk-scope-notice:empty { display:none; }
