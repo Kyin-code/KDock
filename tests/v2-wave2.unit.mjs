@@ -679,10 +679,11 @@ const read = (p) => readFile(resolve(root, p), "utf8");
   assert.deepEqual(wb.close("preview"), { closed: true, active: "skills" });
 }
 
-// 7. Source & markup wiring checks (Wave 2 R2 contracts)
+// 7. Source & markup wiring checks (Wave 2 R2/R3 contracts; Files page lazy-loaded via src/files-page.js in Wave 3)
 {
-  const [mainSrc, html, css, talkCss, searchCss, inspectorSrc] = await Promise.all([
+  const [mainSrc, filesPageSrc, html, css, talkCss, searchCss, inspectorSrc] = await Promise.all([
     read("src/main.js"),
+    read("src/files-page.js"),
     read("index.html"),
     read("src/styles/legacy-pages.css"),
     read("src/agent-talk.css"),
@@ -702,9 +703,9 @@ const read = (p) => readFile(resolve(root, p), "utf8");
   assert.match(html, /data-tab="debug"[\s\S]{0,160}>GDB 调试</);
   assert.match(mainSrc, /\["debug",\s*"GDB 调试"\]/);
   assert.match(html, /<div id="fl-items"[^>]*role="listbox"/);
-  assert.match(mainSrc, /aria-activedescendant/);
-  assert.match(mainSrc, /scrollIntoView\(\{\s*block:\s*"nearest"\s*\}\)/);
-  assert.match(mainSrc, /const FL_NO_KEY = "kdock_fl_no"/);
+  assert.match(filesPageSrc, /aria-activedescendant/);
+  assert.match(filesPageSrc, /scrollIntoView\(\{\s*block:\s*"nearest"\s*\}\)/);
+  assert.match(filesPageSrc, /export const FL_NO_KEY = "kdock_fl_no"/);
   assert.match(html, /data-en="Optional · ~500 MB">按需可选 · 约 500 MB</);
   assert.match(mainSrc, /originSid && \(agMeta\?\.id \|\| ""\) !== originSid/);
   assert.match(inspectorSrc, /if \(origin && sid && origin !== sid\)/);
@@ -714,9 +715,9 @@ const read = (p) => readFile(resolve(root, p), "utf8");
   assert.match(css, /\.adblogpage > \.trow > #adb-cmd\s*\{\s*height:\s*28px;\s*min-height:\s*28px;/);
   assert.match(talkCss, /\.talk-ctxmenu-item\s*\{[^}]*font-size:\s*12\.5px;/);
   // R3 (#373/#374) wiring checks
-  assert.match(mainSrc, /flCtxGuard\.bindNetTarget\(newId,\s*openTarget\)/);
-  assert.match(mainSrc, /flCtxGuard\.closeSession\(/);
-  assert.match(mainSrc, /!bound \|\| bound\.netId !== flNetId \|\| !flCtxGuard\.matchesDraft\(flReadNetDraft\(\)\)/);
+  assert.match(filesPageSrc, /flCtxGuard\.bindNetTarget\(newId,\s*openTarget\)/);
+  assert.match(filesPageSrc, /flCtxGuard\.closeSession\(/);
+  assert.match(filesPageSrc, /!bound \|\| bound\.netId !== flNetId \|\| !flCtxGuard\.matchesDraft\(flReadNetDraft\(\)\)/);
   assert.match(mainSrc, /paintLoopBar\(xferLoopCtrl \? xferLoopCtrl\.state\(\) : \{ active: false, dirty: false \}\)/);
 }
 

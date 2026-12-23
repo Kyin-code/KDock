@@ -17,7 +17,14 @@ import {
   DECODERS, DEC_CATS, CLS_COLOR, mkCtx, decList, decDefaults, normalizeDec, decBrief, decodeItems, fmtItems,
 } from "./logic-decoders.js";
 import { scenarioList, buildScenario } from "./logic-demo.js";
-import { parseVcdText, parseCsvText, formatVcdText, formatCsvText } from "./logic-io.js";
+import {
+  parseVcdText,
+  parseCsvText,
+  formatVcdText,
+  formatCsvText,
+  parseBinBytes,
+  formatBinBytes,
+} from "./logic-io.js";
 
 const $id = (id) => document.getElementById(id);
 const T = (s) => (window.kdockT ? window.kdockT(s) : s);
@@ -65,13 +72,21 @@ const MARK_COLORS = ["#ff9f43", "#ff6b9d", "#5ad1ff", "#b18cff", "#ffd166", "#4f
 
 /* ============================ 数据 ============================ */
 
+function bumpLogicDataVer() {
+  LA.dataVer += 1;
+  LA.decCache.clear();
+  const out = $id("la-dsv-out");
+  if (out && (out.textContent === T("解码中…") || out.textContent === T("正在取消…"))) {
+    out.textContent = "";
+  }
+}
+
 function setChans(list, rate, src) {
   LA.chans = list;
   LA.rate = rate;
   LA.n = list.length ? list[0].bits.length : 0;
   LA.src = src;
-  LA.dataVer += 1;
-  LA.decCache.clear();
+  bumpLogicDataVer();
   LA.sel = list.length ? Math.max(0, Math.min(list.length - 1, LA.sel)) : 0;
   if (LA.dec.length && list.length) {
     LA.dec = LA.dec.filter((d) => !normalizeDec(d, list.length).err);
@@ -139,12 +154,127 @@ function parseCsv(text) {
   }
   setChans(r.chans, r.rate, T("导入 CSV") + "：" + T("{n} 个信号 / {m} 点").replace("{n}", r.chans.length).replace("{m}", r.n));
 }
-/** 原始二进制：一个字节 = 8 个通道的状态（bit0 = CH0），采样率用户给 */
+/** 原始二进制：复用 logic-io.js 的 parseBinBytes（1 字节 = 8 通道，LSB 为 CH0），消除重复解析逻辑 */
 function parseBin(bytes, rate) {
-  const n = bytes.length;
-  const chans = Array.from({ length: 8 }, (_, k) => ({ name: "CH" + k, color: COLORS[k], bits: new Uint8Array(n), on: true }));
-  for (let i = 0; i < n; i++) { const b = bytes[i]; for (let k = 0; k < 8; k++) chans[k].bits[i] = (b >> k) & 1; }
-  setChans(chans, rate, T("导入二进制") + "：" + T("{m} 点").replace("{m}", n));
+  let r;
+  try {
+    r = parseBinBytes(bytes, rate, COLORS);
+  } catch (e) {
+    throw new Error(T(e && e.message ? e.message : String(e)));
+  }
+  setChans(r.chans, r.rate, T("导入二进制") + "：" + T("{m} 点").replace("{m}", r.n));
+}
+
+/** 将最多 16 路通道打包为连续字节流（1–8 路直用 formatBinBytes，9–16 路双字节高低位交错复用 formatBinBytes） */
+export function packLogicSamples(chans, rate, maxPoints = 200000) {
+  const chSlice = (chans || []).slice(0, 16);
+  const chn = chSlice.length;
+  const bps = chn > 8 ? 2 : 1;
+  if (bps === 1) {
+    const { bytes, n } = formatBinBytes(chSlice, rate, maxPoints);
+    return { bytes, bps: 1, n, channels: chSlice.map((c) => c.name) };
+  }
+  const lo = formatBinBytes(chSlice.slice(0, 8), rate, maxPoints);
+  const hi = formatBinBytes(chSlice.slice(8), rate, lo.n);
+  const bytes = new Uint8Array(lo.n * 2);
+  for (let i = 0; i < lo.n; i++) {
+    bytes[i * 2] = lo.bytes[i];
+    bytes[i * 2 + 1] = hi.bytes[i];
+  }
+  return { bytes, bps: 2, n: lo.n, channels: chSlice.map((c) => c.name) };
+}
+
+const LOGIC_KINDS = new Set(["scan", "capture", "decode"]);
+
+/**
+ * 4B-2 request-ID & cancellation coordinator for `logic_devices` ("scan"),
+ * `logic_capture` ("capture"), and `dsview_decode` ("decode") with `logic_cancel({ kind, requestId })`.
+ */
+export function createLogicRequestController({
+  invoke: invokeFn = invoke,
+  makeId = null,
+} = {}) {
+  let seq = 0;
+  const active = { scan: null, capture: null, decode: null };
+  const lastStarted = { scan: "", capture: "", decode: "" };
+  const cancelledIds = { scan: "", capture: "", decode: "" };
+  const cancelRestored = { scan: "", capture: "", decode: "" };
+  const genId = typeof makeId === "function"
+    ? makeId
+    : (kind) => `la-${kind}-${Date.now().toString(36)}-${++seq}`;
+
+  return {
+    begin(kind, meta = {}) {
+      if (!LOGIC_KINDS.has(kind)) throw new RangeError(`Unsupported logic request kind: ${kind}`);
+      if (active[kind]) return { ok: false, reason: "busy", requestId: active[kind].requestId };
+      const rawId = String(genId(kind) || "").replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 128);
+      const requestId = rawId || `la-${kind}-${++seq}`;
+      active[kind] = {
+        requestId,
+        cancelled: false,
+        dataVer: meta?.dataVer ?? null,
+        rate: meta?.rate ?? null,
+      };
+      lastStarted[kind] = requestId;
+      return { ok: true, requestId };
+    },
+    isCurrent(kind, requestId) {
+      return Boolean(active[kind] && active[kind].requestId === requestId && !active[kind].cancelled);
+    },
+    isFresh(kind, requestId, currentMeta = {}) {
+      const cur = active[kind];
+      if (!cur || cur.requestId !== requestId || cur.cancelled) return false;
+      if (cur.dataVer != null && currentMeta.dataVer !== cur.dataVer) return false;
+      if (cur.rate != null && currentMeta.rate !== cur.rate) return false;
+      return true;
+    },
+    wasCancelled(kind, requestId) {
+      return Boolean(active[kind] && active[kind].requestId === requestId && active[kind].cancelled);
+    },
+    claimCancelRestore(kind, requestId) {
+      if (!LOGIC_KINDS.has(kind)) throw new RangeError(`Unsupported logic request kind: ${kind}`);
+      if (!requestId) return false;
+      if (lastStarted[kind] !== requestId) return false;
+      if (cancelledIds[kind] !== requestId) return false;
+      if (cancelRestored[kind] === requestId) return false;
+      const cur = active[kind];
+      if (cur && (cur.requestId !== requestId || !cur.cancelled)) return false;
+      cancelRestored[kind] = requestId;
+      return true;
+    },
+    finish(kind, requestId) {
+      if (active[kind]?.requestId === requestId) active[kind] = null;
+    },
+    activeId(kind) {
+      return active[kind]?.requestId || "";
+    },
+    async cancel(kind) {
+      if (!LOGIC_KINDS.has(kind)) throw new RangeError(`Unsupported logic request kind: ${kind}`);
+      const cur = active[kind];
+      if (!cur) return { ok: false, cancelled: false, requestId: "" };
+      cur.cancelled = true;
+      cancelledIds[kind] = cur.requestId;
+      try {
+        const hit = await invokeFn("logic_cancel", { kind, requestId: cur.requestId });
+        return { ok: true, cancelled: Boolean(hit), requestId: cur.requestId };
+      } catch (err) {
+        return { ok: false, cancelled: false, requestId: cur.requestId, error: String(err) };
+      }
+    },
+    async cancelAll() {
+      const results = {};
+      for (const kind of LOGIC_KINDS) {
+        if (active[kind]) results[kind] = await this.cancel(kind);
+      }
+      return results;
+    },
+  };
+}
+
+const laReqCtrl = createLogicRequestController();
+
+export function laCancelRequest(kind) {
+  return laReqCtrl.cancel(kind);
 }
 
 /** 导入 VCD / CSV（给了 path 就不弹框，便于脚本化测试） */
@@ -212,11 +342,55 @@ function laDevMsg(text, bad) {
   n.style.color = bad ? "hsl(var(--destructive))" : "";
 }
 
+let laDevLastSelected = "";
+
+function renderLaDevOptions(sel, devs, preferredId = "") {
+  if (!sel) return;
+  sel.textContent = "";
+  if (!devs.length) {
+    const o = el("option");
+    o.textContent = T("没有找到设备");
+    sel.appendChild(o);
+    return;
+  }
+  for (const d of devs) {
+    const o = el("option");
+    o.value = d.id;
+    o.textContent = d.name + (d.channels && d.channels.length ? " · " + d.channels.length + "ch" : "");
+    sel.appendChild(o);
+  }
+  if (preferredId && devs.some((d) => d.id === preferredId)) {
+    sel.value = preferredId;
+  }
+  laDevPick();
+}
+
 /** 扫设备（sigrok-cli --scan）。quiet = 不先清空下拉（首屏后台扫用） */
 async function laDevRefresh(quiet) {
-  if (laDevRefreshPromise) return laDevRefreshPromise;
   const sel = $id("la-dev");
+  if (laDevRefreshPromise) {
+    const pendingScan = laDevRefreshPromise;
+    if (!quiet) {
+      const refBtn = $id("la-dev-refresh");
+      if (refBtn) refBtn.disabled = true;
+      laDevMsg(T("正在取消…"));
+      const cancelRes = await laReqCtrl.cancel("scan");
+      if (laReqCtrl.claimCancelRestore("scan", cancelRes.requestId)) {
+        renderLaDevOptions(sel, laDevs, laDevLastSelected);
+        laDevMsg(T("已取消扫描"));
+      }
+    }
+    return pendingScan;
+  }
   if (!sel) return;
+  const req = laReqCtrl.begin("scan");
+  if (!req.ok) return;
+  laDevLastSelected = sel.value || laDevLastSelected;
+  const refBtn = $id("la-dev-refresh");
+  if (refBtn) {
+    refBtn.textContent = "✕";
+    refBtn.title = T("取消扫描");
+  }
   if (!quiet) {
     sel.textContent = "";
     const o = el("option"); o.textContent = T("扫描设备中…"); sel.appendChild(o);
@@ -224,29 +398,43 @@ async function laDevRefresh(quiet) {
   laDevMsg(T("扫描设备中…"));
   laDevRefreshPromise = (async () => {
     try {
-      const r = await invoke("logic_devices");
+      const r = await invoke("logic_devices", { requestId: req.requestId });
+      if (!laReqCtrl.isCurrent("scan", req.requestId)) {
+        if (laReqCtrl.claimCancelRestore("scan", req.requestId)) {
+          renderLaDevOptions(sel, laDevs, laDevLastSelected);
+          laDevMsg(T("已取消扫描"));
+        }
+        return;
+      }
       laDevs = r.devices || [];
-      sel.textContent = "";
+      renderLaDevOptions(sel, laDevs, laDevLastSelected);
       if (!laDevs.length) {
-        const o = el("option"); o.textContent = T("没有找到设备"); sel.appendChild(o);
         laDevMsg(T("没找到逻辑分析仪（接了设备的话检查驱动）"), true);
         return;
       }
-      for (const d of laDevs) {
-        const o = el("option");
-        o.value = d.id;
-        o.textContent = d.name + (d.channels && d.channels.length ? " · " + d.channels.length + "ch" : "");
-        sel.appendChild(o);
-      }
-      laDevPick();
       laDevMsg(T("找到 {n} 台设备").replace("{n}", laDevs.length));
     } catch (e) {
+      if (laReqCtrl.wasCancelled("scan", req.requestId)) {
+        if (laReqCtrl.claimCancelRestore("scan", req.requestId)) {
+          renderLaDevOptions(sel, laDevs, laDevLastSelected);
+          laDevMsg(T("已取消扫描"));
+        }
+        return;
+      }
       laDevs = [];
       sel.textContent = "";
       const o = el("option"); o.textContent = T("不可用"); sel.appendChild(o);
       laDevMsg(String(e && e.message ? e.message : e), true);
     } finally {
-      laDevRefreshPromise = null;
+      if (laReqCtrl.activeId("scan") === req.requestId) {
+        laReqCtrl.finish("scan", req.requestId);
+        laDevRefreshPromise = null;
+        if (refBtn) {
+          refBtn.disabled = false;
+          refBtn.textContent = "↻";
+          refBtn.title = T("重新扫描设备");
+        }
+      }
     }
   })();
   return laDevRefreshPromise;
@@ -321,13 +509,28 @@ async function laDevCapture() {
   const samples = Math.max(1, Math.min(20000000, Number(($id("la-dev-samples") && $id("la-dev-samples").value) || 0) || 200000));
   const chans = laDevSelChans();
   if (!chans.length) { const m = T("至少勾一个通道"); laDevMsg(m, true); return m; }
+  const startDataVer = LA.dataVer;
+  const startLaRate = LA.rate;
+  const req = laReqCtrl.begin("capture", { dataVer: startDataVer, rate: startLaRate });
+  if (!req.ok) return T("上一次采集还没结束");
   laDevBusy = true;
   const btn = $id("la-dev-start");
+  const cancelBtn = $id("la-dev-cancel");
   if (btn) btn.disabled = true;
+  if (cancelBtn) { cancelBtn.hidden = false; cancelBtn.disabled = false; }
   laDevMsg(T("采集中…"));
   const t0 = performance.now();
   try {
-    const r = await invoke("logic_capture", { device: dev.id, rate, samples, channels: chans });
+    const r = await invoke("logic_capture", { device: dev.id, rate, samples, channels: chans, requestId: req.requestId });
+    if (!laReqCtrl.isFresh("capture", req.requestId, { dataVer: LA.dataVer, rate: LA.rate })) {
+      if (laReqCtrl.wasCancelled("capture", req.requestId)) {
+        const m = T("采集已取消");
+        laDevMsg(m);
+        return m;
+      }
+      laDevMsg("");
+      return "";
+    }
     const bytes = Uint8Array.from(atob(r.data), (c) => c.charCodeAt(0));
     const n = loadDeviceData(bytes, Number(r.rate) || rate, r.channels || chans, T("设备") + "：" + dev.name, Number(r.bps) || 1);
     const ms = Math.round(performance.now() - t0);
@@ -335,13 +538,26 @@ async function laDevCapture() {
     if (r.warning) msg(r.warning, true);
     return T("采到 {n} 点（{r}）").replace("{n}", n).replace("{r}", fmtHz(rate));
   } catch (e) {
+    if (!laReqCtrl.isFresh("capture", req.requestId, { dataVer: LA.dataVer, rate: LA.rate })) {
+      if (laReqCtrl.wasCancelled("capture", req.requestId)) {
+        const m = T("采集已取消");
+        laDevMsg(m);
+        return m;
+      }
+      laDevMsg("");
+      return "";
+    }
     const m = String(e && e.message ? e.message : e);
     laDevMsg(m, true);
     msg(m, true);
     return m;
   } finally {
-    laDevBusy = false;
-    if (btn) btn.disabled = false;
+    if (laReqCtrl.activeId("capture") === req.requestId) {
+      laReqCtrl.finish("capture", req.requestId);
+      laDevBusy = false;
+      if (btn) btn.disabled = false;
+      if (cancelBtn) cancelBtn.hidden = true;
+    }
   }
 }
 
@@ -1243,7 +1459,7 @@ export function laAgentRead(args) {
 export async function laAgentConfig(args) {
   const a = args || {};
   const done = [];
-  if (a.sampleRate != null) { const r = Number(a.sampleRate); if (!(r > 0)) return "sampleRate 要正数"; LA.rate = r; LA.ctx = mkCtx(r, LA.chans); LA.decCache.clear(); done.push(`采样率=${fmtHz(r)}`); }
+  if (a.sampleRate != null) { const r = Number(a.sampleRate); if (!(r > 0)) return "sampleRate 要正数"; LA.rate = r; LA.ctx = mkCtx(r, LA.chans); bumpLogicDataVer(); done.push(`采样率=${fmtHz(r)}`); }
   if (Array.isArray(a.decoders)) {
     const next = [];
     for (const d of a.decoders) {
@@ -1399,7 +1615,7 @@ export function initLogic() {
   const rateEl = $id("la-rate");
   if (rateEl) rateEl.onchange = () => {                      // 只改"怎么解释"，不动采集到的数据
     const r = Number(rateEl.value);
-    if (r > 0) { LA.rate = r; LA.ctx = mkCtx(r, LA.chans); LA.decCache.clear(); clampView(); renderAll(); msg(T("采样率已改为 ") + fmtHz(r)); }
+    if (r > 0) { LA.rate = r; LA.ctx = mkCtx(r, LA.chans); bumpLogicDataVer(); clampView(); renderAll(); msg(T("采样率已改为 ") + fmtHz(r)); }
     else renderAll();
   };
   // 真机采集：抽屉按需展开 + 设备 / 采样率 / 点数 / 通道 / 采集
@@ -1414,6 +1630,12 @@ export function initLogic() {
   btn("la-dev-refresh", () => laDevRefresh(false));
   if ($id("la-dev")) $id("la-dev").onchange = () => laDevPick();
   btn("la-dev-start", () => laDevCapture());
+  btn("la-dev-cancel", async () => {
+    const cancelBtn = $id("la-dev-cancel");
+    if (cancelBtn) cancelBtn.disabled = true;
+    laDevMsg(T("正在取消…"));
+    await laReqCtrl.cancel("capture");
+  });
   if (!laDevs.length) laDevRefresh(true);      // 首屏后台扫一次，不挡渲染
   btn("la-import", () => importFile());
   btn("la-bin", () => importBin(""));
@@ -1476,28 +1698,62 @@ export function initLogic() {
       if ([...dsvSel.options].some((o) => o.value === "dsv0_uart")) dsvSel.value = "dsv0_uart";
     }).catch(() => {});
   }
+  btn("la-dsv-cancel", async () => {
+    const cancelBtn = $id("la-dsv-cancel");
+    const out = $id("la-dsv-out");
+    if (cancelBtn) cancelBtn.disabled = true;
+    if (out) out.textContent = T("正在取消…");
+    await laReqCtrl.cancel("decode");
+  });
   btn("la-dsv-run", async () => {
     const out = $id("la-dsv-out");
     const sel = $id("la-dsv-dec");
+    const runBtn = $id("la-dsv-run");
+    const cancelBtn = $id("la-dsv-cancel");
     if (!LA.n || !sel || !sel.value) { if (out) out.textContent = T("先载入一段数据"); return; }
+    const dataVer = LA.dataVer;
+    const rateSnap = LA.rate;
+    const req = laReqCtrl.begin("decode", { dataVer, rate: rateSnap });
+    if (!req.ok) return;
+    if (runBtn) runBtn.disabled = true;
+    if (cancelBtn) { cancelBtn.hidden = false; cancelBtn.disabled = false; }
     if (out) out.textContent = T("解码中…");
-    const n = Math.min(LA.n, 200000);
-    const chn = Math.min(LA.chans.length, 16);
-    const bps = chn > 8 ? 2 : 1;
-    const buf = new Uint8Array(n * bps);
-    for (let i = 0; i < n; i++) {
-      for (let c = 0; c < chn; c++) if (LA.chans[c].bits[i]) buf[i * bps + (c >> 3)] |= 1 << (c & 7);
-    }
     try {
+      const packed = packLogicSamples(LA.chans, rateSnap, 200000);
       const r = await invoke("dsview_decode", {
-        rate: LA.rate, channels: LA.chans.slice(0, chn).map((c) => c.name), samples: Array.from(buf), bps,
-        decoder: sel.value, params: ($id("la-dsv-params") && $id("la-dsv-params").value) || "",
+        rate: rateSnap,
+        channels: packed.channels,
+        samples: Array.from(packed.bytes),
+        bps: packed.bps,
+        decoder: sel.value,
+        params: ($id("la-dsv-params") && $id("la-dsv-params").value) || "",
+        requestId: req.requestId,
       });
+      if (!laReqCtrl.isFresh("decode", req.requestId, { dataVer: LA.dataVer, rate: LA.rate })) {
+        if (out) {
+          if (laReqCtrl.wasCancelled("decode", req.requestId)) out.textContent = T("解码已取消");
+          else if (out.textContent === T("解码中…") || out.textContent === T("正在取消…")) out.textContent = "";
+        }
+        return;
+      }
       const lines = (r.items || []).slice(0, 300).map((it) =>
-        `${(it.start / LA.rate * 1e6).toFixed(2)}–${(it.end / LA.rate * 1e6).toFixed(2)} µs  ${it.text}`);
+        `${(it.start / rateSnap * 1e6).toFixed(2)}–${(it.end / rateSnap * 1e6).toFixed(2)} µs  ${it.text}`);
       if (out) out.textContent = lines.length ? lines.join("\n") : T("没有解出内容");
     } catch (e) {
+      if (!laReqCtrl.isFresh("decode", req.requestId, { dataVer: LA.dataVer, rate: LA.rate })) {
+        if (out) {
+          if (laReqCtrl.wasCancelled("decode", req.requestId)) out.textContent = T("解码已取消");
+          else if (out.textContent === T("解码中…") || out.textContent === T("正在取消…")) out.textContent = "";
+        }
+        return;
+      }
       if (out) out.textContent = String(e && e.message ? e.message : e);
+    } finally {
+      if (laReqCtrl.activeId("decode") === req.requestId) {
+        laReqCtrl.finish("decode", req.requestId);
+        if (runBtn) runBtn.disabled = false;
+        if (cancelBtn) cancelBtn.hidden = true;
+      }
     }
   });
   window.addEventListener("resize", () => { if (!$id("la-canvas").closest("[hidden]")) renderAll(); });

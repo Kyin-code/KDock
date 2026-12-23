@@ -3168,4 +3168,12 @@ export const EN = {
   "烧录目标在确认期间已变更，已取消执行": "Flash target changed during confirmation; cancelled",
   "请连接并选择一台已授权调试设备": "Connect and select an authorized debug device",
   "目标已变化，操作已取消。": "Target changed. Operation cancelled.",
+  "指令表": "Command Table",
+  "撤销": "Undo",
+  "已撤销填充": "Undid command fill",
+  "取消扫描": "Cancel scan",
+  "已取消扫描": "Scan cancelled",
+  "采集已取消": "Capture cancelled",
+  "解码已取消": "Decode cancelled",
+  "正在取消…": "Cancelling…",
 };
