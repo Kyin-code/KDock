@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.88 -->
+## v0.3.88
+
+### 修复
+
+- fix(agent): keep Talk readable on compact and high-resolution displays
+
+### Dependencies
+
+- Update kdock-core to 0.3.88.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.87 -->
 ## v0.3.87
 
