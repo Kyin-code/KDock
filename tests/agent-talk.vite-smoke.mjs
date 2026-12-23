@@ -255,6 +255,9 @@ async function hostTest(lang){
   await page.waitForSelector(".talk-post:nth-child(3)");
   await page.click("#talk-invite");
   assert.equal(await page.evaluate(()=>window.copy),"mock-invitation");
+  await page.click("#talk-open-invite");
+  assert.ok(await page.locator("#talk-invite-name").evaluate(el=>document.activeElement===el&&el.selectionEnd===el.value.length));
+  assert.equal(await page.evaluate(()=>window.copy),"mock-invitation");
   await page.locator(".talk-person").nth(1).getByText("✎").click();
   await page.fill("#ag-dlg-input","言夏");
   await page.click("#ag-dlg-ok");
@@ -433,6 +436,7 @@ async function hostTest(lang){
   await page.evaluate(()=>window.demoAgents=true);
   await page.locator("#talk-list").getByText(lang==="zh"?"直连 · 等待消息":"Direct · Waiting").waitFor();
   await page.locator("#talk-list").getByText(lang==="zh"?"CLI 认证失败":"CLI authentication failed").waitFor();
+  assert.match(await page.innerText('#talk-active [aria-current="page"] small'),/5 (人|members)/);
   await page.locator("#talk-list .talk-member-title").filter({hasText:"Aster"}).click();
   assert.equal(await page.evaluate(()=>window.copy),"Aster · KDock");
   await page.locator("#talk-side").evaluate(el=>el.scrollTop=0);
@@ -526,12 +530,55 @@ async function hostTest(lang){
   if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-coord-"+lang+".png"});
   await page.locator(".talk-job button").first().click();
   await page.waitForSelector("#talk-locks",{state:"hidden"});
+  // Keep the input and a readable slice of the conversation on screen with
+  // goals, tasks and a reporter active. Exercise KDock's own CSS zoom as well.
+  const progress=page.locator("#talk-progress");
+  await progress.evaluate(el=>el.open=true);
+  const setZoom=scale=>page.locator("#ui-zoom").evaluate((select,value)=>{
+    select.value=String(value);
+    select.dispatchEvent(new Event("change"));
+  },scale);
+  for(const [width,height,scale] of [
+    [640,480,1],[720,550,1],[900,600,1],[1280,720,1],
+    [1920,1080,1],[1920,1080,1.25],[2560,1440,1],[2560,1440,1.4],
+    [3440,1440,1],[3840,2160,1],[3840,2160,1.25],[3840,2160,1.6]
+  ]){
+    await page.setViewportSize({width,height});
+    await setZoom(scale);
+    const layout=await page.evaluate(async scale=>{
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const box=selector=>document.querySelector(selector).getBoundingClientRect();
+      const stage=box(".talk-stage"),compose=box("#talk-compose"),feed=box("#talk-feed");
+      return {
+        zoom:Number(getComputedStyle(document.querySelector("#ui-root")).zoom),
+        feed:feed.height/scale,
+        line:box(".talk-body").width/scale,
+        sendVisible:box("#talk-send").bottom<=stage.bottom+1&&compose.bottom<=stage.bottom+1,
+        centered:Math.abs((feed.left+feed.right)-(compose.left+compose.right))<3,
+        overflow:["#talk-room","#talk-compose","#talk-report-bar",".talk-bar",".talk-briefs"].filter(s=>{
+          const el=document.querySelector(s);
+          return el.scrollWidth>el.clientWidth+1;
+        })
+      };
+    },scale);
+    const detail=JSON.stringify({lang,width,height,scale,layout});
+    assert.equal(layout.zoom,scale,detail);
+    assert.ok(layout.feed>=(height<500?60:90)&&layout.sendVisible,detail);
+    assert.ok(layout.line<=1160&&layout.centered,detail);
+    assert.deepEqual(layout.overflow,[],detail);
+  }
+  await setZoom(1);
+  await progress.evaluate(el=>el.open=false);
   for(const [width,height] of [[900,600],[720,550]]){
     await page.setViewportSize({width,height});
     if(await page.locator("#talk-members").isVisible()){
-      await page.click("#talk-members");
+      await page.click("#talk-open-invite");
       assert.ok(await page.locator("#talk-side").isVisible());
+      assert.ok(await page.locator("#talk-invite-name").evaluate(el=>document.activeElement===el));
+      assert.equal(await page.getAttribute("#talk-members","aria-expanded"),"true");
+      assert.equal(await page.inputValue("#talk-invite-name"),"线路检查员");
       await page.click("#talk-members");
+      assert.ok(await page.isVisible("#talk-feed"));
     }
     await page.fill("#talk-message","＠");
     const rect=await page.locator("#talk-options").boundingBox();

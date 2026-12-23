@@ -193,7 +193,8 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         <header class="talk-bar">
           <div class="talk-heading"><small id="talk-project-label"></small><h2 id="talk-heading"></h2></div>
           <button type="button" id="talk-approvals" class="btn small" hidden></button>
-          <button id="talk-invite" class="btn small">${t("复制邀请链接","Copy invite")}</button>
+          <button type="button" id="talk-open-invite" class="btn small primary" aria-controls="talk-direct">${t("邀请 Agent","Invite agent")}</button>
+          <button id="talk-invite" class="btn small" title="${t("复制访客链接，由访客自行取名","Copy a guest link. Guests choose their own name.")}">${t("复制访客链接","Copy guest link")}</button>
           <button id="talk-members" class="btn small" aria-expanded="false">${t("成员","People")}</button>
           <button id="talk-close" class="btn small">${t("归档","Archive")}</button>
         </header>
@@ -219,15 +220,17 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
             <select id="talk-focus" title="${t("只改变阅读视图，其他人的发言仍显示摘要","Local display only. Other messages keep previews.")}" aria-label="${t("关注成员","Follow member")}"></select>
           </div>
           <small id="talk-audience" hidden></small>
-          <details id="talk-progress" hidden>
-            <summary id="talk-progress-title"></summary>
-            <p id="talk-objective-view"></p>
-            <p id="talk-proposal"></p>
-          </details>
-          <details id="talk-jobs" hidden>
-            <summary id="talk-jobs-title"></summary>
-            <div id="talk-job-list"></div>
-          </details>
+          <div class="talk-briefs">
+            <details id="talk-progress" hidden>
+              <summary id="talk-progress-title"></summary>
+              <p id="talk-objective-view"></p>
+              <p id="talk-proposal"></p>
+            </details>
+            <details id="talk-jobs" hidden>
+              <summary id="talk-jobs-title"></summary>
+              <div id="talk-job-list"></div>
+            </details>
+          </div>
           <div id="talk-report-bar" hidden>
             <strong id="talk-report-label"></strong>
             <button id="talk-report-ask" class="btn small">${t("请汇总","Request update")}</button>
@@ -322,7 +325,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
             </details>
             <details id="talk-locks" hidden><summary id="talk-lock-title"></summary><div id="talk-lock-list"></div></details>
           </section>
-          <section class="talk-direct">
+          <section class="talk-direct" id="talk-direct">
             <h3>${t("邀请正在对话的 Agent","Invite an active agent")}</h3>
             <p>${t("将整段邀请发给本机 Agent。支持改名的客户端可在加入后将当前对话设为下方标题。","Send the full invite to a local agent. It asks the agent to use the title below for this chat if supported.")}</p>
             <label for="talk-invite-name">${t("入场名字","Display name on join")}</label>
@@ -489,12 +492,18 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       $("members").setAttribute("aria-expanded",String(open));
       $("members").textContent=open?t("讨论","Chat"):t("成员","People");
     };
+    $("open-invite").onclick=()=>{
+      if(!$("side").getClientRects().length)$("members").click();
+      inviteName.focus({preventScroll:true});
+      inviteName.select();
+      $("direct").scrollIntoView({block:"center",inline:"nearest"});
+    };
     $("invite").onclick=async()=>{
       try {
         const url=await request("invite");
         if(!session.active())return;
         await navigator.clipboard.writeText(url);
-        toast(t("已复制本机邀请链接，请只发给可信成员。","Local invite copied. Share with trusted members only."));
+        toast(t("已复制访客链接，请只发给可信成员。","Guest link copied. Share with trusted members only."));
       } catch {toast(t("未能复制邀请链接。","Could not copy the invite."));}
     };
     function copyMcp(prompt){
@@ -644,7 +653,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         dismissTask();
         $("progress").open=false;
         $("jobs").open=true;
-        $("job-list").scrollTop=0;
+        $("jobs").scrollTop=0;
       }else if(files.length){
         $("locks").open=true;
       }
@@ -732,7 +741,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     const signature=JSON.stringify([jobs,state.speaker]);
     if(jobKey===signature)return;
     jobKey=signature;
-    const scroll=$("job-list").scrollTop;
+    const scroll=$("jobs").scrollTop;
     $("job-list").replaceChildren(...[...jobs].reverse().map(j=>{
       const row=node("div","talk-job","");
       row.dataset.owner=j.owner;
@@ -746,7 +755,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       else row.append(button(t("再派发","Reassign"),()=>dispatch(j.brief,j.files,[j.owner]),!!state.speaker));
       return row;
     }));
-    $("job-list").scrollTop=scroll;
+    $("jobs").scrollTop=scroll;
   }
   function caption(member){
     if(member.kind==="host")return t("主持人","Host");
@@ -994,6 +1003,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     state={...data,messages:posts};
     // Mark only the main timeline actually read at the bottom.
     if(peopleChanged){
+      session.updateCount(data.members.length);
       for(const member of data.members){
         const key=member.name.toLowerCase();
         if(reserved.has(key)){

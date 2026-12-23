@@ -47,7 +47,7 @@ export function mountRooms(root, context, mountPage) {
   const send=(op,params={})=>invoke("agent_talk",{request:{op,...params}});
   const el=id=>root.querySelector("#talk-"+id);
   const drafts=new Map(), reads=createRoomReadState();
-  let page, rooms=[], selected="", initialized=false, switching=false;
+  let page, rooms=[], selected="", selectedCount, initialized=false, switching=false;
   let language, timer, polling=false, sequence=0, lastList=0, signature;
 
   function draw(){
@@ -92,6 +92,9 @@ export function mountRooms(root, context, mountPage) {
 
   function list(){
     const unread=reads.unread;
+    // The open room gets member updates more often than the directory.
+    const current=rooms.find(r=>r.roomId===selected);
+    if(current && selectedCount!=null)current.count=selectedCount;
     const key=JSON.stringify([selected,rooms.map(r=>[r.roomId,r.topic,r.project,r.archived,r.count,r.running,unread(r)])]);
     if(key===signature)return;
     signature=key;
@@ -175,8 +178,14 @@ export function mountRooms(root, context, mountPage) {
     pane.className="talk-page";
     el("pane").replaceChildren(pane);
     const id=selected=data?.roomId||"";
+    selectedCount=data?.members?.length;
     page=mountPage(pane,context,{
       data,id,draft:drafts.get(id),
+      updateCount:count=>{
+        if(id!==selected||!pane.isConnected||selectedCount===count)return;
+        selectedCount=count;
+        list();
+      },
       active:()=>pane.isConnected&&selected===id,
       seen:last=>{
         if(!id || id!==selected || !pane.isConnected || root.hidden || document.hidden || !document.hasFocus())return;
