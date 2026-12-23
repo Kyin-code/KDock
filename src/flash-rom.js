@@ -49,22 +49,41 @@ function romAddress(value, english) {
   return raw;
 }
 
+function romPort(value, english) {
+  const raw = String(value ?? "");
+  if (/^-|[\s\x00-\x1f\x7f-\x9f]/.test(raw)) throw new Error(local(english, "无效的端口名称", "Invalid port name"));
+  return raw;
+}
+
+function romFile(value, english) {
+  const raw = String(value ?? "");
+  // Keep spaces inside a single file argument, never discard leading bytes.
+  if (raw !== raw.trim() || /^-|[\x00-\x1f\x7f-\x9f\u2028\u2029]/.test(raw)) {
+    throw new Error(local(english, "无效的固件文件名", "Invalid firmware file name"));
+  }
+  return raw;
+}
+
+function romBaud(value, english) {
+  if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(Number(value)) || Number(value) < 1) {
+    throw new Error(local(english, "无效波特率", "Invalid baud rate"));
+  }
+  return Number(value);
+}
+
 function stm32Common(o) {
   const uart = o.tool === "stm32uart";
-  const selected = String(o.port || "").trim();
-  const port = uart ? selected : String(o.dfuPort || (/^usb/i.test(selected) ? selected : "USB1")).trim().toUpperCase();
+  const selected = romPort(o.port, o.english);
+  const port = uart ? selected : romPort(o.dfuPort || (/^usb/i.test(selected) ? selected : "USB1"), o.english).toUpperCase();
   if (uart && !port) throw new Error(local(o.english, "STM32 UART ROM 需要选择串口", "Select a UART port"));
   if (!uart && !/^USB[1-9]\d*$/.test(port)) throw new Error(local(o.english, "请选择有效的 DFU 端口", "Select a valid DFU port"));
   const args = ["-c", "port=" + port];
   if (uart) {
-    if (o.baud) {
-      if (!Number.isSafeInteger(Number(o.baud)) || Number(o.baud) <= 0) throw new Error(local(o.english, "无效波特率", "Invalid baud rate"));
-      args.push("br=" + Number(o.baud));
-    }
+    if (o.baud != null && o.baud !== "") args.push("br=" + romBaud(o.baud, o.english));
     args.push(o.parity === "NONE" ? "P=NONE" : "P=EVEN");
   }
-  const file = String(o.file || "").trim();
   if (o.action === "flash" || o.action === "verify") {
+    const file = romFile(o.file, o.english);
     if (!file) throw new Error(local(o.english, "先选择固件文件", "Select a firmware file"));
     args.push(o.action === "flash" ? "-w" : "-v", file);
     if (/\.bin$/i.test(file)) args.push(romAddress(o.addr === "" ? "0x08000000" : o.addr ?? "0x08000000", o.english));
@@ -77,10 +96,9 @@ function stm32Common(o) {
 }
 
 function espArgs(o) {
-  const port = String(o.port || "").trim();
+  const port = romPort(o.port, o.english);
   if (!port) throw new Error(local(o.english, "ESP ROM 烧录需要选择串口", "Select an ESP serial port"));
-  const baud = Number(o.baud || 460800);
-  if (!Number.isSafeInteger(baud) || baud <= 0) throw new Error(local(o.english, "无效波特率", "Invalid baud rate"));
+  const baud = o.baud == null || o.baud === "" ? 460800 : romBaud(o.baud, o.english);
   const args = ["--port", port, "--baud", String(baud)];
   if (o.action === "erase") return [...args, "erase_flash"];
   if (o.action === "reset") return [...args, "run"];
@@ -89,7 +107,7 @@ function espArgs(o) {
   const images = o.images?.length ? o.images : [{ addr: o.addr || "0x0", file: o.file }];
   const offsets = new Set();
   for (const image of images) {
-    const file = String(image?.file || "").trim();
+    const file = romFile(image?.file, o.english);
     if (!file || !/\.bin$/i.test(file)) throw new Error(local(o.english, "ESP ROM 烧录只接受 .bin 文件", "ESP ROM requires .bin files"));
     const addr = romAddress(image.addr ?? image.offset, o.english);
     if (offsets.has(Number(addr))) throw new Error(local(o.english, "镜像偏移重复", "Duplicate image offset"));

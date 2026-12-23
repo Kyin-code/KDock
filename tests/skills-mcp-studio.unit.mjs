@@ -68,6 +68,11 @@ assert.equal(single.servers[0].id, "fetch");
 const bad = parseMcpImportJson("{ broken");
 assert.ok(bad.error.length > 0);
 assert.equal(bad.servers.length, 0);
+for (const text of ['{"token": ZZZfake42}', "ZZZfake42", '{"ZZZfake42": }']) {
+  const parsed = parseMcpImportJson(text);
+  assert.deepEqual(parsed.servers, []);
+  assert.match(parsed.error, /^Invalid JSON(?: · position \d+)?$/);
+}
 
 // 5. Escaped scalars must not accumulate quoting over repeated edits.
 for (const description of [
@@ -278,6 +283,8 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
     let raw = "\uFEFF---\r\nname: same\r\ntags: [one, two]\r\n---\r\n\r\nBody  \r\n";
     const servers = [{ id: "same", url: "https://a.test" }];
     const handshake = pending(), tools = pending();
+    const reflected = "qZ + § + fakeAuthPrivate + fakeBasicPrivate";
+    let failProbe = false;
     let toolsCalls = 0;
     const studio = createSkillsMcpStudio({
       getLang: () => "en", getCurrentWorkspace: () => "A", getGlobalSkills: () => globalSkills,
@@ -292,6 +299,11 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
         if (cmd === "agent_skills_workspace") return workspaceRequests.shift()?.promise || [{ slug: "same", source: args.workspace }];
         if (cmd === "agent_skill_read") { reads.push(args); return raw; }
         if (cmd === "agent_skill_save") writes.push(args);
+        if (cmd === "mcp_test" && args.id === "privacy") {
+          if (failProbe) throw Error("Probe failed " + reflected);
+          return "Probe OK " + reflected;
+        }
+        if (cmd === "mcp_tools" && args.id === "privacy") return [{ name: "demo", description: reflected }];
         if (cmd === "mcp_test") return handshake.promise;
         if (cmd === "mcp_tools") { toolsCalls++; return tools.promise; }
         return "";
@@ -465,9 +477,66 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
     tools.resolve([{ name: "stale-tool" }]);
     await second;
     assert.equal(notices.length, before);
+
+    // 25. Names and route hints remain usable, but the DOM and tooltips
+    // outside the edit controls must not contain credentials or CLI values.
+    const remote = {
+      id: "remote", url: "https://testuser:passXYZ@api.example.test/mcp?key=keyXYZ&token=tokenXYZ#fragXYZ",
+      headers: { Authorization: "Bearer headerXYZ" },
+    };
+    const localServer = {
+      id: "local", command: "node", args: ["server.js", "--token", "argXYZ", "--password=cliXYZ"],
+      env: { ACCESS: "envXYZ" },
+    };
+    servers.push(remote, localServer);
+    studio.onMcpsUpdated();
+    const [remoteCard, localCard] = cards.slice(-2);
+    const sensitive = /testuser|passXYZ|keyXYZ|tokenXYZ|fragXYZ|headerXYZ|argXYZ|cliXYZ|envXYZ/;
+    for (const card of [remoteCard, localCard]) {
+      assert.doesNotMatch(card.innerHTML, sensitive);
+      for (const [, title] of card.innerHTML.matchAll(/title="([^"]*)"/g)) assert.doesNotMatch(title, sensitive);
+    }
+    assert.match(remoteCard.innerHTML, /api\.example\.test\/mcp/);
+    assert.match(localCard.innerHTML, /node/);
+    // 26. Both successful and failed probes may echo credentials without the scheme.
+    servers.push({
+      id: "privacy", url: "https://user:qZ@example.test/mcp", env: { PASSWORD: "§" },
+      headers: { Authorization: "Bearer fakeAuthPrivate", Other: "Basic fakeBasicPrivate" },
+    });
+    studio.onMcpsUpdated();
+    const leaked = /qZ|§|fakeAuthPrivate|fakeBasicPrivate/;
+    for (const fail of [false, true]) {
+      failProbe = fail;
+      await cards.at(-1).querySelector(".act-test").onclick();
+      const html = cards.at(-1).innerHTML;
+      assert.match(html, fail ? /Probe failed/ : /Probe OK/);
+      assert.doesNotMatch(html, leaked);
+      assert.doesNotMatch(notices.at(-1), leaked);
+      assert.match(notices.at(-1), /•••/);
+      for (const [, title] of html.matchAll(/title="([^"]*)"/g)) assert.doesNotMatch(title, leaked);
+    }
+
+    // 27. A syntax error must never copy the invalid fragment to preview or toast.
+    get("mp-btn-json").onclick();
+    const json = get("mp-json-input");
+    json.value = '{"secret": ZZZfake42}';
+    json.oninput();
+    assert.match(get("mp-json-preview").innerHTML, /Invalid JSON/);
+    assert.doesNotMatch(get("mp-json-preview").innerHTML, /ZZZfake42/);
+    await get("mp-json-save").onclick();
+    assert.match(notices.at(-1), /^Invalid JSON(?: · position \d+)?$/);
+    json.value = JSON.stringify({ mcpServers: { remote, local: localServer } });
+    json.oninput();
+    assert.match(get("mp-json-preview").innerHTML, /api\.example\.test/);
+    assert.doesNotMatch(get("mp-json-preview").innerHTML, sensitive);
+    assert.match(json.value, /passXYZ/);
+    remoteCard.querySelector(".act-edit").onclick();
+    assert.match(get("mcp-studio-root").innerHTML, /passXYZ/);
+    localCard.querySelector(".act-edit").onclick();
+    assert.match(get("mcp-studio-root").innerHTML, /argXYZ/);
   } finally {
     if (previous === undefined) delete globalThis.document;
     else globalThis.document = previous;
   }
 }
-console.log(JSON.stringify({ ok: true, tests: 24 }));
+console.log(JSON.stringify({ ok: true, tests: 27 }));

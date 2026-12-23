@@ -151,6 +151,20 @@ assert.throws(() => prepareRomFlash({ ...esp, images: [esp.images[0], { file: "x
 assert.throws(() => prepareRomFlash({ ...esp, images: [{ file: "part.bin" }] }), /偏移/);
 assert.throws(() => prepareRomFlash({ ...esp, images: [{ file: "part.bin", addr: "-1" }] }), /偏移/);
 
+for (const plan of [serial, esp]) {
+  for (const baud of [0, "0", NaN, -1, "115200.5", "1e3", Infinity]) {
+    assert.throws(() => prepareRomFlash({ ...plan, baud }), /波特率/);
+  }
+  for (const port of [" COM2", "COM2 ", "COM 2", "--port", "COM\t5", "COM\n5", "COM\u00805", "COM\u00855", "COM\u009f5"]) {
+    assert.throws(() => prepareRomFlash({ ...plan, port }), /端口/);
+  }
+  for (const file of ["--erase.bin", " a.bin", "a.bin ", "a\tb.bin", "a\nb.bin", "\0a.bin", "a\u0085b.bin"]) {
+    assert.throws(() => prepareRomFlash({ ...plan, file, images: undefined }), /文件/);
+  }
+}
+assert.throws(() => prepareRomFlash({ ...esp, images: [{ addr: 0, file: "-p.bin" }] }), /文件/);
+assert.throws(() => prepareRomFlash({ tool: "stm32dfu", action: "erase", dfuPort: "USB1 " }), /端口/);
+
 console.log(JSON.stringify({
   ok: true,
   tools: [...Object.keys(FLASH_ROM_TOOLS)],

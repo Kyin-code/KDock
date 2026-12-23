@@ -109,7 +109,7 @@ export function fillCommand(input, text) {
 export async function confirmCommandSend(text, confirm) {
   const command = String(text ?? "").trim();
   if (!command) return false;
-  if (!/(?:^|[\s;&|/('"`])(?:reboot|shutdown|poweroff|halt|restart)(?:$|[\s;&|)'"`])/i.test(command)) return true;
+  if (!/(?:^|[\s;&|/('"`])(?:reboot|shutdown|poweroff|halt|restart|(?:tel)?init\s+0)(?:$|[\s;&|)'"`])/i.test(command)) return true;
   if (typeof confirm !== "function") return false;
   const en = globalThis.document?.documentElement?.dataset?.lang === "en";
   const answer = await confirm({

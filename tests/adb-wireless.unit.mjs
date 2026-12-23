@@ -5,6 +5,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   findAdbConnectService,
+  isAdbPairCode,
   normalizeAdbAddress,
   pairGuidFromText,
   parseAdbMdns,
@@ -39,6 +40,20 @@ assert.deepEqual(normalizeAdbAddress("192.168.1.33", 41053), {
   target: "192.168.1.33:41053",
 });
 assert.equal(normalizeAdbAddress("192.168.1.33").target, "");
+assert.equal(normalizeAdbAddress("[::1]:65535").port, 65535);
+assert.equal(normalizeAdbAddress("phone", 1).target, "phone:1");
+for (const bad of [0, -1, 65536, 65537, Infinity, NaN, "2.5", "5e3", "0x50", "", "abc"]) {
+  assert.equal(normalizeAdbAddress("phone", bad).target, "");
+  assert.equal(normalizeAdbAddress("phone:" + bad, 5555).target, "");
+}
+for (const address of ["-s:1", "phone:1:2", "::1:5555", "a b:100", "a/b:100"]) {
+  assert.equal(normalizeAdbAddress(address).target, "");
+}
+assert.deepEqual(parseAdbMdns(["demo _adb._tcp 127.0.0.1:65536", "demo _adb._tcp 127.0.0.1:55abc"]), []);
+assert.ok(isAdbPairCode("012345") && isAdbPairCode("000000"));
+for (const code of [123456, "12345", "1234567", "１２３４５６", "12345a", " 123456", "123456\n"]) {
+  assert.equal(isAdbPairCode(code), false);
+}
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const [main, html] = await Promise.all([
