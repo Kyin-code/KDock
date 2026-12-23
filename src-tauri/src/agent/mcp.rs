@@ -165,29 +165,34 @@ fn mcp_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(agent_dir(app)?.join("mcp.json"))
 }
 
-pub fn load(app: &AppHandle) -> Vec<McpServer> {
-    let Ok(text) = std::fs::read_to_string(mcp_path(app).unwrap_or_default()) else {
-        return Vec::new();
-    };
-    // 逐条解析：某一条写错了（少字段、类型不对）只丢那一条，
-    // 别让整个文件解析失败 —— 那样界面上会是"一条都没有"，很难查（踩过）。
-    let Ok(items) = serde_json::from_str::<Vec<Value>>(&text) else {
-        return Vec::new();
-    };
-    items
-        .into_iter()
-        .filter_map(|v| serde_json::from_value::<McpServer>(v).ok())
-        .collect()
+fn load_at(path: &std::path::Path) -> Result<Vec<McpServer>, String> {
+    // Reject a single invalid entry as well as a broken container. Silently
+    // filtering entries here would erase those servers on the next save.
+    let list: Vec<McpServer> = crate::atomic_file::read_json(path)?.unwrap_or_default();
+    if list.iter().any(|srv| srv.id.trim().is_empty()) {
+        return Err(format!("{} 存在空的服务标识，已保留原文件", path.display()));
+    }
+    Ok(list)
 }
 
-pub fn save(app: &AppHandle, list: &[McpServer]) -> Result<(), String> {
-    let path = mcp_path(app)?;
-    let text = serde_json::to_string_pretty(list).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("写 {} 失败: {e}", path.display()))
+pub fn load(app: &AppHandle) -> Result<Vec<McpServer>, String> {
+    load_at(&mcp_path(app)?)
 }
 
-pub fn find(app: &AppHandle, id: &str) -> Option<McpServer> {
-    load(app).into_iter().find(|s| s.id == id)
+fn edit_at(path: &std::path::Path, change: impl FnOnce(&mut Vec<McpServer>)) -> Result<(), String> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().map_err(|_| "MCP 配置锁不可用")?;
+    let mut list = load_at(path)?;
+    change(&mut list);
+    crate::atomic_file::write_json(path, &list)
+}
+
+pub fn edit(app: &AppHandle, change: impl FnOnce(&mut Vec<McpServer>)) -> Result<(), String> {
+    edit_at(&mcp_path(app)?, change)
+}
+
+pub fn find(app: &AppHandle, id: &str) -> Result<Option<McpServer>, String> {
+    Ok(load(app)?.into_iter().find(|s| s.id == id))
 }
 
 type WriteRequest = (Vec<u8>, std::sync::mpsc::SyncSender<Result<(), String>>);
@@ -891,6 +896,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn config_mutation_requires_intact_server_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        edit_at(&path, |items| {
+            items.push(serde_json::from_value(json!({"id":"one","command":"example"})).unwrap())
+        })
+        .unwrap();
+        assert_eq!(load_at(&path).unwrap().len(), 1);
+        for old in [
+            "[",
+            "{}",
+            r#"[{"id":"ok"},{"command":42}]"#,
+            r#"[{"id":"ok","args":"SYNTHETIC_SECRET"}]"#,
+        ] {
+            std::fs::write(&path, old).unwrap();
+            let err = edit_at(&path, |items| items.clear()).unwrap_err();
+            assert!(!err.contains("SYNTHETIC_SECRET"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        }
+    }
+
+    #[test]
     fn parses_remote_url_aliases_and_headers() {
         let srv: McpServer = serde_json::from_value(json!({
             "id": "exa",
@@ -977,7 +1004,13 @@ pub fn invalidate_cache() {
 ///      只要有一处字段/顺序不同，DeepSeek 的自动前缀缓存就从这里开始全部失效。
 ///      所以按"配置内容指纹 + 60 分钟"复用同一份，顺序也排死（按工具名排序）。
 pub fn all_tool_schemas_cached(app: &AppHandle) -> (Vec<Value>, bool) {
-    let servers = load(app);
+    let servers = match load(app) {
+        Ok(list) => list,
+        Err(e) => {
+            eprintln!("MCP 配置暂不可用：{e}");
+            return (Vec::new(), false);
+        }
+    };
     let key = serde_json::to_string(&servers).unwrap_or_default();
     if let Ok(g) = TOOLS_CACHE.lock() {
         if let Some((k, at, v)) = g.as_ref() {
@@ -1008,7 +1041,7 @@ pub fn all_tool_schemas_cached(app: &AppHandle) -> (Vec<Value>, bool) {
 
 /// 前端"测一测"用：返回一句人话
 pub fn describe(app: &AppHandle, id: &str) -> Result<String, String> {
-    let srv = find(app, id).ok_or("找不到这个 MCP 服务")?;
+    let srv = find(app, id)?.ok_or("找不到这个 MCP 服务")?;
     let (info, tools) = probe(&srv)?;
     let name = info
         .get("serverInfo")
@@ -1032,7 +1065,7 @@ pub fn call_by_full_name(
     workspace: &std::path::Path,
 ) -> Result<String, String> {
     let (sid, tool) = parse_tool_name(full).ok_or_else(|| format!("不是 MCP 工具名: {full}"))?;
-    let srv = find(app, &sid).ok_or_else(|| format!("没有配置 MCP 服务 {sid}"))?;
+    let srv = find(app, &sid)?.ok_or_else(|| format!("没有配置 MCP 服务 {sid}"))?;
     if !srv.enabled {
         return Err(format!("MCP 服务 {sid} 已停用"));
     }

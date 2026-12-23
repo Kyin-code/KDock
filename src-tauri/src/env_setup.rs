@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod inventory;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Exe,      // 在 PATH 或指定根目录里找可执行文件
@@ -155,8 +157,7 @@ pub fn default_env_dir() -> String {
 }
 
 /// 展开 %VAR%（环境变量 + 我们的 %ENVDIR%）。检测规则里到处都是这种占位。
-fn expand_vars(s: &str) -> String {
-    let envd = env_dir();
+fn expand_vars_in(s: &str, envd: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let bytes: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -165,7 +166,7 @@ fn expand_vars(s: &str) -> String {
             if let Some(j) = (i + 1..bytes.len()).find(|&k| bytes[k] == '%') {
                 let name: String = bytes[i + 1..j].iter().collect();
                 let val = if name.eq_ignore_ascii_case("ENVDIR") {
-                    Some(envd.clone())
+                    Some(envd.to_owned())
                 } else {
                     std::env::var(&name).ok().or_else(|| std::env::var(name.to_uppercase()).ok())
                 };
@@ -1199,6 +1200,10 @@ pub static ITEMS: &[Item] = &[
 /* ───────────────────────── 检测 ───────────────────────── */
 
 fn run_out_status(prog: &str, args: &[&str]) -> Option<(i32, String)> {
+    run_checked(prog, args).ok()
+}
+
+fn run_checked(prog: &str, args: &[&str]) -> std::io::Result<(i32, String)> {
     let mut c = Command::new(prog);
     c.args(args)
         .stdin(std::process::Stdio::null())
@@ -1209,11 +1214,11 @@ fn run_out_status(prog: &str, args: &[&str]) -> Option<(i32, String)> {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：别闪黑框
     }
-    let child = crate::process_guard::spawn(&mut c).ok()?;
-    let out = child.wait_with_output().ok()?;
+    let child = crate::process_guard::spawn(&mut c)?;
+    let out = child.wait_with_output()?;
     let mut s = crate::shell::decode(&out.stdout);
     s.push_str(&crate::shell::decode(&out.stderr));
-    Some((out.status.code().unwrap_or(-1), s))
+    Ok((out.status.code().unwrap_or(-1), s))
 }
 
 fn run_out(prog: &str, args: &[&str]) -> Option<String> {
@@ -1305,11 +1310,15 @@ fn path_roots() -> Vec<PathBuf> {
 
 /// 在 PATH + 额外根目录（含一层通配）里找 exe
 fn find_exe(name: &str, extra: &str) -> Option<PathBuf> {
+    find_exe_in(name, extra, &env_dir())
+}
+
+fn find_exe_in(name: &str, extra: &str, root: &str) -> Option<PathBuf> {
     for d in path_roots() {
         let p = d.join(name);
         if p.is_file() { return Some(p); }
     }
-    let extra = expand_vars(extra);
+    let extra = expand_vars_in(extra, root);
     for root in extra.split(';').filter(|s| !s.trim().is_empty()) {
         let p = Path::new(root).join(name);
         if p.is_file() { return Some(p); }
@@ -1356,8 +1365,8 @@ fn wild(pat: &str, s: &str) -> bool {
 
 /// 按通配串找文件 —— **跟着模式走**：某层目录名跟模式的对应段对不上就不进去。
 /// （早先那版是"每层都递归再看整条路径"，一条 *:\Program Files\x\y.exe 就能把整盘翻一遍。）
-fn glob_find(pat: &str, max_hits: usize) -> Vec<PathBuf> {
-    let norm = expand_vars(pat).replace('/', "\\");
+fn glob_find(pat: &str, max_hits: usize, root: &str) -> Vec<PathBuf> {
+    let norm = expand_vars_in(pat, root).replace('/', "\\");
     let parts: Vec<&str> = norm.split('\\').filter(|x| !x.is_empty()).collect();
     if parts.is_empty() { return Vec::new(); }
     // 第一段一般是盘符（可能是 "C:" 也可能是 "*:"）
@@ -1449,50 +1458,12 @@ fn reg_query(key: &str, value: &str) -> Option<String> {
     None
 }
 
-/// 整个 pip 环境一次取完（包名小写 → 版本）。
-///
-/// 为什么不逐个 `pip show`：一次扫描里有 5 个 pip 组件，每个组件还要试 3 个解释器，
-/// 最坏情况是 15 次进程启动（每次 100~300ms），扫描就直接多出好几秒。
-/// `pip list --format=freeze` 一次拿到全量，之后全是内存查找。
-static PIP_CACHE: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> =
-    std::sync::Mutex::new(None);
-
-fn pip_inventory() -> std::collections::HashMap<String, String> {
-    if let Ok(g) = PIP_CACHE.lock() {
-        if let Some(m) = g.as_ref() {
-            return m.clone();
-        }
-    }
-    let mut out = std::collections::HashMap::new();
-    // 三种解释器都试：python（装进 PATH 的）、py -3（官方启动器）、python3
-    for (prog, pre) in [("python.exe", &[][..]), ("py.exe", &["-3"][..]), ("python3.exe", &[][..])] {
-        let mut args: Vec<&str> = pre.to_vec();
-        args.extend(["-m", "pip", "list", "--format=freeze", "--disable-pip-version-check"]);
-        let Some(t) = run_out(prog, &args) else { continue };
-        // freeze 每行形如 `包名==版本`；没有 `==` 的行（警告、提示）直接跳过
-        for line in t.lines() {
-            if let Some((name, v)) = line.trim().split_once("==") {
-                let k = name.trim().to_lowercase().replace('_', "-");
-                if !k.is_empty() {
-                    out.insert(k, v.trim().to_string());
-                }
-            }
-        }
-        break;   // 第一个能跑通 pip 的解释器就够了
-    }
-    if let Ok(mut g) = PIP_CACHE.lock() {
-        *g = Some(out.clone());
-    }
-    out
+#[cfg(test)]
+fn scan_one(it: &Item, infs: &str) -> Value {
+    scan_one_in(it, infs, &env_dir(), &inventory::Packages::new())
 }
 
-/// 查一个 pip 包装没装，装了返回版本号（没装返回 None）
-fn pip_show(pkg: &str) -> Option<String> {
-    let key = pkg.trim().to_lowercase().replace('_', "-");
-    pip_inventory().get(&key).cloned()
-}
-
-pub fn scan_one(it: &Item, infs: &str) -> Value {
+fn scan_one_in(it: &Item, infs: &str, root: &str, packages: &inventory::Packages) -> Value {
     let mut path: Option<PathBuf> = None;
     let mut version: Option<String> = None;
     let mut detail = String::new();
@@ -1532,8 +1503,8 @@ pub fn scan_one(it: &Item, infs: &str) -> Value {
             }
             Kind::Pip => {
                 // 纯库组件（python-can / cantools / pymodbus）没有自己的 exe，只能问 pip。
-                // 用 `pip show` 而不是 import：import 会真的把库加载一遍（慢、还可能报错）。
-                if let Some(v) = pip_show(r.a) {
+                let name = r.a.trim().to_lowercase().replace('_', "-");
+                if let Some(v) = packages.get(&name) {
                     installed = true;
                     version = Some(v.clone());
                     detail = format!("pip {}", r.a);
@@ -1541,7 +1512,7 @@ pub fn scan_one(it: &Item, infs: &str) -> Value {
                 }
             }
             Kind::Exe => {
-                if let Some(p) = find_exe(r.a, r.b) {
+                if let Some(p) = find_exe_in(r.a, r.b, root) {
                     installed = true;
                     path = Some(p.clone());
                     detail = p.to_string_lossy().to_string();
@@ -1559,7 +1530,7 @@ pub fn scan_one(it: &Item, infs: &str) -> Value {
                 }
             }
             Kind::Glob => {
-                let hits = glob_find(r.a, 4);
+                let hits = glob_find(r.a, 4, root);
                 if let Some(p) = hits.first() {
                     installed = true;
                     path = Some(p.clone());
@@ -1688,56 +1659,47 @@ pub fn scan_one(it: &Item, infs: &str) -> Value {
     out
 }
 
-/// 扫描结果缓存（15 分钟）：装完 / 点"重新扫描"会清掉
-static SCAN_CACHE: std::sync::Mutex<Option<(std::time::Instant, Value)>> = std::sync::Mutex::new(None);
-
 #[tauri::command]
 pub async fn env_scan(
     app: tauri::AppHandle,
     force: Option<bool>,
     dir: Option<String>,
 ) -> Result<Value, String> {
-    // 前端把"安装目录"传进来：清单里那些 %ENVDIR% 规则要用它去找
-    if let Some(d) = dir.filter(|d| !d.trim().is_empty()) {
-        set_env_dir(&d);
-    }
-    // 清单长到 40+ 项后一次扫描要 1 秒出头 —— 丢到阻塞线程池，别卡 UI（首次运行检查也走它）
-    tauri::async_runtime::spawn_blocking(move || {
-        if !force.unwrap_or(false) {
-            if let Ok(g) = SCAN_CACHE.lock() {
-                if let Some((t, v)) = g.as_ref() {
-                    if t.elapsed().as_secs() < 900 {
-                        return Ok(v.clone());
-                    }
-                }
-            }
-        }
-        let v = env_scan_now(&app)?;
-        if let Ok(mut g) = SCAN_CACHE.lock() {
-            *g = Some((std::time::Instant::now(), v.clone()));
-        }
-        Ok(v)
-    })
-    .await
-    .map_err(|e| format!("后台扫描失败：{e}"))?
+    let root = dir
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(env_dir);
+    set_env_dir(&root);
+    let request = inventory::request(root, force.unwrap_or(false));
+    tauri::async_runtime::spawn_blocking(move || request(&app))
+        .await
+        .map_err(|e| format!("后台扫描失败：{e}"))?
 }
 
-fn env_scan_now(app: &tauri::AppHandle) -> Result<Value, String> {
+fn env_scan_now(app: &tauri::AppHandle, root: &str) -> Result<Value, String> {
     let infs = pnputil_infs();
-    // pip 包清单先一次性取好：清单里有 5 个 pip 组件，逐个 `pip show` 会重复启动进程
-    // （每次 100~300ms），这里是唯一会用到它的地方，提前预热后 scan_one 里全是内存查找。
-    if ITEMS.iter().any(|it| it.rules.iter().any(|r| r.kind == Kind::Pip)) {
-        let _ = pip_inventory();
-    }
-    let list: Vec<Value> = ITEMS.iter().map(|it| scan_one(it, &infs)).collect();
-    let missing: Vec<&str> = list.iter().filter(|x| x["required"] == json!(true) && x["installed"] == json!(false)).filter_map(|x| x["id"].as_str()).collect();
-    let outdated: Vec<&str> = list.iter().filter(|x| x["outdated"] == json!(true)).filter_map(|x| x["id"].as_str()).collect();
+    // Each real scan takes one fresh pip inventory shared only by its items.
+    let packages = inventory::packages(run_checked)?;
+    let list: Vec<Value> = ITEMS
+        .iter()
+        .map(|it| scan_one_in(it, &infs, root, &packages))
+        .collect();
+    let missing: Vec<&str> = list
+        .iter()
+        .filter(|x| x["required"] == json!(true) && x["installed"] == json!(false))
+        .filter_map(|x| x["id"].as_str())
+        .collect();
+    let outdated: Vec<&str> = list
+        .iter()
+        .filter(|x| x["outdated"] == json!(true))
+        .filter_map(|x| x["id"].as_str())
+        .collect();
     Ok(json!({
         "items": list,
         "missingRequired": missing,
         "outdated": outdated,
         "downloadDir": download_dir(app),
-        "envDir": if env_dir().is_empty() { default_env_dir() } else { env_dir() },
+        "envDir": root,
     }))
 }
 
@@ -2131,14 +2093,13 @@ pub async fn env_install(
         let d = env_dir();
         if d.trim().is_empty() { default_env_dir() } else { d }
     });
+    let _installing = inventory::Installing::begin();
     set_env_dir(&target);          // 后面的检测规则（%ENVDIR%）按这个目录找
     emit(&app, it.id, "start", 0, &format!("准备安装 {}", it.name));
 
     if it.id == "wchlink" {
         let result = install_wchlink(&app, &target, dry, force.unwrap_or(false));
-        if let Ok(mut g) = SCAN_CACHE.lock() {
-            *g = None;
-        }
+
         emit(
             &app,
             it.id,
@@ -2523,8 +2484,7 @@ pub async fn env_install(
             }
         }
     };
-    if let Ok(mut g) = SCAN_CACHE.lock() { *g = None; }   // 装完让下次扫描重新跑
-    if let Ok(mut g) = PIP_CACHE.lock() { *g = None; }    // pip 包清单也要重取（刚装完的包才会出现）
+
     emit(&app, it.id, "done", 100, "完成");
     Ok(log)
 }
@@ -2798,13 +2758,13 @@ Original Name:      wchlinkwdm.inf
     #[test]
     #[ignore = "manual: needs Python with pip on this machine"]
     fn pip_inventory_finds_installed_packages() {
-        let inv = pip_inventory();
+        let inv = inventory::packages(run_checked).unwrap();
         assert!(inv.len() > 5, "pip 清单应当有内容，实际 {} 条", inv.len());
         assert!(
-            pip_show("pip").is_some(),
+            inv.contains_key("pip"),
             "pip 自己一定在清单里（扫描链路可能没走通）"
         );
-        assert!(pip_show("definitely-not-a-real-package-xyz").is_none());
+        assert!(!inv.contains_key("definitely-not-a-real-package-xyz"));
     }
 }
 

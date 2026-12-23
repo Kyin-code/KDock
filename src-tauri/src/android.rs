@@ -70,7 +70,8 @@ fn adb_run(args: &[&str], timeout_ms: u64) -> Result<(i32, String, String), Stri
             None => {
                 if t0.elapsed().as_millis() as u64 > timeout_ms {
                     crate::process_guard::terminate_tree(&mut child);
-                    return Err(format!("adb 命令超时（{} ms）：adb {}", timeout_ms, args.join(" ")));
+                    // Arguments can contain a pairing code or private shell input.
+                    return Err(format!("adb 命令超时（{timeout_ms} ms）"));
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
@@ -81,12 +82,19 @@ fn adb_run(args: &[&str], timeout_ms: u64) -> Result<(i32, String, String), Stri
     Ok((code, String::from_utf8_lossy(&so).to_string(), String::from_utf8_lossy(&se).to_string()))
 }
 
-fn sdev(serial: &str) -> Vec<String> {
-    if serial.trim().is_empty() {
-        vec![]
-    } else {
-        vec!["-s".into(), serial.trim().into()]
+fn device_serial(serial: &str) -> Result<&str, String> {
+    let serial = serial.trim();
+    if serial.is_empty()
+        || serial.starts_with('-')
+        || serial.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("请先明确选择设备序列号".into());
     }
+    Ok(serial)
+}
+
+fn sdev(serial: &str) -> Result<Vec<String>, String> {
+    Ok(vec!["-s".into(), device_serial(serial)?.into()])
 }
 
 /// adb 在不在、版本是多少
@@ -145,14 +153,47 @@ pub fn adb_devices() -> Result<Vec<Value>, String> {
 /// 把 "IP" / "IP:端口" 拼成 adb 要的 target（默认 5555）
 fn adb_target(host: &str, port: Option<u16>, def_port: u16) -> Result<String, String> {
     let h = host.trim();
-    if h.is_empty() {
-        return Err("要填设备地址（IP 或 IP:端口）".into());
+    let invalid = "设备端口必须是 1 到 65535 的整数";
+    if h.is_empty() || h.starts_with('-') || h.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("要填有效的设备地址（IP 或 IP:端口）".into());
     }
-    if h.contains(':') {
-        Ok(h.to_string())
+    if port == Some(0) {
+        return Err(invalid.into());
+    }
+    let (address, embedded) = if h.starts_with('[') {
+        let (ip, rest) = h.split_once(']').ok_or("IPv6 地址缺少右方括号")?;
+        ip[1..]
+            .parse::<std::net::Ipv6Addr>()
+            .map_err(|_| "IPv6 地址无效")?;
+        let suffix = if rest.is_empty() {
+            None
+        } else {
+            Some(rest.strip_prefix(':').ok_or(invalid)?)
+        };
+        (format!("{ip}]"), suffix)
+    } else if h.parse::<std::net::Ipv6Addr>().is_ok() {
+        (format!("[{h}]"), None)
+    } else if let Some((name, suffix)) = h.split_once(':') {
+        if name.is_empty() {
+            return Err("设备地址为空".into());
+        }
+        (name.to_string(), Some(suffix))
     } else {
-        Ok(format!("{}:{}", h, port.unwrap_or(def_port)))
+        (h.to_string(), None)
+    };
+    let selected = if let Some(raw) = embedded {
+        if !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(invalid.into());
+        }
+        raw.parse::<u16>().map_err(|_| invalid)?
+    } else {
+        port.unwrap_or(def_port)
+    };
+    if selected == 0 {
+        return Err(invalid.into());
     }
+    Ok(format!("{address}:{selected}"))
 }
 
 fn device_state_for_serial(devices_output: &str, serial: &str) -> Option<String> {
@@ -187,7 +228,7 @@ pub fn adb_connect(host: String, port: Option<u16>) -> Result<Value, String> {
     let bad = ["failed", "cannot", "refused", "unable", "no route", "timed out"]
         .iter()
         .any(|k| low.contains(k));
-    if bad {
+    if code != 0 || bad {
         return Err(format!(
             "连 {target} 失败：{text}\n（Android 11+ 的无线调试要先在设备上打开「无线调试」，\
              用设备上显示的配对码在这里先配对；配对端口和连接端口不是同一个）"
@@ -195,7 +236,7 @@ pub fn adb_connect(host: String, port: Option<u16>) -> Result<Value, String> {
     }
     let mut state = String::new();
     for _ in 0..10 {
-        if let Ok((_, devices, _)) = adb_run(&["devices"], 8_000) {
+        if let Ok((0, devices, _)) = adb_run(&["devices"], 8_000) {
             state = device_state_for_serial(&devices, &target).unwrap_or_default();
             if state == "device" {
                 break;
@@ -216,19 +257,30 @@ pub fn adb_connect(host: String, port: Option<u16>) -> Result<Value, String> {
 #[tauri::command]
 pub fn adb_pair(host: String, port: Option<u16>, code: String) -> Result<Value, String> {
     let target = adb_target(&host, port, 0)?;
-    if target.ends_with(":0") {
-        return Err("配对待填设备上显示的「IP 地址和端口」（形如 192.168.1.37:37000）".into());
+    validate_pairing_code(&code)?;
+    let (exit, out, err) = adb_run(&["pair", &target, &code], 60_000)?;
+    pair_result(&target, exit, &out, &err)
+}
+
+fn validate_pairing_code(code: &str) -> Result<(), String> {
+    if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("配对码必须恰好为 6 位半角数字".into());
     }
-    let c = code.trim();
-    if c.is_empty() {
-        return Err("配对要填设备上显示的 6 位配对码".into());
+    Ok(())
+}
+
+fn pair_result(target: &str, exit: i32, out: &str, err: &str) -> Result<Value, String> {
+    let confirmed = out.lines().chain(err.lines()).any(|line| {
+        let line = line.trim().to_ascii_lowercase();
+        line == "successfully paired" || line.starts_with("successfully paired to ")
+    });
+    // Neither stream is safe to return; adb may echo its command line.
+    if exit != 0 || !confirmed || adb_failure(out) || adb_failure(err) {
+        return Err(format!(
+            "配对 {target} 未成功（退出码 {exit}），请核对配对端口、配对码和设备状态"
+        ));
     }
-    let (exit, out, err) = adb_run(&["pair", &target, c], 60_000)?;
-    let text = format!("{}{}", out.trim(), err.trim());
-    if !text.to_lowercase().contains("successfully paired") {
-        return Err(format!("配对 {target} 失败：{text}"));
-    }
-    Ok(json!({ "target": target, "code": exit, "text": text }))
+    Ok(json!({"target":target,"code":exit,"text":"配对成功"}))
 }
 
 fn adb_failure(text: &str) -> bool {
@@ -299,7 +351,7 @@ pub fn adb_disconnect(host: String, port: Option<u16>) -> Result<Value, String> 
 /// 跑一条 shell 命令（点一次跑一条，不是长连接）
 #[tauri::command]
 pub fn adb_shell(serial: String, cmd: String, timeout_ms: Option<u64>) -> Result<Value, String> {
-    let mut args = sdev(&serial);
+    let mut args = sdev(&serial)?;
     args.push("shell".into());
     args.push(cmd.clone());
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
@@ -310,7 +362,7 @@ pub fn adb_shell(serial: String, cmd: String, timeout_ms: Option<u64>) -> Result
 /// 本机 → 设备
 #[tauri::command]
 pub fn adb_push(serial: String, local: String, remote: String) -> Result<Value, String> {
-    let mut args = sdev(&serial);
+    let mut args = sdev(&serial)?;
     args.extend(["push".into(), local.clone(), remote.clone()]);
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a, 10 * 60_000)?;
@@ -323,7 +375,7 @@ pub fn adb_push(serial: String, local: String, remote: String) -> Result<Value, 
 /// 设备 → 本机
 #[tauri::command]
 pub fn adb_pull(serial: String, remote: String, save_to: String) -> Result<Value, String> {
-    let mut args = sdev(&serial);
+    let mut args = sdev(&serial)?;
     args.extend(["pull".into(), remote.clone(), save_to.clone()]);
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a, 10 * 60_000)?;
@@ -337,7 +389,7 @@ pub fn adb_pull(serial: String, remote: String, save_to: String) -> Result<Value
 /// 装 APK
 #[tauri::command]
 pub fn adb_install(serial: String, apk: String, reinstall: Option<bool>) -> Result<Value, String> {
-    let mut args = sdev(&serial);
+    let mut args = sdev(&serial)?;
     args.push("install".into());
     if reinstall.unwrap_or(false) {
         args.push("-r".into());
@@ -352,7 +404,7 @@ pub fn adb_install(serial: String, apk: String, reinstall: Option<bool>) -> Resu
 /// 卸 App
 #[tauri::command]
 pub fn adb_uninstall(serial: String, pkg: String) -> Result<Value, String> {
-    let mut args = sdev(&serial);
+    let mut args = sdev(&serial)?;
     args.extend(["uninstall".into(), pkg.clone()]);
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a, 120_000)?;
@@ -363,7 +415,7 @@ pub fn adb_uninstall(serial: String, pkg: String) -> Result<Value, String> {
 /// 装没装某个包 / 列出第三方包（简版包管理）
 #[tauri::command]
 pub fn adb_packages(serial: String, filter: Option<String>) -> Result<Vec<String>, String> {
-    let mut args = sdev(&serial);
+    let mut args = sdev(&serial)?;
     args.extend(["shell".into(), "pm list packages -3".into()]);
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (_, out, err) = adb_run(&a, 30_000)?;
@@ -471,6 +523,7 @@ fn replace_mirror(active: &mut Option<Arc<AtomicBool>>, stop: Arc<AtomicBool>) {
 
 #[cfg(windows)]
 fn begin_mirror(serial: &str) -> Result<(u64, Arc<AtomicBool>), String> {
+    device_serial(serial)?;
     let stop = Arc::new(AtomicBool::new(false));
     let session = {
         let mut active = MIR_STOP.lock().expect("mirror mutex");
@@ -494,9 +547,9 @@ fn begin_mirror(serial: &str) -> Result<(u64, Arc<AtomicBool>), String> {
 
 /// 抓一帧（PNG 字节）
 fn screencap(serial: &str, timeout_ms: u64, stop: Option<&AtomicBool>) -> Result<Vec<u8>, String> {
+    let mut args = sdev(serial)?;
     let exe = adb_path()?;
     let mut c = std::process::Command::new(exe);
-    let mut args = sdev(serial);
     args.extend(["exec-out".into(), "screencap -p".into()]);
     c.args(&args)
         .stdin(std::process::Stdio::null())
@@ -705,7 +758,7 @@ pub fn adb_input(
             ))
         }
     };
-    let mut args = sdev(&serial);
+    let mut args = sdev(&serial)?;
     args.push("shell".into());
     args.push(cmd.clone());
     let a2: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
@@ -767,14 +820,13 @@ pub async fn adb_scrcpy_run(serial: String, args: Option<String>) -> Result<Valu
 }
 
 fn start_scrcpy(serial: String, args: Option<String>) -> Result<Value, String> {
+    let selected = sdev(&serial)?;
     let mut active = SCRCPY.lock().expect("scrcpy mutex");
     let exe = find_scrcpy().ok_or_else(|| {
         "没找到 scrcpy.exe。到「环境配置 → scrcpy」点一键安装（或者把 scrcpy 的 zip 丢进 <exe 同目录>\\drivers\\scrcpy\\ 再点一次）".to_string()
     })?;
     let mut c = std::process::Command::new(&exe);
-    if !serial.trim().is_empty() {
-        c.args(["-s", serial.trim()]);
-    }
+    c.args(selected);
     if let Some(a) = args.filter(|a| !a.trim().is_empty()) {
         for x in a.split_whitespace() {
             c.arg(x);
@@ -851,6 +903,69 @@ pub fn adb_scrcpy_state() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wireless_target_rejects_invalid_ports_in_both_forms() {
+        for host in [
+            "dev:0",
+            "dev:",
+            "dev:-1",
+            "dev:+1",
+            "dev:1.5",
+            "dev:65536",
+            "dev:９９",
+            "dev:1:2",
+            ":42",
+            "[::1]:0",
+            "[::1]:65537",
+            "[::1]:x",
+        ] {
+            assert!(adb_target(host, Some(42), 5555).is_err(), "{host}");
+        }
+        assert!(adb_target("dev", Some(0), 5555).is_err());
+        assert!(adb_target("dev", None, 0).is_err());
+        assert_eq!(adb_target("dev:1", None, 0).unwrap(), "dev:1");
+        assert_eq!(adb_target("dev", Some(65535), 0).unwrap(), "dev:65535");
+        assert_eq!(adb_target("[::1]:123", None, 0).unwrap(), "[::1]:123");
+        assert_eq!(adb_target("::1", None, 5555).unwrap(), "[::1]:5555");
+    }
+
+    #[test]
+    fn pairing_requires_six_ascii_digits_clean_exit_and_no_echo() {
+        for code in [
+            "",
+            "12345",
+            "1234567",
+            "１２３４５６",
+            "12345a",
+            " 012345",
+            "012345 ",
+        ] {
+            assert!(validate_pairing_code(code).is_err());
+        }
+        validate_pairing_code("012345").unwrap();
+        let success = "Successfully paired to dev:1 [guid=012345]";
+        let result = pair_result("dev:1", 0, success, "").unwrap();
+        assert!(!result.to_string().contains("012345"));
+        for (code, out, err) in [
+            (1, success, ""),
+            (0, success, "error: 012345"),
+            (0, "unsuccessfully paired", ""),
+            (0, "", "012345"),
+        ] {
+            assert!(!pair_result("dev:1", code, out, err)
+                .unwrap_err()
+                .contains("012345"));
+        }
+    }
+
+    #[test]
+    fn device_actions_never_fall_back_to_default_serial() {
+        for serial in ["", "  ", "\t", "-d", "a\nb"] {
+            assert!(sdev(serial).is_err());
+        }
+        assert_eq!(sdev(" dev:5555 ").unwrap(), ["-s", "dev:5555"]);
+    }
 
     #[test]
     fn package_actions_need_explicit_success_and_clean_exit() {

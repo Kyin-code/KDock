@@ -16,7 +16,7 @@ pub fn ssh_secret_set(app: AppHandle, id: String, password: String) -> Result<()
 
 #[tauri::command]
 pub fn ssh_secret_get(app: AppHandle, id: String) -> Result<Option<String>, String> {
-    Ok(store::secret_get(&app, &secret_name(&id)?))
+    store::secret_get(&app, &secret_name(&id)?)
 }
 
 #[tauri::command]

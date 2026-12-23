@@ -7,6 +7,7 @@ mod agent;
 mod agent_port;
 mod android;
 mod app_update;
+mod atomic_file;
 mod checksum;
 mod debug;
 mod desktop_ui;
@@ -2113,23 +2114,14 @@ pub(crate) fn ui_prefs_path(app: &AppHandle) -> Result<std::path::PathBuf, Strin
 
 /// 读界面偏好。没有文件（第一次跑这个版本）就返回空对象，让前端把现有选择写上来。
 #[tauri::command]
-fn ui_prefs_get(app: AppHandle) -> serde_json::Value {
-    ui_prefs_path(&app)
-        .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .filter(|v| v.is_object())
-        .unwrap_or_else(|| serde_json::json!({}))
+fn ui_prefs_get(app: AppHandle) -> Result<serde_json::Value, String> {
+    Ok(atomic_file::read_object(&ui_prefs_path(&app)?)?.unwrap_or_else(|| serde_json::json!({})))
 }
 
 /// 写界面偏好（先写临时文件再改名，写一半崩了不会把好文件弄坏）
 #[tauri::command]
 fn ui_prefs_set(app: AppHandle, prefs: serde_json::Value) -> Result<(), String> {
-    let path = ui_prefs_path(&app)?;
-    let text = serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("改名到 {} 失败: {e}", path.display()))
+    atomic_file::save_object(&ui_prefs_path(&app)?, &prefs)
 }
 
 /// 用户指定的输出/日志根目录。其余模块的 tool-output、分析日志、采集日志
@@ -4029,36 +4021,41 @@ pub(crate) fn stats_of_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<Sta
     })
 }
 
+static ARCHIVE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn write_session_pair(
     lines: &[LogLine],
     jsonl_text: &str,
     target_path: &std::path::Path,
     header: Option<&str>,
 ) -> Result<(), String> {
-    if let Some(parent) = target_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("创建目录失败 {}: {e}", parent.display()))?;
-        }
-    }
+    let _guard = ARCHIVE_WRITE.lock().map_err(|_| "归档锁不可用")?;
+    write_session_pair_locked(lines, jsonl_text, target_path, header)
+}
+
+fn write_session_pair_locked(
+    lines: &[LogLine],
+    jsonl_text: &str,
+    target_path: &std::path::Path,
+    header: Option<&str>,
+) -> Result<(), String> {
+    let readable = format_session_readable_log(lines, header);
     let ext = target_path
         .extension()
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     if ext == "log" || ext == "txt" {
-        let readable = format_session_readable_log(lines, header);
-        std::fs::write(target_path, readable)
-            .map_err(|e| format!("写入 {} 失败: {e}", target_path.display()))?;
-    } else {
-        std::fs::write(target_path, jsonl_text)
-            .map_err(|e| format!("写入 {} 失败: {e}", target_path.display()))?;
-        // 同目录自动伴生一份纯文本 .log：用户不打开 KDock 直接进文件管理器也能用记事本/搜索看对话记录
-        let log_path = target_path.with_extension("log");
-        let readable = format_session_readable_log(lines, header);
-        let _ = std::fs::write(&log_path, readable);
+        return atomic_file::write(target_path, readable.as_bytes());
     }
-    Ok(())
+
+    // Stage and sync both files before publishing either. Commit the
+    // replayable JSONL last. A failed companion write must keep the old pair.
+    let log_path = target_path.with_extension("log");
+    let events = atomic_file::stage(target_path, jsonl_text.as_bytes())?;
+    let log = atomic_file::stage(&log_path, readable.as_bytes())?;
+    atomic_file::commit(log, &log_path)?;
+    atomic_file::commit(events, target_path)
 }
 
 #[tauri::command]
@@ -4111,22 +4108,67 @@ fn sync_session_archive(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or(ep_label.as_deref());
-    write_session_pair(&lines, &jsonl, &jsonl_path, hdr)?;
+    archive_and_retire(&lines, &jsonl, &jsonl_path, hdr, prev_stem_path.as_deref())?;
+    Ok(Some(stem_path.to_string_lossy().to_string()))
+}
 
-    let stem_str = stem_path.to_string_lossy().to_string();
-    if let Some(prev) = prev_stem_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        if !prev.eq_ignore_ascii_case(&stem_str) {
-            let prev_p = std::path::PathBuf::from(prev);
-            let _ = std::fs::remove_file(prev_p.with_extension("jsonl"));
-            let _ = std::fs::remove_file(prev_p.with_extension("log"));
-            if let Some(old_dir) = prev_p.parent() {
-                if old_dir != std::path::Path::new(clean_dir) {
-                    let _ = std::fs::remove_dir(old_dir);
-                }
+fn archive_and_retire(
+    lines: &[LogLine],
+    jsonl: &str,
+    target: &std::path::Path,
+    header: Option<&str>,
+    previous: Option<&str>,
+) -> Result<(), String> {
+    let _guard = ARCHIVE_WRITE.lock().map_err(|_| "归档锁不可用")?;
+    write_session_pair_locked(lines, jsonl, target, header)?;
+    if let Some(prev) = previous.map(str::trim).filter(|s| !s.is_empty()) {
+        let old = std::path::Path::new(prev).with_extension("jsonl");
+        // Distinct stems (e.g. foo.1 and foo.2) can resolve to the same
+        // archive after with_extension, as can case and directory aliases.
+        let (Ok(src), Ok(dst)) = (old.canonicalize(), target.canonicalize()) else {
+            return Ok(());
+        };
+        if !src.as_os_str().eq_ignore_ascii_case(dst.as_os_str()) {
+            let _ = std::fs::remove_file(&old);
+            let _ = std::fs::remove_file(old.with_extension("log"));
+            if let Some(dir) = old.parent().filter(|d| Some(*d) != target.parent()) {
+                let _ = std::fs::remove_dir(dir);
             }
         }
     }
-    Ok(Some(stem_str))
+    Ok(())
+}
+
+#[test]
+fn companion_failure_keeps_previous_pair_until_both_archives_commit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let prev = tmp.path().join("old");
+    let target = tmp.path().join("new.jsonl");
+    let log = target.with_extension("log");
+    let save = || archive_and_retire(&[], "fresh", &target, None, prev.to_str());
+    std::fs::write(prev.with_extension("log"), "old log").unwrap();
+    std::fs::write(prev.with_extension("jsonl"), "old json").unwrap();
+    std::fs::write(&target, "earlier").unwrap();
+    std::fs::create_dir(&log).unwrap();
+    assert!(save().unwrap_err().contains("new.log"));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "earlier");
+    for ext in ["log", "jsonl"] {
+        assert!(prev.with_extension(ext).is_file());
+    }
+    std::fs::remove_dir(&log).unwrap();
+    save().unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "fresh");
+    assert!(log.is_file());
+    assert!(!prev.with_extension("jsonl").exists() && !prev.with_extension("log").exists());
+    archive_and_retire(
+        &[],
+        "next",
+        &target,
+        None,
+        target.with_extension("1").to_str(),
+    )
+    .unwrap();
+    assert!(target.is_file() && log.is_file());
 }
 
 #[tauri::command]
@@ -4847,10 +4889,7 @@ fn write_connection_names(dir: String, data: serde_json::Value) -> Result<String
     let root = std::path::PathBuf::from(trimmed);
     std::fs::create_dir_all(&root).map_err(|e| format!("创建目录失败 {trimmed}: {e}"))?;
     let path = root.join(CONNECTION_NAMES_FILENAME);
-    let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("改名到 {} 失败: {e}", path.display()))?;
+    atomic_file::save_object(&path, &data)?;
     Ok(path.to_string_lossy().to_string())
 }
 
@@ -5574,7 +5613,9 @@ static UI_READY_DONE: AtomicBool = AtomicBool::new(false);
 // 启动画面的底色。WebView2 画出第一帧之前窗口里是**默认白底**（实测 t+0 整窗 #FFFFFF，
 // t+120ms 才画上深色卡片），暗色界面上等于闪一下白，所以窗口一建好就把底色按用户主题定下来。
 fn splash_bg_hsl(app: &AppHandle) -> (f64, f64, f64) {
-    let prefs = ui_prefs_get(app.clone());
+    // A damaged settings file must not prevent startup. IPC reads and
+    // writes still return its error instead of persisting this fallback.
+    let prefs = ui_prefs_get(app.clone()).unwrap_or(serde_json::Value::Null);
     let theme = prefs.get("theme").and_then(|v| v.as_str()).unwrap_or("dark");
     if theme == "light" {
         // 亮色主题：splash.html 的 --bg 不跟着配色走（保持 220 43% 97%）

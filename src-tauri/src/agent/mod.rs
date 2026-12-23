@@ -310,7 +310,7 @@ fn workspace_of(app: &AppHandle, session_id: &str) -> std::path::PathBuf {
 }
 
 fn resolve_provider(app: &AppHandle, want: Option<&str>) -> Result<(Provider, String), String> {
-    let cfg = store::load_providers(app);
+    let cfg = store::load_providers(app)?;
     if cfg.providers.is_empty() {
         return Err(
             "还没有可用的模型：打开「设置」（左下角齿轮，或 Ctrl+,）→ 模型与供应商 → \
@@ -319,7 +319,7 @@ fn resolve_provider(app: &AppHandle, want: Option<&str>) -> Result<(Provider, St
         );
     }
     let provider = store::find_provider(&cfg, want).ok_or("找不到这个供应商 profile")?;
-    let key = store::secret_get(app, &provider.api_key_ref).unwrap_or_default();
+    let key = store::secret_get(app, &provider.api_key_ref)?.unwrap_or_default();
     if key.trim().is_empty() && !provider.api_key_ref.trim().is_empty() {
         return Err(format!(
             "供应商「{}」还没填 API Key（或解不开）：设置 → 模型与供应商 → 在 API Key 那一栏粘贴后保存。",
@@ -335,6 +335,8 @@ fn resolve_provider(app: &AppHandle, want: Option<&str>) -> Result<(Provider, St
 // 存 agent/speed.json：每个 profile 记最近一次 + 累计平均。
 // 平均是**加权**的：总 token / 总毫秒，不是"每次速度求平均"（那样短回答会污染结果）。
 const SPEED_ALGO: u64 = 2;
+
+static SPEED_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn speed_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(store::agent_dir(app)?.join("speed.json"))
@@ -356,6 +358,7 @@ pub fn load_speed(app: &AppHandle) -> Value {
 
 /// 删 profile 时把它的速度记录也删掉，免得列表里留一堆用不上的条目
 pub fn forget_speed(app: &AppHandle, provider_id: &str) {
+    let _guard = SPEED_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = load_speed(app);
     let removed = all
         .as_object_mut()
@@ -365,7 +368,9 @@ pub fn forget_speed(app: &AppHandle, provider_id: &str) {
         return;
     }
     if let Ok(p) = speed_path(app) {
-        let _ = std::fs::write(&p, serde_json::to_string_pretty(&all).unwrap_or_default());
+        if let Err(e) = crate::atomic_file::save_object(&p, &all) {
+            eprintln!("保存速度记录失败：{e}");
+        }
     }
 }
 
@@ -374,6 +379,7 @@ pub fn record_speed(app: &AppHandle, provider_id: &str, tokens: u64, gen_ms: u64
     if provider_id.trim().is_empty() || tokens < 4 || gen_ms < 120 {
         return; // 太短的一段（几乎瞬间返回）算出来没意义
     }
+    let _guard = SPEED_WRITE.lock().unwrap_or_else(|e| e.into_inner());
     let mut all = load_speed(app);
     let entry = all
         .as_object_mut()
@@ -402,8 +408,11 @@ pub fn record_speed(app: &AppHandle, provider_id: &str, tokens: u64, gen_ms: u64
         m.insert(provider_id.to_string(), val.clone());
     }
     if let Ok(p) = speed_path(app) {
-        let _ = std::fs::write(&p, serde_json::to_string_pretty(&all).unwrap_or_default());
+        if let Err(e) = crate::atomic_file::save_object(&p, &all) {
+            eprintln!("保存速度记录失败：{e}");
+        }
     }
+    drop(_guard);
     emit(
         app,
         "agent://speed",
@@ -425,19 +434,19 @@ fn streamed_speed_tokens(out: &llm::ChatOut) -> u64 {
 }
 
 #[tauri::command]
-pub async fn agent_config_get(app: AppHandle) -> Value {
-    let cfg = store::load_providers(&app);
-    json!({
+pub async fn agent_config_get(app: AppHandle) -> Result<Value, String> {
+    let cfg = store::load_providers(&app)?;
+    Ok(json!({
         "activeId": cfg.active_id,
         "providers": cfg.providers,
-        "secrets": store::secret_names(&app),
+        "secrets": store::secret_names(&app)?,
         "secretScheme": store::secret_scheme(),
         "workspace": store::default_workspace(&app).to_string_lossy(),
         "dataDir": store::agent_dir(&app).map(|d| d.to_string_lossy().to_string()).unwrap_or_default(),
         // 真实状态：前端切页/重连后靠它把"思考中"同步回来
         "running": app.state::<Arc<AgentState>>().running(None),
         "link": link_snapshot(&app, None),
-    })
+    }))
 }
 
 /// 查这个供应商的余额（目前只接了 DeepSeek 的 /user/balance，别的厂商返回 supported=false）
@@ -488,34 +497,37 @@ pub fn agent_provider_save(
     make_active: bool,
 ) -> Result<Value, String> {
     provider.normalize_efforts();
-    let mut cfg = store::load_providers(&app);
     let id = provider.id.trim().to_string();
     if id.is_empty() {
         return Err("profile id 不能为空".into());
     }
     provider.id = id.clone();
-    match cfg.providers.iter().position(|p| p.id == id) {
-        Some(i) => cfg.providers[i] = provider,
-        None => cfg.providers.push(provider),
-    }
-    if make_active {
-        cfg.active_id = Some(id);
-    } else if cfg.active_id.is_none() {
-        cfg.active_id = cfg.providers.first().map(|p| p.id.clone());
-    }
-    store::save_providers(&app, &cfg)?;
+    store::edit_providers(&app, |cfg| {
+        match cfg.providers.iter().position(|p| p.id == id) {
+            Some(i) => cfg.providers[i] = provider,
+            None => cfg.providers.push(provider),
+        }
+        if make_active {
+            cfg.active_id = Some(id);
+        } else if cfg.active_id.is_none() {
+            cfg.active_id = cfg.providers.first().map(|p| p.id.clone());
+        }
+        Ok(())
+    })?;
     Ok(json!({ "ok": true }))
 }
 
 #[tauri::command]
 pub fn agent_provider_delete(app: AppHandle, id: String) -> Result<Value, String> {
-    let mut cfg = store::load_providers(&app);
-    let removed = cfg.providers.iter().find(|p| p.id == id).cloned();
-    cfg.providers.retain(|p| p.id != id);
-    if cfg.active_id.as_deref() == Some(id.as_str()) {
-        cfg.active_id = cfg.providers.first().map(|p| p.id.clone());
-    }
-    store::save_providers(&app, &cfg)?;
+    let mut removed = None;
+    let cfg = store::edit_providers(&app, |cfg| {
+        removed = cfg.providers.iter().find(|p| p.id == id).cloned();
+        cfg.providers.retain(|p| p.id != id);
+        if cfg.active_id.as_deref() == Some(id.as_str()) {
+            cfg.active_id = cfg.providers.first().map(|p| p.id.clone());
+        }
+        Ok(())
+    })?;
     if let Some(p) = removed {
         let still_uses = |key_name: &str| {
             cfg.providers
@@ -523,11 +535,11 @@ pub fn agent_provider_delete(app: AppHandle, id: String) -> Result<Value, String
                 .any(|other| other.id == key_name || other.api_key_ref.trim() == key_name)
         };
         if !still_uses(&p.id) {
-            let _ = store::secret_set(&app, &p.id, "");
+            store::secret_set(&app, &p.id, "")?;
         }
         let key_ref = p.api_key_ref.trim();
         if !key_ref.is_empty() && key_ref != p.id && !still_uses(key_ref) {
-            let _ = store::secret_set(&app, key_ref, "");
+            store::secret_set(&app, key_ref, "")?;
         }
     }
     forget_speed(&app, &id);
@@ -536,12 +548,13 @@ pub fn agent_provider_delete(app: AppHandle, id: String) -> Result<Value, String
 
 #[tauri::command]
 pub fn agent_provider_set_active(app: AppHandle, id: String) -> Result<Value, String> {
-    let mut cfg = store::load_providers(&app);
-    if !cfg.providers.iter().any(|p| p.id == id) {
-        return Err("没有这个 profile".into());
-    }
-    cfg.active_id = Some(id);
-    store::save_providers(&app, &cfg)?;
+    store::edit_providers(&app, |cfg| {
+        if !cfg.providers.iter().any(|p| p.id == id) {
+            return Err("没有这个 profile".into());
+        }
+        cfg.active_id = Some(id);
+        Ok(())
+    })?;
     Ok(json!({ "ok": true }))
 }
 
@@ -607,7 +620,7 @@ pub async fn agent_probe_models(
     if provider.endpoint.trim().is_empty() {
         return Err("先填地址（endpoint）".into());
     }
-    let key = form_key(&app, &provider, api_key);
+    let key = form_key(&app, &provider, api_key)?;
     tauri::async_runtime::spawn_blocking(move || llm::list_models(&provider, &key))
         .await
         .map_err(|e| format!("探测模型列表失败: {e}"))?
@@ -625,7 +638,7 @@ pub async fn agent_probe_chat(
     if provider.model.trim().is_empty() {
         return Err("先填模型名".into());
     }
-    let key = form_key(&app, &provider, api_key);
+    let key = form_key(&app, &provider, api_key)?;
     tauri::async_runtime::spawn_blocking(move || ping_once(&provider, &key))
         .await
         .map_err(|e| format!("探测对话连通性失败: {e}"))?
@@ -647,7 +660,7 @@ pub async fn agent_probe_reasoning(
     if provider.model.trim().is_empty() {
         return Err("先填模型名".into());
     }
-    let key = form_key(&app, &provider, api_key);
+    let key = form_key(&app, &provider, api_key)?;
     tauri::async_runtime::spawn_blocking(move || probe_reasoning_core(provider, &key, efforts))
         .await
         .map_err(|e| format!("探测思考强度失败: {e}"))?
@@ -710,17 +723,17 @@ fn probe_reasoning_core(
 }
 
 /// 表单里没填 Key 就退回密钥库里存的那把（改完别的字段直接测也能用）
-fn form_key(app: &AppHandle, provider: &Provider, typed: Option<String>) -> String {
+fn form_key(app: &AppHandle, provider: &Provider, typed: Option<String>) -> Result<String, String> {
     let typed = typed.unwrap_or_default();
     if !typed.trim().is_empty() {
-        return typed;
+        return Ok(typed);
     }
     let name = if provider.api_key_ref.trim().is_empty() {
         provider.id.as_str()
     } else {
         provider.api_key_ref.as_str()
     };
-    store::secret_get(app, name).unwrap_or_default()
+    Ok(store::secret_get(app, name)?.unwrap_or_default())
 }
 
 /// 设当前会话的权限（read / ask / auto）
@@ -847,7 +860,7 @@ fn slash_dir(app: &AppHandle) -> Result<std::path::PathBuf, String> {
         .map(|mut i| i.next().is_none())
         .unwrap_or(false)
     {
-        let _ = std::fs::write(d.join("explain.md"), SLASH_EXAMPLE);
+        crate::atomic_file::write(&d.join("explain.md"), SLASH_EXAMPLE.as_bytes())?;
     }
     Ok(d)
 }
@@ -931,7 +944,7 @@ pub fn agent_slash_save(
         description.trim(),
         body.trim()
     );
-    std::fs::write(&p, text).map_err(|e| format!("写 {} 失败: {e}", p.display()))?;
+    crate::atomic_file::write(&p, text.as_bytes())?;
     Ok(p.to_string_lossy().to_string())
 }
 
@@ -1032,21 +1045,19 @@ fn new_session(
     ws_id: Option<String>,
     child: Option<store::ChildSession<'_>>,
 ) -> Result<store::SessionMeta, String> {
+    let cfg = store::load_providers(app)?;
+    let list = store::ensure_workspaces(app)?;
     let ws_entry = ws_id
         .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .and_then(|id| store::workspace_by_id(app, id))
-        .unwrap_or_else(|| {
-            store::ensure_workspaces(app)
-                .into_iter()
-                .next()
-                .unwrap_or_else(|| store::default_workspace_entry(app))
-        });
-    let _ = std::fs::create_dir_all(&ws_entry.path);
+        .and_then(|id| list.iter().find(|w| w.id == id))
+        .or_else(|| list.first())
+        .ok_or("缺少工作区")?;
+    std::fs::create_dir_all(&ws_entry.path).map_err(|e| format!("创建工作区失败：{e}"))?;
     store::session_new(
         app,
         title.as_deref().unwrap_or(""),
-        &ws_entry,
+        ws_entry,
+        cfg,
         provider_id,
         child,
     )
@@ -1091,7 +1102,7 @@ pub fn agent_session_set_provider(
     id: String,
     provider_id: String,
 ) -> Result<Value, String> {
-    let cfg = store::load_providers(&app);
+    let cfg = store::load_providers(&app)?;
     let p = cfg
         .providers
         .iter()
@@ -1124,7 +1135,7 @@ pub fn agent_session_set_reasoning(
     id: String,
     effort: String,
 ) -> Result<Value, String> {
-    let cfg = store::load_providers(&app);
+    let cfg = store::load_providers(&app)?;
     let meta = store::session_edit(&app, &id, |meta| {
         let provider = cfg
             .providers
@@ -1166,7 +1177,7 @@ pub fn agent_session_set_workspace(
 // ── 工作区 ──────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn agent_workspaces(app: AppHandle) -> Vec<store::Workspace> {
+pub fn agent_workspaces(app: AppHandle) -> Result<Vec<store::Workspace>, String> {
     store::ensure_workspaces(&app)
 }
 
@@ -1180,14 +1191,14 @@ pub fn agent_workspace_new(
     if !p.is_dir() {
         return Err(format!("这个路径不是一个目录：{path}"));
     }
-    let mut list = store::ensure_workspaces(&app);
-    if let Some(existing) = list.iter().find(|w| w.path == path) {
-        return Ok(existing.clone());
-    }
-    let w = store::new_workspace(&path, name.as_deref().unwrap_or(""));
-    list.push(w.clone());
-    store::save_workspaces(&app, &list)?;
-    Ok(w)
+    store::edit_workspaces(&app, |list| {
+        if let Some(existing) = list.iter().find(|w| w.path == path) {
+            return Ok(existing.clone());
+        }
+        let w = store::new_workspace(&path, name.as_deref().unwrap_or(""));
+        list.push(w.clone());
+        Ok(w)
+    })
 }
 
 #[tauri::command]
@@ -1195,43 +1206,40 @@ pub fn agent_workspace_delete(app: AppHandle, id: String) -> Result<Value, Strin
     if id == "default" {
         return Err("默认工作区不能删".into());
     }
-    let mut list = store::ensure_workspaces(&app);
-    let fallback = match list.iter().find(|w| w.id == "default").cloned() {
-        Some(workspace) => workspace,
-        None => {
-            let workspace = store::default_workspace_entry(&app);
-            list.push(workspace.clone());
-            workspace
-        }
-    };
-    let mut moved_sessions = 0usize;
-    for session in store::sessions_list(&app) {
-        if session.ws != id {
-            continue;
-        }
-        store::session_edit(&app, &session.id, |moved| {
-            if moved.ws == id {
-                moved.ws = "default".into();
-                moved.workspace = fallback.path.clone();
-                moved_sessions += 1;
+    store::edit_workspaces(&app, |list| {
+        let fallback = list
+            .iter()
+            .find(|w| w.id == "default")
+            .cloned()
+            .ok_or("缺少默认工作区，已取消删除")?;
+        let mut moved_sessions = 0usize;
+        for session in store::sessions_list(&app) {
+            if session.ws != id {
+                continue;
             }
-            Ok(())
-        })?;
-    }
-    list.retain(|w| w.id != id);
-    store::save_workspaces(&app, &list)?;
-    Ok(json!({ "ok": true, "moved_sessions": moved_sessions }))
+            store::session_edit(&app, &session.id, |moved| {
+                if moved.ws == id {
+                    moved.ws = "default".into();
+                    moved.workspace = fallback.path.clone();
+                    moved_sessions += 1;
+                }
+                Ok(())
+            })?;
+        }
+        list.retain(|w| w.id != id);
+        Ok(json!({ "ok": true, "moved_sessions": moved_sessions }))
+    })
 }
 
 /// 只改名字（路径不动，免得把会话里的相对路径搞乱）
 #[tauri::command]
 pub fn agent_workspace_rename(app: AppHandle, id: String, name: String) -> Result<Value, String> {
-    let mut list = store::ensure_workspaces(&app);
-    if let Some(w) = list.iter_mut().find(|w| w.id == id) {
-        w.name = name;
-    }
-    store::save_workspaces(&app, &list)?;
-    Ok(json!({ "ok": true }))
+    store::edit_workspaces(&app, |list| {
+        if let Some(w) = list.iter_mut().find(|w| w.id == id) {
+            w.name = name;
+        }
+        Ok(json!({ "ok": true }))
+    })
 }
 
 // ── 技能 ────────────────────────────────────────────────────────────
@@ -1417,7 +1425,7 @@ pub fn agent_guidance_set(
         let ws = std::path::PathBuf::from(ws);
         std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
         let p = ws.join("AGENTS.md");
-        std::fs::write(&p, &text).map_err(|e| format!("写 {} 失败: {e}", p.display()))?;
+        crate::atomic_file::write(&p, text.as_bytes())?;
         return Ok(json!({ "ok": true, "path": p.to_string_lossy() }));
     }
     let p = store::write_global_guidance(&app, &text)?;
@@ -3727,7 +3735,7 @@ fn open_with_shell(target: &str) -> Result<(), String> {
 // ── MCP ─────────────────────────────────────────────────────────────
 
 #[tauri::command]
-pub fn mcp_list(app: AppHandle) -> Vec<mcp::McpServer> {
+pub fn mcp_list(app: AppHandle) -> Result<Vec<mcp::McpServer>, String> {
     mcp::load(&app)
 }
 
@@ -3736,21 +3744,19 @@ pub fn mcp_save(app: AppHandle, server: mcp::McpServer) -> Result<Value, String>
     if server.id.trim().is_empty() {
         return Err("id 不能为空".into());
     }
-    let mut list = mcp::load(&app);
-    match list.iter().position(|s| s.id == server.id) {
-        Some(i) => list[i] = server,
-        None => list.push(server),
-    }
-    mcp::save(&app, &list)?;
+    mcp::edit(&app, |list| {
+        match list.iter().position(|s| s.id == server.id) {
+            Some(i) => list[i] = server,
+            None => list.push(server),
+        }
+    })?;
     mcp::invalidate_cache(); // 配置变了：工具清单缓存作废
     Ok(json!({ "ok": true }))
 }
 
 #[tauri::command]
 pub fn mcp_delete(app: AppHandle, id: String) -> Result<Value, String> {
-    let mut list = mcp::load(&app);
-    list.retain(|s| s.id != id);
-    mcp::save(&app, &list)?;
+    mcp::edit(&app, |list| list.retain(|s| s.id != id))?;
     mcp::invalidate_cache();
     Ok(json!({ "ok": true }))
 }
@@ -3764,7 +3770,7 @@ pub async fn mcp_test(app: AppHandle, id: String) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn mcp_call(app: AppHandle, id: String, tool: String, args: Value) -> Result<String, String> {
-    let srv = mcp::find(&app, &id).ok_or("找不到这个 MCP 服务")?;
+    let srv = mcp::find(&app, &id)?.ok_or("找不到这个 MCP 服务")?;
     tauri::async_runtime::spawn_blocking(move || mcp::call_tool(&srv, &tool, &args))
         .await
         .map_err(|e| format!("MCP 调用任务失败: {e}"))?
@@ -3772,7 +3778,7 @@ pub async fn mcp_call(app: AppHandle, id: String, tool: String, args: Value) -> 
 
 #[tauri::command]
 pub async fn mcp_tools(app: AppHandle, id: String) -> Result<Vec<Value>, String> {
-    let srv = mcp::find(&app, &id).ok_or("找不到这个 MCP 服务")?;
+    let srv = mcp::find(&app, &id)?.ok_or("找不到这个 MCP 服务")?;
     tauri::async_runtime::spawn_blocking(move || {
         let (_info, tools) = mcp::probe(&srv)?;
         Ok(tools)
@@ -3807,7 +3813,8 @@ pub async fn agent_compact(app: AppHandle, session_id: String) -> Result<Value, 
 /// system 提示 / 工具定义 schema / 摘要 / 用户消息 / 助手回复 / 工具调用与结果 / 剩余可用。
 /// 口径跟真实请求尽量对齐：摘要顶掉的旧事件不再计入类目，单独报"被压缩掉的量"。
 #[tauri::command]
-pub fn agent_context_breakdown(app: AppHandle, session_id: String) -> Value {
+pub fn agent_context_breakdown(app: AppHandle, session_id: String) -> Result<Value, String> {
+    let cfg = store::load_providers(&app)?;
     let meta = store::session_meta_of(&app, &session_id);
     let ws = workspace_of(&app, &session_id);
     // 工具 schema 里的 MCP filesystem 参数跟工作区有关：算统计时也用同一组 roots，
@@ -3862,7 +3869,6 @@ pub fn agent_context_breakdown(app: AppHandle, session_id: String) -> Value {
         }
     }
 
-    let cfg = store::load_providers(&app);
     let prov = store::find_provider(&cfg, meta.as_ref().map(|m| m.provider_id.as_str()));
     let ctx = prov.as_ref().map(|p| p.context_window).unwrap_or(0);
     let reserve = prov.as_ref().map(|p| p.max_output_tokens).unwrap_or(0);
@@ -3879,7 +3885,7 @@ pub fn agent_context_breakdown(app: AppHandle, session_id: String) -> Value {
     };
     let used = if reported > 0 { reported } else { estimated };
 
-    json!({
+    Ok(json!({
         "system": calibrated(sys),
         "systemBuiltin": calibrated(builtin_tok),
         "systemSkills": calibrated(index_tok),
@@ -3905,7 +3911,7 @@ pub fn agent_context_breakdown(app: AppHandle, session_id: String) -> Value {
         "model": prov.as_ref().map(|p| p.model.clone()).unwrap_or_default(),
         "kind": prov.as_ref().map(|p| p.kind.clone()).unwrap_or_default(),
         "events": events.len(),
-    })
+    }))
 }
 
 fn context_estimate_scale(estimated: usize, reported: usize) -> f64 {
