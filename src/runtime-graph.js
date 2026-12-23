@@ -33,7 +33,9 @@ function rtLogCount() {
 }
 let rtReady = false;
 let rtLastReadySecs = "";
+let rtStateKind = "idle";
 let rtCacheKeyValue = "";
+let rtDisplayedCacheKey = "";
 let rtDataCache = { all: null, runtime: null };
 let rtGroups = [];
 let rtGroupEditId = null;
@@ -160,6 +162,28 @@ export function describeRuntimeRunButton({ running = false, stopping = false, ha
   };
 }
 
+export function normalizeRuntimeScope(scope) {
+  return scope === "chain" ? "all" : (scope || "all");
+}
+
+export function shouldClearRuntimeGraphOnFailure({ displayedCacheKey = "", targetCacheKey = "" } = {}) {
+  return Boolean(displayedCacheKey) && String(displayedCacheKey) !== String(targetCacheKey || "");
+}
+
+export function canRestoreRuntimeReadyState({
+  hasData = false,
+  displayedCacheKey = "",
+  currentCacheKey = "",
+  lastReadySecs = "",
+} = {}) {
+  return Boolean(
+    hasData
+    && lastReadySecs
+    && displayedCacheKey
+    && String(displayedCacheKey) === String(currentCacheKey || ""),
+  );
+}
+
 export function buildRuntimeTargetSnapshot({
   file = "",
   root = "",
@@ -178,7 +202,7 @@ export function buildRuntimeTargetSnapshot({
       : normFile.slice(normRoot.length).replace(/^[\\/]+/, "").replace(/\\/g, "/");
   const isBin = /\.bin$/i.test(normFile);
   const kind = isBin ? "bin" : "elf";
-  const requestScope = scope === "chain" ? "all" : (scope || "all");
+  const requestScope = normalizeRuntimeScope(scope);
   const trimmedBase = isBin ? String(blobBase || "").trim() : "";
   const rawArch = isBin ? String(blobArch || "") : "";
   const effectiveArch = isBin ? (rawArch || "ARMCortexM") : "";
@@ -248,12 +272,15 @@ export function createRuntimeRunGuard({ now = () => Date.now(), doubleClickStopG
     isCurrentRun(runId) {
       return running && activeRun !== null && activeRun.runId === runId;
     },
-    canApplyResult(runId, currentCacheKey) {
+    canApplyResult(runId, currentCacheKey, currentScope) {
       if (!running || activeRun === null || activeRun.runId !== runId || stopRequested) {
         return false;
       }
       if (currentCacheKey !== undefined && activeRun.snapshot.cacheKey !== undefined) {
-        return activeRun.snapshot.cacheKey === currentCacheKey;
+        if (activeRun.snapshot.cacheKey !== currentCacheKey) return false;
+      }
+      if (currentScope !== undefined && activeRun.snapshot.scope !== undefined) {
+        if (activeRun.snapshot.scope !== normalizeRuntimeScope(currentScope)) return false;
       }
       return true;
     },
@@ -330,9 +357,17 @@ function rtRelocalizeLogs() {
 window.__rtRelocalizeLogs = rtRelocalizeLogs;
 window.__rtLog = rtLog;
 // 首次构造时语言可能还在切换；日志行保存原文，后续切语言/render 时能统一重放。
+function rtClearStaticLangAttrs(el) {
+  if (!el || !el.dataset) return;
+  delete el.dataset.en;
+  delete el.dataset.zhText;
+  delete el.dataset.zhHtml;
+}
+
 function rtSetState(text, kind) {
   const e = $("rt-state");
   if (!e) return;
+  rtClearStaticLangAttrs(e);
   e.textContent = text;
   e.className = "dot" + (kind ? " " + kind : "");
 }
@@ -376,19 +411,46 @@ async function rtPickFile() {
     rtFile = path.replace(/\//g, "\\");
     rtRoot = rtFile.replace(/[\\/][^\\/]*$/, "");
     localStorage.setItem("kdock_rt_last_file", rtFile);
-    rtResetDataCache();
+    // Keep the previously rendered graph visible while analyzing the new file so
+    // `.is-analyzing` and `#rt-analyzing-scrim` stay active during pending `runtime_analyze`.
+    rtInvalidateCacheOnly();
     rtSetFileName();
     rtLog(rtZh("已选择 ", "Selected ") + rtFile);
     await rtAnalyze();
   } catch (e) { rtLog(rtZh("选择固件失败：", "Failed to select firmware: ") + String(e), "err"); }
 }
+function rtSyncAnalyzingScrim(running, snap) {
+  const cv = $("rt-canvas");
+  if (!cv) return;
+  const hasOldGraph = rtNodes.length > 0 || Boolean($("rt-nodes")?.childElementCount);
+  const active = Boolean(running && hasOldGraph);
+  cv.classList.toggle("is-analyzing", active);
+  let scrim = $("rt-analyzing-scrim");
+  if (!scrim && active) {
+    scrim = rtEl("div", "rt-analyzing-scrim");
+    scrim.id = "rt-analyzing-scrim";
+    scrim.setAttribute("role", "status");
+    scrim.setAttribute("aria-live", "polite");
+    cv.appendChild(scrim);
+  }
+  if (!scrim) return;
+  scrim.hidden = !active;
+  if (active) {
+    const base = snap?.file ? snap.file.replace(/^.*[\\/]/, "") : (rtFile ? rtFile.replace(/^.*[\\/]/, "") : "");
+    scrim.textContent = base
+      ? rtZh(`正在分析 ${base}（当前显示旧图）…`, `Analyzing ${base} (previous graph shown)…`)
+      : rtZh("正在分析新目标（当前显示旧图）…", "Analyzing new target (previous graph shown)…");
+  }
+}
+
 function rtSyncButtons() {
   const runBtn = $("rt-run");
-  const { running, stopping } = rtRunGuard.state();
+  const { running, stopping, snapshot } = rtRunGuard.state();
   rtRunning = running;
-  for (const id of ["rt-file", "rt-empty-pick"]) {
+  for (const id of ["rt-file", "rt-empty-pick", "rt-scope", "rt-scope-side"]) {
     if ($(id)) $(id).disabled = running;
   }
+  rtSyncAnalyzingScrim(running, snapshot);
   if (runBtn) {
     const english = document.documentElement.dataset.lang === "en";
     const desc = describeRuntimeRunButton({
@@ -418,7 +480,7 @@ async function rtStopAnalyze(ev) {
   });
   if (!stopRunId) return;
   rtSyncButtons();
-  rtSetState(rtZh("正在停止…", "Stopping…"), "run");
+  rtApplyStatusKind("stopping");
   rtLog(rtZh("正在请求停止运行结构分析…", "Requesting stop for runtime graph analysis…"));
   try {
     await invoke("runtime_stop");
@@ -429,7 +491,7 @@ async function rtStopAnalyze(ev) {
     rtLog(rtZh("停止分析失败：", "Failed to stop analysis: ") + errText, "err");
     toast(rtZh("停止分析失败：", "Failed to stop analysis: ") + errText);
     if (rtRunGuard.isCurrentRun(stopRunId)) {
-      rtSetState(rtZh("分析中…", "Analyzing…"), "run");
+      rtApplyStatusKind("analyzing");
     }
     rtSyncButtons();
   }
@@ -437,8 +499,16 @@ async function rtStopAnalyze(ev) {
 
 function rtSetFileName() {
   const base = rtFile ? rtFile.replace(/^.*[\\/]/, "") : "";
-  if ($("rt-file-name")) $("rt-file-name").textContent = base || rtZh("还没有选择固件", "No firmware selected");
-  if ($("rt-side-name")) $("rt-side-name").textContent = base || rtZh("未选择固件", "No firmware selected");
+  const fileEl = $("rt-file-name");
+  if (fileEl) {
+    rtClearStaticLangAttrs(fileEl);
+    fileEl.textContent = base || rtZh("还没有选择固件", "No firmware selected");
+  }
+  const sideEl = $("rt-side-name");
+  if (sideEl) {
+    rtClearStaticLangAttrs(sideEl);
+    sideEl.textContent = base || rtZh("未选择固件", "No firmware selected");
+  }
   const isBin = /\.bin$/i.test(base);
   $("rt-file-card").hidden = !base;
   $("rt-file-card").title = rtFile || "";
@@ -479,14 +549,41 @@ function rtCaptureRunSnapshot() {
 function rtCurrentCacheKey() {
   return rtCaptureRunSnapshot().cacheKey;
 }
-function rtResetDataCache() {
-  rtCacheKeyValue = rtCurrentCacheKey();
+function rtApplyStatusKind(kind, secs = "") {
+  rtStateKind = kind;
+  if (kind === "ready") {
+    rtLastReadySecs = secs;
+    rtSetState(rtZh(`就绪 · ${secs}s`, `Ready · ${secs}s`), "ok");
+  } else if (kind === "analyzing") {
+    rtSetState(rtZh("分析中…", "Analyzing…"), "run");
+  } else if (kind === "stopping") {
+    rtSetState(rtZh("正在停止…", "Stopping…"), "run");
+  } else if (kind === "stopped") {
+    rtLastReadySecs = "";
+    rtSetState(rtZh("已停止", "Stopped"), "");
+  } else if (kind === "failed") {
+    rtLastReadySecs = "";
+    rtSetState(rtZh("分析失败", "Analysis failed"), "bad");
+  } else if (kind === "missing") {
+    rtLastReadySecs = "";
+    rtSetState(rtZh("分析器未安装", "Analyzer not installed"), "bad");
+  } else {
+    rtLastReadySecs = "";
+    rtSetState(rtZh("未分析", "Not analyzed"), "");
+  }
+}
+function rtInvalidateCacheOnly() {
+  const nextKey = rtCurrentCacheKey();
+  if (nextKey !== rtCacheKeyValue || nextKey !== rtDisplayedCacheKey) {
+    rtLastReadySecs = "";
+  }
+  rtCacheKeyValue = nextKey;
   rtDataCache = { all: null, runtime: null };
-  $("rt-selected").open = false;
+}
+function rtResetGraphViewState() {
+  if ($("rt-selected")) $("rt-selected").open = false;
   rtPosCache.clear();
-  rtData = null;
-  rtNodes = [];
-  rtEdges = [];
+  rtLevelGuides = [];
   rtSel = null;
   rtSelection = new Set();
   rtChainAddr = "";
@@ -500,14 +597,44 @@ function rtResetDataCache() {
   rtSearchIndex = -1;
   if ($("rt-search-results")) $("rt-search-results").hidden = true;
 }
+function rtClearDisplayedGraph() {
+  rtResetGraphViewState();
+  rtDisplayedCacheKey = "";
+  rtData = null;
+  rtNodes = [];
+  rtEdges = [];
+  rtRender();
+}
+function rtHandleIncompleteTarget(targetCacheKey) {
+  rtLastReadySecs = "";
+  if (shouldClearRuntimeGraphOnFailure({
+    displayedCacheKey: rtDisplayedCacheKey,
+    targetCacheKey,
+  })) {
+    rtClearDisplayedGraph();
+  } else if (!rtData) {
+    rtNodes = [];
+    rtEdges = [];
+    rtRender();
+  }
+}
+function rtResetDataCache() {
+  rtInvalidateCacheOnly();
+  rtResetGraphViewState();
+  rtDisplayedCacheKey = "";
+  rtLastReadySecs = "";
+  rtData = null;
+  rtNodes = [];
+  rtEdges = [];
+}
 function rtCachedData(scope) {
-  if (rtCurrentCacheKey() !== rtCacheKeyValue) rtResetDataCache();
+  if (rtCurrentCacheKey() !== rtCacheKeyValue) rtInvalidateCacheOnly();
   return rtDataCache[scope] || null;
 }
 function rtStoreData(scope, data, expectedCacheKey) {
   const currentKey = rtCurrentCacheKey();
   if (expectedCacheKey != null && currentKey !== expectedCacheKey) return false;
-  if (currentKey !== rtCacheKeyValue) rtResetDataCache();
+  if (currentKey !== rtCacheKeyValue) rtInvalidateCacheOnly();
   rtDataCache[scope] = data;
   return true;
 }
@@ -525,14 +652,15 @@ async function rtAnalyze(opts = {}) {
   rtRunning = true;
   rtAnalyzedOnce = true;
   rtLayoutCtrl?.refresh();
-  rtSetState(rtZh("分析中…", "Analyzing…"), "run");
+  rtApplyStatusKind("analyzing");
   rtSyncButtons();
   const t0 = performance.now();
   try {
     const status = await rtRefreshAnalyzer();
     if (!rtRunGuard.isCurrentRun(runId)) return;
     if (!status || !status.installed) {
-      rtSetState(rtZh("分析器未安装", "Analyzer not installed"), "bad");
+      rtHandleIncompleteTarget(snap.cacheKey);
+      rtApplyStatusKind("missing");
       rtLog(rtZh(
         "未找到便携分析器。到「环境配置 → 固件运行结构分析器」点「一键准备」。",
         "Portable analyzer not found. Open Environment setup → Firmware runtime analyzer and prepare it.",
@@ -540,13 +668,14 @@ async function rtAnalyze(opts = {}) {
       return;
     }
     if (rtRunGuard.state().stopRequested) {
-      rtSetState(rtZh("已停止", "Stopped"), "");
+      rtHandleIncompleteTarget(snap.cacheKey);
+      rtApplyStatusKind("stopped");
       rtLog(rtZh("已停止运行结构分析", "Stopped runtime graph analysis"));
       return;
     }
-    if (!rtRunGuard.canApplyResult(runId, rtCurrentCacheKey())) {
-      rtLastReadySecs = "";
-      rtSetState(rtZh("未分析", "Not analyzed"), "");
+    if (!rtRunGuard.canApplyResult(runId, rtCurrentCacheKey(), rtScope())) {
+      rtHandleIncompleteTarget(rtCurrentCacheKey());
+      rtApplyStatusKind("idle");
       return;
     }
     rtLog(rtZh(
@@ -566,19 +695,24 @@ async function rtAnalyze(opts = {}) {
       blobEntry: snap.blobEntry,
       vectorBase: snap.vectorBase,
     });
-    if (!rtRunGuard.canApplyResult(runId, rtCurrentCacheKey())) {
+    if (!rtRunGuard.canApplyResult(runId, rtCurrentCacheKey(), rtScope())) {
       if (rtRunGuard.isCurrentRun(runId)) {
         if (rtRunGuard.state().stopRequested) {
-          rtSetState(rtZh("已停止", "Stopped"), "");
+          rtHandleIncompleteTarget(snap.cacheKey);
+          rtApplyStatusKind("stopped");
           rtLog(rtZh("已停止运行结构分析", "Stopped runtime graph analysis"));
         } else {
-          rtLastReadySecs = "";
-          rtSetState(rtZh("未分析", "Not analyzed"), "");
+          rtHandleIncompleteTarget(rtCurrentCacheKey());
+          rtApplyStatusKind("idle");
         }
       }
       return;
     }
     if (!rtStoreData(snap.scope, data, snap.cacheKey)) return;
+    if (rtDisplayedCacheKey && rtDisplayedCacheKey !== snap.cacheKey) {
+      rtResetGraphViewState();
+    }
+    rtDisplayedCacheKey = snap.cacheKey;
     rtData = data;
     rtSel = null;
     rtSelection = new Set();
@@ -599,8 +733,7 @@ async function rtAnalyze(opts = {}) {
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     const nodes = (rtNodes || []).filter((n) => !n.group).length;
     const irq = (data.interrupts || []).length;
-    rtLastReadySecs = secs;
-    rtSetState(rtZh(`就绪 · ${secs}s`, `Ready · ${secs}s`), "ok");
+    rtApplyStatusKind("ready", secs);
     const total = data.totalFunctions || (data.nodes || []).length;
     const mode = rtScope() === "all" ? rtZh("全固件", "full firmware")
       : rtScope() === "chain" ? rtZh("调用链路", "call chain") : rtZh("main 运行链", "main runtime chain");
@@ -616,21 +749,18 @@ async function rtAnalyze(opts = {}) {
   } catch (e) {
     if (!rtRunGuard.isCurrentRun(runId)) return;
     if (!rtRunGuard.state().stopRequested && rtCurrentCacheKey() !== snap.cacheKey) {
-      rtLastReadySecs = "";
-      rtSetState(rtZh("未分析", "Not analyzed"), "");
+      rtHandleIncompleteTarget(rtCurrentCacheKey());
+      rtApplyStatusKind("idle");
       return;
     }
-    // Keep the last good graph visible. A failed or stopped refresh should not
-    // destroy the user's current context and force another expensive analysis.
-    if (!rtData) {
-      rtNodes = []; rtEdges = [];
-      rtRender();
-    }
+    // Keep same-target graph visible on refresh failure, but NEVER leave a
+    // different target's stale graph (e.g., A) rendered under B's title after B stops/fails.
+    rtHandleIncompleteTarget(snap.cacheKey);
     if (rtRunGuard.state().stopRequested) {
-      rtSetState(rtZh("已停止", "Stopped"), "");
+      rtApplyStatusKind("stopped");
       rtLog(rtZh("已停止运行结构分析", "Stopped runtime graph analysis"));
     } else {
-      rtSetState(rtZh("分析失败", "Analysis failed"), "bad");
+      rtApplyStatusKind("failed");
       rtLog(rtZh("分析失败：", "Analysis failed: ") + String(e), "err");
       toast(rtZh("运行结构分析失败：", "Runtime graph analysis failed: ") + String(e));
     }
@@ -2393,10 +2523,10 @@ async function rtInit() {
       }
     };
   }
-  if ($("rt-bin-arch")) $("rt-bin-arch").onchange = () => { rtResetDataCache(); rtSetFileName(); };
+  if ($("rt-bin-arch")) $("rt-bin-arch").onchange = () => { rtInvalidateCacheOnly(); rtSetFileName(); };
   for (const id of ["rt-bin-base", "rt-bin-entry", "rt-vector-base"]) {
     const el = $(id);
-    if (el) el.oninput = () => { rtResetDataCache(); rtRender(); };
+    if (el) el.oninput = () => { rtInvalidateCacheOnly(); rtRender(); };
   }
   if ($("rt-log-clear")) $("rt-log-clear").onclick = () => { $("rt-log").textContent = ""; rtLogCount(); };
   if ($("rt-hide-lib")) $("rt-hide-lib").onchange = () => {
@@ -2422,19 +2552,31 @@ async function rtInit() {
     const el = $(id);
     if (el) el.onchange = () => rtSwitchScope(el.value);
   }
+  rtSetFileName();
+  if (!rtRunning && rtStateKind === "idle") rtApplyStatusKind("idle");
   rtSyncScope();
   rtSyncElfHelpLang();
   rtRenderGroups();
   rtBindCanvas();
   rtRender();
   if (window.kdockOnLang) window.kdockOnLang(() => {
+    rtSetFileName();
     rtSyncButtons();
     rtSyncScope();
     rtSyncElfHelpLang();
     rtRenderGroups();
     if (rtData) { rtBuildGraph(); rtRender(); rtFocusRoot(); }
     else rtRender();
-    if (rtLastReadySecs) rtSetState(rtZh(`就绪 · ${rtLastReadySecs}s`, `Ready · ${rtLastReadySecs}s`), "ok");
+    if (canRestoreRuntimeReadyState({
+      hasData: Boolean(rtData),
+      displayedCacheKey: rtDisplayedCacheKey,
+      currentCacheKey: rtCurrentCacheKey(),
+      lastReadySecs: rtLastReadySecs,
+    })) {
+      rtApplyStatusKind("ready", rtLastReadySecs);
+    } else {
+      rtApplyStatusKind(rtStateKind && rtStateKind !== "ready" ? rtStateKind : "idle");
+    }
     if (rtSel) {
       const selected = rtNodes.find((n) => n.addr === rtSel) || rtAddrNode(rtSel);
       if (selected) rtRefreshSelection(selected);

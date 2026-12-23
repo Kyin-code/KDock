@@ -26,3 +26,46 @@ body:has(.talk-scope-actions[data-confirming]) #ag-dlg-text {
   overflow:auto;
   overflow-wrap:anywhere;
 }
+.talk-auth-req-badge {
+  font-size:11px; font-weight:600; padding:2px 7px; border-radius:999px;
+  background:var(--surface-1); border:1px solid var(--surface-line-soft);
+  color:hsl(var(--muted-foreground));
+}
+.talk-auth-req-badge[data-required="true"] {
+  color:hsl(var(--primary)); border-color:hsl(var(--primary) / .45);
+  background:hsl(var(--primary) / .1);
+}
+.talk-auth-toolbar { display:flex; gap:6px; flex-wrap:wrap; }
+#talk-auth-list { display:grid; gap:6px; }
+.talk-auth-row {
+  display:grid; gap:3px; padding:6px 8px; border-radius:var(--radius-sm, 6px);
+  background:var(--surface-1); border:1px solid var(--surface-line-soft);
+}
+.talk-auth-row-head { display:flex; align-items:center; gap:6px; min-width:0; }
+#talk-root .talk-auth-pick {
+  display:flex; align-items:center; gap:6px; flex:1; min-width:0; cursor:pointer;
+}
+#talk-root .talk-auth-pick input[type=checkbox] { flex:none; margin:0; }
+.talk-auth-name { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:600; }
+.talk-auth-badge {
+  flex:none; min-width:40px; text-align:center; font-size:11px; font-weight:600;
+  padding:1px 6px; border-radius:999px; background:var(--surface-2); color:hsl(var(--muted-foreground));
+}
+.talk-auth-badge[data-kind="write"] { background:hsl(var(--primary) / .15); color:hsl(var(--primary)); }
+.talk-auth-badge[data-kind="read"] { background:hsl(var(--success, 152 60% 42%) / .14); color:hsl(var(--foreground)); }
+.talk-auth-badge[data-kind="required"] { background:hsl(var(--destructive) / .12); color:hsl(var(--destructive)); }
+.talk-auth-ver { flex:none; font-size:11px; font-variant-numeric:tabular-nums; color:hsl(var(--muted-foreground)); }
+.talk-auth-meta { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; display:block; }
+.talk-auth-row-actions { display:flex; gap:4px; justify-content:flex-end; }
+.talk-auth-revoke { color:hsl(var(--destructive)); }
+#talk-auth-dlg-targets { display:grid; gap:8px; max-height:30vh; overflow:auto; }
+.talk-auth-target-item { display:grid; gap:4px; padding:6px 8px; border-radius:var(--radius-sm, 6px); background:var(--surface-2); }
+.talk-auth-target-name { font-size:12px; font-weight:600; }
+.talk-auth-form-row { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:8px; }
+#talk-root #talk-auth-dialog select { min-height:32px; padding:4px 28px 4px 8px; font-size:12px; }
+.talk-auth-error { color:hsl(var(--destructive)); min-height:16px; }
+.talk-auth-inspect-pre {
+  margin:10px 0 0; padding:10px; border-radius:var(--radius-md, 8px);
+  background:var(--surface-2); font-family:Consolas, monospace; font-size:12px;
+  line-height:1.6; white-space:pre-wrap; overflow-wrap:anywhere; max-height:46vh; overflow:auto;
+}

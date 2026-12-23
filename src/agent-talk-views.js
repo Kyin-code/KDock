@@ -92,15 +92,16 @@ export function mountTalkViews({$, t, node, draft, confirm, act, getState, resou
   }
   groups.onchange=()=>switchGroup(Number(groups.value));
 
-  function edit(group){
+  function edit(group, preselectIds = []){
     editId=group?.id||0;
+    const picked=new Set(group?.members||preselectIds);
     $("group-name").value=group?.name||"";
     $("group-name").readOnly=!!editId;
     $("group-archive").hidden=!editId;
     $("group-people").replaceChildren(...getState().members.filter(m=>["agent","human"].includes(m.kind)).map(m=>{
       const label=node("label","","");
       const check=node("input","","");
-      check.type="checkbox";check.value=m.id;check.checked=!!group?.members.includes(m.id);
+      check.type="checkbox";check.value=m.id;check.checked=picked.has(m.id);
       label.append(check,document.createTextNode(m.name));
       return label;
     }));
@@ -200,5 +201,6 @@ export function mountTalkViews({$, t, node, draft, confirm, act, getState, resou
     if($("channel").disabled)$("group-new").disabled=true;
   }
   return {update,filter,decorate,available,inScope,group:active,checkDraft,hasUnreadGroup:()=>groupUnread,
+    openNewGroupWith:(ids)=>edit(null, ids),
     capture:()=>({focus,groupId,composeMembers:priorMembers,groupDrafts:[...drafts],groupSeen:[...seen]})};
 }

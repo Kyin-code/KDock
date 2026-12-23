@@ -36,7 +36,9 @@ import {
 import { isWebBrowserUrl, normalizeBrowserUrl } from "./browser-url.js";
 import { bindAgentResize, captureAgentChatAnchor, restoreAgentChatAnchor } from "./agent-layout.js";
 import { agentRunPresentation, pendingBatchText } from "./agent-pending.js";
-import { showAdbPage } from "./adb-pages.js";
+import { bindAdbControls, showAdbPage } from "./adb-pages.js";
+import { createAdbMirrorCoordinator } from "./adb-mirror-guard.js";
+import { executeMainUpgrade } from "./upgrade-binding.js";
 import { findAdbConnectService, normalizeAdbAddress, pairGuidFromText, parseAdbMdns } from "./adb-wireless.js";
 import { logNumberColumnWidth } from "./log-gutter.js";
 import { createAsciiHistory, loadAsciiHistory, saveAsciiHistory } from "./ascii-history.js";
@@ -697,14 +699,58 @@ function num(v) {
   return n;
 }
 
+let sshHistoryApi = null;
 function sshHistoryController() {
   if (!sshHistoryControllerPromise) {
     sshHistoryControllerPromise = import("./ssh-history.js").then(
-      ({ createSshHistoryController }) => createSshHistoryController({
-        doOpen,
-        toast,
-        translate: en,
-      }),
+      ({ createSshHistoryController }) => {
+        sshHistoryApi = createSshHistoryController({
+          doOpen,
+          toast,
+          translate: en,
+          isSlotConnected: async (slotId, epoch) => {
+            if (asciiClosingSlots.has(slotId) || asciiDisconnectedSlots.has(slotId)) return false;
+            if (asciiRawQueue.generation(slotId) !== epoch) return false;
+            if (!asciiConnectedSlots.has(slotId)) return false;
+            try {
+              const st = await invoke("get_stats", { slotId });
+              if (!st?.connected || st.reconnecting) return false;
+              if (st.mode && st.mode !== "ssh") return false;
+              return (
+                !asciiClosingSlots.has(slotId) &&
+                !asciiDisconnectedSlots.has(slotId) &&
+                asciiConnectedSlots.has(slotId) &&
+                asciiRawQueue.generation(slotId) === epoch
+              );
+            } catch (_) {
+              return false;
+            }
+          },
+          onConfirmed: (profile, meta) => {
+            if (profile?.host) { devHistRemember("ssh-host", profile.host); devHistRefresh("ssh-host"); }
+            if (profile?.user) { devHistRemember("ssh-user", profile.user); devHistRefresh("ssh-user"); }
+            const confirmedSlotId = Number(meta?.slotId);
+            if (!confirmedSlotId || confirmedSlotId === activeMainSlotId()) {
+              prefsMod?.markVerifiedSshDom?.(document, profile);
+              saveTransferPrefs();
+            } else if (xferTabs?.manager) {
+              const tab = xferTabs.manager.getLinkTab(confirmedSlotId);
+              if (tab) {
+                tab.prefs = {
+                  ...(tab.prefs || {}),
+                  sshHost: profile?.host || "",
+                  sshPort: String(profile?.port || 22),
+                  sshUser: profile?.user || "",
+                  sshExtra: profile?.extra || "",
+                };
+                xferTabs.manager.persist();
+                uiPrefsSave();
+              }
+            }
+          },
+        });
+        return sshHistoryApi;
+      },
     );
   }
   return sshHistoryControllerPromise;
@@ -1377,6 +1423,7 @@ async function doOpen() {
   if (linkBusyOp) return false;
   linkBusyOp = true;
   setMainLinkButtonsDisabled(true);
+  const rememberSsh = !!$("ssh-remember")?.checked;
   const sid = activeMainSlotId();
   const openEpoch = asciiRawQueue.generation(sid);
   try {
@@ -1401,7 +1448,20 @@ async function doOpen() {
     if (sid === activeMainSlotId()) saveTransferPrefs();
     if (endpoint.mode === "ssh") {
       try {
-        await (await sshHistoryController()).record(endpoint);
+        const ctrl = await sshHistoryController();
+        if (
+          asciiRawQueue.generation(sid) === openedEpoch &&
+          !asciiClosingSlots.has(sid) &&
+          !asciiDisconnectedSlots.has(sid) &&
+          asciiConnectedSlots.has(sid)
+        ) {
+          ctrl.beginPending({
+            slotId: sid,
+            epoch: openedEpoch,
+            profile: endpoint,
+            remember: rememberSsh,
+          });
+        }
       } catch (_) { /* history is best-effort; connection stays usable */ }
     }
     return openedEpoch;
@@ -2002,24 +2062,39 @@ $("upg-url").onchange = () => {
 $("upg-url").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") readVersions(); };
 
 // ── 升级 ──
+let upgSubmitting = false;
+
 $("upg-go").onclick = async () => {
-  if (upgRunning) return;
-  if (upgSource === "local") {
-    if (!upgLocal) { toast("先选一个 .fw 固件"); return; }
-  } else if (!$("upg-version").value) {
-    toast("先点【读版本】选一个版本");
-    return;
-  }
+  if (upgRunning || upgSubmitting) return;
+  // 在首个 await main_slots_list 之前一次性冻结固件来源、URL、本地字节与版本名快照，
+  // 确保确认弹窗与 start_upgrade 使用同一份快照（复用 upgrade-binding.js 唯一槽绑定解析）。
+  const verEl = $("upg-version");
+  const frozenSource = upgSource;
+  const frozenUrl = frozenSource === "server" ? (verEl ? verEl.value : "") : "";
+  const frozenLocal = frozenSource === "local" && upgLocal ? { name: upgLocal.name, bytes: upgLocal.bytes } : null;
+  const frozenLabel = frozenLocal
+    ? frozenLocal.name
+    : (verEl?.selectedOptions?.[0]?.textContent || frozenUrl);
+  const targetSlotId = activeMainSlotId();
+  upgSubmitting = true;
   try {
-    await invoke("start_upgrade", {
-      source: upgSource,
-      url: upgSource === "server" ? $("upg-version").value : "",
-      name: upgLocal ? upgLocal.name : "",
-      data: upgLocal ? upgLocal.bytes : [],
+    await executeMainUpgrade({
+      snapshot: {
+        source: frozenSource,
+        url: frozenUrl,
+        local: frozenLocal,
+        fwLabel: frozenLabel,
+      },
+      targetSlotId,
+      invoke,
+      confirm: agConfirm,
+      fallbackLabel: (sid) => (xferTabs ? xferTabs.formatSlotDisplay(sid) : `#${sid}`),
+      onState: upgState,
+      onToast: toast,
+      en,
     });
-    upgState("准备升级 ...");
-  } catch (e) {
-    upgState("启动失败: " + e, "err");
+  } finally {
+    upgSubmitting = false;
   }
 };
 
@@ -2567,6 +2642,10 @@ function openTalk() {
 }
 
 function showPane(tab, markRead = true) {
+  const prevTab = document.documentElement.dataset.tab || "";
+  if (prevTab === "adb" && tab !== "adb") {
+    adbMirrorCtrl.onLeaveTab();
+  }
   if (tab !== shortcutCurrentTab()) pageFind?.retarget();
   closeTransientPopovers();
   const btn = document.querySelector(`.navitem[data-tab="${tab}"]`);
@@ -2622,10 +2701,66 @@ function showPane(tab, markRead = true) {
   if (LANG === "en") langWalk();   // 这一页里"切过来才渲染"的文字（提示语/空态）再扫一遍
 }
 
+let xferSelectionEpoch = 0;
+function getBatchTarget(slotId) {
+  const manager = xferTabs?.manager;
+  const activeTab = manager?.activeTab?.();
+  if (slotId == null) {
+    if (activeTab && activeTab.kind !== "link") {
+      return {
+        slotId: undefined,
+        connected: false,
+        reconnecting: false,
+        epoch: 0,
+        selectionEpoch: xferSelectionEpoch,
+        mode: txMode(),
+        label: "",
+      };
+    }
+    const sid = activeMainSlotId();
+    const tab = manager?.getLinkTab?.(sid);
+    const stats = tab?.stats;
+    const closed = asciiClosingSlots.has(sid) || asciiDisconnectedSlots.has(sid);
+    return {
+      slotId: sid,
+      connected: !closed && (!!stats?.connected || asciiConnectedSlots.has(sid)),
+      reconnecting: !!stats?.reconnecting,
+      epoch: asciiRawQueue.generation(sid),
+      selectionEpoch: xferSelectionEpoch,
+      mode: txMode(),
+      label: stats?.label || "",
+    };
+  }
+  const sid = Number(slotId);
+  const tab = Number.isSafeInteger(sid) ? manager?.getLinkTab?.(sid) : null;
+  if (!tab) {
+    return {
+      slotId: sid,
+      connected: false,
+      reconnecting: false,
+      epoch: 0,
+      selectionEpoch: xferSelectionEpoch,
+      mode: "text",
+      label: "",
+    };
+  }
+  const stats = tab.stats;
+  const closed = asciiClosingSlots.has(sid) || asciiDisconnectedSlots.has(sid);
+  return {
+    slotId: sid,
+    connected: !closed && (!!stats?.connected || asciiConnectedSlots.has(sid)),
+    reconnecting: !!stats?.reconnecting,
+    epoch: asciiRawQueue.generation(sid),
+    selectionEpoch: xferSelectionEpoch,
+    mode: sid === activeMainSlotId() ? txMode() : (tab.prefs?.txMode === "hex" ? "hex" : "text"),
+    label: stats?.label || "",
+  };
+}
+
 async function initToolsPage(page) {
   try {
     const module = await loadToolsPage();
-    if (page === "batch") module.initBatch({ pushTx: pushEntry });
+    if (page === "batch") module.initBatch({ pushTx: pushEntry, getBatchTarget });
     else module.initCalc();
     if (LANG === "en") langWalk();
   } catch (error) {
@@ -3432,8 +3567,6 @@ function ensureCapturePage() {
    后端（android.rs）只负责调 adb.exe / scrcpy.exe，这里只画界面、把命令拼出来。
    投屏帧走 adb://frame（和屏幕共享一个形状），画面里点一下 = adb shell input tap。 */
 let adbDevs = [];
-let adbSession = 0;          // 投屏会话号（后端每开一路给一个）
-let adbMirroring = false;
 let adbImg = null, adbLatest = null, adbApplying = false, adbFrames = 0, adbFpsT0 = 0, adbFps = 0;
 let adbWH = { w: 0, h: 0 };
 let adbReady = null;         // 第一次进这一页才去问 adb 在不在
@@ -3593,12 +3726,21 @@ async function adbMdnsScan(silent) {
   }
   return null;
 }
+function adbClearMirrorView() {
+  adbLatest = null;
+  adbApplying = false;
+  adbImg = null;
+  adbWH = { w: 0, h: 0 };
+  if ($("adb-view")) $("adb-view").innerHTML = "";
+  if ($("adb-mir-state")) $("adb-mir-state").textContent = "";
+}
 function adbPushFrame(f) {
+  if (!adbMirrorCtrl.isMirroring() || Number(f.session) !== adbMirrorCtrl.getSession()) return;
   adbLatest = f;
   if (!adbApplying && adbImg) { adbApplying = true; adbApplyLatest(); }
 }
 function adbApplyLatest() {
-  if (!adbImg || !adbLatest) { adbApplying = false; return; }
+  if (!adbMirrorCtrl.isMirroring() || !adbImg || !adbLatest) { adbApplying = false; return; }
   const f = adbLatest;
   adbLatest = null;
   adbWH = { w: Number(f.srcW) || Number(f.w) || 0, h: Number(f.srcH) || Number(f.h) || 0 };
@@ -3609,10 +3751,10 @@ function adbApplyLatest() {
     adbFps = adbFrames * 1000 / (now - adbFpsT0);
     adbFrames = 0; adbFpsT0 = now;
   }
-  if (adbMirroring) {
+  if (adbMirrorCtrl.isMirroring()) {
     $("adb-mir-state").textContent = `${f.w}x${f.h} · ${adbFps.toFixed(1)} fps · ${Math.round(f.bytes / 1024)} KB/帧`;
   }
-  requestAnimationFrame(() => { adbApplying = false; if (adbLatest) { adbApplying = true; adbApplyLatest(); } });
+  requestAnimationFrame(() => { adbApplying = false; if (adbLatest && adbMirrorCtrl.isMirroring()) { adbApplying = true; adbApplyLatest(); } });
 }
 function adbRemoteXY(ev) {
   const img = $("adb-view") && $("adb-view").querySelector("img");
@@ -3626,6 +3768,50 @@ function adbRemoteXY(ev) {
     y: Math.max(0, Math.min(adbWH.h - 1, Math.round((ev.clientY - oy) / k))),
   };
 }
+let adbControls = null;
+const adbMirrorCtrl = createAdbMirrorCoordinator({
+  getSelectedSerial: adbSerial,
+  isOnAdbTab: () => document.documentElement.dataset.tab === "adb",
+  isDeviceReady: (serial) => adbDevs.some((d) => d && d.serial === serial && d.state === "device"),
+  beginControl: () => (adbControls ? adbControls.mirror.begin() : { serial: adbSerial() }),
+  activateControl: (ticket, sid) => (!adbControls || adbControls.mirror.activate(ticket, sid)),
+  resetControl: () => { adbControls?.mirror.reset(); },
+  renderControls: () => {
+    adbControls?.render();
+    if (adbMirrorCtrl.state().starting && $("adb-mir")) $("adb-mir").disabled = true;
+  },
+  mountImage: () => {
+    adbClearMirrorView();
+    adbImg = document.createElement("img");
+    $("adb-view")?.appendChild(adbImg);
+    adbFrames = 0;
+    adbFpsT0 = Date.now();
+  },
+  clearView: adbClearMirrorView,
+  startBackend: (serial) => invoke("adb_mirror_start", {
+    serial,
+    fps: Number($("adb-fps").value) || 6,
+    quality: Number($("adb-q").value) || 75,
+    scale: Number($("adb-scale").value) || 1,
+  }),
+  stopBackend: () => invoke("adb_mirror_stop"),
+  onStartState: (busy) => {
+    if (busy && $("adb-mir")) $("adb-mir").disabled = true;
+  },
+  onStarted: (serial) => {
+    adbState("投屏中（抓屏轮询）", "ok");
+    void notify({ level: "success", title: en("安卓 ADB"), message: serial, duration: 2600, dedupeKey: "adb-mirror" });
+  },
+  onStopped: () => {
+    adbState("投屏已停止");
+    void notify({ level: "info", title: en("安卓 ADB"), message: en("已停止"), duration: 2400, dedupeKey: "adb-mirror" });
+  },
+  onError: (e) => {
+    adbState(en("投屏失败: ") + e, "err");
+    toast(String(e));
+  },
+  onMissingSerial: () => { toast(en("先选一台设备")); },
+});
 async function adbRefreshDevices(silent) {
   try {
     const list = await invoke("adb_devices");
@@ -3648,49 +3834,24 @@ async function adbRefreshDevices(silent) {
       const ok = list.filter((x) => x.state === "device").length;
       adbState(`${list.length} 台（${ok} 台可用）`, ok ? "ok" : "err");
     }
+    adbControls?.update(true, adbDevs);
+    adbMirrorCtrl.onDevicesUpdated(true, adbDevs);
     renderAdbWireless(adbMdnsLast);
     if (!silent) toast(`ADB: ${list.length}`, false);
   } catch (e) {
     adbDevs = [];
     $("adb-dev").innerHTML = '<option value="">' + en("（adb 不可用）") + '</option>';
     adbState(String(e), "err");
-    if ($("adb-hint")) $("adb-hint").textContent = String(e);
+    adbControls?.update(false);
+    adbMirrorCtrl.onDevicesUpdated(false, []);
+    adbLog(String(e));
   }
 }
 async function adbMirrorStart() {
-  const serial = adbSerial();
-  if (!serial) { toast(en("先选一台设备")); return; }
-  await adbStopMirror(true);
-  $("adb-view").innerHTML = "";
-  adbImg = document.createElement("img");
-  $("adb-view").appendChild(adbImg);
-  adbMirroring = true;
-  adbFrames = 0; adbFpsT0 = Date.now();
-  try {
-    const sid = await invoke("adb_mirror_start", {
-      serial,
-      fps: Number($("adb-fps").value) || 6,
-      quality: Number($("adb-q").value) || 75,
-      scale: Number($("adb-scale").value) || 1,
-    });
-    adbSession = Number(sid) || 0;
-    adbState("投屏中（抓屏轮询）", "ok");
-    void notify({ level: "success", title: en("安卓 ADB"), message: serial, duration: 2600, dedupeKey: "adb-mirror" });
-  } catch (e) {
-    adbMirroring = false;
-    adbState(en("投屏失败: ") + e, "err");
-    toast(String(e));
-  }
+  return adbMirrorCtrl.start();
 }
-async function adbStopMirror(quiet) {
-  const had = adbMirroring;
-  adbMirroring = false;
-  adbSession = 0;
-  await invoke("adb_mirror_stop").catch(() => {});
-  if (had && !quiet) {
-    adbState("投屏已停止");
-    void notify({ level: "info", title: en("安卓 ADB"), message: en("已停止"), duration: 2400, dedupeKey: "adb-mirror" });
-  }
+async function adbStopMirror(quiet, opts = {}) {
+  return adbMirrorCtrl.stop(quiet, opts);
 }
 function adbOnShow() {
   if (!adbReady) adbReady = adbInit();
@@ -3701,12 +3862,14 @@ async function adbInit() {
   if (!st.ok) {
     adbState(en("没找到 adb"), "err");
     adbLog(en("没找到 adb.exe —— 到「环境配置 → Android Platform Tools（adb）」点一键安装。"));
-    if ($("adb-hint")) $("adb-hint").textContent = en("没找到 adb.exe：到「环境配置」一键安装，或者把 platform-tools 目录加到 PATH。");
+    adbControls?.update(false);
+    adbMirrorCtrl.onDevicesUpdated(false, []);
     return;
   }
   adbLog(`adb：${st.path}\n${st.version || ""}`);
   adbLog(st.scrcpy ? `scrcpy：${st.scrcpy}` : en("scrcpy：没找到（要丝滑投屏就到「环境配置」装一下）"));
   adbState("已找到 adb", "ok");
+  adbControls?.update(true, []);
   await adbRefreshDevices(true);
   await adbMdnsScan(true);
 }
@@ -3739,6 +3902,22 @@ async function adbAutoConnectAfterPair(guid, host, wlLog) {
   }
 }
 function bindAdb() {
+  if (!adbControls) {
+    adbControls = bindAdbControls({
+      openEnvironment: openEnvWithQuery,
+      save: dlgSave,
+      invoke,
+      dialog: agDialog,
+      log: adbLog,
+      toast,
+      getSession: () => adbMirrorCtrl.getSession(),
+      remoteXY: adbRemoteXY,
+    });
+    window.kdockOnLang(adbControls.render);
+    $("adb-dev")?.addEventListener("change", () => {
+      adbMirrorCtrl.onDeviceSelectChange();
+    });
+  }
   adbOnShow();
   document.querySelectorAll(".adbtab").forEach((button) => {
     button.onclick = () => showAdbPage(button.dataset.adbp);
@@ -3899,15 +4078,6 @@ function bindAdb() {
       adbLog(`${r.text || "ok"}（${r.bytes} B）`);
     } catch (e) { adbLog("取回失败：" + e); }
   };
-  $("adb-shot-save").onclick = async () => {
-    const save = await dlgSave({ title: en("把设备截图存到本机"), defaultPath: "android-shot.png",
-      filters: [{ name: "PNG", extensions: ["png"] }] });
-    if (!save) return;
-    try {
-      const r = await invoke("adb_screenshot", { serial: adbSerial(), saveTo: save });
-      adbLog(`截图已存：${r.path}（${r.bytes} B）`);
-    } catch (e) { adbLog("截图失败：" + e); }
-  };
   $("adb-apk-pick").onclick = async () => {
     const p = await dlgOpen({ title: en("选 APK"), multiple: false, directory: false,
       filters: [{ name: "APK", extensions: ["apk"] }] });
@@ -3928,14 +4098,6 @@ function bindAdb() {
       adbLog(`第三方包 ${list.length} 个：\n` + list.join("\n"));
       if (list.length && !$("adb-pkg").value.trim()) $("adb-pkg").value = list[0];
     } catch (e) { adbLog("列包失败：" + e); }
-  };
-  $("adb-pkg-rm").onclick = async () => {
-    const pkg = $("adb-pkg").value.trim();
-    if (!pkg) { toast(en("先填包名")); return; }
-    const r = await agDialog({ title: en("卸载"), text: `确定卸载 ${pkg}？`, danger: true });
-    if (!r.ok) return;
-    try { adbLog((await invoke("adb_uninstall", { serial: adbSerial(), pkg })).text || "ok"); }
-    catch (e) { adbLog("卸载失败：" + e); }
   };
   const QUICK = [
     ["型号", "getprop ro.product.model"],
@@ -3959,32 +4121,6 @@ function bindAdb() {
     b.onclick = () => { $("adb-cmd").value = cmd; $("adb-run").click(); };
     box.appendChild(b);
   }
-  const view = $("adb-view");
-  let down = null;
-  view.addEventListener("mousedown", (e) => {
-    if (!adbMirroring || !($("adb-ctl") && $("adb-ctl").checked)) return;
-    const p = adbRemoteXY(e);
-    if (!p) return;
-    down = { ...p, t: Date.now() };
-    e.preventDefault();
-  });
-  view.addEventListener("mouseup", async (e) => {
-    if (!down) return;
-    const p = adbRemoteXY(e);
-    const d0 = down; down = null;
-    if (!p) return;
-    const dist = Math.hypot(p.x - d0.x, p.y - d0.y);
-    const kind = dist > 12 ? "swipe" : "tap";
-    try {
-      if (kind === "swipe") {
-        await invoke("adb_input", { serial: adbSerial(), kind: "swipe", a: d0.x, b: d0.y, c: p.x, d: p.y, duration: Math.max(120, Date.now() - d0.t) });
-        adbLog(`swipe ${d0.x},${d0.y} → ${p.x},${p.y}`);
-      } else {
-        await invoke("adb_input", { serial: adbSerial(), kind: "tap", a: p.x, b: p.y });
-        adbLog(`tap ${p.x},${p.y}`);
-      }
-    } catch (err) { adbLog("输入失败：" + err); }
-  });
 }
 async function adbKey(code) {
   try { await invoke("adb_input", { serial: adbSerial(), kind: "key", text: String(code) }); adbLog(`keyevent ${code}`); }
@@ -4941,8 +5077,18 @@ let sqLimit;
 let sqLastRunResult = "空闲";
 async function sqRunGraph() {
   if (sqRunning) return;
-  const start = sqGraph.nodes.find((n) => n.type === "start");
-  if (!start) return toast("画布上没有「开始」节点");
+  sqRunnerMod ??= await import("./seq-runner.js");
+  if (sqRunning) return;
+  const issue = sqRunnerMod.seqStartIssue(sqGraph, LANG === "en");
+  if (issue) {
+    sqLastRunResult = issue.message;
+    if (issue.nodeId != null) {
+      sqSel = { kind: "node", id: issue.nodeId };
+      sqRender();
+    }
+    sqLog(issue.message, "err");
+    return toast(issue.message);
+  }
   if (!sqLimit.validate()) {
     sqLastRunResult = en("最大步数必须是有效的正整数");
     sqLimit.focus();
@@ -4950,7 +5096,7 @@ async function sqRunGraph() {
   }
   const maxSteps = sqLimit.start();
   sqRunning = true; sqStop = false;
-  sqLastRunResult = "完成";
+  sqLastRunResult = en("完成");
   $("sq-run").disabled = true;
   const stateEl = $("sq-state");
   let stateCtrl = null;
@@ -4961,7 +5107,6 @@ async function sqRunGraph() {
   };
   applySqState(en("运行中"), true);
   try {
-    if (!sqRunnerMod) sqRunnerMod = await import("./seq-runner.js");
     sqActiveWaiter = sqRunnerMod.createSeqWaiter({ isStopped: () => sqStop });
     stateCtrl = sqRunnerMod.createSeqStateStabilizer({
       delayMs: 120,
@@ -4990,8 +5135,8 @@ async function sqRunGraph() {
     });
     sqLastRunResult = out.result;
   } catch (err) {
-    sqLastRunResult = "出错：" + err;
-    sqLog("运行出错：" + err, "err");
+    sqLastRunResult = en("出错：") + err;
+    sqLog(en("运行出错：") + err, "err");
   } finally {
     stateCtrl?.clear();
     sqActiveWaiter?.abort();
@@ -5038,8 +5183,8 @@ function sqLoadExample() {
   link(sSvc, "err", e3);
   sqSel = null;
   sqSave(); sqRender(); sqFit();
-  sqLog("已载入示例：本机 ping → TCP 23 发一段 HEX → 串口发一条命令；ping 不通走服务端口（6666）发一帧 HEX", "ok");
-  toast("示例编排已载入");
+  sqLog(en("已载入示例：本机 ping → TCP 23 发一段 HEX → 串口发一条命令；ping 不通走服务端口（6666）发一帧 HEX"), "ok");
+  toast(en("示例编排已载入"));
 }
 
 // ---------- 绑定 ----------
@@ -5073,12 +5218,17 @@ function bindSeq() {
   $("sq-fit").onclick = (e) => { closeSeqPop(e.currentTarget); sqFit(); };
   $("sq-tidy").onclick = (e) => { closeSeqPop(e.currentTarget); sqAutoLayout(); };
   $("sq-run").onclick = sqRunGraph;
-  $("sq-stop").onclick = () => { sqRequestStop(); sqLog("收到停止请求"); };
+  $("sq-stop").onclick = () => { sqRequestStop(); sqLog(en("收到停止请求")); };
   $("sq-clear-log").onclick = () => { $("sq-log").innerHTML = ""; sqLogNo = 0; };
-  $("sq-clear").onclick = () => {
+  $("sq-clear").onclick = async () => {
+    if (sqRunning) return;
+    const graph = sqGraph;
+    sqRunnerMod ??= await import("./seq-runner.js");
+    if (!await sqRunnerMod.confirmSeqClear(graph, agConfirm, LANG === "en")) return;
+    if (sqRunning || graph !== sqGraph) return;
     sqGraph = { nodes: [], edges: [] };
     sqEnsureStart(); sqSel = null; sqSave(); sqRender();
-    sqLog("画布已清空");
+    sqLog(en("画布已清空"));
   };
   $("sq-save").onclick = async () => {
     try {
@@ -5111,8 +5261,8 @@ function bindSeq() {
   sqBindCanvas();
   sqRenderConns();
   sqRender();
-  $("sq-state").textContent = "空闲";
-  sqLog("画布就绪：加「步骤」节点，每步绑一个连接；发完可以勾「发送后等待数据」。");
+  $("sq-state").textContent = en("空闲");
+  sqLog(en("画布就绪：加「步骤」节点，每步绑一个连接；发完可以勾「发送后等待数据」。"));
 }
 
 
@@ -6851,10 +7001,12 @@ async function initTransferTabs() {
       });
     },
     onEnterCompare: () => {
+      xferSelectionEpoch += 1;
       stopLoop();
       cancelActivePasteModal();
     },
     onBeforeSwitchSlot: () => {
+      xferSelectionEpoch += 1;
       cancelActivePasteModal();
     },
     onAfterRestoreTab: (tab) => {
@@ -6948,6 +7100,7 @@ const asciiClosingSlots = new Set();
 function markSlotConnected(slotId, { allowSend = true, clearClosing = false } = {}) {
   const sid = Number(slotId) || activeMainSlotId();
   const nextEpoch = asciiRawQueue.advance(sid);
+  sshHistoryApi?.onSlotReplaced(sid, nextEpoch);
   liveTermModes.reset(sid, nextEpoch);
   asciiSlotCtrl?.resetLine(sid);
   cancelActivePasteModal();
@@ -6965,6 +7118,7 @@ function markSlotConnected(slotId, { allowSend = true, clearClosing = false } = 
 
 function markSlotDisconnected(slotId, reason = "closed", { closing = false } = {}) {
   const sid = Number(slotId) || activeMainSlotId();
+  sshHistoryApi?.onDisconnect(sid, reason);
   if (closing) asciiClosingSlots.add(sid);
   asciiConnectedSlots.delete(sid);
   asciiDisconnectedSlots.add(sid);
@@ -12292,9 +12446,10 @@ async function showLocalData() {
 /* ── 设备 IP / 端口 历史：下次输入时给提示 ─────────────────────────── */
 const DEV_HIST_IDS = ["tcp-client-host", "tcp-client-port", "upg-host", "upg-port",
                       "fl-host", "fl-port", "sq-host", "sq-port", "sc-host",
-                      // SSH / FTP / VNC / 流地址这几处也记一份（下次输入直接下拉）
-                      "ssh-host", "ssh-user", "fl-net-host", "fl-net-user",
+                      // FTP / VNC / 流地址这几处直接记一份（SSH 主机与用户名仅在真实登录成功后记入，避免失败/未连污染历史）
+                      "fl-net-host", "fl-net-user",
                       "cap-vnc-host", "cap-rtsp-url", "cap-rtmp-url", "cap-h264-url"];
+const SSH_HIST_IDS = ["ssh-host", "ssh-user"];
 let devHist = {};
 
 function devHistLoad() {
@@ -12338,12 +12493,18 @@ function bindDevHistory() {
   const seen = new Set();
   for (const inp of nodes) {
     const id = inp.dataset.hist || inp.id;
-    if (!id || seen.has(inp)) continue;
+    if (!id || seen.has(inp) || SSH_HIST_IDS.includes(id)) continue;
     seen.add(inp);
     devHistRefresh(id);
     inp.addEventListener("focus", () => devHistRefresh(id));
     inp.addEventListener("change", () => { devHistRemember(id, inp.value); devHistRefresh(id); });
     inp.addEventListener("blur", () => { devHistRemember(id, inp.value); });
+  }
+  for (const id of SSH_HIST_IDS) {
+    const inp = document.getElementById(id);
+    if (!inp) continue;
+    devHistRefresh(id);
+    inp.addEventListener("focus", () => devHistRefresh(id));
   }
 }
 
@@ -13702,20 +13863,22 @@ async function main() {
   // 安卓投屏
   await listen("adb://frame", (ev) => {
     const p = ev.payload || {};
-    if (Number(p.session) !== adbSession) return;
+    const curSid = adbMirrorCtrl.getSession();
+    if (!curSid || Number(p.session) !== curSid) return;
     adbPushFrame(p);
   });
   await listen("adb://error", (ev) => {
     const p = ev.payload || {};
-    if (Number(p.session) !== adbSession) return;
+    const curSid = adbMirrorCtrl.getSession();
+    if (!curSid || Number(p.session) !== curSid) return;
     adbState("投屏出错: " + (p.msg != null ? p.msg : p), "err");
     adbLog(String(p.msg != null ? p.msg : p));
   });
   await listen("adb://stopped", (ev) => {
     const p = ev.payload || {};
-    if (Number(p.session) !== adbSession) return;
-    adbMirroring = false;
-    adbState("投屏已停止");
+    if (adbMirrorCtrl.onBackendStopped(p.session)) {
+      adbState("投屏已停止");
+    }
   });
   await listen("tftp://log", (ev) => {
     const p = ev.payload || {};
@@ -13757,7 +13920,9 @@ async function main() {
     const isActive = slotId === activeMainSlotId();
     // 实时按 (slotId, epoch) 追踪终端模式（含后台槽位与暂停显示期间），绝不依赖延迟渲染
     if (!isActive || !isStaleRxEvent(p.ts_ms)) {
-      liveTermModes.feedRx(slotId, asciiRawQueue.generation(slotId), p.text || "");
+      const slotEpoch = asciiRawQueue.generation(slotId);
+      liveTermModes.feedRx(slotId, slotEpoch, p.text || "");
+      sshHistoryApi?.onOutput(slotId, slotEpoch, p.text || "");
     }
     sqPushRx(`main#${slotId}`, p.text, p.hex);
     chartFeed(slotId, p.text);
@@ -13823,7 +13988,9 @@ async function main() {
     else if (typeof raw === "string" && raw) { try { chunk = JSON.parse(raw); } catch (_) {} }
     else if (raw && typeof raw === "object") chunk = raw;
     if (chunk?.text) {
-      liveTermModes.peekTailDisable(slotId, asciiRawQueue.generation(slotId), chunk.text);
+      const slotEpoch = asciiRawQueue.generation(slotId);
+      liveTermModes.peekTailDisable(slotId, slotEpoch, chunk.text);
+      sshHistoryApi?.onOutput(slotId, slotEpoch, chunk.text);
     }
     if (slotId !== activeMainSlotId()) {
       xferTabs?.pushBgTail(slotId, chunk, updateTransferTail);

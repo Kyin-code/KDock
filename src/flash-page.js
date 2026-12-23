@@ -3,6 +3,9 @@
  * 仅在首次切换到「烧录」页时加载，移出首包预算（连同 ./flash-rom.js）。
  */
 import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from "./flash-rom.js";
+import { resolveUpgradeSlotBinding } from "./upgrade-binding.js";
+
+export { resolveUpgradeSlotBinding };
 
 /**
  * Guards asynchronous UDP firmware flashing against slot switches or
@@ -23,12 +26,14 @@ export function createFlashUdpGuard({ getSlotId, getEpoch }) {
       const slotId = readSlot();
       const preOpenEpoch = readEpoch(slotId);
       let postOpenEpoch = null;
+      let connectionId = "";
       const opts = frozenOpts ? { ...frozenOpts } : {};
       return {
         slotId,
         preOpenEpoch,
         opts,
         get postOpenEpoch() { return postOpenEpoch; },
+        get connectionId() { return connectionId; },
         isPreOpenValid() {
           return readSlot() === slotId && readEpoch(slotId) === preOpenEpoch;
         },
@@ -38,6 +43,12 @@ export function createFlashUdpGuard({ getSlotId, getEpoch }) {
           if (!Number.isFinite(expected) || !(expected > preOpenEpoch)) return false;
           if (readEpoch(slotId) !== expected) return false;
           postOpenEpoch = expected;
+          return true;
+        },
+        confirmConnection(connId) {
+          const clean = typeof connId === "string" ? connId.trim() : "";
+          if (!clean || !this.isPostOpenValid()) return false;
+          connectionId = clean;
           return true;
         },
         isPostOpenValid() {
@@ -551,11 +562,28 @@ export function createFlashPage({
         const openedEpoch = await doOpen();
         if (!openedEpoch) return;
         if (!udpAttempt.confirmOpened(openedEpoch)) { abortChanged("post-open"); return; }
+        const binding = await resolveUpgradeSlotBinding(invoke, udpAttempt.slotId);
+        if (!binding || !udpAttempt.confirmConnection(binding.connectionId)) {
+          abortChanged("connection-id");
+          return;
+        }
         const buf = await readFile(frozen.file);
         if (!udpAttempt.isPostOpenValid()) { abortChanged("post-read"); return; }
+        const latest = await resolveUpgradeSlotBinding(invoke, udpAttempt.slotId);
+        if (!latest || latest.connectionId !== udpAttempt.connectionId || !udpAttempt.isPostOpenValid()) {
+          abortChanged("connection-changed");
+          return;
+        }
         const name = frozen.file.replace(/^.*[\\/]/, "");
         pushSys(`[烧录] UDP 服务通道 ${frozen.netHost}:${frozen.netPort}，发送 ${name}`);
-        await invoke("start_upgrade", { source: "local", url: "", name, data: Array.from(buf) });
+        await invoke("start_upgrade", {
+          source: "local",
+          url: "",
+          name,
+          data: Array.from(buf),
+          slotId: udpAttempt.slotId,
+          connectionId: udpAttempt.connectionId,
+        });
       } catch (e) {
         flashLog(`启动失败: ${e}\n`);
         toast(String(e), true);

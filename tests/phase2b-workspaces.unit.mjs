@@ -270,9 +270,20 @@ let suites = 0;
 
     let releaseOpen = null;
     let releaseRead = null;
+    let connBump = 0;
     createFlashPage({
       $,
       invoke: async (cmd, args) => {
+        if (cmd === "main_slots_list") {
+          const ep = queue.generation(activeSlot);
+          return [{
+            id: activeSlot,
+            connected: true,
+            reconnecting: false,
+            label: `UDP #${activeSlot}`,
+            connectionId: `conn-${activeSlot}-${ep}-${connBump}`,
+          }];
+        }
         if (cmd === "start_upgrade") upgrades.push(args);
         return null;
       },
@@ -280,6 +291,8 @@ let suites = 0;
       readFile: async () => {
         if (scenario === "switch-during-read") {
           await new Promise((r) => { releaseRead = r; });
+        } else if (scenario === "conn-id-changed") {
+          connBump += 1;
         }
         return new Uint8Array([1, 2, 3, 4]);
       },
@@ -327,15 +340,18 @@ let suites = 0;
     return upgrades;
   };
 
-  // Positive control: single numeric slot normal open must reach start_upgrade EXACTLY once.
+  // Positive control: single numeric slot normal open must reach start_upgrade EXACTLY once with (slotId, connectionId).
   const positive = await runFlashUdpScenario({ scenario: "normal" });
   assert.equal(positive.length, 1, `expected positive Flash UDP to call start_upgrade once, got ${positive.length}`);
   assert.equal(positive[0].name, "app.fw");
+  assert.equal(positive[0].slotId, 1);
+  assert.equal(positive[0].connectionId, "conn-1-2-0");
 
-  // Negative controls: slot switch during open/read and consecutive double-open must call start_upgrade 0 times.
+  // Negative controls: slot switch during open/read, consecutive double-open, and connectionId mutation call start_upgrade 0 times.
   assert.equal((await runFlashUdpScenario({ scenario: "switch-during-open" })).length, 0);
   assert.equal((await runFlashUdpScenario({ scenario: "switch-during-read" })).length, 0);
   assert.equal((await runFlashUdpScenario({ scenario: "double-open" })).length, 0);
+  assert.equal((await runFlashUdpScenario({ scenario: "conn-id-changed" })).length, 0);
 
   // Guard unit assertions: strict === check against exact openedEpoch.
   let slot = 1;
@@ -607,7 +623,9 @@ let suites = 0;
   // Frozen snapshot still carries A's exact root/relPath (zero path mixing), while cache write for B is rejected!
   assert.equal(runA.snapshot.root, "C:\\ProjA");
   assert.equal(runA.snapshot.relPath, "build/appA.elf");
-  assert.equal(rtGuard.canApplyResult(runA.runId, snapA.cacheKey), true);
+  assert.equal(rtGuard.canApplyResult(runA.runId, snapA.cacheKey, "all"), true);
+  assert.equal(rtGuard.canApplyResult(runA.runId, snapA.cacheKey, "chain"), true);
+  assert.equal(rtGuard.canApplyResult(runA.runId, snapA.cacheKey, "runtime"), false);
   assert.equal(rtGuard.canApplyResult(runA.runId, snapB.cacheKey), false);
 
   // Case B: Run A's late failStop / finishRun MUST NOT clear Run B's stopping state!
@@ -650,11 +668,11 @@ let suites = 0;
   assert.match(rtSource, /searchInput\.onkeydown\s*=\s*\(e\)\s*=>\s*\{[\s\S]*?isRuntimeImeComposing\(e\)/);
   assert.match(rtSource, /isRuntimeImeComposing\(e\)\s*\|\|\s*e\.key\s*!==\s*"Escape"/);
   assert.match(rtSource, /invoke\("runtime_stop"\)/);
-  assert.match(rtSource, /for \(const id of \["rt-file", "rt-empty-pick"\]\)[\s\S]*?\$\(id\)\.disabled = running;/);
+  assert.match(rtSource, /for \(const id of \["rt-file", "rt-empty-pick", "rt-scope", "rt-scope-side"\]\)[\s\S]*?\$\(id\)\.disabled = running;/);
   assert.match(rtSource, /async function rtPickFile\(\) \{[\s\S]*?if \(!rtRunGuard\.canPickFile\(\)\) return;[\s\S]*?await dlgOpen\([\s\S]*?if \(!rtRunGuard\.canPickFile\(\)\) return;/);
   assert.match(rtSource, /const snap = rtCaptureRunSnapshot\(\);[\s\S]*?const run = rtRunGuard\.tryBeginStart\(snap[\s\S]*?await rtRefreshAnalyzer\(\)/);
   assert.match(rtSource, /invoke\("runtime_analyze",\s*\{[\s\S]*?root:\s*snap\.root,[\s\S]*?filepath:\s*snap\.relPath,[\s\S]*?scope:\s*snap\.scope,/);
-  assert.match(rtSource, /if \(!rtRunGuard\.canApplyResult\(runId, rtCurrentCacheKey\(\)\)\)[\s\S]*?rtStoreData\(snap\.scope, data, snap\.cacheKey\)/);
+  assert.match(rtSource, /if \(!rtRunGuard\.canApplyResult\(runId, rtCurrentCacheKey\(\), rtScope\(\)\)\)[\s\S]*?rtStoreData\(snap\.scope, data, snap\.cacheKey\)/);
   assert.match(rtSource, /const stopRes = rtRunGuard\.failStop\(stopRunId\);[\s\S]*?if \(!stopRes\.applied\) return;/);
   assert.match(rtSource, /rtRunGuard\.finishRun\(runId\)/);
 
