@@ -217,7 +217,7 @@ pub fn inspector_serial(webview: Webview, app: AppHandle, slot_id: u32) -> Resul
     {
         return Err(format!("Link #{slot_id} · 未打开 / Not open"));
     }
-    let text = crate::main_log_text_slot(&app, Some(slot_id), 120);
+    let text = crate::main_log_text_slot(&app, Some(slot_id), 120)?;
     let mut start = text.len().saturating_sub(32768);
     while !text.is_char_boundary(start) {
         start += 1

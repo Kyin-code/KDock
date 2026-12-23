@@ -16,7 +16,7 @@ use super::store::Provider;
 pub struct ToolCall {
     pub id: String,
     pub name: String,
-    /// 原始 JSON 字符串（模型可能给半截，解析失败时保留原文好报错）
+    /// 仅供执行路径解析，报错不展示原始 JSON。
     pub raw_args: String,
 }
 
@@ -26,10 +26,8 @@ impl ToolCall {
         if raw.is_empty() {
             return Ok(json!({}));
         }
-        serde_json::from_str::<Value>(raw).map_err(|e| {
-            let preview: String = raw.chars().take(160).collect();
-            format!("工具参数 JSON 无效（{e}）：{preview}")
-        })
+        serde_json::from_str::<Value>(raw)
+            .map_err(|e| format!("工具参数 JSON 无效，行 {} 列 {}", e.line(), e.column()))
     }
 
     pub fn args(&self) -> Value {

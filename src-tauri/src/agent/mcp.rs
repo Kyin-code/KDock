@@ -1033,6 +1033,9 @@ pub fn call_by_full_name(
 ) -> Result<String, String> {
     let (sid, tool) = parse_tool_name(full).ok_or_else(|| format!("不是 MCP 工具名: {full}"))?;
     let srv = find(app, &sid).ok_or_else(|| format!("没有配置 MCP 服务 {sid}"))?;
+    if !srv.enabled {
+        return Err(format!("MCP 服务 {sid} 已停用"));
+    }
     call_with_workspace(&srv, &tool, args, Some(workspace))
 }
 

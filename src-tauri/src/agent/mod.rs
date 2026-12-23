@@ -11,24 +11,27 @@
 //! ```
 
 pub mod anthropic;
+mod approval;
 mod builtin;
 mod diagnostics;
 pub mod fingerprint;
+pub mod inspector;
 pub mod llm;
+pub mod materials;
 pub mod mcp;
 pub mod pricing;
-pub mod materials;
-pub mod inspector;
+mod redact;
 pub mod sandbox;
 pub mod schedule;
-pub mod terminal;
 pub mod search;
-pub mod talk;
 pub mod store;
+pub mod talk;
+pub mod terminal;
+mod tool_output;
 pub mod tools;
 
-use std::collections::HashMap;
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -90,7 +93,7 @@ pub struct AgentState {
     pub host_waiters: Mutex<HashMap<u64, (String, Sender<Result<String, String>>)>>,
     pub host_seq: std::sync::atomic::AtomicU64,
     /// perm=ask 时要等用户点"允许/拒绝"
-    pub approve_waiters: Mutex<HashMap<u64, (String, Sender<bool>)>>,
+    approve_waiters: Mutex<approval::Waiters>,
     pub approve_seq: std::sync::atomic::AtomicU64,
     /// 屏幕会话 → 打开它的 agent 会话。防止 A 关掉 B 的屏幕。
     pub screen_owners: Mutex<HashMap<u32, String>>,
@@ -289,7 +292,7 @@ fn now_ms() -> i64 {
 fn tool_round_signature(calls: &[llm::ToolCall]) -> String {
     calls
         .iter()
-        .map(|c| format!("{}:{}", c.name, c.args()))
+        .map(|c| format!("{}:{}", c.name, redact::safe_args(&c.name, &c.args())))
         .collect::<Vec<_>>()
         .join("|")
 }
@@ -723,37 +726,12 @@ fn form_key(app: &AppHandle, provider: &Provider, typed: Option<String>) -> Stri
 /// 设当前会话的权限（read / ask / auto）
 #[tauri::command]
 pub fn agent_session_set_perm(app: AppHandle, id: String, perm: String) -> Result<Value, String> {
-    let mut meta = store::session_meta_of(&app, &id).ok_or("找不到这个会话")?;
-    meta.perm = match perm.as_str() {
-        "read" => "read".to_string(),
-        "auto" => "auto".to_string(),
-        _ => "ask".to_string(),
-    };
-    store::session_update_meta(&app, &meta)?;
-    // 权限变了：追加一条状态注记（尾部几十 token），**不动系统提示** ——
-    // 系统提示是前缀，改它会把它后面的整段历史缓存打掉
+    let st = app.state::<Arc<AgentState>>();
+    let mut pending = st.approve_waiters.lock().map_err(|_| "审批不可用")?;
+    let meta = store::session_set_permission(&app, &id, &perm)?;
+    let approved = approval::change(&mut pending, &id, &meta.perm);
+    drop(pending);
     append_state_note(&app, &id);
-    // 切成"自动（完全权限）"时，**正等着的审批直接放行** —— 和 codex 一致：
-    // 用户把权限放宽了，就不该再让一个已经挂在那儿的弹窗挡着。
-    let mut approved = 0usize;
-    if meta.perm == "auto" {
-        let st = app.state::<Arc<AgentState>>().inner().clone();
-        let mut g = st
-            .approve_waiters
-            .lock()
-            .map_err(|_| "approve mutex".to_string())?;
-        let ids: Vec<u64> = g
-            .iter()
-            .filter(|(_, (sid, _))| sid == &id)
-            .map(|(k, _)| *k)
-            .collect();
-        approved = ids.len();
-        for wid in ids {
-            if let Some((_, tx)) = g.remove(&wid) {
-                let _ = tx.send(true);
-            }
-        }
-    }
     Ok(json!({ "ok": true, "perm": meta.perm, "autoApproved": approved }))
 }
 
@@ -766,15 +744,8 @@ pub fn agent_session_set_sandbox(
     mode: String,
     network: Option<bool>,
 ) -> Result<Value, String> {
-    let mut meta = store::session_meta_of(&app, &id).ok_or("找不到这个会话")?;
     let parsed = sandbox::SandboxMode::parse(&mode);
-    meta.sandbox_mode = parsed.as_str().to_string();
-    if let Some(on) = network {
-        // trusted 始终使用宿主网络；这里只记录 workspace 模式的能力选择。
-        meta.sandbox_network = parsed == sandbox::SandboxMode::Workspace && on;
-    }
-    meta.updated = now_ms();
-    store::session_update_meta(&app, &meta)?;
+    let meta = store::session_set_sandbox(&app, &id, parsed, network)?;
     if parsed != sandbox::SandboxMode::Trusted { terminal::close(&id); }
     append_state_note(&app, &id);
     Ok(json!({
@@ -795,16 +766,13 @@ pub fn agent_sandbox_info() -> Value {
 /// 目标存在会话 meta 里，每一轮都会拼进系统提示 —— 相当于一个"一直记着"的长期指令。
 #[tauri::command]
 pub fn agent_session_set_goal(app: AppHandle, id: String, goal: String) -> Result<Value, String> {
-    let mut meta = store::session_meta_of(&app, &id).ok_or("找不到这个会话")?;
     let text = goal.trim().to_string();
     let clearing = matches!(text.as_str(), "" | "clear" | "清除" | "清空");
-    meta.goal = if clearing {
-        String::new()
-    } else {
-        text.clone()
-    };
-    meta.updated = now_ms();
-    store::session_update_meta(&app, &meta)?;
+    let meta = store::session_edit(&app, &id, |meta| {
+        meta.goal = if clearing { String::new() } else { text };
+        meta.updated = now_ms();
+        Ok(())
+    })?;
     append_state_note(&app, &id);
     Ok(json!({ "ok": true, "goal": meta.goal, "cleared": clearing }))
 }
@@ -830,10 +798,25 @@ fn append_state_note(app: &AppHandle, session_id: &str) {
     }
 }
 
-/// 技能开关（关掉的挪到 skills-off/，不进口令索引）
+/// 技能开关，旧调用默认操作全局技能。
 #[tauri::command]
-pub fn agent_skill_set_enabled(app: AppHandle, name: String, on: bool) -> Result<Value, String> {
-    let path = store::skill_set_enabled(&app, &name, on)?;
+pub fn agent_skill_set_enabled(
+    app: AppHandle,
+    name: String,
+    on: bool,
+    scope: Option<String>,
+    workspace: Option<String>,
+) -> Result<Value, String> {
+    let path = store::skill_set_enabled(
+        &app,
+        &name,
+        on,
+        scope.as_deref().unwrap_or("global"),
+        workspace
+            .as_deref()
+            .filter(|w| !w.trim().is_empty())
+            .map(std::path::Path::new),
+    )?;
     Ok(json!({ "ok": true, "path": path, "enabled": on }))
 }
 
@@ -980,37 +963,31 @@ pub fn agent_approval_result(
     session: Option<String>,
 ) -> Result<Value, String> {
     let st = app.state::<Arc<AgentState>>().inner().clone();
-    // 先取出等待中的审批句柄：已超时/已取消的审批绝不落盘修改会话白名单
-    let tx = st
-        .approve_waiters
-        .lock()
-        .map_err(|_| "mutex".to_string())?
-        .remove(&id);
-    let Some((waiter_sid, tx)) = tx else {
-        return Ok(json!({ "ok": false, "reason": "这条审批已经不用管了" }));
+    let mut pending = st.approve_waiters.lock().map_err(|_| "审批不可用")?;
+    let grant = if ok { always.as_deref() } else { None };
+    let Some(waiter) = approval::take(&mut pending, id, session.as_deref(), grant)? else {
+        return Ok(json!({ "ok": false, "reason": "审批已撤销或过期" }));
     };
-    // 「本会话都允许」：确认审批仍有效后，再把它记进会话 meta，之后同类工具直接放行
-    let mut allowed: Option<String> = None;
-    if ok {
-        let target_sid = session.as_deref().unwrap_or(waiter_sid.as_str());
-        if let Some(tool) = always.as_ref() {
-            if let Some(mut meta) = store::session_meta_of(&app, target_sid) {
-                if let Some(prefix) = tool.strip_prefix("cmd:") {
-                    if !prefix.trim().is_empty()
-                        && !meta.allow_cmd.iter().any(|x| x == prefix)
-                    {
-                        meta.allow_cmd.push(prefix.to_string());
-                    }
-                } else if !meta.allow.iter().any(|x| x == tool) {
-                    meta.allow.push(tool.clone());
-                }
-                let _ = store::session_update_meta(&app, &meta);
-                allowed = Some(tool.clone());
-            }
+    let Some(meta) = store::session_meta_of(&app, &waiter.sid) else {
+        let _ = waiter.tx.send(false);
+        return Ok(json!({ "ok": false, "reason": "原会话已不存在" }));
+    };
+    if meta.id != waiter.sid
+        || meta.perm == "read"
+        || waiter.cancelled()
+        || store::tools_off(&app).contains(&waiter.tool)
+    {
+        let _ = waiter.tx.send(false);
+        return Ok(json!({ "ok": false, "reason": "当前权限或工具状态已变化" }));
+    }
+    if let Some(rule) = grant {
+        if let Err(e) = store::session_grant(&app, &waiter, rule) {
+            let _ = waiter.tx.send(false);
+            return Err(e);
         }
     }
-    let _ = tx.send(ok);
-    Ok(json!({ "ok": true, "allowed": allowed }))
+    let _ = waiter.tx.send(ok);
+    Ok(json!({ "ok": true, "allowed": grant }))
 }
 
 /// 把"文本"页/附件写进工作区（二进制也用这个）
@@ -1045,36 +1022,34 @@ pub fn agent_session_new(
     provider_id: Option<String>,
     ws_id: Option<String>,
 ) -> Result<store::SessionMeta, String> {
+    new_session(&app, title, provider_id, ws_id, None)
+}
+
+fn new_session(
+    app: &AppHandle,
+    title: Option<String>,
+    provider_id: Option<String>,
+    ws_id: Option<String>,
+    child: Option<store::ChildSession<'_>>,
+) -> Result<store::SessionMeta, String> {
     let ws_entry = ws_id
         .as_deref()
         .filter(|s| !s.trim().is_empty())
-        .and_then(|id| store::workspace_by_id(&app, id))
+        .and_then(|id| store::workspace_by_id(app, id))
         .unwrap_or_else(|| {
-            store::ensure_workspaces(&app)
+            store::ensure_workspaces(app)
                 .into_iter()
                 .next()
-                .unwrap_or_else(|| store::default_workspace_entry(&app))
+                .unwrap_or_else(|| store::default_workspace_entry(app))
         });
-    let ws = std::path::PathBuf::from(&ws_entry.path);
-    let _ = std::fs::create_dir_all(&ws);
-    let mut meta = store::session_new(&app, title.as_deref().unwrap_or(""), &ws.to_string_lossy())?;
-    meta.ws = ws_entry.id.clone();
-    if let Some(p) = provider_id {
-        meta.provider_id = p;
-    }
-    if let Ok(cfg) = store::providers_path(&app) {
-        let _ = cfg;
-    }
-    let cfg = store::load_providers(&app);
-    if meta.provider_id.is_empty() {
-        meta.provider_id = cfg.active_id.clone().unwrap_or_default();
-    }
-    if let Some(p) = cfg.providers.iter().find(|p| p.id == meta.provider_id) {
-        meta.model = p.model.clone();
-        meta.reasoning_effort = p.reasoning_effort.clone();
-    }
-    store::session_update_meta(&app, &meta)?;
-    Ok(meta)
+    let _ = std::fs::create_dir_all(&ws_entry.path);
+    store::session_new(
+        app,
+        title.as_deref().unwrap_or(""),
+        &ws_entry,
+        provider_id,
+        child,
+    )
 }
 
 #[tauri::command]
@@ -1099,10 +1074,11 @@ pub fn agent_session_delete(app: AppHandle, id: String) -> Result<Value, String>
 
 #[tauri::command]
 pub fn agent_session_rename(app: AppHandle, id: String, title: String) -> Result<Value, String> {
-    let mut meta = store::session_meta_of(&app, &id).ok_or("找不到这个会话")?;
-    meta.title = title;
-    meta.updated = now_ms();
-    store::session_update_meta(&app, &meta)?;
+    store::session_edit(&app, &id, |meta| {
+        meta.title = title;
+        meta.updated = now_ms();
+        Ok(())
+    })?;
     Ok(json!({ "ok": true }))
 }
 
@@ -1115,25 +1091,25 @@ pub fn agent_session_set_provider(
     id: String,
     provider_id: String,
 ) -> Result<Value, String> {
-    let mut meta = store::session_meta_of(&app, &id).ok_or("找不到这个会话")?;
     let cfg = store::load_providers(&app);
     let p = cfg
         .providers
         .iter()
         .find(|x| x.id == provider_id)
         .ok_or("找不到这个供应商 profile")?;
-    let effort_supported = meta.reasoning_effort.is_empty()
-        || p.reasoning_efforts.iter().any(|v| v == &meta.reasoning_effort);
-    if meta.provider_id != provider_id || !effort_supported {
-        let provider_changed = meta.provider_id != provider_id;
-        meta.provider_id = provider_id;
-        meta.model = p.model.clone();
-        if provider_changed || !effort_supported {
+    let meta = store::session_edit(&app, &id, |meta| {
+        let effort_supported = meta.reasoning_effort.is_empty()
+            || p.reasoning_efforts
+                .iter()
+                .any(|v| v == &meta.reasoning_effort);
+        if meta.provider_id != provider_id || !effort_supported {
+            meta.provider_id = provider_id;
+            meta.model = p.model.clone();
             meta.reasoning_effort = p.reasoning_effort.clone();
+            meta.updated = now_ms();
         }
-        meta.updated = now_ms();
-        store::session_update_meta(&app, &meta)?;
-    }
+        Ok(())
+    })?;
     Ok(json!({
         "ok": true,
         "provider": meta.provider_id,
@@ -1148,24 +1124,23 @@ pub fn agent_session_set_reasoning(
     id: String,
     effort: String,
 ) -> Result<Value, String> {
-    let mut meta = store::session_meta_of(&app, &id).ok_or("找不到这个会话")?;
     let cfg = store::load_providers(&app);
-    let provider = cfg
-        .providers
-        .iter()
-        .find(|x| x.id == meta.provider_id)
-        .ok_or("找不到这个供应商 profile")?;
-    let requested = effort.trim();
-    if !requested.is_empty()
-        && !provider.reasoning_efforts.iter().any(|v| v == requested)
-    {
-        return Err(format!("这个模型没有启用思考强度 {}", requested));
-    }
-    if meta.reasoning_effort != requested {
-        meta.reasoning_effort = requested.to_string();
-        meta.updated = now_ms();
-        store::session_update_meta(&app, &meta)?;
-    }
+    let meta = store::session_edit(&app, &id, |meta| {
+        let provider = cfg
+            .providers
+            .iter()
+            .find(|x| x.id == meta.provider_id)
+            .ok_or("找不到这个供应商 profile")?;
+        let requested = effort.trim();
+        if !requested.is_empty() && !provider.reasoning_efforts.iter().any(|v| v == requested) {
+            return Err(format!("这个模型没有启用思考强度 {}", requested));
+        }
+        if meta.reasoning_effort != requested {
+            meta.reasoning_effort = requested.to_string();
+            meta.updated = now_ms();
+        }
+        Ok(())
+    })?;
     Ok(json!({ "ok": true, "reasoning_effort": meta.reasoning_effort }))
 }
 
@@ -1175,11 +1150,14 @@ pub fn agent_session_set_workspace(
     id: String,
     path: String,
 ) -> Result<Value, String> {
-    let mut meta = store::session_meta_of(&app, &id).ok_or("找不到这个会话")?;
-    if meta.workspace != path {
-        terminal::close(&id);
+    let mut changed = false;
+    store::session_edit(&app, &id, |meta| {
+        changed = meta.workspace != path;
         meta.workspace = path.clone();
-        store::session_update_meta(&app, &meta)?;
+        Ok(())
+    })?;
+    if changed {
+        terminal::close(&id);
     }
     std::fs::create_dir_all(&path).map_err(|e| format!("建不了工作区 {path}: {e}"))?;
     Ok(json!({ "ok": true, "workspace": path }))
@@ -1231,11 +1209,14 @@ pub fn agent_workspace_delete(app: AppHandle, id: String) -> Result<Value, Strin
         if session.ws != id {
             continue;
         }
-        let mut moved = session;
-        moved.ws = "default".into();
-        moved.workspace = fallback.path.clone();
-        store::session_update_meta(&app, &moved)?;
-        moved_sessions += 1;
+        store::session_edit(&app, &session.id, |moved| {
+            if moved.ws == id {
+                moved.ws = "default".into();
+                moved.workspace = fallback.path.clone();
+                moved_sessions += 1;
+            }
+            Ok(())
+        })?;
     }
     list.retain(|w| w.id != id);
     store::save_workspaces(&app, &list)?;
@@ -1261,19 +1242,45 @@ pub fn agent_skills(app: AppHandle) -> Vec<store::SkillInfo> {
 }
 
 #[tauri::command]
+pub fn agent_skills_effective(app: AppHandle, workspace: Option<String>) -> Vec<store::SkillInfo> {
+    store::skills_effective(
+        &app,
+        workspace
+            .as_deref()
+            .filter(|w| !w.trim().is_empty())
+            .map(std::path::Path::new),
+    )
+}
+
+#[tauri::command]
 pub fn agent_skill_read(
     app: AppHandle,
     name: String,
     scope: Option<String>,
     workspace: Option<String>,
+    resource: Option<String>,
 ) -> Result<String, String> {
-    if scope.as_deref() == Some("workspace") {
-        let ws = workspace
+    store::skill_read_scoped(
+        &app,
+        workspace
+            .as_deref()
             .filter(|w| !w.trim().is_empty())
-            .ok_or("要指定工作区")?;
-        return store::skill_read_in(&app, &std::path::PathBuf::from(ws), &name);
+            .map(std::path::Path::new),
+        scope.as_deref().unwrap_or("global"),
+        &name,
+        resource.as_deref(),
+    )
+}
+
+fn skill_workspace(scope: &str, workspace: Option<&str>) -> Result<std::path::PathBuf, String> {
+    match scope {
+        "workspace" => workspace
+            .filter(|w| !w.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .ok_or_else(|| "要指定工作区".into()),
+        "global" => Ok(std::path::PathBuf::new()),
+        _ => Err("仅支持修改全局和项目技能".into()),
     }
-    store::skill_read(&app, &name)
 }
 
 #[tauri::command]
@@ -1284,19 +1291,9 @@ pub fn agent_skill_save(
     scope: Option<String>,
     workspace: Option<String>,
 ) -> Result<String, String> {
-    if scope.as_deref() == Some("workspace") {
-        let ws = workspace
-            .filter(|w| !w.trim().is_empty())
-            .ok_or("要指定工作区")?;
-        return store::skill_write_in(
-            &app,
-            &std::path::PathBuf::from(ws),
-            "workspace",
-            &name,
-            &content,
-        );
-    }
-    store::skill_write(&app, &name, &content)
+    let scope = scope.as_deref().unwrap_or("global");
+    let ws = skill_workspace(scope, workspace.as_deref())?;
+    store::skill_write_in(&app, &ws, scope, &name, &content)
 }
 
 #[tauri::command]
@@ -1306,15 +1303,10 @@ pub fn agent_skill_delete(
     scope: Option<String>,
     workspace: Option<String>,
 ) -> Result<Value, String> {
-    if scope.as_deref() == Some("workspace") {
-        let ws = workspace
-            .filter(|w| !w.trim().is_empty())
-            .ok_or("要指定工作区")?;
-        store::skill_delete_in(&app, &std::path::PathBuf::from(ws), "workspace", &name)?;
-        return Ok(json!({ "ok": true, "archived": true }));
-    }
-    store::skill_delete(&app, &name)?;
-    Ok(json!({ "ok": true }))
+    let scope = scope.as_deref().unwrap_or("global");
+    let ws = skill_workspace(scope, workspace.as_deref())?;
+    store::skill_delete_in(&app, &ws, scope, &name)?;
+    Ok(json!({"ok":true,"archived":scope=="workspace"}))
 }
 
 #[tauri::command]
@@ -1432,7 +1424,7 @@ pub fn agent_guidance_set(
     Ok(json!({ "ok": true, "path": p }))
 }
 
-/// 工作区技能（项目级）：存在即生效，没有启停
+/// 项目技能，含已停用项，优先使用 .kdock/skills。
 #[tauri::command]
 pub fn agent_skills_workspace(workspace: String) -> Vec<store::SkillInfo> {
     if workspace.trim().is_empty() {
@@ -1493,7 +1485,7 @@ pub fn agent_migrate_always_skills(app: AppHandle) -> Value {
         .iter()
         .filter(|s| s.enabled && slugs.contains(&s.slug))
     {
-        let Ok(text) = std::fs::read_to_string(&s.path) else {
+        let Ok(text) = store::skill_read_scoped(&app, None, "global", &s.slug, None) else {
             continue;
         };
         let (_, b) = store::parse_frontmatter(&text);
@@ -1558,9 +1550,6 @@ fn system_prompt(app: &AppHandle, workspace: &std::path::Path) -> String {
         p.push_str(g.trim());
         p.push('\n');
     }
-    // ③ 全局技能索引（也跟项目无关）
-    p.push_str("\n技能（索引在这里，正文按需读；也可以自己 skill_create 新技能）：\n");
-    p.push_str(&store::skills_index_global(app));
     // ④ 权限：这里只写**静态规则**；当前值走"会话状态注记"（见 Event::State），
     //    免得用户切一次权限就把整个前缀（含全部历史）的缓存打掉
     p.push_str(
@@ -1575,7 +1564,7 @@ fn system_prompt(app: &AppHandle, workspace: &std::path::Path) -> String {
         "工作区（相对路径都相对它）：{}\n",
         workspace.to_string_lossy()
     ));
-    p.push_str(&store::skills_index_workspace(workspace));
+    p.push_str(&store::skills_index_for(app, workspace));
     p.push('\n');
     let w = store::read_workspace_guidance(workspace);
     if !w.trim().is_empty() {
@@ -1648,11 +1637,14 @@ fn system_prompt_frozen(app: &AppHandle, session_id: &str, workspace: &std::path
         }
     }
     let text = system_prompt(app, workspace);
-    if let Some(mut m) = store::session_meta_of(app, session_id) {
-        m.system_prompt = text.clone();
-        let _ = store::session_update_meta(app, &m);
-    }
-    text
+    store::session_edit(app, session_id, |m| {
+        if m.system_prompt.trim().is_empty() {
+            m.system_prompt = text.clone();
+        }
+        Ok(())
+    })
+    .map(|m| m.system_prompt)
+    .unwrap_or(text)
 }
 
 /// 本会话冻结的工具清单（第一次请求时快照）。返回名字表（顺序固定）。
@@ -1670,11 +1662,14 @@ fn tools_frozen(app: &AppHandle, session_id: &str) -> Vec<String> {
         .filter(|t| tools::is_core_tool(t.name) && !off.contains(&t.name.to_string()))
         .map(|t| t.name.to_string())
         .collect();
-    if let Some(mut m) = store::session_meta_of(app, session_id) {
-        m.tools = names.clone();
-        let _ = store::session_update_meta(app, &m);
-    }
-    names
+    store::session_edit(app, session_id, |m| {
+        if m.tools.is_empty() {
+            m.tools = names.clone();
+        }
+        Ok(())
+    })
+    .map(|m| m.tools)
+    .unwrap_or(names)
 }
 
 /// 按会话冻结的**完整工具 schema**拼出请求前缀。
@@ -1835,13 +1830,17 @@ fn tool_result_budget(tool: &str, context_tokens: usize) -> ToolResultBudget {
     let scaled = |base: usize| ((base as f64 * pressure).round() as usize).max(120);
     match tool {
         "output_read" => ToolResultBudget::new(scaled(900), 70, false),
-        "skill_read" => ToolResultBudget::new(scaled(1_800), 80, false),
+        "skill_read" | "skill_list" => ToolResultBudget::new(scaled(1_800), 80, false),
         "link_read" | "port_read" => ToolResultBudget::new(scaled(720), 45, true),
         "scope_measure" => ToolResultBudget::new(scaled(520), 80, false),
         // Wave reports already contain at most 32 min/max pairs. Never cut their JSON header.
         "scope_waveform" | "wave_inspect" => ToolResultBudget::new(900, 80, false),
         "terminal_read" | "terminal_start" => ToolResultBudget::new(scaled(1200), 35, true),
-        "la_read" => ToolResultBudget::new(scaled(1600), 80, false),
+        "la_read" | "la_state" | "la_decoders" => ToolResultBudget::new(scaled(1600), 80, false),
+        "workspace_read" | "document_read" | "web_fetch" | "browser_read" | "browser_snapshot"
+        | "screen_ocr" | "image_ocr" => ToolResultBudget::new(scaled(1400), 75, false),
+        "parallel_read" | "tool_batch" => ToolResultBudget::new(scaled(1800), 65, true),
+        "flash" | "firmware_upgrade" | "ssh_run" => ToolResultBudget::new(scaled(720), 35, true),
         other if other.starts_with("mcp__") => ToolResultBudget::new(scaled(480), 45, true),
         _ => ToolResultBudget::new(scaled(260), 60, false),
     }
@@ -1878,21 +1877,50 @@ fn take_tail_tokens(text: &str, budget: usize) -> String {
 /// 从长输出中间挑出真正影响调试结论的行：错误/超时/CRC/ACK/断言。
 fn take_signal_lines(text: &str, budget: usize) -> String {
     if budget == 0 { return String::new(); }
-    let mut picked: Vec<&str> = Vec::new();
+    let mut picked = std::collections::VecDeque::with_capacity(12);
     for line in text.lines() {
         let l = line.trim();
-        if l.is_empty() { continue; }
+        if l.is_empty() {
+            continue;
+        }
         let low = l.to_ascii_lowercase();
-        let hit = ["error", "err", "fail", "failed", "timeout", "timed out", "crc",
-            "checksum", "nack", "nak", "reject", "panic", "assert", "exception",
-            "denied", "refused", "disconnect", "错误", "失败", "超时", "校验",
-            "异常", "拒绝", "断开"].iter().any(|k| low.contains(k));
-        if hit { picked.push(l); }
+        let hit = [
+            "error",
+            "err",
+            "fail",
+            "failed",
+            "timeout",
+            "timed out",
+            "crc",
+            "checksum",
+            "nack",
+            "nak",
+            "reject",
+            "panic",
+            "assert",
+            "exception",
+            "denied",
+            "refused",
+            "disconnect",
+            "错误",
+            "失败",
+            "超时",
+            "校验",
+            "异常",
+            "拒绝",
+            "断开",
+        ]
+        .iter()
+        .any(|k| low.contains(k));
+        if hit {
+            if picked.len() == 12 {
+                picked.pop_front();
+            }
+            picked.push_back(l);
+        }
     }
     if picked.is_empty() { return String::new(); }
-    let take_n = picked.len().min(12);
-    let start = picked.len() - take_n;
-    take_tail_tokens(&picked[start..].join("\n"), budget)
+    take_tail_tokens(&picked.make_contiguous().join("\n"), budget)
 }
 
 /// 超长的工具结果：按工具类型保留头/尾/关键错误行，全文落盘。
@@ -1925,39 +1953,16 @@ fn logic_report(text: &str, saved: Option<&str>, limit: usize) -> Option<String>
     Some(v.to_string())
 }
 
-fn cap_tool_result(app: &AppHandle, tool: &str, text: &str, context_tokens: usize) -> String {
-    let cfg = tool_result_budget(tool, context_tokens);
-    let total = llm::estimate_tokens(text);
-    if total <= cfg.tokens { return text.to_string(); }
-    let saved = store::tool_output_write(app, tool, text).ok();
-    if tool=="la_read" {
-        if let Some(summary)=logic_report(text,saved.as_deref(),cfg.tokens){return summary;}
-    }
-    let mut head_budget = cfg.tokens * cfg.head_pct / 100;
-    let mut tail_budget = cfg.tokens - head_budget;
-    let signal_budget = if cfg.error_lines { (cfg.tokens / 5).max(80) } else { 0 };
-    if signal_budget > 0 {
-        // 错误行从尾巴里拿额度，避免总预算悄悄膨胀。
-        tail_budget = tail_budget.saturating_sub(signal_budget).max(80);
-        head_budget = cfg.tokens.saturating_sub(tail_budget + signal_budget);
-    }
-    let head = take_head_tokens(text, head_budget);
-    let tail = take_tail_tokens(text, tail_budget);
-    let signals = take_signal_lines(text, signal_budget);
-    let where_ = match &saved {
-        Some(p) => format!("全文已存到 {p}（可用 output_read 分页读；{} 天后自动清理）", store::TOOL_OUTPUT_KEEP_DAYS),
-        None => "全文没能落盘".to_string(),
-    };
-    let mut out = String::new();
-    out.push_str(&head);
-    out.push_str(&format!("\n…（中间省略约 {} tokens，共约 {} tokens；{where_}。不要整段重贴回对话）…\n", total.saturating_sub(cfg.tokens), total));
-    if !signals.trim().is_empty() {
-        out.push_str("关键错误 / 异常行：\n");
-        out.push_str(signals.trim());
-        out.push('\n');
-    }
-    out.push_str(&tail);
-    out
+fn cap_tool_result(
+    app: &AppHandle,
+    sid: &str,
+    tool: &str,
+    text: &str,
+    context_tokens: usize,
+) -> String {
+    tool_output::render(tool, text, context_tokens, |raw| {
+        store::tool_output_write(app, sid, tool, raw).ok()
+    })
 }
 
 /// 把会话事件翻译成 OpenAI 的 messages。
@@ -2168,14 +2173,15 @@ fn compact_if_needed(
              大头是系统提示 + 工具定义，压历史救不了，换个上下文更大的模型最省事。"
         );
         // 诊断结论只弹一次 toast（不进对话、不落盘），别把对话刷满系统消息
-        let already = store::session_meta_of(app, session_id)
-            .map(|m| m.warned_overhead)
-            .unwrap_or(true);
-        if !already {
-            if let Some(mut m) = store::session_meta_of(app, session_id) {
-                m.warned_overhead = true;
-                let _ = store::session_update_meta(app, &m);
-            }
+        let mut notify = false;
+        if store::session_edit(app, session_id, |m| {
+            notify = !m.warned_overhead;
+            m.warned_overhead = true;
+            Ok(())
+        })
+        .is_ok()
+            && notify
+        {
             emit(
                 app,
                 "agent://toast",
@@ -2315,11 +2321,11 @@ fn compact_if_needed(
         Ok(summary) => match store::session_mark_summary(app, session_id, keep_from, &summary) {
             Ok(()) => {
                 // 清零旧的 last_tokens，避免下一轮拿压缩前的 reported 值立即再次触发压缩。
-                if let Some(mut meta) = store::session_meta_of(app, session_id) {
+                let _ = store::session_edit(app, session_id, |meta| {
                     meta.last_tokens = 0;
                     meta.updated = now_ms();
-                    let _ = store::session_update_meta(app, &meta);
-                }
+                    Ok(())
+                });
                 let dropped_count = keep_from.saturating_sub(covered);
                 diagnostics::context_event(
                     app,
@@ -2373,10 +2379,10 @@ fn compact_if_needed(
                 format!("{}\n\n{}", prev.trim(), note_tail)
             };
             let _ = store::session_mark_summary(app, session_id, keep_from, &combined);
-            if let Some(mut meta) = store::session_meta_of(app, session_id) {
+            let _ = store::session_edit(app, session_id, |meta| {
                 meta.last_tokens = 0;
-                let _ = store::session_update_meta(app, &meta);
-            }
+                Ok(())
+            });
             Some(format!("摘要没成功（{e}），已保留旧摘要并跳过本段"))
         }
     }
@@ -2401,6 +2407,12 @@ fn host_call(
     let _gate = st.host_gate.lock().map_err(|_| "host gate mutex".to_string())?;
     if stop_requested() {
         return Err("用户停止了这一轮".into());
+    }
+    let live = store::session_meta_of(app, session).ok_or("会话已不存在")?;
+    if store::tools_off(app).iter().any(|name| name == tool)
+        || (live.perm == "read" && tools::is_dangerous(tool))
+    {
+        return Err("排队期间权限或工具开关发生变化".into());
     }
     let id = st.host_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2454,10 +2466,17 @@ fn ask_user(
     }
     let id = st.approve_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let (tx, rx) = std::sync::mpsc::channel();
-    st.approve_waiters
-        .lock()
-        .map_err(|_| "mutex".to_string())?
-        .insert(id, (session.to_string(), tx));
+    {
+        let mut pending = st.approve_waiters.lock().map_err(|_| "审批不可用")?;
+        let meta = store::session_meta_of(app, session).ok_or("会话已不存在")?;
+        if stop_requested() || meta.perm == "read" {
+            return Ok(false);
+        }
+        if meta.perm == "auto" {
+            return Ok(true);
+        }
+        pending.insert(id, approval::Pending::new(session, tool, args, tx));
+    }
     emit(
         app,
         "agent://approval",
@@ -2576,22 +2595,21 @@ fn maybe_auto_title(app: &AppHandle, session_id: &str, provider: &Provider, key:
     if title.is_empty() {
         title = fallback;
     }
-    // 重新读最新 meta，避免 LLM 命名耗时期间覆盖并发更新的 usage/cost/perm/goal
-    let Some(mut meta) = store::session_meta_of(app, session_id) else {
-        return;
-    };
-    if !(meta.title.trim().is_empty() || meta.title == "新会话") {
-        return;
-    }
-    meta.title = title.clone();
-    if user_name_supported_by_message(&user_name, &first) {
-        meta.user_name = user_name.trim().to_string();
-    }
-    if !agent_name.trim().is_empty() {
-        meta.agent_name = agent_name.trim().to_string();
-    }
-    meta.updated = now_ms();
-    if store::session_update_meta(app, &meta).is_ok() {
+    // 命名返回时，在同一把锁内判断标题是否已被手动修改。
+    if let Ok(meta) = store::session_edit(app, session_id, |meta| {
+        if !(meta.title.trim().is_empty() || meta.title == "新会话") {
+            return Err("标题已修改".into());
+        }
+        meta.title = title.clone();
+        if user_name_supported_by_message(&user_name, &first) {
+            meta.user_name = user_name.trim().to_string();
+        }
+        if !agent_name.trim().is_empty() {
+            meta.agent_name = agent_name.trim().to_string();
+        }
+        meta.updated = now_ms();
+        Ok(())
+    }) {
         // 只刷新标题，不往对话里塞系统消息（名字本来就显示在对话头上）
         emit(app, "agent://session", json!(meta));
         // 称呼是**会话状态**：用一条注记告诉模型（别写进系统提示，那样每轮前缀都不一样了）
@@ -2683,54 +2701,81 @@ enum SinkMsg {
 }
 
 /// 把流式增量按 ~40ms 合批推给前端，避免一个字一个事件
-struct BatchedSink {
+struct BatchedSink<'a> {
     tx: Sender<SinkMsg>,
-    buf: String,
+    secrets: &'a redact::Secrets,
+    content: String,
+    reasoning: String,
     last: std::time::Instant,
-    kind: &'static str,
+    in_reasoning: bool,
 }
 
-impl BatchedSink {
-    fn new(tx: Sender<SinkMsg>) -> Self {
+impl<'a> BatchedSink<'a> {
+    fn new(tx: Sender<SinkMsg>, secrets: &'a redact::Secrets) -> Self {
         Self {
             tx,
-            buf: String::new(),
+            secrets,
+            content: String::new(),
+            reasoning: String::new(),
             last: std::time::Instant::now(),
-            kind: "content",
+            in_reasoning: false,
         }
     }
-    fn flush(&mut self) {
-        if self.buf.is_empty() {
+
+    fn flush(&mut self, finished: bool) {
+        let buf = if self.in_reasoning {
+            &mut self.reasoning
+        } else {
+            &mut self.content
+        };
+        if buf.is_empty() {
             return;
         }
-        let text = std::mem::take(&mut self.buf);
-        let msg = if self.kind == "reason" {
+        let text = self.secrets.drain_public(buf, finished);
+        self.last = std::time::Instant::now();
+        if text.is_empty() {
+            return;
+        }
+        let msg = if self.in_reasoning {
             SinkMsg::Reasoning(text)
         } else {
             SinkMsg::Delta(text)
         };
         let _ = self.tx.send(msg);
-        self.last = std::time::Instant::now();
     }
-    /// 正文和思考共用一条通道：换种类时先把上一段冲出去（顺序不能乱）
-    fn push(&mut self, text: &str, kind: &'static str) {
-        if self.kind != kind {
-            self.flush();
-            self.kind = kind;
+
+    fn finish(mut self) {
+        self.in_reasoning = !self.in_reasoning;
+        self.flush(true);
+        self.in_reasoning = !self.in_reasoning;
+        self.flush(true);
+    }
+
+    fn push(&mut self, text: &str, reasoning: bool) {
+        // The UI joins each stream separately. A partial secret must survive
+        // both a timed flush and an intervening fragment of the other stream.
+        if self.in_reasoning != reasoning {
+            self.flush(false);
+            self.in_reasoning = reasoning;
         }
-        self.buf.push_str(text);
-        if self.buf.len() >= 24 || self.last.elapsed() > Duration::from_millis(40) {
-            self.flush();
+        let buf = if reasoning {
+            &mut self.reasoning
+        } else {
+            &mut self.content
+        };
+        buf.push_str(text);
+        if buf.len() >= 24 || self.last.elapsed() > Duration::from_millis(40) {
+            self.flush(false);
         }
     }
 }
 
-impl llm::ChatSink for BatchedSink {
+impl llm::ChatSink for BatchedSink<'_> {
     fn delta(&mut self, text: &str) {
-        self.push(text, "content");
+        self.push(text, false);
     }
     fn reasoning(&mut self, text: &str) {
-        self.push(text, "reason");
+        self.push(text, true);
     }
 }
 
@@ -2741,7 +2786,7 @@ fn allow_cmd_matches(cmd: &str, prefix: &str) -> bool {
     if cmd.is_empty() || prefix.is_empty() {
         return false;
     }
-    if cmd.contains("&&")
+    if cmd.contains('&')
         || cmd.contains("||")
         || cmd.contains(';')
         || cmd.contains('|')
@@ -2865,6 +2910,7 @@ fn run_turn(
         // 截断续写的次数（跨轮累计，别每轮清零 —— 不然就变成"无限续写"了）
         let mut trunc_continues = 0usize;
         let mut last_round_sig = String::new();
+        let mut secrets = redact::Secrets::default();
         let mut repeated_rounds = 0usize;
         let mut repeat_warned = false;
         let mut soft_checkpoint_sent = false;
@@ -2950,15 +2996,25 @@ fn run_turn(
                     }
                 }
             });
-            let mut sink = BatchedSink::new(tx.clone());
+            // Newly supplied credentials are known only once complete tool
+            // arguments have been parsed. Earlier rounds are already covered.
+            let mut sink = BatchedSink::new(tx, &secrets);
             // 计费按请求发起时刻归属峰/谷时段；同一任务跨过边界时，各轮各算各的。
             let request_started_ms = now_ms();
             let out = llm::chat(&provider, &key, &messages, &tools_schema, &stop, &mut sink);
-            sink.flush();
-            drop(sink);
-            drop(tx);
+            sink.finish();
             let _ = pump.join();
-            let out = out.map_err(|e| format!("{e}"))?;
+            let out = out.map_err(|e| secrets.text(&e.to_string()))?;
+            let parsed_calls: Vec<(&llm::ToolCall, Result<Value, String>)> = out
+                .tool_calls
+                .iter()
+                .map(|call| (call, call.parse_args()))
+                .collect();
+            for (call, parsed) in &parsed_calls {
+                if let Ok(args) = parsed {
+                    secrets.learn(&call.name, args);
+                }
+            }
             let fp = fingerprint::compute(
                 &provider,
                 &out.response_model,
@@ -2971,33 +3027,35 @@ fn run_turn(
                     &app,
                     &session_id,
                     &Event::Assistant {
-                        text: out.content.clone(),
-                        reasoning: out.reasoning.clone(),
+                        text: secrets.text(&out.content),
+                        reasoning: secrets.text(&out.reasoning),
                         ts: 0,
                         model: provider.model.clone(),
                     },
                 )?;
             }
             if out.usage.prompt_tokens > 0 || out.usage.completion_tokens > 0 {
-                if let Some(mut meta) = store::session_meta_of(&app, &session_id) {
-                    let usage_ts = now_ms();
-                    let peak = provider
-                        .pricing
-                        .as_ref()
-                        .map(|p| p.peak_enabled && pricing::is_peak_at(&app, request_started_ms))
-                        .unwrap_or(false);
-                    let mut cost = 0.0;
-                    let mut currency = "CNY".to_string();
-                    if let Some(price) = provider.pricing.as_ref() {
-                        cost = price.cost(
-                            peak,
-                            out.usage.cache_hit_tokens,
-                            out.usage.cache_miss_tokens,
-                            out.usage.completion_tokens,
-                        );
-                        if !price.currency.trim().is_empty() {
-                            currency = price.currency.trim().to_ascii_uppercase();
-                        }
+                let usage_ts = now_ms();
+                let peak = provider
+                    .pricing
+                    .as_ref()
+                    .map(|p| p.peak_enabled && pricing::is_peak_at(&app, request_started_ms))
+                    .unwrap_or(false);
+                let mut cost = 0.0;
+                let mut currency = "CNY".to_string();
+                if let Some(price) = provider.pricing.as_ref() {
+                    cost = price.cost(
+                        peak,
+                        out.usage.cache_hit_tokens,
+                        out.usage.cache_miss_tokens,
+                        out.usage.completion_tokens,
+                    );
+                    if !price.currency.trim().is_empty() {
+                        currency = price.currency.trim().to_ascii_uppercase();
+                    }
+                }
+                let _ = store::session_edit(&app, &session_id, |meta| {
+                    if provider.pricing.is_some() {
                         meta.cost_prompt_tokens += out.usage.prompt_tokens;
                         meta.cost_completion_tokens += out.usage.completion_tokens;
                         if cost.is_finite() && cost > 0.0 {
@@ -3038,8 +3096,8 @@ fn run_turn(
                         let drop = meta.usage_recent.len() - 40;
                         meta.usage_recent.drain(..drop);
                     }
-                    let _ = store::session_update_meta(&app, &meta);
-                }
+                    Ok(())
+                });
             }
             // Persist last_tokens/usage first, then notify the UI. The previous
             // order made the progress UI render the old metadata and jump only
@@ -3187,13 +3245,11 @@ fn run_turn(
                 emit(&app, "agent://note", json!({ "session": session_id, "text": text }));
             }
             // 先把本轮所有 ToolCall 连续落盘，再逐个执行并写 ToolResult，保持多工具调用消息结构完整。
-            let parsed_calls: Vec<(&llm::ToolCall, Result<Value, String>)> = out
-                .tool_calls
-                .iter()
-                .map(|call| (call, call.parse_args()))
-                .collect();
             for (call, parsed) in &parsed_calls {
-                let args = parsed.as_ref().cloned().unwrap_or_else(|_| json!({}));
+                let args = parsed
+                    .as_ref()
+                    .map(|raw| secrets.args(&call.name, raw))
+                    .unwrap_or_else(|_| json!({}));
                 store::session_append(
                     &app,
                     &session_id,
@@ -3220,6 +3276,13 @@ fn run_turn(
                 let args = match parsed {
                     Ok(v) => v,
                     Err(parse_err) => {
+                        let parse_err = cap_tool_result(
+                            &app,
+                            &session_id,
+                            &call.name,
+                            &parse_err,
+                            provider.context_window as usize,
+                        );
                         store::session_append(
                             &app,
                             &session_id,
@@ -3247,32 +3310,25 @@ fn run_turn(
                     .as_ref()
                     .map(|m| m.perm.clone())
                     .unwrap_or_else(|| "ask".into());
-                let allow_now = live_meta.as_ref().map(|m| m.allow.clone()).unwrap_or_default();
-                let allow_cmd_now = live_meta
-                    .as_ref()
-                    .map(|m| m.allow_cmd.clone())
-                    .unwrap_or_default();
                 let ctx = ToolCtx {
                     app: &app,
                     state: &st,
                     workspace: ws.clone(),
                     session: &session_id,
                     perm: &perm_now,
-                    approve: &|tool: &str, a: &Value| ask_user(&app, &st, &session_id, tool, a),
+                    secrets: &secrets,
+                    approve: &|tool: &str, a: &Value| {
+                        ask_user(&app, &st, &session_id, tool, &secrets.args(tool, a))
+                    },
                     allowed: &|tool: &str, a: &Value| {
-                        if allow_now.iter().any(|x| x == tool) {
-                            return true;
-                        }
-                        if matches!(tool, "local_run" | "workspace_run" | "workspace_test" | "ssh_run") {
-                            let cmd = a.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
-                            return allow_cmd_now.iter().any(|p| allow_cmd_matches(cmd, p));
-                        }
-                        false
+                        live_meta
+                            .as_ref()
+                            .is_some_and(|m| approval::allowed(m, tool, a))
                     },
                     host: &|tool: &str, a: &Value, t: u64| {
                         host_call(&app, &st, &session_id, tool, a, t)
                     },
-                    log: &|s: &str| emit(&app, "agent://log", json!({ "text": s })),
+                    log: &|s: &str| emit(&app, "agent://log", json!({ "text": secrets.text(s) })),
                 };
                 // 工具里的长循环通过 thread-local 看到"本会话"的停止标志，
                 // 不会因为另一个会话点停止而提前退出。
@@ -3285,7 +3341,19 @@ fn run_turn(
                     Err(e) => (false, e),
                 };
                 CURRENT_STOP.with(|slot| *slot.borrow_mut() = None);
-                let text = cap_tool_result(&app, &call.name, &text, provider.context_window as usize);
+                let args = secrets.args(&call.name, &args);
+                let text = if ok && call.name == "output_read" {
+                    text
+                } else {
+                    secrets.text(&text)
+                };
+                let text = cap_tool_result(
+                    &app,
+                    &session_id,
+                    &call.name,
+                    &text,
+                    provider.context_window as usize,
+                );
                 store::session_append(
                     &app,
                     &session_id,
@@ -3506,11 +3574,11 @@ pub fn agent_stop(app: AppHandle, session: Option<String>) -> Result<Value, Stri
             .map_err(|_| "approve mutex".to_string())?;
         let ids: Vec<u64> = g
             .iter()
-            .filter(|(_, (sid, _))| session.is_none() || want.contains(sid))
+            .filter(|(_, waiter)| session.is_none() || want.contains(&waiter.sid))
             .map(|(id, _)| *id)
             .collect();
         ids.into_iter()
-            .filter_map(|id| g.remove(&id).map(|(_, tx)| (id, tx)))
+            .filter_map(|id| g.remove(&id).map(|w| (id, w.tx)))
             .collect()
     };
     let n = approvals.len();
@@ -3853,6 +3921,33 @@ mod tests {
 
     fn msg(role: &str, content: &str) -> Value {
         json!({ "role": role, "content": content })
+    }
+
+    #[test]
+    fn public_streams_hide_known_values_across_flushes_and_interleaved_reasoning() {
+        use llm::ChatSink;
+        let mut secrets = redact::Secrets::default();
+        secrets.learn("ssh_run", &json!({"password":"密值-🙂-42"}));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut sink = BatchedSink::new(tx, &secrets);
+        sink.delta("正文 密值-");
+        sink.flush(false);
+        sink.reasoning("分析 密");
+        sink.flush(false);
+        sink.delta("🙂");
+        sink.reasoning("值-🙂-");
+        sink.delta("-42 完成");
+        sink.reasoning("42 结束");
+        sink.finish();
+        let (mut text, mut reasoning) = (String::new(), String::new());
+        for msg in rx {
+            match msg {
+                SinkMsg::Delta(fragment) => text.push_str(&fragment),
+                SinkMsg::Reasoning(fragment) => reasoning.push_str(&fragment),
+            }
+        }
+        assert_eq!(text, "正文 [已隐藏] 完成");
+        assert_eq!(reasoning, "分析 [已隐藏] 结束");
     }
 
     #[test]

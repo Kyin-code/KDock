@@ -4,11 +4,13 @@
 //! 命令层不区分传输类型；HEX 编解码与行尾处理只有 `kdock-core` 里那一份。
 
 mod agent;
+mod agent_port;
 mod android;
 mod app_update;
 mod checksum;
 mod debug;
 mod desktop_ui;
+mod device_command;
 mod env_setup;
 mod high_res_timer;
 mod kbview;
@@ -2531,6 +2533,7 @@ impl AppState {
 pub struct MainLinks {
     slots: Mutex<BTreeMap<u32, Arc<AppState>>>,
     active_id: AtomicU32,
+    active_epoch: AtomicU64,
     timers: high_res_timer::Timers,
 }
 
@@ -2547,6 +2550,7 @@ impl MainLinks {
         Self {
             slots: Mutex::new(map),
             active_id: AtomicU32::new(1),
+            active_epoch: AtomicU64::new(0),
             timers: high_res_timer::Timers::default(),
         }
     }
@@ -2569,6 +2573,7 @@ impl MainLinks {
             if let Some(slot) = slots.get(&previous) {
                 slot.timed_send.deactivate();
             }
+            self.active_epoch.fetch_add(1, Ordering::Release);
             self.active_id.store(id, Ordering::Release);
         }
         slots
@@ -2581,6 +2586,9 @@ impl MainLinks {
         let mut g = self.slots.lock().expect("main slots mutex");
         let removed = g.remove(&slot_id);
         if let Some(slot) = &removed {
+            if slot_id == self.active_id() {
+                self.active_epoch.fetch_add(1, Ordering::Release);
+            }
             slot.timed_send.deactivate();
         }
         if g.is_empty() {
@@ -3197,7 +3205,7 @@ pub(crate) fn open_main_slot(
 ) -> Result<String, String> {
     let st = resolve_main_slot(app, slot_id);
     let ep_json = serde_json::to_value(&endpoint).unwrap_or_default();
-    let msg = open_main_inner(app, st.clone(), endpoint)?;
+    let msg = open_main_inner(app, st.clone(), endpoint, None)?;
     let _ = app.emit(
         "main://opened",
         serde_json::json!({ "slot_id": st.slot_id, "by": by, "endpoint": ep_json }),
@@ -3209,6 +3217,7 @@ fn open_main_inner(
     app: &AppHandle,
     st: Arc<AppState>,
     endpoint: Endpoint,
+    confirmed: Option<&agent_port::Target>,
 ) -> Result<String, String> {
     // File transfer and upgrade take this slot's op_lock while they exclusively own
     // the connection, so a new link cannot silently replace their handle.
@@ -3219,7 +3228,13 @@ fn open_main_inner(
     if st.is_busy() {
         return Err("已有一个连接，请先断开".into());
     }
-    let open_request = st.link_session.load(Ordering::SeqCst);
+    let open_request = {
+        let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
+        if let Some(target) = confirmed {
+            target.check(&st)?;
+        }
+        st.link_session.load(Ordering::SeqCst)
+    };
 
     if let Endpoint::TcpServer { .. } = endpoint {
         let server = transport::bind_server(&endpoint)?;
@@ -3231,6 +3246,9 @@ fn open_main_inner(
             let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
             if st.is_busy() {
                 return Err("已有一个连接，请先断开".into());
+            }
+            if let Some(target) = confirmed {
+                target.check(&st)?;
             }
             if st.link_session.load(Ordering::SeqCst) != open_request {
                 return Err("连接请求已取消".into());
@@ -3359,6 +3377,9 @@ fn open_main_inner(
         if st.is_busy() {
             return Err("已有一个连接，请先断开".into());
         }
+        if let Some(target) = confirmed {
+            target.check(&st)?;
+        }
         if st.link_session.load(Ordering::SeqCst) != open_request {
             return Err("连接请求已取消".into());
         }
@@ -3444,15 +3465,26 @@ pub(crate) fn close_main_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<S
 }
 
 fn close_main_state(app: &AppHandle, st: Arc<AppState>) -> Result<String, String> {
-    if st.closing.swap(true, Ordering::SeqCst) {
-        return Err("正在断开，请稍候".into());
-    }
+    close_main_checked(app, st, None)
+}
+
+fn close_main_checked(
+    app: &AppHandle,
+    st: Arc<AppState>,
+    confirmed: Option<&agent_port::Target>,
+) -> Result<String, String> {
     let had_link;
     let listening;
     let listener_done;
     let label;
     {
         let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
+        if let Some(target) = confirmed {
+            target.check(&st)?;
+        }
+        if st.closing.swap(true, Ordering::SeqCst) {
+            return Err("正在断开，请稍候".into());
+        }
         // Invalidate readers and reconnect loops first. A stale reader must not
         // clear or revive a connection after the user asked to disconnect.
         if let Some(record) = st.invalidate_and_drain_reader() {
@@ -3530,20 +3562,6 @@ async fn write_data(
     })
     .await
     .map_err(|e| format!("发送任务异常: {e}"))?
-}
-
-/// 主连接写数据的核心：前端"发送"按钮和 agent 的 `port_write` 工具共用这一条 ——
-/// agent 也走这里发，它的 TX 才会落进用户在传输页看到的那份日志。
-pub(crate) fn write_main_slot(
-    app: &AppHandle,
-    slot_id: Option<u32>,
-    payload: &str,
-    mode: &str,
-    line_ending: &str,
-    raw: bool,
-) -> Result<WriteAck, String> {
-    let target = WriteTarget::capture(resolve_main_slot(app, slot_id));
-    write_to_target(target, payload, mode, line_ending, raw)
 }
 
 struct WriteTarget {
@@ -3659,6 +3677,10 @@ fn write_encoded(
             .ok_or("还没有连接（TCP Server 需要先等客户端接入）")?;
         conn.try_clone()?
     };
+    if stopped.is_some() {
+        // 在实际写句柄上复核，部分平台的既有克隆不会同步超时选项。
+        high_res_timer::require_bounded_write(&writer)?;
+    }
     if raw {
         writer.write_interactive_until(bytes, cancel)
     } else {
@@ -3821,24 +3843,23 @@ pub(crate) fn strip_ansi_for_text(raw: &str) -> String {
     out
 }
 
-/// 主连接最近的收发记录（agent 的 `port_read` 读的就是用户在传输页看到的那一份）
-pub(crate) fn main_log_lines_slot(app: &AppHandle, slot_id: Option<u32>, tail: usize) -> Vec<LogLine> {
-    let state = resolve_main_slot(app, slot_id);
-    let log = state.log.lock().expect("log mutex");
-    let lines = log.lines();
-    let from = lines.len().saturating_sub(tail.max(1));
-    lines[from..].to_vec()
-}
-
-/// 把主连接最近的收发记录排成人话：`[14:32:05.123] RX 内容`
-pub(crate) fn main_log_text_slot(app: &AppHandle, slot_id: Option<u32>, tail: usize) -> String {
-    let state = resolve_main_slot(app, slot_id);
+/// agent 查询只读取既有槽位，保留同一实例直至取完日志。
+pub(crate) fn main_log_text_slot(
+    app: &AppHandle,
+    slot_id: Option<u32>,
+    tail: usize,
+) -> Result<String, String> {
+    let state = app.state::<Arc<MainLinks>>().existing(slot_id)?;
     let actual_id = state.slot_id;
-    let lines = main_log_lines_slot(app, Some(actual_id), tail);
+    let lines = {
+        let log = state.log.lock().expect("log mutex");
+        let lines = log.lines();
+        lines[lines.len().saturating_sub(tail.max(1))..].to_vec()
+    };
     if lines.is_empty() {
-        return format!(
+        return Ok(format!(
             "（主连接#{actual_id} 还没有任何收发记录 —— 用户可能还没连接，或者还没收发过）"
-        );
+        ));
     }
     let mut out = String::new();
     for l in &lines {
@@ -3862,7 +3883,7 @@ pub(crate) fn main_log_text_slot(app: &AppHandle, slot_id: Option<u32>, tail: us
         };
         out.push_str(&format!("[{stamp}] {dir} {body}\n"));
     }
-    out
+    Ok(out)
 }
 
 /// 渲染可供文件管理器 / 记事本直接搜索阅读的纯文本会话日志（UTF-8，自动剥离 ANSI 控制码）。
@@ -3972,7 +3993,7 @@ pub(crate) fn list_main_slots(app: &AppHandle) -> Vec<MainSlotSummary> {
 }
 
 pub(crate) fn stats_of_slot(app: &AppHandle, slot_id: Option<u32>) -> Result<Stats, String> {
-    let state = resolve_main_slot(app, slot_id);
+    let state = app.state::<Arc<MainLinks>>().existing(slot_id)?;
     let log = state.log.lock().expect("log mutex");
     // try_lock：设备读写/升级这类"独占连接"的操作会把 link 占住很久，
     // 而 get_stats 是前端每 500ms 轮询一次的 —— 用 lock() 会把主线程（同步命令跑在主线程）冻住，
@@ -6718,6 +6739,7 @@ pub fn run() {
             file_write_text,
             env_setup::env_scan,
             logic::logic_devices,
+            logic::logic_cancel,
             logic::dsview_decoders,
             logic::dsview_decode,
             net_interfaces,
@@ -6895,6 +6917,7 @@ pub fn run() {
             agent::agent_context_breakdown,
             agent::agent_host_result,
             agent::agent_skills,
+            agent::agent_skills_effective,
             agent::agent_skill_read,
             agent::agent_skill_save,
             agent::agent_skill_delete,
@@ -6963,6 +6986,7 @@ pub fn run() {
                 if let Some(pool) = app.try_state::<Arc<MainLinks>>() {
                     pool.timers.shutdown();
                 }
+                logic::shutdown();
                 agent::terminal::shutdown();
                 agent::mcp::shutdown_all();
                 runtime_graph::cleanup();
