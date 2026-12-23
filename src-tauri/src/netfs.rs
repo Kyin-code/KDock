@@ -180,6 +180,13 @@ fn io_err(what: &str, e: std::io::Error) -> String {
     format!("{what}失败: {e}")
 }
 
+fn check_ftp_line(line: &str) -> Result<(), String> {
+    if line.contains(['\r', '\n', '\0']) {
+        return Err("FTP 命令不能包含换行或空字节".into());
+    }
+    Ok(())
+}
+
 impl Ftp {
     fn read_reply(&mut self) -> Result<(u16, String), String> {
         let mut out = String::new();
@@ -230,8 +237,11 @@ impl Ftp {
     }
 
     fn send(&mut self, line: &str) -> Result<(), String> {
+        check_ftp_line(line)?;
         let s = format!("{line}\r\n");
-        self.ctrl.write_all(s.as_bytes()).map_err(|e| io_err("写命令", e))?;
+        self.ctrl
+            .write_all(s.as_bytes())
+            .map_err(|e| io_err("写命令", e))?;
         self.ctrl.flush().map_err(|e| io_err("写命令", e))
     }
 
@@ -1006,41 +1016,68 @@ pub fn netfs_stat(id: u32, path: String) -> Result<Value, String> {
     }
 }
 
-/// 取一个文件到本机。TFTP 走 tftp_recv（不需要会话）。
-#[allow(clippy::too_many_arguments)]
-pub fn session_get(
+struct CrcWriter<W> {
+    inner: W,
+    crc: crc32fast::Hasher,
+}
+
+impl<W: Write> Write for CrcWriter<W> {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(data)?;
+        self.crc.update(&data[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn temporary_for(path: &std::path::Path) -> Result<tempfile::NamedTempFile, String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(std::path::Path::new("."));
+    tempfile::Builder::new()
+        .prefix(".kdock-")
+        .suffix(".part")
+        .tempfile_in(parent)
+        .map_err(|e| format!("创建同目录临时文件失败: {e}"))
+}
+
+fn commit_file(tmp: tempfile::NamedTempFile, path: &std::path::Path) -> Result<(), String> {
+    // Persist replaces in the same directory. Never unlink the old file first.
+    tmp.as_file()
+        .sync_all()
+        .map_err(|e| format!("同步临时文件失败: {e}"))?;
+    tmp.persist(path)
+        .map_err(|e| format!("写入 {} 失败: {}", path.display(), e.error))?;
+    Ok(())
+}
+
+fn session_get(
     id: u32,
     path: &str,
     save_to: &str,
     tftp: Option<(&str, u16, &str)>,
     mut on_progress: impl FnMut(u64),
-) -> Result<u64, String> {
-    let tmp = format!("{save_to}.part");
-    let mut f = std::fs::File::create(&tmp).map_err(|e| format!("建文件 {} 失败: {e}", tmp))?;
-    let res = if let Some((h, p, local)) = tftp {
-        tftp_recv_from(local, h, p, path.trim_start_matches('/'), &mut f).map(|n| {
-            on_progress(n);
-            n
-        })
+) -> Result<(u64, u32), String> {
+    let dest = std::path::Path::new(save_to);
+    let mut sink = CrcWriter {
+        inner: temporary_for(dest)?,
+        crc: crc32fast::Hasher::new(),
+    };
+    let bytes = if let Some((h, p, local)) = tftp {
+        let n = tftp_recv_from(local, h, p, path.trim_start_matches('/'), &mut sink)?;
+        on_progress(n);
+        n
     } else {
         let mut g = NETFS.lock().expect("netfs mutex");
         let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?;
-        s.retr(path, &mut f, &mut on_progress)
+        s.retr(path, &mut sink, &mut on_progress)?
     };
-    drop(f);
-    let bytes = match res {
-        Ok(n) => n,
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-    };
-    let _ = std::fs::remove_file(save_to);
-    std::fs::rename(&tmp, save_to).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("改名到 {save_to} 失败: {e}")
-    })?;
-    Ok(bytes)
+    sink.flush().map_err(|e| io_err("刷新下载文件", e))?;
+    commit_file(sink.inner, dest)?;
+    Ok((bytes, sink.crc.finalize()))
 }
 
 /// 把数据发到服务器（FTP STOR / TFTP WRQ）——命令层和测试都走这里
@@ -1073,11 +1110,13 @@ pub async fn netfs_get(
     tftp_local: Option<String>,
 ) -> Result<Value, String> {
     let local = tftp_local.as_deref().unwrap_or("");
-    let tftp = tftp_host.as_deref().map(|h| (h, tftp_port.unwrap_or(69), local));
-    let bytes = session_get(id, &path, &save_to, tftp, |done| progress(&app, id, &path, done))?;
-    // crc32 回显：跟串口/服务通道那两条路一样，方便用户对拍
-    let data = std::fs::read(&save_to).map_err(|e| e.to_string())?;
-    Ok(json!({ "bytes": bytes, "path": save_to, "crc32": crc32fast::hash(&data) }))
+    let tftp = tftp_host
+        .as_deref()
+        .map(|h| (h, tftp_port.unwrap_or(69), local));
+    let (bytes, crc32) = session_get(id, &path, &save_to, tftp, |done| {
+        progress(&app, id, &path, done)
+    })?;
+    Ok(json!({ "bytes": bytes, "path": save_to, "crc32": crc32 }))
 }
 
 /// 把一个文件发到服务器（FTP STOR / TFTP WRQ）
@@ -1099,13 +1138,17 @@ pub async fn netfs_put(
 
 #[tauri::command]
 pub fn netfs_mkdir(id: u32, path: String) -> Result<(), String> {
+    check_ftp_line(&path)?;
     let mut g = NETFS.lock().expect("netfs mutex");
-    g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?.must(&format!("MKD {path}"), &[257, 250])?;
+    g.get_mut(&id)
+        .ok_or_else(|| format!("会话 {id} 不存在"))?
+        .must(&format!("MKD {path}"), &[257, 250])?;
     Ok(())
 }
 
 #[tauri::command]
 pub fn netfs_delete(id: u32, path: String, is_dir: bool) -> Result<(), String> {
+    check_ftp_line(&path)?;
     let mut g = NETFS.lock().expect("netfs mutex");
     let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?;
     if is_dir {
@@ -1118,6 +1161,8 @@ pub fn netfs_delete(id: u32, path: String, is_dir: bool) -> Result<(), String> {
 
 #[tauri::command]
 pub fn netfs_rename(id: u32, from: String, to: String) -> Result<(), String> {
+    check_ftp_line(&from)?;
+    check_ftp_line(&to)?;
     let mut g = NETFS.lock().expect("netfs mutex");
     let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?;
     s.must(&format!("RNFR {from}"), &[350])?;
@@ -1168,8 +1213,57 @@ fn safe_join(root: &str, remote: &str) -> Result<std::path::PathBuf, String> {
     Ok(out)
 }
 
+const TFTP_MAX_TRANSFERS: u32 = 8;
+const TFTP_MAX_UPLOAD: u64 = 512 * 1024 * 1024;
+static TFTP_TRANSFERS: AtomicU32 = AtomicU32::new(0);
+
+struct TransferPermit<'a>(&'a AtomicU32);
+
+impl<'a> TransferPermit<'a> {
+    fn claim(count: &'a AtomicU32) -> Option<Self> {
+        count
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < TFTP_MAX_TRANSFERS).then_some(n + 1)
+            })
+            .ok()?;
+        Some(Self(count))
+    }
+}
+
+impl Drop for TransferPermit<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn upload_size(written: u64, size: u64) -> Result<u64, String> {
+    written
+        .checked_add(size)
+        .filter(|n| *n <= TFTP_MAX_UPLOAD)
+        .ok_or_else(|| "单文件超过 TFTP 上传上限 512 MiB".into())
+}
+
+fn upload_declared_size(options: &[u8]) -> Result<Option<u64>, String> {
+    let mut fields = options.split(|b| *b == 0);
+    while let (Some(key), Some(raw)) = (fields.next(), fields.next()) {
+        if key.eq_ignore_ascii_case(b"tsize") {
+            let size = std::str::from_utf8(raw)
+                .ok()
+                .and_then(|v| v.parse::<u64>().ok())
+                .ok_or("无效的 TFTP 文件大小")?;
+            return upload_size(0, size).map(Some);
+        }
+    }
+    Ok(None)
+}
+
 #[tauri::command]
-pub fn tftp_server_start(app: AppHandle, root: String, port: Option<u16>, allow_write: Option<bool>) -> Result<Value, String> {
+pub fn tftp_server_start(
+    app: AppHandle,
+    root: String,
+    port: Option<u16>,
+    allow_write: Option<bool>,
+) -> Result<Value, String> {
     tftp_server_stop();
     let port = port.unwrap_or(69);
     let root = root.trim().to_string();
@@ -1205,24 +1299,47 @@ pub fn tftp_server_start(app: AppHandle, root: String, port: Option<u16>, allow_
                     if n < 4 {
                         continue;
                     }
+                    let op = u16::from_be_bytes([buf[0], buf[1]]);
+                    if !matches!(op, TFTP_RRQ | TFTP_WRQ) {
+                        continue;
+                    }
+                    let Some(permit) = TransferPermit::claim(&TFTP_TRANSFERS) else {
+                        let _ = send_err(&sock, from, 0, "Server busy");
+                        continue;
+                    };
                     let pkt = buf[..n].to_vec();
                     let st = stop_for_loop.clone();
                     let root2 = root_for_loop.clone();
                     let app3 = app2.clone();
-                    std::thread::spawn(move || {
-                        if let Err(e) = srv_handle(&app3, &pkt, from, &root2, allow_write, st) {
+                    let result = std::thread::Builder::new().spawn(move || {
+                        let _permit = permit;
+                        if let Err(e) = srv_handle(
+                            |line| srv_log(&app3, line),
+                            &pkt,
+                            from,
+                            &root2,
+                            allow_write,
+                            st,
+                        ) {
                             srv_log(&app3, &format!("{from} → 失败：{e}"));
                         }
                     });
+                    if result.is_err() {
+                        let _ = send_err(&sock, from, 0, "Server busy");
+                    }
                 }
-                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut => {}
                 Err(_) => break,
             }
         }
         // 清理属于本实例的状态（含异常退出）；只有已无新实例接管时才广播 running:false
         let should_emit = match TFTP_SRV.lock() {
             Ok(mut g) => {
-                if g.as_ref().is_some_and(|cur| Arc::ptr_eq(&cur.stop, &stop_for_loop)) {
+                if g.as_ref()
+                    .is_some_and(|cur| Arc::ptr_eq(&cur.stop, &stop_for_loop))
+                {
                     *g = None;
                     true
                 } else {
@@ -1246,7 +1363,7 @@ pub fn tftp_server_start(app: AppHandle, root: String, port: Option<u16>, allow_
 }
 
 fn srv_handle(
-    app: &AppHandle,
+    log: impl Fn(&str),
     pkt: &[u8],
     from: SocketAddr,
     root: &str,
@@ -1259,9 +1376,14 @@ fn srv_handle(
     }
     // 文件名（到第一个 0 结束）
     let rest = &pkt[2..];
-    let name_end = rest.iter().position(|b| *b == 0).ok_or("包不完整（没有文件名）")?;
+    let name_end = rest
+        .iter()
+        .position(|b| *b == 0)
+        .ok_or("包不完整（没有文件名）")?;
     let remote = String::from_utf8_lossy(&rest[..name_end]).to_string();
-    let opts = &rest[name_end + 1..];
+    let mode = &rest[name_end + 1..];
+    let mode_end = mode.iter().position(|b| *b == 0).ok_or("缺少传输模式")?;
+    let opts = &mode[mode_end + 1..];
     let mut blk: usize = 512;
     let size_only = opts.windows(5).any(|w| w.eq_ignore_ascii_case(b"tsize"));
     let req_blk = parse_bs(opts);
@@ -1272,41 +1394,53 @@ fn srv_handle(
     // 每个请求用一个自己的端口（标准要求的 TID），客户端会把后续数据发到这个端口
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("建 UDP 失败: {e}"))?;
     sock.set_read_timeout(Some(Duration::from_secs(3))).ok();
-    srv_log(app, &format!("{from} → {} {}", if op == TFTP_RRQ { "取" } else { "送" }, remote));
+    log(&format!(
+        "{from} → {} {}",
+        if op == TFTP_RRQ { "取" } else { "送" },
+        remote
+    ));
 
     if op == TFTP_RRQ {
-        let data = std::fs::read(&path).map_err(|e| {
+        let mut file = std::fs::File::open(&path).map_err(|e| {
             let _ = send_err(&sock, from, 1, &format!("{remote}: {e}"));
             format!("读 {} 失败: {e}", path.display())
         })?;
         // 只在客户端显式协商了 blksize 或 tsize 时才回 OACK（避免破坏纯 RFC 1350 客户端）
-        let oack = build_oack(req_blk, if size_only { Some(data.len() as u64) } else { None });
+        let size = file
+            .metadata()
+            .map_err(|e| io_err("读取文件大小", e))?
+            .len();
+        let oack = build_oack(req_blk, size_only.then_some(size));
         let mut ack = [0u8; 4];
         if let Some(o) = oack {
-            sock.send_to(&o, from).map_err(|e| format!("发 OACK 失败: {e}"))?;
-            let (n, _) = sock.recv_from(&mut ack).map_err(|e| format!("等 ACK 失败: {e}"))?;
-            if n < 4 || u16::from_be_bytes([ack[0], ack[1]]) != TFTP_ACK {
+            sock.send_to(&o, from)
+                .map_err(|e| format!("发 OACK 失败: {e}"))?;
+            let (n, peer) = sock
+                .recv_from(&mut ack)
+                .map_err(|e| format!("等 ACK 失败: {e}"))?;
+            if peer != from || n != 4 || ack != [0, 4, 0, 0] {
                 return Err("没收到 ACK 0".into());
             }
         }
-        let mut chunks: Vec<&[u8]> = if data.is_empty() { vec![&data[..0]] } else { data.chunks(blk).collect() };
-        if !data.is_empty() && data.len() % blk == 0 {
-            chunks.push(&data[..0]);
-        }
-        for (i, c) in chunks.iter().enumerate() {
-            let block = (i as u16).wrapping_add(1);
-            // 最后一块（短块）发出去就算了：客户端收完就直接写盘退出，
-            // 它那个 ACK 经常在"进程已经没了"的竞态里丢掉 —— 揪着要 ACK 只会白重发，还会误报失败。
-            let last = i + 1 == chunks.len();
-            let mut p = Vec::with_capacity(4 + c.len());
-            p.extend_from_slice(&TFTP_DATA.to_be_bytes());
-            p.extend_from_slice(&block.to_be_bytes());
-            p.extend_from_slice(c);
+        // Stream only one block. Exact multiples end with an empty DATA block.
+        let mut remaining = size;
+        let mut block = 0u16;
+        loop {
+            block = block.wrapping_add(1);
+            let n = remaining.min(blk as u64) as usize;
+            let last = n < blk;
+            let mut p = vec![0u8; 4 + n];
+            p[..2].copy_from_slice(&TFTP_DATA.to_be_bytes());
+            p[2..4].copy_from_slice(&block.to_be_bytes());
+            file.read_exact(&mut p[4..])
+                .map_err(|e| io_err("读文件", e))?;
+            remaining -= n as u64;
             let mut tries = 0;
             let max_tries = if last { 1 } else { 5 };
             // RFC 1123 §4.2.3.1: 仅首次发送与壁钟超时时重传 DATA，收到重复旧 ACK 不立即重发也不重置超时
             let retry_interval = Duration::from_secs(3);
-            sock.send_to(&p, from).map_err(|e| format!("发数据失败: {e}"))?;
+            sock.send_to(&p, from)
+                .map_err(|e| format!("发数据失败: {e}"))?;
             let mut deadline = std::time::Instant::now() + retry_interval;
             loop {
                 if stop.load(Ordering::Relaxed) {
@@ -1316,7 +1450,8 @@ fn srv_handle(
                 let timed_out = if now >= deadline {
                     true
                 } else {
-                    let _ = sock.set_read_timeout(Some((deadline - now).min(Duration::from_millis(500))));
+                    let _ = sock
+                        .set_read_timeout(Some((deadline - now).min(Duration::from_millis(500))));
                     match sock.recv_from(&mut ack) {
                         Ok((n, peer)) if peer == from && n >= 4 => {
                             if u16::from_be_bytes([ack[0], ack[1]]) == TFTP_ACK
@@ -1327,7 +1462,10 @@ fn srv_handle(
                             false
                         }
                         Ok(_) => false,
-                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+                        Err(ref e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                                || e.kind() == std::io::ErrorKind::TimedOut =>
+                        {
                             std::time::Instant::now() >= deadline
                         }
                         Err(e) => return Err(format!("等 ACK 失败: {e}")),
@@ -1337,16 +1475,20 @@ fn srv_handle(
                     tries += 1;
                     if tries >= max_tries {
                         if last {
-                            break;      // 最后一块：没等到就没等到
+                            break; // 最后一块：没等到就没等到
                         }
                         return Err(format!("第 {block} 块没等到 ACK"));
                     }
-                    sock.send_to(&p, from).map_err(|e2| format!("重发数据失败: {e2}"))?;
+                    sock.send_to(&p, from)
+                        .map_err(|e2| format!("重发数据失败: {e2}"))?;
                     deadline = std::time::Instant::now() + retry_interval;
                 }
             }
+            if last {
+                break;
+            }
         }
-        srv_log(app, &format!("{remote} 已送出（{} B）", data.len()));
+        log(&format!("{remote} 已送出（{size} B）"));
         return Ok(());
     }
 
@@ -1355,21 +1497,18 @@ fn srv_handle(
         let _ = send_err(&sock, from, 2, "服务端没开「写入」开关");
         return Err("写请求被拒（没开写入开关）".into());
     }
+    let declared = upload_declared_size(opts).map_err(|e| {
+        let _ = send_err(&sock, from, 3, &e);
+        e
+    })?;
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).ok();
+        std::fs::create_dir_all(d).map_err(|e| io_err("创建上传目录", e))?;
     }
-    static TFTP_PART_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let tmp_path = {
-        let seq = TFTP_PART_SEQ.fetch_add(1, Ordering::Relaxed);
-        let mut s = path.as_os_str().to_os_string();
-        s.push(format!(".kdock.{seq}.part"));
-        std::path::PathBuf::from(s)
-    };
-    let tmp_file = std::fs::File::create(&tmp_path)
-        .map_err(|e| format!("创建临时文件 {} 失败: {e}", tmp_path.display()))?;
-    let mut writer = std::io::BufWriter::with_capacity(64 * 1024, tmp_file);
-    let mut last_ack = if let Some(o) = build_oack(req_blk, None) {
-        sock.send_to(&o, from).map_err(|e| format!("发 OACK 失败: {e}"))?;
+    let mut tmp = temporary_for(&path)?;
+    let mut writer = std::io::BufWriter::with_capacity(64 * 1024, &mut tmp);
+    let mut last_ack = if let Some(o) = build_oack(req_blk, declared) {
+        sock.send_to(&o, from)
+            .map_err(|e| format!("发 OACK 失败: {e}"))?;
         o
     } else {
         send_ack(&sock, from, 0)?;
@@ -1392,29 +1531,43 @@ fn srv_handle(
                 if op2 != TFTP_DATA {
                     continue;
                 }
-                tries = 0;
                 let b = u16::from_be_bytes([buf[2], buf[3]]);
                 if b != expect {
                     // 重复块：重发上一个 ACK
                     let _ = sock.send_to(&last_ack, peer);
                     continue;
                 }
+                tries = 0;
                 let payload = &buf[4..n];
+                if payload.len() > blk {
+                    return Err("TFTP 数据块超过协商大小".into());
+                }
+                let total = upload_size(written, payload.len() as u64)?;
+                if declared
+                    .is_some_and(|size| total > size || (payload.len() < blk && total != size))
+                {
+                    return Err("TFTP 数据长度与协商大小不一致".into());
+                }
                 writer
                     .write_all(payload)
-                    .map_err(|e| format!("写 {} 失败: {e}", tmp_path.display()))?;
-                written += payload.len() as u64;
+                    .map_err(|e| io_err("写上传文件", e))?;
+                written = total;
+                if payload.len() < blk {
+                    // Delay the final ACK until the file is safely installed.
+                    return Ok(());
+                }
                 last_ack.clear();
                 last_ack.extend_from_slice(&TFTP_ACK.to_be_bytes());
                 last_ack.extend_from_slice(&b.to_be_bytes());
-                sock.send_to(&last_ack, peer).map_err(|e| format!("发 ACK 失败: {e}"))?;
-                if payload.len() < blk {
-                    return Ok(());
-                }
+                sock.send_to(&last_ack, peer)
+                    .map_err(|e| format!("发 ACK 失败: {e}"))?;
                 expect = expect.wrapping_add(1);
             }
             Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
                 tries += 1;
                 if tries > 5 {
                     return Err("接收数据超时，已放弃未完整的文件".into());
@@ -1424,28 +1577,20 @@ fn srv_handle(
             Err(e) => return Err(format!("收数据失败: {e}")),
         }
     })();
-    if let Err(e) = recv_res {
-        drop(writer);
-        let _ = std::fs::remove_file(&tmp_path);
-        if stop.load(Ordering::Relaxed) {
-            return Ok(());
-        }
+    let result = recv_res.and_then(|_| writer.flush().map_err(|e| io_err("刷新上传文件", e)));
+    drop(writer);
+    if stop.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if let Err(e) = result.and_then(|_| commit_file(tmp, &path)) {
+        let _ = send_err(&sock, from, 3, &e);
         return Err(e);
     }
-    if let Err(e) = writer.flush() {
-        drop(writer);
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("刷新 {} 失败: {e}", tmp_path.display()));
-    }
-    drop(writer);
-    if path.exists() {
-        let _ = std::fs::remove_file(&path);
-    }
-    std::fs::rename(&tmp_path, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        format!("写入 {} 失败: {e}", path.display())
-    })?;
-    srv_log(app, &format!("{remote} 已收到（{written} B）→ {}", path.display()));
+    send_ack(&sock, from, expect)?;
+    log(&format!(
+        "{remote} 已收到（{written} B）→ {}",
+        path.display()
+    ));
     Ok(())
 }
 
@@ -1502,6 +1647,148 @@ pub fn tftp_server_state() -> Value {
 mod tests {
     use super::*;
     use std::io::BufRead;
+
+    #[test]
+    fn ftp_paths_reject_line_breaks_before_touching_a_session() {
+        for path in ["bad\r", "bad\nname", "abc\r\n"] {
+            for result in [
+                netfs_mkdir(0, path.into()),
+                netfs_delete(0, path.into(), false),
+                netfs_delete(0, path.into(), true),
+                netfs_rename(0, "source".into(), path.into()),
+                netfs_rename(0, path.into(), "target".into()),
+            ] {
+                assert_eq!(result.unwrap_err(), "FTP 命令不能包含换行或空字节");
+            }
+        }
+        check_ftp_line("/文件夹/name with spaces").unwrap();
+    }
+
+    #[test]
+    fn streamed_crc_counts_only_bytes_accepted_by_the_writer() {
+        let mut data = [0u8; 5];
+        let mut writer = CrcWriter {
+            inner: &mut data[..],
+            crc: crc32fast::Hasher::new(),
+        };
+        writer.write_all(b"abc").unwrap();
+        assert_eq!(writer.write(b"defghi").unwrap(), 2);
+        assert!(writer.write_all(b"z").is_err());
+        assert_eq!(writer.crc.finalize(), crc32fast::hash(b"abcde"));
+    }
+
+    #[test]
+    fn tftp_limits_apply_before_admission_and_on_every_block() {
+        let active = AtomicU32::new(0);
+        let mut permits: Vec<_> = (0..TFTP_MAX_TRANSFERS)
+            .map(|_| TransferPermit::claim(&active).unwrap())
+            .collect();
+        assert!(TransferPermit::claim(&active).is_none());
+        permits.pop();
+        assert!(TransferPermit::claim(&active).is_some());
+        drop(permits);
+        assert_eq!(active.load(Ordering::Acquire), 0);
+        assert_eq!(
+            upload_size(TFTP_MAX_UPLOAD - 1, 1).unwrap(),
+            TFTP_MAX_UPLOAD
+        );
+        assert!(upload_size(TFTP_MAX_UPLOAD, 1).is_err());
+        assert!(upload_size(u64::MAX, 10).is_err());
+        assert!(upload_declared_size(b"blksize\x00008\0tsize\x009999999999\0").is_err());
+        assert_eq!(upload_declared_size(b"tsize\x0012\0").unwrap(), Some(12));
+    }
+
+    #[test]
+    fn tftp_streams_exact_multiple_with_a_final_empty_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("test.bin");
+        std::fs::write(&file, [42u8; 1024]).unwrap();
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let addr = sock.local_addr().unwrap();
+        std::thread::scope(|scope| {
+            let task = scope.spawn(|| {
+                srv_handle(
+                    |_| {},
+                    b"\x00\x01test.bin\0octet\0",
+                    addr,
+                    tmp.path().to_str().unwrap(),
+                    false,
+                    Arc::new(AtomicBool::new(false)),
+                )
+            });
+            let mut buf = [0u8; 1024];
+            for (i, n) in [(1, 512), (2, 512), (3, 0)] {
+                let (len, peer) = sock.recv_from(&mut buf).unwrap();
+                assert_eq!(len, n + 4);
+                assert_eq!(&buf[..4], &[0, 3, 0, i]);
+                assert!(buf[4..len].iter().all(|b| *b == 42));
+                sock.send_to(&[0, 4, 0, i], peer).unwrap();
+            }
+            task.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn tftp_ack_follows_atomic_install_and_errors_preserve_the_original() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("fw.bin");
+        std::fs::write(&path, b"old").unwrap();
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let addr = sock.local_addr().unwrap();
+        for (value, expected) in [
+            (b"bad!".as_slice(), TFTP_ERROR),
+            (b"new".as_slice(), TFTP_ACK),
+        ] {
+            std::thread::scope(|scope| {
+                let task = scope.spawn(|| {
+                    srv_handle(
+                        |_| {},
+                        b"\x00\x02fw.bin\0octet\0tsize\x003\0",
+                        addr,
+                        tmp.path().to_str().unwrap(),
+                        true,
+                        Arc::new(AtomicBool::new(false)),
+                    )
+                });
+                let mut buf = [0u8; 256];
+                let (_, peer) = sock.recv_from(&mut buf).unwrap();
+                assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), TFTP_OACK);
+                let mut data = vec![0, 3, 0, 1];
+                data.extend_from_slice(value);
+                sock.send_to(&data, peer).unwrap();
+                sock.recv_from(&mut buf).unwrap();
+                assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), expected);
+                assert_eq!(
+                    std::fs::read(&path).unwrap(),
+                    if expected == TFTP_ACK { b"new" } else { b"old" }
+                );
+                assert_eq!(task.join().unwrap().is_ok(), expected == TFTP_ACK);
+                assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+            });
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_replace_preserves_locked_destination_and_removes_temporary_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("fw.bin");
+        std::fs::write(&path, b"original").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(&path)
+            .unwrap();
+        let mut pending = temporary_for(&path).unwrap();
+        pending.write_all(b"replacement").unwrap();
+        assert!(commit_file(pending, &path).is_err());
+        drop(held);
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
 
     /// 一个"够用"的 FTP 服务器（只实现测试要用的那几条命令）：
     /// 用来跟我们的客户端对拍 —— 控制连接、EPSV 数据连接、MLSD/RETR/STOR 全走真实 socket。
@@ -1627,7 +1914,8 @@ mod tests {
         // 取文件（走 RETR + 临时文件改名）
         let tmp = std::env::temp_dir().join(format!("kdock_ftp_get_{}.bin", std::process::id()));
         let tmp_s = tmp.to_string_lossy().to_string();
-        let n = session_get(id, "/fw/app.bin", &tmp_s, None, |_| {}).expect("取文件");
+        let (n, crc) = session_get(id, "/fw/app.bin", &tmp_s, None, |_| {}).expect("取文件");
+        assert_eq!(crc, crc32fast::hash(&[7u8; 4096]));
         assert_eq!(n, 4096);
         assert_eq!(std::fs::read(&tmp).unwrap(), vec![7u8; 4096]);
         assert!(!std::path::Path::new(&format!("{tmp_s}.part")).exists(), "临时文件要改名掉");

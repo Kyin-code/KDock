@@ -1,5 +1,6 @@
 //! Independent local rooms with durable history. Only the main window may
 //! manage rooms or start inference. Guest HTTP requests never use Tauri IPC.
+mod authorization;
 mod channels;
 #[cfg(test)]
 mod channels_tests;
@@ -76,6 +77,7 @@ struct Member {
     tasks: bool,
     worker_auth_error: bool,
     task_only: bool,
+    authorization: authorization::Authorization,
     access: &'static str,
     seen: std::time::Instant,
     online: bool,
@@ -99,6 +101,7 @@ struct Data {
     jobs: Vec<tasks::Job>,
     reporter: Option<u64>,
     policy_revision: u64,
+    authorization_required: bool,
     leases: leases::Leases,
     bindings: std::collections::HashMap<String, mcp::Binding>,
     removed: std::collections::VecDeque<removal::Removal>,
@@ -127,6 +130,7 @@ impl Data {
             jobs: vec![],
             reporter: None,
             policy_revision: 0,
+            authorization_required: false,
             leases: Default::default(),
             bindings: Default::default(),
             removed: Default::default(),
@@ -174,6 +178,7 @@ impl Data {
             tasks: kind == "model",
             worker_auth_error: false,
             task_only: false,
+            authorization: Default::default(),
             access: "focused",
             seen: std::time::Instant::now(),
             online: true,
@@ -259,6 +264,8 @@ impl Data {
         v["goal"] = self.goal.as_ref().map(|g| g.view()).unwrap_or(Value::Null);
         if host {
             self.host_details(&mut v);
+            v["authorizationRequired"] = json!(self.authorization_required);
+            v["authorizations"] = self.authorization_table();
             v["groups"] = self.group_list(1);
             v["removals"] = self.removal_status();
             v["reporter"] = json!(self.reporter);
@@ -407,7 +414,10 @@ pub fn agent_talk(
     let mut d = room.data.lock().map_err(|_| "room")?;
     d.maintenance();
     d.sync_memory();
-    d.save()?;
+    // Revocation must still stop the writer when storage is unavailable.
+    if !matches!(op, "revoke" | "requireAuthorization") {
+        d.save()?;
+    }
     let id = request["id"].as_u64().unwrap_or(0);
     let name = field(&request, "name");
     if request.get("groupId").is_some()
@@ -516,6 +526,10 @@ pub fn agent_talk(
                 d.save()?;
                 return Ok(Value::String(url));
             }
+            if request["includeInviteId"] == true && !name.is_empty() {
+                let (url, id) = d.connection_invite(room.port, op == "direct", name)?;
+                return Ok(json!({"url":url,"inviteId":id}));
+            }
             return d
                 .connection_url(room.port, op == "direct", name)
                 .map(Value::String);
@@ -529,6 +543,10 @@ pub fn agent_talk(
         "rotate" => {
             d.invite = secret()?;
             d.bindings.retain(|_, b| b.member.is_some());
+            d.transient_change();
+        }
+        "grant" | "grantBatch" | "revoke" | "requireAuthorization" => {
+            d.manage_authorization(&request)?;
         }
         "reporter" => d.set_reporter(request["id"].as_u64().ok_or("reporter")?)?,
         "access" => d.set_access(id, field(&request, "access"))?,

@@ -46,6 +46,10 @@ struct Participant {
     tasks: bool,
     access: String,
     note: String,
+    #[serde(default)]
+    authorization_version: u64,
+    #[serde(default)]
+    authorization_required: bool,
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Snapshot {
@@ -53,6 +57,8 @@ struct Snapshot {
     next_id: u64,
     revision: u64,
     reporter: Option<u64>,
+    #[serde(default)]
+    authorization_required: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     groups: Vec<channels::Group>,
     members: Vec<Participant>,
@@ -87,6 +93,10 @@ impl Participant {
             token: None,
             worker_auth_error: false,
             task_only: false,
+            authorization: authorization::Authorization::restored(
+                self.authorization_version,
+                self.authorization_required,
+            ),
             seen: std::time::Instant::now(),
             online: kind != "agent",
         })
@@ -255,7 +265,7 @@ impl Hub {
             .map_err(storage_error)?
             .ok_or("missing")?;
         let snap: Snapshot = serde_json::from_str(&raw).map_err(storage_error)?;
-        if !matches!(snap.format, 1 | 2)
+        if !matches!(snap.format, 1..=3)
             || !snap
                 .members
                 .first()
@@ -272,6 +282,7 @@ impl Hub {
         d.next_id = snap.next_id;
         d.revision = snap.revision + 1;
         d.reporter = snap.reporter;
+        d.authorization_required = snap.authorization_required;
         d.groups = snap.groups;
         d.last = last;
         d.jobs = snap
@@ -518,7 +529,18 @@ impl Data {
         let snapshot = Snapshot {
             // Older readers must refuse a room with private posts instead
             // of treating them as room-wide messages after a downgrade.
-            format: if self.groups.is_empty() { 1 } else { 2 },
+            // Older hosts cannot enforce scoped leases. Never downgrade an
+            // opted-in room to unrestricted coordination on reopen.
+            format: if self.authorization_required
+                || self.members.iter().any(|m| m.authorization.required)
+            {
+                3
+            } else if self.groups.is_empty() {
+                1
+            } else {
+                2
+            },
+            authorization_required: self.authorization_required,
             groups: self.groups.clone(),
             next_id: self.next_id,
             revision: self.revision,
@@ -537,6 +559,8 @@ impl Data {
                     tasks: m.tasks,
                     access: m.access.into(),
                     note: m.note.clone(),
+                    authorization_required: m.authorization.required,
+                    authorization_version: m.authorization.version,
                 })
                 .collect(),
             jobs: self.jobs.iter().map(tasks::Job::view).collect(),
@@ -926,6 +950,37 @@ mod tests {
                 assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
             }
         }
+    }
+
+    #[test]
+    fn failed_grant_rolls_back_but_failed_save_cannot_revive_a_writer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&tmp.path().join("db")).unwrap();
+        let id = create(&mut hub, tmp.path(), "Permissions");
+        let mut d = hub.room(&id).unwrap().data.lock().unwrap();
+        let owner = agent(&mut d, "Writer");
+        d.save().unwrap();
+        let grant = json!({"op":"grant","memberId":owner,"version":0,"mode":"write",
+            "worktreeRoot":tmp.path(),"paths":["file.rs"],"ttlSeconds":300});
+        let fail = "CREATE TRIGGER fail_room BEFORE UPDATE ON rooms BEGIN SELECT RAISE(ABORT,'test'); END;";
+        hub.db.lock().unwrap().execute_batch(fail).unwrap();
+        let before = d.view(true, 0);
+        assert_eq!(d.manage_authorization(&grant).unwrap_err(), "storage");
+        assert_eq!(d.view(true, 0), before);
+        hub.db
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TRIGGER fail_room")
+            .unwrap();
+        d.manage_authorization(&grant).unwrap();
+        d.publish_files("write", &[json!(owner)], &json!(["file.rs"]))
+            .unwrap();
+        hub.db.lock().unwrap().execute_batch(fail).unwrap();
+        let revoke = json!({"op":"revoke","memberId":owner,"version":1});
+        assert_eq!(d.manage_authorization(&revoke).unwrap_err(), "storage");
+        assert!(d.policy(owner)["authorization"].is_null());
+        assert!(d.assignment(owner).is_null());
+        assert!(!d.leases.has_owner(owner));
     }
 
     #[test]

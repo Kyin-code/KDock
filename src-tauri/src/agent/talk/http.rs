@@ -263,7 +263,8 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
         }
         return Ok(reply(
             200,
-            json!({"id":id,"api":format!("http://{host}/api"),"token":token,"next":"Keep polling GET for assignment, including after every result. Never leave automatically."}),
+            json!({"id":id,"api":format!("http://{host}/api"),"token":token,"policy":data.policy(id),
+                "next":"Keep polling GET for assignment, including after every result. Never leave automatically."}),
         ));
     }
     let (endpoint, query) = path.split_once('?').unwrap_or((path, ""));

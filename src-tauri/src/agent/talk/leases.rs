@@ -86,7 +86,7 @@ impl Lease {
 // Keys use the same conservative Windows-style spelling on all platforms.
 // Keep original component casing for display. Reject ambiguous Win32 aliases,
 // drive prefixes, alternate data streams and parent traversal outright.
-fn path_name(raw: &str) -> Result<String> {
+pub(super) fn path_name(raw: &str) -> Result<String> {
     let path = raw.replace('\\', "/");
     if path.is_empty()
         || path.len() > 1024

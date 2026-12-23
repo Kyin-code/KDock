@@ -242,9 +242,18 @@ struct DownloadGuard<'a> {
 }
 
 impl<'a> DownloadGuard<'a> {
-    fn complete(mut self, result: Result<DownloadedUpdate, String>) -> Result<DownloadedUpdate, String> {
+    fn complete(
+        mut self,
+        result: Result<DownloadedUpdate, String>,
+        on_done: impl FnOnce(&DownloadedUpdate),
+    ) -> Result<DownloadedUpdate, String> {
         self.finished = true;
         self.hub.finish(self.id, result.clone());
+        // An event listener can immediately query app_update_state or rejoin.
+        // Publish only after committing the snapshot and waking existing callers.
+        if let Ok(info) = &result {
+            on_done(info);
+        }
         result
     }
 }
@@ -1341,30 +1350,29 @@ pub async fn app_update_download(
                         }),
                     );
                 })
-                .map(|(bytes, actual)| {
+                .map(|(bytes, actual)| DownloadedUpdate {
+                    path: dst.to_string_lossy().to_string(),
+                    sha256: actual,
+                    bytes,
+                    verified: !expected.is_empty(),
+                    silent_update: install_dir.is_some(),
+                    install_dir: install_dir
+                        .map(|path| path.to_string_lossy().to_string())
+                        .unwrap_or_default(),
+                });
+                guard.complete(res, |info| {
                     let _ = app.emit(
                         "app-update://progress",
                         serde_json::json!({
                             "phase": "done",
                             "pct": 100,
-                            "received": bytes,
-                            "total": bytes,
+                            "received": info.bytes,
+                            "total": info.bytes,
                             "url": url,
                             "downloadId": id,
                         }),
                     );
-                    DownloadedUpdate {
-                        path: dst.to_string_lossy().to_string(),
-                        sha256: actual,
-                        bytes,
-                        verified: !expected.is_empty(),
-                        silent_update: install_dir.is_some(),
-                        install_dir: install_dir
-                            .map(|path| path.to_string_lossy().to_string())
-                            .unwrap_or_default(),
-                    }
-                });
-                guard.complete(res)
+                })
             })
             .await
             .map_err(|e| format!("更新下载任务失败：{e}"))?
@@ -1882,6 +1890,40 @@ mod tests {
         assert!(!part.exists());
         assert!(!state_file.exists());
         let _ = std::fs::remove_dir_all(temp);
+    }
+
+    #[test]
+    fn download_done_observer_sees_committed_snapshot_and_skips_errors() {
+        let hub = DownloadHub::new();
+        let start = || {
+            let DownloadTicket::Owner { id } = hub.begin_or_join("test", "").unwrap() else {
+                panic!("previous download still active");
+            };
+            DownloadGuard { hub: &hub, id, finished: false }
+        };
+        let info = DownloadedUpdate {
+            path: "test.exe".into(),
+            sha256: "a".repeat(64),
+            bytes: 123,
+            verified: true,
+            silent_update: false,
+            install_dir: String::new(),
+        };
+        let guard = start();
+        let id = guard.id;
+        let mut observed = false;
+        guard.complete(Ok(info), |done| {
+            let snapshot = hub.status();
+            assert!(!snapshot.active);
+            assert_eq!(snapshot.download_id, id);
+            assert_eq!(snapshot.phase, "done");
+            assert_eq!(snapshot.downloaded.unwrap().bytes, done.bytes);
+            observed = true;
+        }).unwrap();
+        assert!(observed);
+        let err = start().complete(Err("failed".into()), |_| panic!("false done"));
+        assert!(err.is_err());
+        assert_eq!(hub.status().phase, "error");
     }
 
     #[test]

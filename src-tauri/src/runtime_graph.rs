@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::Manager;
 
@@ -15,7 +15,6 @@ struct RuntimeProc {
     vector_base: String,
 }
 
-#[derive(Clone)]
 struct GraphSnapshot {
     root: String,
     filepath: String,
@@ -23,8 +22,57 @@ struct GraphSnapshot {
     data: Value,
 }
 
-static RUNTIME: LazyLock<Mutex<Option<RuntimeProc>>> = LazyLock::new(|| Mutex::new(None));
-static LAST_GRAPH: LazyLock<Mutex<Option<GraphSnapshot>>> = LazyLock::new(|| Mutex::new(None));
+// One analyzer is shared by the UI and Agent. Only the latest request may
+// replace it, retry an analysis or publish a graph. Stop invalidates even
+// requests that are still queued in the blocking pool.
+#[derive(Default)]
+struct RuntimeState {
+    generation: u64,
+    process: Option<RuntimeProc>,
+    last_graph: Option<Arc<GraphSnapshot>>,
+}
+
+impl RuntimeState {
+    fn begin(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn check(&self, generation: u64) -> Result<(), String> {
+        if self.generation != generation {
+            return Err("分析已停止或已被新请求替代".into());
+        }
+        Ok(())
+    }
+
+    fn detach(&mut self, generation: u64) -> Result<Option<RuntimeProc>, String> {
+        self.check(generation)?;
+        Ok(self.process.take())
+    }
+
+    fn publish(
+        &mut self,
+        generation: u64,
+        snapshot: &Arc<GraphSnapshot>,
+    ) -> Result<Option<Arc<GraphSnapshot>>, String> {
+        self.check(generation)?;
+        Ok(self.last_graph.replace(Arc::clone(snapshot)))
+    }
+
+    fn stop(&mut self) -> Option<RuntimeProc> {
+        self.begin();
+        self.process.take()
+    }
+}
+
+static RUNTIME: LazyLock<Mutex<RuntimeState>> = LazyLock::new(|| Mutex::new(RuntimeState::default()));
+// Serialize cold starts, never status or stop. No process I/O under RUNTIME.
+static STARTUP: Mutex<()> = Mutex::new(());
+
+fn runtime() -> Result<std::sync::MutexGuard<'static, RuntimeState>, String> {
+    RUNTIME.lock().map_err(|_| "分析器锁不可用".to_string())
+}
+
 const ANALYZER_DIR: &str = "bingraph";
 const ANALYZER_PY: &str = "python\\python.exe";
 
@@ -197,22 +245,22 @@ fn free_port() -> Result<u16, String> {
     l.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
 }
 
-fn wait_ready(child: &mut Child, port: u16) -> Result<(), String> {
+fn wait_ready(child: &mut Child, port: u16, generation: u64) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(45);
     while Instant::now() < deadline {
+        runtime()?.check(generation)?;
         if probe(port) { return Ok(()); }
         if let Ok(Some(st)) = child.try_wait() {
             return Err(format!("分析器启动后退出（{}）", st));
         }
         std::thread::sleep(Duration::from_millis(220));
     }
-    crate::process_guard::terminate_tree(child);
     Err("分析器启动超时（45 秒）".into())
 }
 
-fn stop_locked() {
-    if let Ok(mut g) = RUNTIME.lock() {
-        if let Some(mut p) = g.take() {
+fn terminate(process: Option<RuntimeProc>) {
+    if let Some(mut p) = process {
+        if !matches!(p.child.try_wait(), Ok(Some(_))) {
             crate::process_guard::terminate_tree(&mut p.child);
         }
     }
@@ -220,6 +268,7 @@ fn stop_locked() {
 
 fn ensure(
     app: &tauri::AppHandle,
+    generation: u64,
     root: &str,
     blob_spec: &str,
     vector_base: &str,
@@ -227,18 +276,20 @@ fn ensure(
     let root = Path::new(root).canonicalize().map_err(|e| format!("固件目录无效：{e}"))?;
     if !root.is_dir() { return Err("固件目录不是文件夹".into()); }
     let root_s = native_path_string(&root);
-    let mut g = RUNTIME.lock().map_err(|_| "分析器锁不可用".to_string())?;
-    if let Some(p) = g.as_mut() {
-        if p.root == root_s
-            && p.blob_spec == blob_spec
-            && p.vector_base == vector_base
-            && probe(p.port)
-        {
-            return Ok(p.port);
-        }
-        crate::process_guard::terminate_tree(&mut p.child);
-        *g = None;
+    let _startup = STARTUP.lock().map_err(|_| "分析器启动锁不可用".to_string())?;
+    let existing = {
+        let state = runtime()?;
+        state.check(generation)?;
+        state.process.as_ref().filter(|p| {
+            p.root == root_s && p.blob_spec == blob_spec && p.vector_base == vector_base
+        }).map(|p| p.port)
+    };
+    if let Some(port) = existing.filter(|&port| probe(port)) {
+        runtime()?.check(generation)?;
+        return Ok(port);
     }
+    let previous = runtime()?.detach(generation)?;
+    terminate(previous);
     let (py, pkg) = find_python(app).ok_or_else(|| {
         "未找到便携分析器。请到「环境配置 → 固件运行结构分析器」点一键准备。".to_string()
     })?;
@@ -263,13 +314,26 @@ fn ensure(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let mut child = crate::process_guard::spawn(&mut cmd).map_err(|e| format!("启动分析器失败：{e}"))?;
-    wait_ready(&mut child, port)?;
-    *g = Some(RuntimeProc {
+    runtime()?.check(generation)?;
+    let child = crate::process_guard::spawn(&mut cmd).map_err(|e| format!("启动分析器失败：{e}"))?;
+    let mut process = RuntimeProc {
         child, port, root: root_s,
         blob_spec: blob_spec.to_string(),
         vector_base: vector_base.to_string(),
+    };
+    // A stop can arrive during spawn, readiness probing or just before install.
+    let ready = wait_ready(&mut process.child, port, generation).and_then(|()| {
+        let state = runtime()?;
+        state.check(generation)?;
+        Ok(state)
     });
+    match ready {
+        Ok(mut state) => state.process = Some(process),
+        Err(error) => {
+            terminate(Some(process));
+            return Err(error);
+        }
+    }
     Ok(port)
 }
 
@@ -337,8 +401,9 @@ fn filepath_url(filepath: &str) -> String {
     out
 }
 
-pub(crate) fn analyze_sync(
+fn analyze_sync(
     app: &tauri::AppHandle,
+    generation: u64,
     root: &str,
     filepath: &str,
     scope: &str,
@@ -375,33 +440,37 @@ pub(crate) fn analyze_sync(
     // A failed request may leave angr's project/cache in a dead state. Stop
     // that process and retry once with a fresh analyzer instead of making
     // every later click fail against the same broken instance.
-    let mut port = ensure(app, root, &blob_spec, vector)?;
+    let mut port = ensure(app, generation, root, &blob_spec, vector)?;
     let log_path = analyzer_log_path(app);
     let mut data = match get_json(port, &path, &log_path) {
         Ok(v) => v,
         Err(first) => {
-            stop_locked();
-            let retry_port = ensure(app, root, &blob_spec, vector)?;
+            let failed = runtime()?.detach(generation)?;
+            terminate(failed);
+            let retry_port = ensure(app, generation, root, &blob_spec, vector)?;
             let value = get_json(retry_port, &path, &log_path).map_err(|second| {
                 format!("{first}\n已重启分析器重试一次，仍失败：{second}")
-            })?;
+            });
+            runtime()?.check(generation)?;
             port = retry_port;
-            value
+            value?
         }
     };
+    runtime()?.check(generation)?;
     if let Some(obj) = data.as_object_mut() {
         obj.insert("analyzerPort".into(), json!(port));
         obj.insert("root".into(), json!(root));
         obj.insert("scope".into(), json!(scope));
     }
-    if let Ok(mut g) = LAST_GRAPH.lock() {
-        *g = Some(GraphSnapshot {
-            root: root.to_string(),
-            filepath: filepath.to_string(),
-            scope: scope.to_string(),
-            data: data.clone(),
-        });
-    }
+    // Clone and release potentially large JSON values outside the runtime lock.
+    let snapshot = Arc::new(GraphSnapshot {
+        root: root.to_string(),
+        filepath: filepath.to_string(),
+        scope: scope.to_string(),
+        data: data.clone(),
+    });
+    let old = runtime()?.publish(generation, &snapshot)?;
+    drop(old);
     Ok(data)
 }
 
@@ -429,8 +498,10 @@ pub(crate) fn agent_analyze(
         .to_string_lossy()
         .to_string();
     let root_s = native_path_string(root);
+    let generation = runtime()?.begin();
     let data = analyze_sync(
         app,
+        generation,
         &root_s,
         &filepath,
         scope,
@@ -510,9 +581,8 @@ pub(crate) fn agent_analyze(
 }
 
 pub(crate) fn agent_query(query: &str, limit: usize) -> Result<String, String> {
-    let graph = LAST_GRAPH
-        .lock()
-        .map_err(|_| "运行结构缓存锁不可用".to_string())?
+    let graph = runtime()?
+        .last_graph
         .clone()
         .ok_or_else(|| "还没有运行结构数据；先调用 runtime_graph_analyze".to_string())?;
     let nodes = graph
@@ -601,7 +671,7 @@ pub(crate) fn agent_query(query: &str, limit: usize) -> Result<String, String> {
 #[tauri::command]
 pub fn runtime_analyzer_status(app: tauri::AppHandle) -> Value {
     let found = find_python(&app);
-    let running = RUNTIME.lock().ok().and_then(|g| g.as_ref().map(|p| p.port));
+    let running = runtime().ok().and_then(|g| g.process.as_ref().map(|p| p.port));
     json!({
         "installed": found.is_some(),
         "path": found.map(|(p, _)| p.to_string_lossy().to_string()),
@@ -661,9 +731,11 @@ pub async fn runtime_analyze(
     blob_entry: Option<String>,
     vector_base: Option<String>,
 ) -> Result<Value, String> {
+    let generation = runtime()?.begin();
     tauri::async_runtime::spawn_blocking(move || {
         analyze_sync(
             &app,
+            generation,
             &root,
             &filepath,
             scope.as_deref().unwrap_or("runtime"),
@@ -676,17 +748,60 @@ pub async fn runtime_analyze(
 }
 
 #[tauri::command]
-pub fn runtime_stop() {
-    stop_locked();
+pub async fn runtime_stop() {
+    let process = runtime().ok().and_then(|mut state| state.stop());
+    if process.is_some() {
+        let _ = tauri::async_runtime::spawn_blocking(move || terminate(process)).await;
+    }
 }
 
 pub fn cleanup() {
-    stop_locked();
+    let process = runtime().ok().and_then(|mut state| state.stop());
+    terminate(process);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_invalidates_queued_start_retry_and_publication() {
+        let mut state = RuntimeState::default();
+        let pending = state.begin();
+        assert!(state.check(pending).is_ok());
+        assert!(state.stop().is_none()); // still probing, no published child
+        assert!(state.detach(pending).is_err());
+        assert!(state.check(pending).is_err());
+    }
+
+    #[test]
+    fn stale_failure_cannot_detach_or_supersede_the_new_request() {
+        let mut state = RuntimeState::default();
+        let old = state.begin();
+        let current = state.begin();
+        assert!(state.detach(old).is_err());
+        assert!(state.check(old).is_err());
+        assert!(state.detach(current).is_ok());
+        assert!(state.check(current).is_ok()); // legitimate retry keeps its ticket
+    }
+
+    #[test]
+    fn late_graph_cannot_replace_the_last_success_after_supersession_or_stop() {
+        let snapshot = |file: &str| Arc::new(GraphSnapshot {
+            root: "fw".into(),
+            filepath: file.into(),
+            scope: "all".into(),
+            data: Value::Null,
+        });
+        let mut state = RuntimeState::default();
+        let old = state.begin();
+        let current = state.begin();
+        state.publish(current, &snapshot("new.elf")).unwrap();
+        assert!(state.publish(old, &snapshot("old.elf")).is_err());
+        state.stop();
+        assert!(state.publish(current, &snapshot("late.elf")).is_err());
+        assert_eq!(state.last_graph.unwrap().filepath, "new.elf");
+    }
 
     #[test]
     fn windows_extended_paths_are_removed_before_starting_angr() {
@@ -706,8 +821,8 @@ mod tests {
 
     #[test]
     fn agent_query_returns_calls_and_callers() {
-        if let Ok(mut g) = LAST_GRAPH.lock() {
-            *g = Some(GraphSnapshot {
+        if let Ok(mut g) = runtime() {
+            g.last_graph = Some(Arc::new(GraphSnapshot {
                 root: r"D:\fw".into(),
                 filepath: "demo.elf".into(),
                 scope: "all".into(),
@@ -719,15 +834,15 @@ mod tests {
                         {"addr":"20","name":"worker","size":16,"blocks":1,"calls":[]}
                     ]
                 }),
-            });
+            }));
         }
         let text = agent_query("worker", 8).unwrap();
         let value: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["matches"][0]["name"], "worker");
         assert_eq!(value["matches"][0]["callers"][0]["name"], "main");
         assert_eq!(agent_query("main", 8).unwrap().contains("\"worker\""), true);
-        if let Ok(mut g) = LAST_GRAPH.lock() {
-            *g = None;
+        if let Ok(mut g) = runtime() {
+            g.last_graph = None;
         }
     }
 }
