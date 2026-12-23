@@ -231,12 +231,69 @@ pub fn adb_pair(host: String, port: Option<u16>, code: String) -> Result<Value, 
     Ok(json!({ "target": target, "code": exit, "text": text }))
 }
 
+fn adb_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "failure",
+        "failed",
+        "cannot ",
+        "can't ",
+        "could not",
+        "unable to",
+        "denied",
+        "unauthorized",
+        "not found",
+        "not connected",
+        "offline",
+        "no devices",
+        "unknown command",
+        "unknown package",
+        "exception",
+        "invalid argument",
+        "refused",
+        "error:",
+        "error ",
+        "more than one device",
+        "no such device",
+        "usage: input",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+        || lower.lines().any(|line| line.trim() == "error")
+}
+
+fn checked_adb(op: &str, code: i32, out: &str, err: &str) -> Result<String, String> {
+    let text = [out.trim(), err.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let confirmed = match op {
+        "install" | "uninstall" => text
+            .lines()
+            .any(|s| s.trim().eq_ignore_ascii_case("success")),
+        "disconnect" => text
+            .lines()
+            .any(|s| s.trim().to_ascii_lowercase().starts_with("disconnected ")),
+        "input" => true, // input normally succeeds without output
+        _ => false,
+    };
+    if code != 0 || !confirmed || adb_failure(&text) {
+        return Err(format!(
+            "adb {op} 未成功（退出码 {code}） {}",
+            text.chars().take(600).collect::<String>()
+        ));
+    }
+    Ok(text)
+}
+
 /// 断开一台无线调试设备：`adb disconnect IP[:端口]`
 #[tauri::command]
 pub fn adb_disconnect(host: String, port: Option<u16>) -> Result<Value, String> {
     let target = adb_target(&host, port, 5555)?;
     let (code, out, err) = adb_run(&["disconnect", &target], 20_000)?;
-    Ok(json!({ "target": target, "code": code, "text": format!("{}{}", out.trim(), err.trim()) }))
+    let text = checked_adb("disconnect", code, &out, &err)?;
+    Ok(json!({ "target": target, "code": code, "text": text }))
 }
 
 /// 跑一条 shell 命令（点一次跑一条，不是长连接）
@@ -288,8 +345,8 @@ pub fn adb_install(serial: String, apk: String, reinstall: Option<bool>) -> Resu
     args.push(apk.clone());
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a, 5 * 60_000)?;
-    let text = format!("{}{}", out.trim(), err.trim());
-    Ok(json!({ "code": code, "text": text, "ok": text.contains("Success") }))
+    let text = checked_adb("install", code, &out, &err)?;
+    Ok(json!({ "code": code, "text": text, "ok": true }))
 }
 
 /// 卸 App
@@ -299,7 +356,8 @@ pub fn adb_uninstall(serial: String, pkg: String) -> Result<Value, String> {
     args.extend(["uninstall".into(), pkg.clone()]);
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a, 120_000)?;
-    Ok(json!({ "code": code, "text": format!("{}{}", out.trim(), err.trim()) }))
+    let text = checked_adb("uninstall", code, &out, &err)?;
+    Ok(json!({ "code": code, "text": text }))
 }
 
 /// 装没装某个包 / 列出第三方包（简版包管理）
@@ -652,6 +710,7 @@ pub fn adb_input(
     args.push(cmd.clone());
     let a2: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a2, 15_000)?;
+    checked_adb("input", code, &out, &err)?;
     Ok(json!({ "code": code, "cmd": cmd, "stdout": out, "stderr": err }))
 }
 
@@ -659,10 +718,56 @@ pub fn adb_input(
 
 static SCRCPY: LazyLock<Mutex<Option<std::process::Child>>> = LazyLock::new(|| Mutex::new(None));
 
+fn monitor_scrcpy(mut pipe: impl Read + Send + 'static, failed: Arc<AtomicBool>) {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        let mut tail = Vec::new();
+        while let Ok(n) = pipe.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            tail.extend_from_slice(&buf[..n]);
+            if adb_failure(&String::from_utf8_lossy(&tail)) {
+                failed.store(true, Ordering::Release);
+            }
+            let keep = tail.len().saturating_sub(128);
+            tail.drain(..keep);
+        }
+    });
+}
+
+fn probe_scrcpy(
+    duration: Duration,
+    mut probe: impl FnMut() -> Result<Option<i32>, String>,
+    failed: &AtomicBool,
+) -> Result<(), String> {
+    let start = Instant::now();
+    loop {
+        if let Some(code) = probe()? {
+            return Err(format!(
+                "scrcpy 启动后立即退出（退出码 {code}），请检查设备和启动参数"
+            ));
+        }
+        if failed.load(Ordering::Acquire) {
+            return Err("scrcpy 报告启动错误，请检查设备连接和授权".into());
+        }
+        if start.elapsed() >= duration {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// 起 scrcpy（独立窗口）。参数原样透传，方便用户自己加 --max-size / --bit-rate 这些。
 #[tauri::command]
-pub fn adb_scrcpy_run(serial: String, args: Option<String>) -> Result<Value, String> {
-    adb_scrcpy_stop();
+pub async fn adb_scrcpy_run(serial: String, args: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || start_scrcpy(serial, args))
+        .await
+        .map_err(|e| format!("scrcpy 启动任务失败: {e}"))?
+}
+
+fn start_scrcpy(serial: String, args: Option<String>) -> Result<Value, String> {
+    let mut active = SCRCPY.lock().expect("scrcpy mutex");
     let exe = find_scrcpy().ok_or_else(|| {
         "没找到 scrcpy.exe。到「环境配置 → scrcpy」点一键安装（或者把 scrcpy 的 zip 丢进 <exe 同目录>\\drivers\\scrcpy\\ 再点一次）".to_string()
     })?;
@@ -675,13 +780,50 @@ pub fn adb_scrcpy_run(serial: String, args: Option<String>) -> Result<Value, Str
             c.arg(x);
         }
     }
-    let child = crate::process_guard::spawn(&mut c).map_err(|e| format!("起 scrcpy 失败: {e}"))?;
+    c.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let mut child =
+        crate::process_guard::spawn(&mut c).map_err(|e| format!("起 scrcpy 失败: {e}"))?;
+    let failed = Arc::new(AtomicBool::new(false));
+    if let Some(pipe) = child.stdout.take() {
+        monitor_scrcpy(pipe, failed.clone());
+    }
+    if let Some(pipe) = child.stderr.take() {
+        monitor_scrcpy(pipe, failed.clone());
+    }
     let pid = child.id();
-    let previous = SCRCPY.lock().expect("scrcpy mutex").replace(child);
+    let previous = active.replace(child);
+    drop(active);
     if let Some(mut child) = previous {
         if !matches!(child.try_wait(), Ok(Some(_))) {
             crate::process_guard::terminate_tree(&mut child);
         }
+    }
+    let result = probe_scrcpy(
+        Duration::from_millis(750),
+        || {
+            let mut active = SCRCPY.lock().expect("scrcpy mutex");
+            let child = active
+                .as_mut()
+                .filter(|c| c.id() == pid)
+                .ok_or("scrcpy 已停止或被替换")?;
+            child
+                .try_wait()
+                .map(|s| s.map(|s| s.code().unwrap_or(-1)))
+                .map_err(|e| format!("检查 scrcpy 失败: {e}"))
+        },
+        &failed,
+    );
+    if let Err(reason) = result {
+        let mut active = SCRCPY.lock().expect("scrcpy mutex");
+        if active.as_ref().is_some_and(|c| c.id() == pid) {
+            if let Some(mut c) = active.take() {
+                if !matches!(c.try_wait(), Ok(Some(_))) {
+                    crate::process_guard::terminate_tree(&mut c);
+                }
+            }
+        }
+        return Err(reason);
     }
     Ok(json!({ "pid": pid, "exe": exe.to_string_lossy() }))
 }
@@ -709,6 +851,55 @@ pub fn adb_scrcpy_state() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn package_actions_need_explicit_success_and_clean_exit() {
+        for op in ["install", "uninstall"] {
+            assert!(checked_adb(op, 0, "Running\nSuccess\n", "").is_ok());
+            for (code, out, err) in [
+                (1, "Success", ""),
+                (0, "Success", "Failure [blocked]"),
+                (0, "Success", "Error: denied"),
+                (0, "", ""),
+                (0, "not Success", ""),
+            ] {
+                assert!(checked_adb(op, code, out, err).is_err());
+            }
+        }
+    }
+    #[test]
+    fn disconnect_and_input_reject_device_side_errors() {
+        assert!(checked_adb("disconnect", 0, "disconnected device:5555", "").is_ok());
+        assert!(checked_adb("input", 0, "", "").is_ok());
+        for op in ["disconnect", "input"] {
+            for (code, out, err) in [
+                (1, "", ""),
+                (0, "error: device offline", ""),
+                (0, "", "SecurityException"),
+                (0, "", "no such device"),
+                (0, "", "Permission denied"),
+            ] {
+                assert!(checked_adb(op, code, out, err).is_err());
+            }
+        }
+    }
+    #[test]
+    fn scrcpy_fast_exit_and_startup_errors_fail_the_probe() {
+        let flag = AtomicBool::new(false);
+        let mut n = 0;
+        let res = probe_scrcpy(
+            Duration::from_secs(1),
+            || {
+                n += 1;
+                Ok((n > 1).then_some(0))
+            },
+            &flag,
+        );
+        assert!(res.is_err());
+        assert!(probe_scrcpy(Duration::ZERO, || Ok(None), &flag).is_ok());
+        flag.store(true, Ordering::Release);
+        assert!(probe_scrcpy(Duration::ZERO, || Ok(None), &flag).is_err());
+    }
 
     #[test]
     fn replacement_stops_only_the_previous_mirror() {

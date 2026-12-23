@@ -10,6 +10,7 @@ mod checksum;
 mod debug;
 mod desktop_ui;
 mod env_setup;
+mod high_res_timer;
 mod kbview;
 use kbview as shared_browser;
 mod logic;
@@ -2371,6 +2372,7 @@ pub struct AppState {
     log_order: Mutex<()>,
     /// 串行化本槽位主连接发送，避免并发写互相报错，也不阻塞 close/reconnect 或其他槽位。
     write_lock: Mutex<()>,
+    timed_send: high_res_timer::SlotTimer,
     endpoint: Mutex<Option<Endpoint>>,
     opened_at: Mutex<Option<Instant>>,
     counters: Mutex<(u64, u64)>,
@@ -2410,6 +2412,7 @@ impl AppState {
             log: Mutex::new(SessionLog::new()),
             log_order: Mutex::new(()),
             write_lock: Mutex::new(()),
+            timed_send: high_res_timer::SlotTimer::default(),
             endpoint: Mutex::new(None),
             opened_at: Mutex::new(None),
             counters: Mutex::new((0, 0)),
@@ -2528,6 +2531,7 @@ impl AppState {
 pub struct MainLinks {
     slots: Mutex<BTreeMap<u32, Arc<AppState>>>,
     active_id: AtomicU32,
+    timers: high_res_timer::Timers,
 }
 
 impl Default for MainLinks {
@@ -2543,6 +2547,7 @@ impl MainLinks {
         Self {
             slots: Mutex::new(map),
             active_id: AtomicU32::new(1),
+            timers: high_res_timer::Timers::default(),
         }
     }
 
@@ -2558,14 +2563,26 @@ impl MainLinks {
 
     pub fn activate(&self, slot_id: u32) -> Arc<AppState> {
         let id = slot_id.max(1);
-        let st = self.slot(Some(id));
-        self.active_id.store(id, Ordering::Release);
-        st
+        let mut slots = self.slots.lock().expect("main slots mutex");
+        let previous = self.active_id();
+        if id != previous {
+            if let Some(slot) = slots.get(&previous) {
+                slot.timed_send.deactivate();
+            }
+            self.active_id.store(id, Ordering::Release);
+        }
+        slots
+            .entry(id)
+            .or_insert_with(|| Arc::new(AppState::new(id)))
+            .clone()
     }
 
     pub fn remove(&self, slot_id: u32) -> Option<Arc<AppState>> {
         let mut g = self.slots.lock().expect("main slots mutex");
         let removed = g.remove(&slot_id);
+        if let Some(slot) = &removed {
+            slot.timed_send.deactivate();
+        }
         if g.is_empty() {
             g.insert(1, Arc::new(AppState::new(1)));
             self.active_id.store(1, Ordering::Release);
@@ -3580,7 +3597,6 @@ fn write_to_target(
     line_ending: &str,
     raw: bool,
 ) -> Result<WriteAck, String> {
-    let state = &target.state;
     // `raw = true`：ASCII 交互(终端)模式专用 —— 一个字符都不加工，原样写出去。
     // 关键是"不剥末尾换行"：终端里敲回车本来就只发一个 "\r"，
     // 如果交给 `LineEnding::encode`，它会把末尾换行当成"用户多打的回车"剥掉，
@@ -3591,8 +3607,35 @@ fn write_to_target(
         return Err("没有可发送的内容".into());
     }
 
-    let _write_guard = state.write_lock.lock().expect("write mutex");
-    if !target.current() {
+    write_encoded(&target, &bytes, raw, None)?;
+    Ok(WriteAck {
+        bytes: bytes.len(),
+        hex: hex::bytes_to_hex(&bytes),
+        ascii: hex::ascii_column(&bytes),
+        text: String::from_utf8_lossy(&bytes).to_string(),
+    })
+}
+
+// Timed runs encode the entire sequence before the first write. Reuse the
+// normal serialization, generation checks, transport pacing and log commit.
+// Never queue a timed frame behind a slow write and send it much later.
+fn write_encoded(
+    target: &WriteTarget,
+    bytes: &[u8],
+    raw: bool,
+    stopped: Option<&dyn Fn() -> bool>,
+) -> Result<(), String> {
+    let state = &target.state;
+    let _write_guard = if stopped.is_some() {
+        state
+            .write_lock
+            .try_lock()
+            .map_err(|_| "连接正在发送，定时任务已停止")?
+    } else {
+        state.write_lock.lock().expect("write mutex")
+    };
+    let cancel = || !target.current() || stopped.is_some_and(|f| f());
+    if cancel() {
         return Err("连接已切换，本次发送已取消".into());
     }
     // 仅短探本槽位 op_lock（立即释放）：有独占升级/文件操作时不抢写，也不阻塞其他标签页连接。
@@ -3608,7 +3651,7 @@ fn write_to_target(
     // 3) 避免 SSH/TCP 写卡死时 close_main 拿不到 state.link 而无法 shutdown/kill。
     let mut writer = {
         let guard = state.link.lock().expect("link mutex");
-        if !target.current() {
+        if cancel() {
             return Err("连接已切换，本次发送已取消".into());
         }
         let conn = guard
@@ -3616,22 +3659,14 @@ fn write_to_target(
             .ok_or("还没有连接（TCP Server 需要先等客户端接入）")?;
         conn.try_clone()?
     };
-    let cancel = || !target.current();
     if raw {
-        writer.write_interactive_until(&bytes, cancel)
+        writer.write_interactive_until(bytes, cancel)
     } else {
-        writer.write_paced_until(&bytes, cancel)
+        writer.write_paced_until(bytes, cancel)
     }
     .map_err(|e| format!("发送失败: {e}"))?;
     drop(writer);
-    target.record(&bytes, raw)?;
-
-    Ok(WriteAck {
-        bytes: bytes.len(),
-        hex: hex::bytes_to_hex(&bytes),
-        ascii: hex::ascii_column(&bytes),
-        text: String::from_utf8_lossy(&bytes).to_string(),
-    })
+    target.record(bytes, raw)
 }
 
 #[tauri::command]
@@ -6651,6 +6686,9 @@ pub fn run() {
             close_transport,
             set_serial_signals,
             write_data,
+            high_res_timer::timed_send_start,
+            high_res_timer::timed_send_stop,
+            high_res_timer::timed_send_state,
             get_log,
             clear_log,
             get_stats,
@@ -6920,8 +6958,11 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app, event| {
+        .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(pool) = app.try_state::<Arc<MainLinks>>() {
+                    pool.timers.shutdown();
+                }
                 agent::terminal::shutdown();
                 agent::mcp::shutdown_all();
                 runtime_graph::cleanup();

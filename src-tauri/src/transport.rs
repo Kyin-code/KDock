@@ -986,11 +986,118 @@ pub fn ssh_run_once(
     unreachable!()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum SshClient {
+    OpenSsh,
+    Plink,
+}
+
+struct SshHandshake {
+    client: SshClient,
+    diagnostic: Vec<u8>,
+    authenticated: bool,
+    terminal: bool,
+    failure: Option<&'static str>,
+}
+
+impl SshHandshake {
+    fn new(client: SshClient) -> Self {
+        Self {
+            client,
+            diagnostic: Vec::new(),
+            authenticated: false,
+            terminal: false,
+            failure: None,
+        }
+    }
+
+    // stdout is retained by the terminal pump only. Banners, prompts or
+    // echoed text cannot certify either authentication or shell acceptance.
+    fn observe(&mut self, stderr: bool, bytes: &[u8]) {
+        if !stderr {
+            return;
+        }
+        for &byte in bytes {
+            if byte != b'\n' {
+                if self.diagnostic.len() < 8192 {
+                    self.diagnostic.push(byte);
+                }
+                continue;
+            }
+            let line = String::from_utf8_lossy(&self.diagnostic)
+                .trim()
+                .to_ascii_lowercase();
+            self.diagnostic.clear();
+            let (authenticated, shell) = match self.client {
+                SshClient::OpenSsh => (
+                    (line.starts_with("authenticated to ") && line.contains(" using "))
+                        || line.starts_with("debug1: authentication succeeded ("),
+                    line.strip_prefix("debug2: shell request accepted on channel ")
+                        .is_some_and(|id| id.parse::<u32>().is_ok()),
+                ),
+                SshClient::Plink => (
+                    line == "access granted",
+                    line == "started a shell/command" || line == "started a shell",
+                ),
+            };
+            if authenticated {
+                self.authenticated = true;
+            } else if self.authenticated && shell {
+                self.terminal = true;
+            } else if line.contains("permission denied")
+                || line.contains("access denied")
+                || line.contains("authentication failed")
+                || line.contains("no supported authentication methods")
+            {
+                self.failure = Some("SSH 身份认证失败，请检查用户名及登录凭据");
+            } else if line.contains("host key verification failed")
+                || line.contains("host key is not cached")
+                || line.contains("remote host identification has changed")
+                || line.contains("potential security breach")
+            {
+                self.failure = Some("SSH 主机密钥校验失败，请核对目标设备");
+            } else if line.contains("connection refused")
+                || line.contains("could not resolve hostname")
+                || line.contains("connection timed out")
+                || line.contains("network error:")
+            {
+                self.failure = Some("SSH 连接失败，请检查主机地址、端口及网络");
+            } else if line.contains("shell request failed")
+                || line.contains("pty allocation request failed")
+                || line.contains("server refused to allocate pty")
+                || line.contains("server refused to start a shell")
+            {
+                self.failure = Some("SSH 服务器拒绝交互终端");
+            }
+        }
+    }
+
+    fn result(&self, exited: bool, expired: bool) -> Result<bool, String> {
+        if let Some(reason) = self.failure {
+            return Err(reason.into());
+        }
+        if exited {
+            return Err("SSH 会话在认证或终端建立期间退出".into());
+        }
+        if expired {
+            return Err("SSH 握手、认证或终端建立超时".into());
+        }
+        Ok(self.authenticated && self.terminal)
+    }
+}
+
+fn close_ssh_child(child: &mut std::process::Child) {
+    if !matches!(child.try_wait(), Ok(Some(_))) {
+        crate::process_guard::terminate_tree(child);
+    }
+}
+
 struct SshInner {
     child: std::sync::Mutex<std::process::Child>,
+    #[cfg(windows)]
+    _job: Option<std::os::windows::io::OwnedHandle>,
     stdin: std::sync::Mutex<Option<Box<dyn Write + Send>>>,
-    /// stdout / stderr 两条泵线都往这里塞，读的一方从这里取 ——
-    /// 合成一路的好处：密码提示、指纹确认（走 stderr）和正文（stdout）在同一处按顺序显示
+    /// Preserve terminal output during the handshake. Keep client diagnostics separate.
     rx: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
     /// 有新字节入队或进程退出时立刻唤醒读线程，避免 8ms 空转睡眠带来的交互回显延迟。
     rx_cv: std::sync::Arc<std::sync::Condvar>,
@@ -1002,19 +1109,47 @@ struct SshInner {
 pub struct SshConn(std::sync::Arc<SshInner>);
 
 impl SshConn {
-    /// 起一个 ssh 会话。password 非空时自动应答第一次密码提示。
-    pub fn spawn(host: &str, port: u16, user: &str, password: &str, extra: &str) -> Result<SshConn, String> {
+    /// Confirm authentication on the exact interactive process used for I/O.
+    pub fn spawn(
+        host: &str,
+        port: u16,
+        user: &str,
+        password: &str,
+        extra: &str,
+    ) -> Result<SshConn, String> {
         use std::process::{Command, Stdio};
         let host = host.trim();
         let user = user.trim();
         let port = if port == 0 { 22 } else { port };
-        let target = if user.is_empty() { host.to_string() } else { format!("{user}@{host}") };
-        let plink_exe = if !password.is_empty() { find_plink() } else { None };
+        let target = if user.is_empty() {
+            host.to_string()
+        } else {
+            format!("{user}@{host}")
+        };
+        let plink_exe = if !password.is_empty() {
+            find_plink()
+        } else {
+            None
+        };
+        let client = if plink_exe.is_some() {
+            SshClient::Plink
+        } else {
+            SshClient::OpenSsh
+        };
         let mut cmd;
         if let Some(exe) = plink_exe {
             let fp = plink_ensure_hostkey(&exe, host, port, user, password, extra, None, &|| false);
             cmd = Command::new(&exe);
-            cmd.args(plink_args(host, port, user, password, extra, fp.as_deref(), None));
+            cmd.arg("-v");
+            cmd.args(plink_args(
+                host,
+                port,
+                user,
+                password,
+                extra,
+                fp.as_deref(),
+                None,
+            ));
         } else {
             if !password.is_empty() {
                 // 说清楚为什么不用密码：这不是"我们没实现"，是 Windows OpenSSH 的脾气
@@ -1027,7 +1162,14 @@ impl SshConn {
             })?;
             cmd = Command::new(&exe);
             // -tt：即使本地不是终端也分配远端 PTY（远端就会给提示符、不缓冲）
-            cmd.arg("-tt");
+            cmd.args([
+                "-tt",
+                "-vv",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=12",
+            ]);
             cmd.args(["-p", &port.to_string()]);
             cmd.args(["-o", "ServerAliveInterval=30"]);
             cmd.args(["-o", "ServerAliveCountMax=4"]);
@@ -1038,17 +1180,33 @@ impl SshConn {
             cmd.arg(&target);
         }
         cmd.env("TERM", "xterm-256color");
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：ssh 自己不许弹黑框
         }
-        let mut child = crate::process_guard::spawn(&mut cmd)
-            .map_err(|e| format!("起 ssh.exe 失败: {e}"))?;
-        let stdin: Option<Box<dyn Write + Send>> = child.stdin.take().map(|s| Box::new(s) as Box<dyn Write + Send>);
-        let stdout: Option<Box<dyn Read + Send>> = child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
-        let stderr: Option<Box<dyn Read + Send>> = child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>);
+        let mut child =
+            crate::process_guard::spawn(&mut cmd).map_err(|e| format!("起 ssh.exe 失败: {e}"))?;
+        #[cfg(windows)]
+        let job = {
+            use std::os::windows::io::AsRawHandle;
+            crate::process_guard::interactive_job(child.as_raw_handle()).ok()
+        };
+        let stdin: Option<Box<dyn Write + Send>> = child
+            .stdin
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Write + Send>);
+        let stdout: Option<Box<dyn Read + Send>> = child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>);
+        let stderr: Option<Box<dyn Read + Send>> = child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>);
         let (stdin, stdout) = match (stdin, stdout) {
             (Some(i), Some(o)) => (i, o),
             _ => {
@@ -1060,9 +1218,14 @@ impl SshConn {
             std::sync::Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new()));
         let rx_cv = std::sync::Arc::new(std::sync::Condvar::new());
         let dead = std::sync::Arc::new(AtomicBool::new(false));
-        let pumps: Vec<Box<dyn Read + Send>> = [Some(stdout), stderr].into_iter().flatten().collect();
+        let pumps: Vec<Box<dyn Read + Send>> =
+            [Some(stdout), stderr].into_iter().flatten().collect();
         let active_pumps = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(pumps.len()));
-        for mut f in pumps {
+        let handshake = std::sync::Arc::new(std::sync::Mutex::new(SshHandshake::new(client)));
+        let ready = std::sync::Arc::new(AtomicBool::new(false));
+        for (index, mut f) in pumps.into_iter().enumerate() {
+            let handshake = handshake.clone();
+            let ready = ready.clone();
             let q = rx.clone();
             let cv = rx_cv.clone();
             let d = dead.clone();
@@ -1073,6 +1236,16 @@ impl SshConn {
                     match f.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            if !ready.load(Ordering::Acquire) {
+                                if let Ok(mut state) = handshake.lock() {
+                                    state.observe(index == 1, &buf[..n]);
+                                }
+                            }
+                            // Verbose output may contain local file paths and account
+                            // details. The interactive PTY itself is on stdout.
+                            if index == 1 {
+                                continue;
+                            }
                             if let Ok(mut g) = q.lock() {
                                 g.extend(&buf[..n]);
                                 while g.len() > 8 * 1024 * 1024 {
@@ -1091,12 +1264,32 @@ impl SshConn {
         }
         let inner = std::sync::Arc::new(SshInner {
             child: std::sync::Mutex::new(child),
+            #[cfg(windows)]
+            _job: job,
             stdin: std::sync::Mutex::new(Some(stdin)),
             rx,
             rx_cv,
             dead,
         });
-        Ok(SshConn(inner))
+        let start = std::time::Instant::now();
+        loop {
+            let exited = inner
+                .child
+                .lock()
+                .map_err(|_| "SSH 进程状态不可用")?
+                .try_wait()
+                .map_err(|e| format!("检查 SSH 进程失败: {e}"))?
+                .is_some();
+            let authenticated = handshake.lock().map_err(|_| "SSH 握手状态不可用")?.result(
+                exited || inner.dead.load(Ordering::Acquire),
+                start.elapsed() >= Duration::from_secs(15),
+            )?;
+            if authenticated {
+                ready.store(true, Ordering::Release);
+                return Ok(SshConn(inner));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// 结束这个会话（杀 ssh.exe；远端 shell 会跟着退）
@@ -1104,7 +1297,7 @@ impl SshConn {
         self.0.dead.store(true, Ordering::Release);
         self.0.rx_cv.notify_all();
         if let Ok(mut c) = self.0.child.lock() {
-            let _ = c.kill();
+            close_ssh_child(&mut c);
         }
         if let Ok(mut i) = self.0.stdin.lock() {
             i.take();
@@ -1148,8 +1341,7 @@ impl Drop for SshInner {
     fn drop(&mut self) {
         self.dead.store(true, Ordering::Relaxed);
         if let Ok(mut c) = self.child.lock() {
-            let _ = c.kill();
-            let _ = c.wait();
+            close_ssh_child(&mut c);
         }
     }
 }
@@ -1711,6 +1903,75 @@ mod tests {
             accepted_second.peer_addr().unwrap().port(),
             second.local_addr().unwrap().port()
         );
+    }
+
+    #[test]
+    fn ssh_needs_authentication_and_a_live_interactive_channel() {
+        use super::{SshClient, SshHandshake};
+        let mut open = SshHandshake::new(SshClient::OpenSsh);
+        open.observe(true, b"debug2: shell request accepted on channel 0\r\n");
+        open.observe(true, b"Authenticated to device ([local]:22) using ");
+        assert!(!open.result(false, false).unwrap());
+        open.observe(true, b"\"publickey\".\r\n");
+        open.observe(true, b"Started a shell/command\r\n");
+        assert!(!open.result(false, false).unwrap());
+        open.observe(true, b"debug2: shell request accepted on cha");
+        open.observe(true, b"nnel 0\r\n");
+        assert!(open.result(false, false).unwrap());
+        assert!(open.result(true, false).is_err());
+        let mut plink = SshHandshake::new(SshClient::Plink);
+        plink.observe(
+            true,
+            b"Access granted\r\nOpened main channel\r\nAllocated pty\r\n",
+        );
+        plink.observe(true, b"debug2: shell request accepted on channel 0\r\n");
+        assert!(!plink.result(false, false).unwrap());
+        plink.observe(true, b"Started a shell/command\r\n");
+        assert!(plink.result(false, false).unwrap());
+    }
+
+    #[test]
+    fn ssh_stdout_banners_cannot_replace_shell_confirmation() {
+        use super::{SshClient, SshHandshake};
+        for (kind, auth, denied) in [
+            (
+                SshClient::OpenSsh,
+                "Authenticated to device ([local]:22) using \"publickey\".",
+                "PTY allocation request failed on channel 0",
+            ),
+            (
+                SshClient::Plink,
+                "Access granted",
+                "Server refused to allocate pty",
+            ),
+        ] {
+            let mut p = SshHandshake::new(kind);
+            p.observe(false, b"welcome\r\nStarted a shell/command\r\n");
+            p.observe(true, format!("{auth}\r\n").as_bytes());
+            p.observe(false, b"debug2: shell request accepted on channel 0\r\n$ ");
+            assert!(!p.result(false, false).unwrap());
+            assert!(p.result(false, true).unwrap_err().contains("超时"));
+            p.observe(true, format!("{denied}\r\n").as_bytes());
+            assert!(p.result(false, false).unwrap_err().contains("拒绝交互终端"));
+        }
+    }
+
+    #[test]
+    fn ssh_denial_timeout_and_early_exit_never_open_a_session() {
+        for message in [
+            "Permission denied (publickey).",
+            "Access denied",
+            "Host key verification failed.",
+            "Connection refused",
+            "shell request failed on channel 0",
+        ] {
+            let mut p = super::SshHandshake::new(super::SshClient::OpenSsh);
+            p.observe(true, format!("{message}\n").as_bytes());
+            assert!(p.result(false, false).is_err());
+        }
+        let p = super::SshHandshake::new(super::SshClient::OpenSsh);
+        assert!(p.result(false, true).unwrap_err().contains("超时"));
+        assert!(p.result(true, false).is_err());
     }
 
     fn read_until(conn: &SshConn, needle: &str, timeout: Duration) -> String {
