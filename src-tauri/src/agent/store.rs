@@ -36,37 +36,7 @@ fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
 }
 
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let text = serde_json::to_string_pretty(value).map_err(|e| e.to_string())?;
-    // 每个写入方使用独立临时文件名，避免并发写同一 .json.tmp 互相覆盖；Windows 上若读方正打开目标文件则短暂重试。
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("data.json");
-    let tmp = path.with_file_name(format!("{file_name}.{}.{seq}.tmp", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
-    let mut last_err = None;
-    for attempt in 0..4 {
-        match std::fs::rename(&tmp, path) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                last_err = Some(e);
-                if attempt < 3 {
-                    std::thread::sleep(std::time::Duration::from_millis(12 * (attempt + 1)));
-                }
-            }
-        }
-    }
-    let _ = std::fs::remove_file(&tmp);
-    Err(format!(
-        "改名到 {} 失败: {}",
-        path.display(),
-        last_err.map(|e| e.to_string()).unwrap_or_default()
-    ))
+    crate::atomic_file::write_json(path, value)
 }
 
 // ── 供应商 profile ──────────────────────────────────────────────────
@@ -318,41 +288,71 @@ pub fn providers_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(agent_dir(app)?.join("providers.json"))
 }
 
-pub fn load_providers(app: &AppHandle) -> ProviderConfig {
-    let path = match providers_path(app) {
-        Ok(p) => p,
-        Err(_) => return ProviderConfig::default(),
+// Only NotFound may supply an empty configuration. Serde accepts structs
+// encoded as sequences, so check the on-disk object/array shape explicitly.
+fn providers_at(
+    path: &Path,
+    change: impl FnOnce(&mut ProviderConfig) -> Result<bool, String>,
+) -> Result<(ProviderConfig, Vec<String>), String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().map_err(|_| "供应商配置锁不可用")?;
+    let invalid = || format!("{} 供应商配置格式错误，已保留原文件", path.display());
+    let mut cfg = match crate::atomic_file::read_object(path)? {
+        None => ProviderConfig::default(),
+        Some(value) => {
+            let entries = value["providers"].as_array().ok_or_else(invalid)?;
+            if !entries.iter().all(serde_json::Value::is_object) {
+                return Err(invalid());
+            }
+            serde_json::from_value::<ProviderConfig>(value).map_err(|_| invalid())?
+        }
     };
-    let mut cfg: ProviderConfig = read_json(&path).unwrap_or_default();
+    if cfg.providers.iter().any(|p| p.id.trim().is_empty()) {
+        return Err(invalid());
+    }
+    let removed = remove_legacy_free_providers(&mut cfg);
+    let changed = change(&mut cfg)?;
+    if changed {
+        remove_legacy_free_providers(&mut cfg);
+    }
     for provider in &mut cfg.providers {
         provider.normalize_efforts();
         provider.normalize_limits();
     }
-    let removed = remove_legacy_free_providers(&mut cfg);
-    if !removed.is_empty() {
-        let _ = write_json(&path, &cfg);
-        let path = secrets_path(app).ok();
-        if let Some(path) = path {
-            if let Some(mut secrets) = read_json::<SecretsFile>(&path) {
-                let before = secrets.entries.len();
-                secrets.entries.retain(|name, _| !removed.iter().any(|id| id == name));
-                if secrets.entries.len() != before {
-                    let _ = write_json(&path, &secrets);
-                }
-            }
-        }
+    if changed || !removed.is_empty() {
+        write_json(path, &cfg)?;
     }
-    cfg
+    Ok((cfg, removed))
 }
 
-pub fn save_providers(app: &AppHandle, cfg: &ProviderConfig) -> Result<(), String> {
-    let mut normalized = cfg.clone();
-    remove_legacy_free_providers(&mut normalized);
-    for provider in &mut normalized.providers {
-        provider.normalize_efforts();
-        provider.normalize_limits();
+fn with_providers(
+    app: &AppHandle,
+    change: impl FnOnce(&mut ProviderConfig) -> Result<bool, String>,
+) -> Result<ProviderConfig, String> {
+    let (cfg, removed) = providers_at(&providers_path(app)?, change)?;
+    if !removed.is_empty() {
+        edit_secrets(&secrets_path(app)?, |secrets| {
+            secrets
+                .entries
+                .retain(|name, _| !removed.iter().any(|id| id == name));
+            Ok(())
+        })?;
     }
-    write_json(&providers_path(app)?, &normalized)
+    Ok(cfg)
+}
+
+pub fn load_providers(app: &AppHandle) -> Result<ProviderConfig, String> {
+    with_providers(app, |_| Ok(false))
+}
+
+pub fn edit_providers(
+    app: &AppHandle,
+    edit: impl FnOnce(&mut ProviderConfig) -> Result<(), String>,
+) -> Result<ProviderConfig, String> {
+    with_providers(app, |cfg| {
+        edit(cfg)?;
+        Ok(true)
+    })
 }
 
 pub fn find_provider(cfg: &ProviderConfig, id: Option<&str>) -> Option<Provider> {
@@ -368,7 +368,6 @@ pub fn find_provider(cfg: &ProviderConfig, id: Option<&str>) -> Option<Provider>
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct SecretsFile {
     /// name -> "dpapi:<b64>" 或 "plain:<b64>"
-    #[serde(default)]
     entries: std::collections::BTreeMap<String, String>,
 }
 
@@ -376,30 +375,66 @@ fn secrets_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(agent_dir(app)?.join("secrets.json"))
 }
 
-pub fn secret_get(app: &AppHandle, name: &str) -> Option<String> {
-    let file: SecretsFile = read_json(&secrets_path(app).ok()?).unwrap_or_default();
-    let raw = file.entries.get(name)?;
-    decode_secret(raw)
+fn secrets_at(path: &Path) -> Result<SecretsFile, String> {
+    let Some(value) = crate::atomic_file::read_object(path)? else {
+        return Ok(SecretsFile::default());
+    };
+    let invalid = || format!("{} 密钥记录格式错误，已保留原文件", path.display());
+    let file: SecretsFile = serde_json::from_value(value).map_err(|_| invalid())?;
+    for raw in file.entries.values() {
+        let Some(("plain" | "dpapi", body)) = raw.split_once(':') else {
+            return Err(invalid());
+        };
+        if body.is_empty() || crate::upgrade::b64_encode(&crate::upgrade::b64_decode(body)) != body
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(file)
+}
+
+fn edit_secrets(
+    path: &Path,
+    change: impl FnOnce(&mut SecretsFile) -> Result<(), String>,
+) -> Result<(), String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().map_err(|_| "密钥文件锁不可用")?;
+    let mut file = secrets_at(path)?;
+    let before = file.entries.clone();
+    change(&mut file)?;
+    if file.entries == before {
+        return Ok(());
+    }
+    write_json(path, &file)
+}
+
+pub fn secret_get(app: &AppHandle, name: &str) -> Result<Option<String>, String> {
+    let file = secrets_at(&secrets_path(app)?)?;
+    file.entries
+        .get(name)
+        .map(|raw| {
+            decode_secret(raw)
+                .ok_or_else(|| "无法读取已保存的密钥，请检查原文件或系统用户".to_string())
+        })
+        .transpose()
 }
 
 pub fn secret_set(app: &AppHandle, name: &str, value: &str) -> Result<(), String> {
-    let path = secrets_path(app)?;
-    let mut file: SecretsFile = read_json(&path).unwrap_or_default();
-    if value.is_empty() {
-        file.entries.remove(name);
-    } else {
-        file.entries.insert(name.to_string(), encode_secret(value)?);
-    }
-    write_json(&path, &file)
+    edit_secrets(&secrets_path(app)?, |file| {
+        if value.is_empty() {
+            file.entries.remove(name);
+        } else {
+            file.entries.insert(name.to_string(), encode_secret(value)?);
+        }
+        Ok(())
+    })
 }
 
-pub fn secret_names(app: &AppHandle) -> Vec<String> {
-    read_json::<SecretsFile>(&secrets_path(app).unwrap_or_default())
-        .unwrap_or_default()
+pub fn secret_names(app: &AppHandle) -> Result<Vec<String>, String> {
+    Ok(secrets_at(&secrets_path(app)?)?
         .entries
-        .keys()
-        .cloned()
-        .collect()
+        .into_keys()
+        .collect())
 }
 
 /// 密钥方案说明（给 UI 显示用）
@@ -895,6 +930,7 @@ pub(super) fn session_new(
     app: &AppHandle,
     title: &str,
     workspace: &Workspace,
+    cfg: ProviderConfig,
     provider: Option<String>,
     child: Option<ChildSession<'_>>,
 ) -> Result<SessionMeta, String> {
@@ -943,7 +979,6 @@ pub(super) fn session_new(
         agent_role: default_agent_role(),
         task_summary: String::new(),
     };
-    let cfg = load_providers(app);
     meta.provider_id = provider
         .filter(|id| !id.is_empty())
         .or(cfg.active_id)
@@ -1025,7 +1060,7 @@ fn touch_meta(path: &Path, id: &str, turns: u32) -> Option<SessionMeta> {
     })
 }
 
-/// 追加一条事件（一行 JSON）。**每次打开追加**，所以掉电最多丢最后一行。
+/// 逐行追加事件。上次崩溃若留下无换行的尾段，在其后补分隔符再写。
 pub fn session_append(app: &AppHandle, id: &str, event: &Event) -> Result<(), String> {
     let path = session_jsonl(app, id)?;
     let mut public = event.clone().stamp();
@@ -1038,13 +1073,30 @@ pub fn session_append(app: &AppHandle, id: &str, event: &Event) -> Result<(), St
 }
 
 fn append_line(meta: &Path, path: &Path, line: &[u8]) -> Result<(), String> {
+    use std::io::{Read, Seek, SeekFrom};
     with_live_session(meta, || {
         let mut f = std::fs::OpenOptions::new()
             .create(true)
+            .read(true)
             .append(true)
             .open(path)
             .map_err(|e| format!("打开会话文件失败: {e}"))?;
-        f.write_all(line).and_then(|_| f.flush()).map_err(|e| format!("写会话失败: {e}"))
+        let mut append = || -> std::io::Result<()> {
+            if f.metadata()?.len() > 0 {
+                let mut last = [0];
+                f.seek(SeekFrom::End(-1))?;
+                f.read_exact(&mut last)?;
+                if last[0] != b'\n' {
+                    // Isolate a damaged tail in place. A valid final record
+                    // missing only the newline remains readable, too.
+                    f.write_all(b"\n")?;
+                }
+            }
+            f.write_all(line)?;
+            f.flush()?;
+            f.sync_data()
+        };
+        append().map_err(|e| format!("写会话 {} 失败: {e}", path.display()))
     })
 }
 
@@ -1061,12 +1113,16 @@ pub fn session_read(app: &AppHandle, id: &str) -> Vec<Event> {
     let Ok(path) = session_jsonl(app, id) else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    read_events(&path)
+}
+
+fn read_events(path: &Path) -> Vec<Event> {
+    let Ok(bytes) = std::fs::read(path) else {
         return Vec::new();
     };
-    let mut events: Vec<Event> = text
-        .lines()
-        .filter_map(|l| serde_json::from_str(l).ok())
+    let mut events: Vec<Event> = bytes
+        .split(|b| *b == b'\n')
+        .filter_map(|line| serde_json::from_slice(line).ok())
         .collect();
     super::redact::history(&mut events);
     events
@@ -1168,7 +1224,7 @@ pub fn summary_text(events: &[Event]) -> Option<String> {
 
 // ── 工作区（像 Codex：工作区里装对话） ──────────────────────────────
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Workspace {
     pub id: String,
     pub name: String,
@@ -1182,12 +1238,39 @@ fn workspaces_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(agent_dir(app)?.join("workspaces.json"))
 }
 
-pub fn load_workspaces(app: &AppHandle) -> Vec<Workspace> {
-    read_json(&workspaces_path(app).unwrap_or_default()).unwrap_or_default()
-}
-
-pub fn save_workspaces(app: &AppHandle, list: &[Workspace]) -> Result<(), String> {
-    write_json(&workspaces_path(app)?, &list.to_vec())
+fn workspaces_at<T>(
+    path: &Path,
+    default_entry: impl FnOnce() -> Workspace,
+    edit: impl FnOnce(&mut Vec<Workspace>) -> Result<T, String>,
+) -> Result<T, String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().map_err(|_| "工作区配置锁不可用")?;
+    let invalid = || format!("{} 工作区配置格式错误，已保留原文件", path.display());
+    let original = match crate::atomic_file::read_json::<serde_json::Value>(path)? {
+        None => None,
+        Some(value) => {
+            let items = value.as_array().ok_or_else(invalid)?;
+            if items.is_empty() || !items.iter().all(serde_json::Value::is_object) {
+                return Err(invalid());
+            }
+            let list = serde_json::from_value::<Vec<Workspace>>(value).map_err(|_| invalid())?;
+            if list
+                .iter()
+                .any(|w| w.id.trim().is_empty() || w.path.trim().is_empty())
+            {
+                return Err(invalid());
+            }
+            Some(list)
+        }
+    };
+    // Do not initialize directories, migrate or touch session metadata
+    // until the entire list has passed validation.
+    let mut list = original.clone().unwrap_or_else(|| vec![default_entry()]);
+    let result = edit(&mut list)?;
+    if original.as_ref() != Some(&list) {
+        write_json(path, &list)?;
+    }
+    Ok(result)
 }
 
 /// 默认工作区（就是 <app_data>/agent/workspace）
@@ -1270,18 +1353,32 @@ fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
     }
 }
 
-/// 没有就建一个默认的；顺便把"还没有归属"的老会话挂到对应工作区上
-pub fn ensure_workspaces(app: &AppHandle) -> Vec<Workspace> {
-    let mut list = load_workspaces(app);
-    if list.is_empty() {
-        list.push(default_workspace_entry(app));
-    }
-    migrate_legacy_default_workspace(app, &mut list);
+/// 只有文件缺失时才创建默认工作区。坏档不能触发旧目录迁移或重挂会话。
+pub fn ensure_workspaces(app: &AppHandle) -> Result<Vec<Workspace>, String> {
+    edit_workspaces(app, |list| Ok(list.clone()))
+}
+
+pub fn edit_workspaces<T>(
+    app: &AppHandle,
+    edit: impl FnOnce(&mut Vec<Workspace>) -> Result<T, String>,
+) -> Result<T, String> {
+    workspaces_at(
+        &workspaces_path(app)?,
+        || default_workspace_entry(app),
+        |list| {
+            migrate_legacy_default_workspace(app, list);
+            attach_unassigned_sessions(app, list)?;
+            edit(list)
+        },
+    )
+}
+
+fn attach_unassigned_sessions(app: &AppHandle, list: &[Workspace]) -> Result<(), String> {
     for m in sessions_list(app) {
         if !m.ws.is_empty() {
             continue;
         }
-        let _ = session_edit(app, &m.id, |live| {
+        session_edit(app, &m.id, |live| {
             if live.ws.is_empty() {
                 let target = list
                     .iter()
@@ -1293,16 +1390,9 @@ pub fn ensure_workspaces(app: &AppHandle) -> Vec<Workspace> {
                 }
             }
             Ok(())
-        });
+        })?;
     }
-    if save_workspaces(app, &list).is_err() {
-        return list;
-    }
-    list
-}
-
-pub fn workspace_by_id(app: &AppHandle, id: &str) -> Option<Workspace> {
-    ensure_workspaces(app).into_iter().find(|w| w.id == id)
+    Ok(())
 }
 
 pub fn new_workspace(path: &str, name: &str) -> Workspace {
@@ -1418,10 +1508,7 @@ fn skills_always_write_to(path: &std::path::Path, slugs: &[String]) -> Result<()
     let mut v: Vec<String> = slugs.to_vec();
     v.sort();
     v.dedup();
-    let text = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("改名到 {} 失败: {e}", path.display()))
+    write_json(path, &v)
 }
 
 pub fn skills_always(app: &AppHandle) -> Vec<String> {
@@ -1562,7 +1649,8 @@ pub fn tools_off_set(app: &AppHandle, name: &str, off: bool) -> Result<(), Strin
 }
 
 pub fn tools_off_set_many(app: &AppHandle, names: &[String], off: bool) -> Result<(), String> {
-    let mut cur = tools_off(app);
+    let p = tools_off_path(app)?;
+    let mut cur: Vec<String> = crate::atomic_file::read_json(&p)?.unwrap_or_default();
     for name in names {
         if off {
             if !cur.contains(name) {
@@ -1574,11 +1662,7 @@ pub fn tools_off_set_many(app: &AppHandle, names: &[String], off: bool) -> Resul
     }
     cur.sort();
     cur.dedup();
-    let p = tools_off_path(app)?;
-    let text = serde_json::to_string_pretty(&cur).map_err(|e| e.to_string())?;
-    let tmp = p.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &p).map_err(|e| format!("改名失败: {e}"))
+    write_json(&p, &cur)
 }
 
 pub fn read_global_guidance(app: &AppHandle) -> String {
@@ -1590,7 +1674,7 @@ pub fn read_global_guidance(app: &AppHandle) -> String {
 
 pub fn write_global_guidance(app: &AppHandle, text: &str) -> Result<String, String> {
     let p = global_guidance_path(app)?;
-    std::fs::write(&p, text).map_err(|e| format!("写 {} 失败: {e}", p.display()))?;
+    crate::atomic_file::write(&p, text.as_bytes())?;
     Ok(p.to_string_lossy().to_string())
 }
 
@@ -1836,6 +1920,215 @@ pub fn resolve_read_path(root: &Path, requested: &str) -> Result<PathBuf, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assert_config_guard(
+        name: &str,
+        malformed: &[&str],
+        valid: &str,
+        attempt: impl Fn(&Path, &Path) -> Result<(), String>,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        let (session, _, _) = test_session(dir.path());
+        let before = std::fs::read(&session).unwrap();
+        for text in malformed {
+            std::fs::write(&path, text).unwrap();
+            let error = attempt(&path, &session).unwrap_err();
+            assert!(error.contains(name));
+            assert_eq!(std::fs::read(&path).unwrap(), text.as_bytes());
+            assert_eq!(std::fs::read(&session).unwrap(), before);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::write(&path, valid).unwrap();
+            let held = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&path)
+                .unwrap();
+            assert!(attempt(&path, &session).is_err());
+            drop(held);
+            assert_eq!(std::fs::read(&path).unwrap(), valid.as_bytes());
+            assert_eq!(std::fs::read(&session).unwrap(), before);
+        }
+        #[cfg(not(windows))]
+        let _ = valid;
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(attempt(&path, &session).is_err());
+        assert_eq!(std::fs::read(&session).unwrap(), before);
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn broken_workspaces_stop_before_defaults_migration_and_session_writes() {
+        let old = r#"{"id":"default","name":"old","path":"serialtool/agent/workspace"}"#;
+        let valid = format!("[{old}]");
+        let mixed = format!("[{old},false]");
+        assert_config_guard(
+            "workspaces.json",
+            &[
+                "[",
+                "{}",
+                "null",
+                "[]",
+                "[{}]",
+                &mixed,
+                r#"[["default","name","path",1]]"#,
+            ],
+            &valid,
+            |path, session| {
+                workspaces_at(
+                    path,
+                    || panic!("present file must never initialize defaults"),
+                    |list| {
+                        std::fs::write(session, b"migrated").unwrap();
+                        list.clear();
+                        Ok(())
+                    },
+                )
+            },
+        );
+    }
+
+    #[test]
+    fn broken_providers_block_insert_delete_and_related_writes() {
+        for insert in [true, false] {
+            assert_config_guard(
+                "providers.json",
+                &[
+                    "{",
+                    "null",
+                    "{}",
+                    "[]",
+                    r#"{"providers":false}"#,
+                    r#"{"providers":[{"id":"partial"}]}"#,
+                    r#"{"active_id":1,"providers":[]}"#,
+                ],
+                r#"{"providers":[]}"#,
+                |path, session| {
+                    providers_at(path, |cfg| {
+                        std::fs::write(session, b"changed").unwrap();
+                        if insert {
+                            cfg.providers.push(example_provider());
+                        } else {
+                            cfg.providers.clear();
+                        }
+                        Ok(true)
+                    })?;
+                    Ok(())
+                },
+            );
+        }
+    }
+
+    fn example_provider() -> Provider {
+        serde_json::from_value(serde_json::json!({
+            "id":"local", "name":"Example","endpoint":"http://example.invalid","model":"test"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn absent_configs_initialize_once_and_valid_updates_survive_reopen() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspaces = dir.path().join("workspaces.json");
+        let providers = dir.path().join("providers.json");
+        let first = workspaces_at(
+            &workspaces,
+            || Workspace {
+                id: "default".into(),
+                name: "workspace".into(),
+                path: "project".into(),
+                created: 1,
+            },
+            |list| Ok(list.clone()),
+        )
+        .unwrap();
+        assert_eq!(first[0].id, "default");
+        let second = workspaces_at(
+            &workspaces,
+            || panic!("already initialized"),
+            |list| Ok(list.clone()),
+        )
+        .unwrap();
+        assert_eq!(first, second);
+        let (empty, _) = providers_at(&providers, |_| Ok(false)).unwrap();
+        assert!(empty.providers.is_empty());
+        providers_at(&providers, |cfg| {
+            cfg.providers.push(example_provider());
+            cfg.active_id = Some("local".into());
+            Ok(true)
+        })
+        .unwrap();
+        let (saved, _) = providers_at(&providers, |_| Ok(false)).unwrap();
+        assert_eq!(saved.providers[0].id, "local");
+        assert_eq!(saved.active_id.as_deref(), Some("local"));
+        providers_at(&providers, |cfg| {
+            cfg.providers.clear();
+            cfg.active_id = None;
+            Ok(true)
+        })
+        .unwrap();
+        assert!(providers_at(&providers, |_| Ok(false))
+            .unwrap()
+            .0
+            .providers
+            .is_empty());
+    }
+
+    #[test]
+    fn torn_jsonl_tail_isolated_on_reopen_without_losing_good_events() {
+        let good = "{\"type\":\"user\",\"text\":\"之前\"}\n";
+        let partial = "{\"type\":\"user\",\"text\":\"坏";
+        let complete = "{\"type\":\"user\",\"text\":\"完整\"}";
+        for (tail, count) in [
+            (&partial.as_bytes()[..partial.len() - 1], 1),
+            (b"{\"type\":".as_slice(), 1),
+            (complete.as_bytes(), 2),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (meta, path, _) = test_session(dir.path());
+            let original = [good.as_bytes(), tail].concat();
+            std::fs::write(&path, &original).unwrap();
+            assert_eq!(read_events(&path).len(), count);
+            append_line(&meta, &path, b"{\"type\":\"user\",\"text\":\"next\"}\n").unwrap();
+            let events = read_events(&path);
+            assert_eq!(events.len(), count + 1);
+            assert!(matches!(&events[0],Event::User{text,..} if text == "之前"));
+            assert!(matches!(&events[count],Event::User{text,..} if text == "next"));
+            assert!(std::fs::read(&path).unwrap().starts_with(&original));
+        }
+    }
+
+    #[test]
+    fn secret_edits_preserve_bad_files_and_existing_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secrets.json");
+        let add = |name: &str| {
+            edit_secrets(&path, |file| {
+                file.entries.insert(name.into(), "plain:QQ==".into());
+                Ok(())
+            })
+        };
+        add("one").unwrap();
+        add("two").unwrap();
+        assert_eq!(secrets_at(&path).unwrap().entries.len(), 2);
+        for old in [
+            "{",
+            "{}",
+            "[]",
+            "[{}]",
+            r#"{"entries":{"a":42}}"#,
+            r#"{"entries":{"a":"unknown"}}"#,
+            r#"{"entries":{"a":"dpapi:!!!!"}}"#,
+        ] {
+            std::fs::write(&path, old).unwrap();
+            assert!(add("third").is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        }
+    }
 
     fn test_session(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
         let meta = dir.join("s.meta.json");

@@ -740,10 +740,19 @@ fn load_resume_state(
     Some(state)
 }
 
-fn save_resume_state(state_path: &Path, state: &DownloadState) {
-    if let Ok(json) = serde_json::to_string(state) {
-        let _ = std::fs::write(state_path, json);
-    }
+fn save_resume_state(state_path: &Path, state: &DownloadState) -> Result<(), String> {
+    crate::atomic_file::write_json(state_path, state)
+}
+
+fn publish_installer(part: &Path, dst: &Path) -> Result<(), String> {
+    // The verified .part is already in the destination directory. Never
+    // unlink the previous installer before the OS replaces it.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(part)
+        .and_then(|file| file.sync_all())
+        .map_err(|e| format!("同步安装包失败：{e}"))?;
+    std::fs::rename(part, dst).map_err(|e| format!("替换安装包 {} 失败：{e}", dst.display()))
 }
 
 enum RefreshUrlError {
@@ -864,11 +873,6 @@ where
     ) {
         Some(existing) => existing,
         None => {
-            std::fs::remove_file(state_path).ok();
-            let file = std::fs::File::create(part)
-                .map_err(|e| format!("创建临时安装包失败：{e}"))?;
-            file.set_len(total)
-                .map_err(|e| format!("预分配安装包空间失败：{e}"))?;
             let fresh = DownloadState {
                 version: 1,
                 url: original_url.to_string(),
@@ -878,7 +882,11 @@ where
                 chunk_size,
                 completed: vec![false; chunk_count],
             };
-            save_resume_state(state_path, &fresh);
+            save_resume_state(state_path, &fresh)?;
+            let file =
+                std::fs::File::create(part).map_err(|e| format!("创建临时安装包失败：{e}"))?;
+            file.set_len(total)
+                .map_err(|e| format!("预分配安装包空间失败：{e}"))?;
             fresh
         }
     };
@@ -1103,7 +1111,7 @@ where
                                 }
                             }
                             if stream_err.is_none() {
-                                if let Err(e) = writer.flush() {
+                                if let Err(e) = writer.flush().and_then(|_| writer.get_ref().sync_data()) {
                                     stream_err = Some(format!("刷新临时安装包失败：{e}"));
                                 }
                             }
@@ -1118,7 +1126,13 @@ where
 
                             let mut st = state_mu.lock().unwrap_or_else(|p| p.into_inner());
                             st.completed[idx] = true;
-                            save_resume_state(state_path, &st);
+                            if let Err(e) = save_resume_state(state_path, &st) {
+                                st.completed[idx] = false;
+                                failed.store(true, Ordering::Relaxed);
+                                let mut error = first_err.lock().unwrap_or_else(|p| p.into_inner());
+                                *error = Some(format!("保存下载断点失败：{e}"));
+                                return;
+                            }
                             chunk_ok = true;
                             break;
                         }
@@ -1266,10 +1280,7 @@ where
         Err(e) => return Err(format!("下载更新失败：{e}")),
     };
 
-    if dst.exists() {
-        std::fs::remove_file(dst).map_err(|e| format!("替换旧安装包失败：{e}"))?;
-    }
-    std::fs::rename(&part, dst).map_err(|e| format!("保存安装包失败：{e}"))?;
+    publish_installer(&part, dst)?;
     Ok((received, actual))
 }
 
@@ -1594,6 +1605,44 @@ mod tests {
     }
 
     #[test]
+    fn installer_commit_failure_keeps_old_package_and_resume_errors_propagate() {
+        let temp = tempfile::tempdir().unwrap();
+        let dst = temp.path().join("package.exe");
+        let part = temp.path().join("package.exe.part");
+        std::fs::write(&dst, b"previous").unwrap();
+        assert!(publish_installer(&part, &dst).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"previous");
+        std::fs::write(&part, b"next").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let _hold = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(1)
+                .open(&dst)
+                .unwrap();
+            assert!(publish_installer(&part, &dst).is_err());
+            assert_eq!(std::fs::read(&dst).unwrap(), b"previous");
+            assert!(part.is_file());
+        }
+        publish_installer(&part, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), b"next");
+        assert!(!part.exists());
+        let state = DownloadState {
+            version: 1,
+            url: String::new(),
+            expected_sha256: String::new(),
+            etag: "one".into(),
+            total: 4,
+            chunk_size: 4,
+            completed: vec![false],
+        };
+        let state_path = temp.path().join("package.exe.part.json");
+        std::fs::create_dir(&state_path).unwrap();
+        assert!(save_resume_state(&state_path, &state).is_err());
+    }
+
+    #[test]
     fn update_download_verifies_hash_and_removes_bad_partial_file() {
         let temp = std::env::temp_dir().join(format!(
             "kdock-app-update-{}",
@@ -1866,7 +1915,7 @@ mod tests {
         let healthy = spawn_range_server(body.clone(), None, false);
         let mut patched = saved;
         patched.url = healthy.url.clone();
-        save_resume_state(&state_file, &patched);
+        save_resume_state(&state_file, &patched).unwrap();
 
         let (bytes, actual) =
             download_to_path_with_config(&healthy.url, &dst, &hash, cfg, |_, _, _, _| {}).unwrap();

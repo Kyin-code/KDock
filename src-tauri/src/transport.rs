@@ -605,32 +605,91 @@ pub fn set_hostkey_cache(p: PathBuf) {
     }
 }
 
-fn hostkey_get(host: &str, port: u16) -> Option<String> {
-    let p = HOSTKEY_FILE.lock().ok().and_then(|g| g.clone())?;
-    let t = std::fs::read_to_string(p).ok()?;
-    let key = format!("{host}:{port} ");
-    t.lines().find_map(|l| l.trim().strip_prefix(&key).map(|s| s.trim().to_string()))
+fn valid_hostkey(endpoint: &str, fp: &str) -> bool {
+    let Some((host, port)) = endpoint.rsplit_once(':') else {
+        return false;
+    };
+    if host.is_empty()
+        || host.chars().any(|c| c.is_whitespace() || c.is_control())
+        || !matches!(port.parse::<u16>(), Ok(1..))
+    {
+        return false;
+    }
+    if fp == HOSTKEY_REGISTRY_SENTINEL {
+        return true;
+    }
+    if let Some(b64) = fp.strip_prefix("SHA256:") {
+        let value = b64.strip_suffix('=').unwrap_or(b64);
+        return value.len() == 43
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'));
+    }
+    let hex = fp.strip_prefix("MD5:").unwrap_or(fp);
+    hex.split(':').count() == 16
+        && hex
+            .split(':')
+            .all(|v| v.len() == 2 && v.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn hostkey_put(host: &str, port: u16, fp: &str) {
-    let guard = match HOSTKEY_FILE.lock() {
-        Ok(g) => g,
-        Err(_) => return,
+fn read_hostkeys(
+    path: &std::path::Path,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut keys = std::collections::BTreeMap::new();
+    let Some(bytes) = crate::atomic_file::read(path)? else {
+        return Ok(keys);
     };
-    let Some(p) = guard.as_ref() else {
-        return;
+    let invalid = || {
+        format!(
+            "主机指纹文件 {} 损坏，已保留原件，请检查后再连接",
+            path.display()
+        )
     };
-    let mut lines: Vec<String> = std::fs::read_to_string(p)
-        .unwrap_or_default()
-        .lines()
-        .filter(|l| !l.trim().is_empty() && !l.starts_with(&format!("{host}:{port} ")))
-        .map(|s| s.to_string())
-        .collect();
-    lines.push(format!("{host}:{port} {fp}"));
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).ok();
+    let text = std::str::from_utf8(&bytes).map_err(|_| invalid())?;
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let (endpoint, fp) = line.split_once(' ').ok_or_else(invalid)?;
+        if !valid_hostkey(endpoint, fp) || keys.insert(endpoint.into(), fp.into()).is_some() {
+            return Err(invalid());
+        }
     }
-    let _ = std::fs::write(p, lines.join("\n") + "\n");
+    if keys.is_empty() {
+        return Err(invalid());
+    }
+    Ok(keys)
+}
+
+fn hostkey_get(host: &str, port: u16) -> Result<Option<String>, String> {
+    let guard = HOSTKEY_FILE.lock().map_err(|_| "主机指纹锁不可用")?;
+    let Some(path) = guard.as_ref() else {
+        return Ok(None);
+    };
+    Ok(read_hostkeys(path)?.remove(&format!("{host}:{port}")))
+}
+
+fn store_hostkey(path: &std::path::Path, endpoint: String, fp: &str) -> Result<(), String> {
+    if !valid_hostkey(&endpoint, fp) {
+        return Err("主机地址或指纹格式错误".into());
+    }
+    let mut keys = read_hostkeys(path)?;
+    if let Some(old) = keys.get(&endpoint) {
+        if old != HOSTKEY_REGISTRY_SENTINEL && old != fp {
+            return Err("主机指纹已变更，请先核对原记录".into());
+        }
+    }
+    keys.insert(endpoint, fp.into());
+    let text: String = keys
+        .into_iter()
+        .map(|(key, value)| format!("{key} {value}\n"))
+        .collect();
+    crate::atomic_file::write(path, text.as_bytes())
+}
+
+fn hostkey_put(host: &str, port: u16, fp: &str) -> Result<(), String> {
+    let guard = HOSTKEY_FILE.lock().map_err(|_| "主机指纹锁不可用")?;
+    if let Some(path) = guard.as_ref() {
+        store_hostkey(path, format!("{host}:{port}"), fp)?;
+    }
+    Ok(())
 }
 
 /// plink 遇到"没缓存过的主机"时，会在 -batch 模式下把指纹打印出来然后放弃 ——
@@ -824,15 +883,15 @@ fn plink_ensure_hostkey(
     extra: &str,
     key_path: Option<&str>,
     should_stop: &dyn Fn() -> bool,
-) -> Option<String> {
+) -> Result<Option<String>, String> {
     if extra_has_hostkey(extra) {
-        return None;
+        return Ok(None);
     }
-    if let Some(k) = hostkey_get(host, port) {
-        return (k != HOSTKEY_REGISTRY_SENTINEL).then_some(k);
+    if let Some(k) = hostkey_get(host, port)? {
+        return Ok((k != HOSTKEY_REGISTRY_SENTINEL).then_some(k));
     }
     if putty_registry_has_hostkey(host, port) {
-        return None;
+        return Ok(None);
     }
     let mut args = plink_args(host, port, user, password, extra, None, Some("echo kdock-probe"));
     if let Some(k) = key_path {
@@ -841,16 +900,19 @@ fn plink_ensure_hostkey(
             args.insert(host_pos, "-i".into());
         }
     }
-    let (code, text) = plink_run(exe, &args, Duration::from_secs(12), Some(should_stop))?;
+    let Some((code, text)) = plink_run(exe, &args, Duration::from_secs(12), Some(should_stop))
+    else {
+        return Ok(None);
+    };
     if let Some(fp) = parse_plink_fingerprint(&text) {
-        hostkey_put(host, port, &fp);
-        return Some(fp);
+        hostkey_put(host, port, &fp)?;
+        return Ok(Some(fp));
     }
     // 探测进程直接成功返回 0，说明 PuTTY 已认可主机密钥；写入哨兵标记避免下次重复探测
     if code == 0 {
-        hostkey_put(host, port, HOSTKEY_REGISTRY_SENTINEL);
+        hostkey_put(host, port, HOSTKEY_REGISTRY_SENTINEL)?;
     }
-    None
+    Ok(None)
 }
 
 /// 一次性在远程跑一条命令（不进交互 shell）—— 给 agent 的 `ssh_run` 用。
@@ -880,9 +942,12 @@ pub fn ssh_run_once(
     } else {
         None
     };
-    let mut fp = plink_exe.as_ref().and_then(|exe| {
-        plink_ensure_hostkey(exe, host, port, user, password, "", key_opt, should_stop)
-    });
+    let mut fp = match plink_exe.as_ref() {
+        Some(exe) => {
+            plink_ensure_hostkey(exe, host, port, user, password, "", key_opt, should_stop)?
+        }
+        None => None,
+    };
     for attempt in 0..2 {
         let mut c;
         if let Some(exe) = plink_exe.as_ref() {
@@ -968,7 +1033,7 @@ pub fn ssh_run_once(
             && is_plink_hostkey_not_cached(&err_s)
         {
             if let Some(new_fp) = parse_plink_fingerprint(&err_s) {
-                hostkey_put(host, port, &new_fp);
+                hostkey_put(host, port, &new_fp)?;
                 fp = Some(new_fp);
                 continue;
             }
@@ -1138,7 +1203,8 @@ impl SshConn {
         };
         let mut cmd;
         if let Some(exe) = plink_exe {
-            let fp = plink_ensure_hostkey(&exe, host, port, user, password, extra, None, &|| false);
+            let fp =
+                plink_ensure_hostkey(&exe, host, port, user, password, extra, None, &|| false)?;
             cmd = Command::new(&exe);
             cmd.arg("-v");
             cmd.args(plink_args(
@@ -2092,6 +2158,33 @@ mod tests {
         writer.write_paced_until(&payload, || false).expect("write");
         assert_eq!(reader_thread.join().expect("join"), payload.len());
         client.shutdown();
+    }
+
+    #[test]
+    fn corrupt_hostkeys_are_not_treated_as_an_empty_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("known_hosts");
+        let add = || store_hostkey(&path, "host:22".into(), HOSTKEY_REGISTRY_SENTINEL);
+        add().unwrap();
+        store_hostkey(
+            &path,
+            "[::1]:2222".into(),
+            &format!("SHA256:{}", "a".repeat(43)),
+        )
+        .unwrap();
+        assert_eq!(read_hostkeys(&path).unwrap().len(), 2);
+        for old in [
+            b"".as_slice(),
+            b"host:22",
+            b"host:22 unknown\n",
+            b"host:22 putty-registry\n\xff",
+            b"host:22 SHA256:cut",
+        ] {
+            std::fs::write(&path, old).unwrap();
+            assert!(read_hostkeys(&path).is_err());
+            assert!(add().is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), old);
+        }
     }
 
     #[test]

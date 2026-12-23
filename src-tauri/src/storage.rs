@@ -21,23 +21,14 @@ pub fn command_table_path(app: &AppHandle) -> Result<std::path::PathBuf, String>
 
 /// 读指令表；没有文件就返回 null（前端会写入默认的 Linux 指令集）
 #[tauri::command]
-pub fn command_table_get(app: AppHandle) -> Value {
-    command_table_path(&app)
-        .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(|v| v.is_object())
-        .unwrap_or(Value::Null)
+pub fn command_table_get(app: AppHandle) -> Result<Value, String> {
+    Ok(crate::atomic_file::read_object(&command_table_path(&app)?)?.unwrap_or(Value::Null))
 }
 
 /// 覆盖保存指令表
 #[tauri::command]
 pub fn command_table_save(app: AppHandle, table: Value) -> Result<(), String> {
-    let path = command_table_path(&app)?;
-    let text = serde_json::to_string_pretty(&table).map_err(|e| e.to_string())?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("改名到 {} 失败: {e}", path.display()))
+    crate::atomic_file::save_object(&command_table_path(&app)?, &table)
 }
 
 /// 目录/文件的大小统计（文件数 + 字节数）
