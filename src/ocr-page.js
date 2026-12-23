@@ -60,7 +60,22 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
   const result = node("section","ocr-result"), text = node("textarea","ocr-text");
   const lang = node("select","ocr-lang"), picker = node("input","ocr-picker"), status = node("div","ocr-status");
   let revision = 0, source = null, url = "", busy = false, disposed = false;
-  const fail = e => { status.textContent = String(e?.message || e); toast(status.textContent); };
+  let statusState = {kind:"none"};
+  const renderStatus = () => {
+    if (statusState.kind === "busy") {
+      status.textContent = t("识别中…","Recognizing…");
+    } else if (statusState.kind === "result") {
+      status.textContent = [statusState.language,statusState.lines + t(" 行"," lines"),statusState.ms + " ms"].join(" · ");
+    } else if (statusState.kind === "empty") {
+      status.textContent = t("未识别到文字，请换一张更清晰的图片。","No text found. Try a clearer image.");
+    } else if (statusState.kind === "raw") {
+      status.textContent = statusState.text;
+    } else {
+      status.textContent = "";
+    }
+  };
+  const setStatus = next => { statusState = next; renderStatus(); };
+  const fail = e => { setStatus({kind:"raw",text:String(e?.message || e)}); toast(status.textContent); };
   const button = (zh,en,fn) => {
     const btn = label(node("button","btn small"),zh,en);
     btn.type = "button";
@@ -91,15 +106,15 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
     const id = ++revision;
     busy = true;
     text.value = "";
-    status.textContent = t("识别中…","Recognizing…");
+    setStatus({kind:"busy"});
     update();
     try {
       const data = await recognizeImage(invoke,source,lang.value);
       if (id !== revision) return;
       text.value = data.text;
-      status.textContent = data.text
-        ? [data.language,data.lines + t(" 行"," lines"),data.ms + " ms"].join(" · ")
-        : t("未识别到文字，请换一张更清晰的图片。","No text found. Try a clearer image.");
+      setStatus(data.text
+        ? {kind:"result",language:data.language,lines:data.lines,ms:data.ms}
+        : {kind:"empty"});
     } catch (error) { if (id === revision) fail(error); }
     finally { if (id === revision) { busy = false; update(); } }
   });
@@ -135,7 +150,8 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
     image.removeAttribute("src");
     image.hidden = true;
     hint.hidden = false;
-    text.value = status.textContent = picker.value = "";
+    text.value = picker.value = "";
+    setStatus({kind:"none"});
     update();
   }
   async function load(file) {
@@ -158,7 +174,7 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
       source = file;
       hint.hidden = true;
       image.hidden = false;
-      status.textContent = image.naturalWidth + " × " + image.naturalHeight;
+      setStatus({kind:"raw",text:image.naturalWidth + " × " + image.naturalHeight});
       update();
     } catch (error) {
       if (id !== revision) return;
@@ -188,6 +204,7 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
     text.placeholder = t("识别结果可在此编辑","Edit recognized text here");
     text.setAttribute("aria-label",text.placeholder);
     lang.setAttribute("aria-label",t("识别语言","Recognition language"));
+    renderStatus();
   }
   onLangChange();
   update();

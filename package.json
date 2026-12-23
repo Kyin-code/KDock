@@ -68,6 +68,11 @@
     "test:v2-a1": "node tests/v2-a1.unit.mjs",
     "test:v2-wave2": "node tests/v2-wave2.unit.mjs",
     "test:v2-wave3": "node tests/v2-wave3.unit.mjs",
+    "test:code-block": "node tests/code-block.unit.mjs",
+    "test:code-outline": "node tests/code-outline.unit.mjs",
+    "test:ocr-page": "node tests/ocr-page.unit.mjs",
+    "test:visual-annotate": "node tests/visual-annotate.unit.mjs",
+    "test:phase5a": "node tests/phase5a-ui.unit.mjs",
     "tauri": "node scripts/tauri-entry.mjs"
   },
   "dependencies": {

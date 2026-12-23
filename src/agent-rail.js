@@ -17,11 +17,66 @@ async function copyPlainText(text) {
   if (!ok) throw new Error("copy failed");
 }
 
-/** Add compact copy controls to fenced code and command blocks. */
+let codeBlockModPromise = null;
+
+/**
+ * Enhances an Agent chat `<pre>` element with syntax tokens from lazy `code-block.js`
+ * and CSS-driven line numbers (`::before { content: attr(data-line); }`) while keeping
+ * `pre.textContent` bit-for-bit identical to the original source text.
+ */
+export function applyChatCodeHighlight(pre, rawText, langHint, mod) {
+  if (!pre || !mod || typeof mod.tokenizeLine !== "function") return false;
+  const text = String(rawText ?? "");
+  const language = mod.detectLanguage ? mod.detectLanguage(langHint || "", text) : "text";
+  const maxTokens = Number(mod.MAX_CODE_TOKENS) || 4096;
+  const parts = text.split(/(\r\n|\r|\n)/);
+  const frag = document.createDocumentFragment();
+  const state = {};
+  let budget = maxTokens;
+  let lineNo = 0;
+
+  for (let i = 0; i < parts.length; i += 2) {
+    lineNo += 1;
+    const line = parts[i] ?? "";
+    const sep = parts[i + 1] ?? "";
+    const row = document.createElement("span");
+    row.className = "agcode-line";
+    row.dataset.line = String(lineNo);
+    const tokens = budget > 0 && line.length <= 20000 ? mod.tokenizeLine(line, language, state) : null;
+    if (!tokens || tokens.length > budget) {
+      budget = 0;
+      row.textContent = line;
+    } else {
+      budget -= tokens.length;
+      for (const tok of tokens) {
+        if (!tok.text) continue;
+        if (tok.kind) {
+          const span = document.createElement("span");
+          span.className = `tok-${tok.kind}`;
+          span.textContent = tok.text;
+          row.appendChild(span);
+        } else {
+          row.appendChild(document.createTextNode(tok.text));
+        }
+      }
+    }
+    frag.appendChild(row);
+    if (sep) frag.appendChild(document.createTextNode(sep));
+  }
+
+  pre.replaceChildren(frag);
+  pre.classList.add("agcode-hl");
+  pre.dataset.hlLang = language;
+  pre.dataset.hlDone = "1";
+  return true;
+}
+
+/** Add compact copy controls, line numbers, and lazy syntax highlight to fenced code blocks. */
 export function decorateCodeBlocks(root, openSnippet) {
   if (!root) return;
   for (const pre of root.querySelectorAll("pre:not([data-copy-ready])")) {
     pre.dataset.copyReady = "1";
+    const rawText = pre.textContent || "";
     const wrap = document.createElement("div");
     wrap.className = "agcodewrap";
     pre.parentNode.insertBefore(wrap, pre);
@@ -50,7 +105,7 @@ export function decorateCodeBlocks(root, openSnippet) {
       event.stopPropagation();
       clearTimeout(resetTimer);
       try {
-        await copyPlainText(pre.textContent || "");
+        await copyPlainText(rawText);
         button.classList.remove("failed");
         button.classList.add("copied");
         button.textContent = document.documentElement.dataset.lang === "en" ? "Copied" : "已复制";
@@ -78,9 +133,17 @@ export function decorateCodeBlocks(root, openSnippet) {
       edit.onclick = e => {
         e.preventDefault();
         e.stopPropagation();
-        void openSnippet(pre.textContent || "",lang);
+        void openSnippet(rawText,lang);
       };
       wrap.appendChild(edit);
+    }
+
+    if (rawText.trim()) {
+      codeBlockModPromise ||= import("./code-block.js").catch((err) => { codeBlockModPromise = null; throw err; });
+      void codeBlockModPromise.then((mod) => {
+        if (!pre.isConnected || pre.dataset.hlDone === "1") return;
+        applyChatCodeHighlight(pre, rawText, lang, mod);
+      }).catch(() => {});
     }
   }
 }

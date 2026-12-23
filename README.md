@@ -39,7 +39,7 @@ A board now takes **267 ms** to boot instead of **184 ms**. Capture both runs ov
 - **Dual-mode Compare**: Switch between **CLion-style dynamic scroll linking** (independent left/right scrolling with live SVG Bezier connectors and cross-pane focus highlights) and **Beyond Compare-style locked sync scroll** (fine-grained inline diff highlights plus a toggle to dim comment and blank-line differences).
 
 ### Code Blocks, C/C++/Python/Rust Outline & Hardware Suite
-- **Unified code blocks & IDEA-style structure outline**: Syntax-highlighted code blocks with line numbers, language badges, copy/wrap/fold actions, and a fast pure-JS symbol outline (macros, structs, classes, enums, traits, impls, functions, variables) with Winc/Zed-style local completion hints across Agent, Files, and Batch tools.
+- **Unified code blocks & IDEA-style structure outline**: Syntax-highlighted code blocks with line numbers, language badges, copy/wrap/fold actions, and a fast pure-JS symbol outline (macros, structs, classes, enums, traits, impls, functions, variables) — providing source preview & structure outline in Files and Batch tools, plus Winc/Zed-style local completion hints in the Agent editor.
 - **Flashing & firmware upgrade**: External probes (OpenOCD, J-Link, STM32CubeProgrammer, pyOCD, WCH-Link, AURIX), ROM bootloaders (ESP32 / STM32 UART & DFU with occupied-port checks and `python -m esptool` fallback), and slot-bound firmware upgrades.
 - **Signals, buses & devices**: Cancelable Logic Analyzer (`sigrok-cli` + DSView decoders with `requestId`), SCPI Oscilloscope, Live Charts, Firmware Runtime Call Graph (ELF/BIN), USB/Network Capture, Visual Sequencer workflows, and Android ADB (wireless mDNS pairing, mirroring, safe allowlisted actions).
 

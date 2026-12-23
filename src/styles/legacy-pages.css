@@ -9690,6 +9690,11 @@ html[data-tab="upgrade"] .outhead #out-dir { display:none; }
   border-radius: 6px; background: var(--surface-1); border: 1px solid var(--surface-line-soft);
   font: 12px/1.5 var(--font-mono); white-space: pre;
 }
+.fl-preview-code:has(> .code-workspace) {
+  padding: 0; border: 0; background: transparent; white-space: normal;
+  overflow: hidden; display: flex; flex-direction: column;
+}
+.fl-preview-code > .code-workspace { max-height: 240px; }
 .fl-preview-outline-slot {
   min-width: 0; overflow: auto; max-height: 240px; padding: 4px 6px;
   border-radius: 6px; background: var(--surface-1); border: 1px solid var(--surface-line-soft);
@@ -9867,6 +9872,13 @@ pre.code-lines.code-wrap span.code-line > code { white-space: pre-wrap; overflow
 :root[data-resolved-theme="light"] .tok-number { color: #9a3412; }
 :root[data-resolved-theme="light"] .tok-comment { color: #475569; font-style: italic; }
 :root[data-resolved-theme="light"] .tok-type { color: #0e7490; }
+.agcodewrap pre.agcode-hl .agcode-line::before {
+  content: attr(data-line);
+  display: inline-block; min-width: 2.2em; margin-right: 10px; padding-right: 8px;
+  text-align: right; color: hsl(var(--muted-foreground));
+  border-right: 1px solid var(--surface-line-soft);
+  user-select: none; font-variant-numeric: tabular-nums;
+}
 
 /* ── 5. OCR Page (#ocr-page / .ocr-root) ── */
 .ocrpane,
@@ -9962,6 +9974,28 @@ pre.code-lines.code-wrap span.code-line > code { white-space: pre-wrap; overflow
 @media (max-width: 760px) {
   .va-body { grid-template-columns: minmax(0, 1fr); }
   .va-sidebar { border-left: 0; border-top: 1px solid var(--surface-line); max-height: 44%; }
+}
+@container app (max-height: 460px) {
+  .workpane.ocrpane { overflow-y: auto; overflow-x: hidden; }
+  #ocr-page,
+  .ocr-root { flex: 0 0 auto; min-height: max-content; }
+  .ocr-toolbar { gap: 4px 6px; }
+  .ocr-body { flex: 0 0 auto; min-height: 220px; overflow: visible; }
+  .ocr-drop { min-height: 96px; padding: 10px; }
+  .ocr-drop > img.ocr-preview { max-height: 180px; }
+  .ocr-result { min-height: 110px; }
+  .ocr-result > textarea { min-height: 110px; }
+}
+@media (max-height: 460px) {
+  .workpane.ocrpane { overflow-y: auto; overflow-x: hidden; }
+  #ocr-page,
+  .ocr-root { flex: 0 0 auto; min-height: max-content; }
+  .ocr-toolbar { gap: 4px 6px; }
+  .ocr-body { flex: 0 0 auto; min-height: 220px; overflow: visible; }
+  .ocr-drop { min-height: 96px; padding: 10px; }
+  .ocr-drop > img.ocr-preview { max-height: 180px; }
+  .ocr-result { min-height: 110px; }
+  .ocr-result > textarea { min-height: 110px; }
 }
 
 /* Glass-scene readability boost for new surfaces */

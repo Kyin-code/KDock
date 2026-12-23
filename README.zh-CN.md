@@ -39,7 +39,7 @@
 - **双模式 Compare**：支持切换 **CLion 风格动态滚动联动**（左右独立滚动，中间 SVG 贝塞尔连线与跨侧聚焦高亮随滚动态跟踪）与 **Beyond Compare 风格锁定同步滚动**（高对比行内细粒度差异标记，并支持开关「淡化注释与空行差异」）。
 
 ### 统一代码块、C/C++/Python/Rust 结构大纲与硬件工具箱
-- **统一代码块与 IDEA 式结构大纲**：支持 C/C++/Python/Rust/JS/JSON/Shell 语法高亮、行号、语言角标与复制/换行/折叠；提供纯 JS 符号解析大纲（宏、结构体、类、枚举、Trait、Impl、函数、变量）与本地补全建议，贯通 Agent 侧栏、文件预览与批量文本工具。
+- **统一代码块与 IDEA 式结构大纲**：支持 C/C++/Python/Rust/JS/JSON/Shell 语法高亮、行号、语言角标与复制/换行/折叠；提供纯 JS 符号解析大纲（宏、结构体、类、枚举、Trait、Impl、函数、变量），用于文件管理与批量文本工具的源码预览与结构大纲，并在 Agent 编辑器中提供本地补全建议。
 - **烧录与固件升级**：支持外部烧录器（OpenOCD、J-Link、STM32CubeProgrammer、pyOCD、WCH-Link、AURIX）、ROM 引导烧录（ESP32 / STM32 UART 与 DFU，含串口占用校验与 `python -m esptool` 自动回退）以及槽位强绑定固件升级。
 - **信号、总线与设备调试**：支持可中途取消（`requestId`）的逻辑分析仪（`sigrok-cli` + DSView 解码）、SCPI 示波器、实时曲线、固件运行结构调用图（ELF/BIN）、USB/网络抓包、可视化中控编排以及安卓 ADB（无线 mDNS 配对、投屏反控与安全校验）。
 
