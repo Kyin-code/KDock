@@ -7,7 +7,16 @@ pub(super) fn limits(def: &mut ToolDef) {
     // A misspelled selector must not fall back to the current slot or all sessions.
     if name.starts_with("port_")
         || name.starts_with("screen_")
-        || matches!(name, "link_open" | "firmware_upgrade" | "flash")
+        || matches!(
+            name,
+            "link_open"
+                | "firmware_upgrade"
+                | "flash"
+                | "ocr_read"
+                | "edithere_status"
+                | "edithere_annotate"
+                | "edithere_export"
+        )
     {
         def.schema["additionalProperties"] = json!(false);
     }
@@ -28,6 +37,7 @@ pub(super) fn limits(def: &mut ToolDef) {
             ("scope_measure" | "scope_waveform" | "scope_control", "channel") => Some((1, 4)),
             ("link_read", "max_bytes") => Some((1, 1_048_576)),
             ("link_read", "timeout_ms" | "idle_ms") => Some((0, 600_000)),
+            ("edithere_annotate", "timeout_s") => Some((5, 600)),
             ("agent_wait", "seconds") => Some((1, 86_400)),
             ("la_capture", "samples") => Some((1, 20_000_000)),
             _ => None,
@@ -40,7 +50,10 @@ pub(super) fn limits(def: &mut ToolDef) {
             field["minItems"] = json!(1);
             field["maxItems"] = json!(8);
         }
-        if name == "workspace_read" && key == "paths" {
+        if matches!(
+            (name, key.as_str()),
+            ("workspace_read", "paths") | ("edithere_annotate", "images")
+        ) {
             field["minItems"] = json!(1);
             field["maxItems"] = json!(16);
         }
@@ -77,6 +90,17 @@ fn validate_at(schema: &Value, value: &Value, path: &str) -> Result<(), String> 
         .is_some_and(|choices| !choices.contains(value))
     {
         return Err(format!("{path} 不在允许的选项中"));
+    }
+    if let Some(s) = value.as_str() {
+        if schema["minLength"]
+            .as_u64()
+            .is_some_and(|min| (s.trim().chars().count() as u64) < min)
+            || schema["maxLength"]
+                .as_u64()
+                .is_some_and(|max| s.chars().count() as u64 > max)
+        {
+            return Err(format!("{path} 长度不符合要求"));
+        }
     }
     if let Some(n) = value.as_f64() {
         if schema["minimum"].as_f64().is_some_and(|min| n < min)
@@ -143,7 +167,13 @@ pub(super) fn validate(def: &ToolDef, args: &Value) -> Result<(), String> {
             return validate_at(&def.schema, &normalized, def.name);
         }
     }
-    validate_at(&def.schema, args, def.name)
+    validate_at(&def.schema, args, def.name)?;
+    if def.name == "edithere_annotate"
+        && (args.get("images").is_some() == args.get("image_path").is_some())
+    {
+        return Err("请提供 image_path 或 images 中的一项".into());
+    }
+    Ok(())
 }
 
 #[derive(Debug, PartialEq)]
@@ -249,6 +279,47 @@ mod tests {
         assert_eq!(access("port_write", "ask", || true), Access::Allow);
         assert_eq!(access("port_write", "unknown", || false), Access::Ask);
         assert_eq!(access("port_state", "read", || false), Access::Allow);
+    }
+    #[test]
+    fn visual_tools_reject_unknown_fields_and_enforce_bounds_before_approval() {
+        let all = catalog();
+        let check = |name, args| validate(all.iter().find(|d| d.name == name).unwrap(), &args);
+        let draw = "edithere_annotate";
+        for name in ["ocr_read", "edithere_status", "edithere_export", draw] {
+            assert_eq!(
+                all.iter().find(|d| d.name == name).unwrap().schema["additionalProperties"],
+                false
+            );
+            assert_eq!(parallel_safe(name), name != draw);
+            assert_eq!(
+                access(name, "read", || true),
+                if name == draw {
+                    Access::Deny
+                } else {
+                    Access::Allow
+                }
+            );
+        }
+        assert_eq!(access(draw, "ask", || false), Access::Ask);
+        assert!(check("ocr_read", json!({"path":"test.png","lang":"zh"})).is_ok());
+        assert!(check("ocr_read", json!({"path":"test.png","lang":"de"})).is_err());
+        assert!(check("edithere_status", json!({"start":true})).is_err());
+        assert!(check("edithere_export", json!({"path":" "})).is_err());
+        for args in [
+            json!({}),
+            json!({"images":[]}),
+            json!({"images":[" "]}),
+            json!({"image_path":"x","images":["y"]}),
+            json!({"images":vec!["x";17]}),
+            json!({"image_path":"x","timeout_s":4}),
+            json!({"image_path":"x","timeout_s":601}),
+            json!({"image_path":"x","title":"字".repeat(201)}),
+            json!({"image_path":"x","save_as":"other.json"}),
+        ] {
+            assert!(check(draw, args).is_err());
+        }
+        assert!(check(draw, json!({"image_path":"x","timeout_s":5})).is_ok());
+        assert!(check(draw, json!({"images":vec!["x";16],"timeout_s":600})).is_ok());
     }
     #[test]
     fn malformed_calls_cannot_wrap_ports_or_fall_back_to_another_slot() {

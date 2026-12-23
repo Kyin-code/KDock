@@ -2124,19 +2124,20 @@ fn ui_prefs_set(app: AppHandle, prefs: serde_json::Value) -> Result<(), String> 
     atomic_file::save_object(&ui_prefs_path(&app)?, &prefs)
 }
 
+// Read the preference without creating a directory on a read-only import.
+pub(crate) fn preferred_output_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let path = app.path().app_data_dir().ok()?.join("ui-prefs.json");
+    let prefs = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&prefs).ok()?;
+    let dir = std::path::PathBuf::from(value.get("outputDir")?.as_str()?.trim());
+    dir.is_absolute().then_some(dir)
+}
+
 /// 用户指定的输出/日志根目录。其余模块的 tool-output、分析日志、采集日志
 /// 都通过这里落盘；留空或路径不可用时沿用各自的默认位置。
 pub(crate) fn configured_output_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
-    let prefs = std::fs::read_to_string(ui_prefs_path(app).ok()?).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&prefs).ok()?;
-    let raw = value.get("outputDir")?.as_str()?.trim();
-    if raw.is_empty() {
-        return None;
-    }
-    let dir = std::path::PathBuf::from(raw);
-    if !dir.is_absolute() || std::fs::create_dir_all(&dir).is_err() {
-        return None;
-    }
+    let dir = preferred_output_dir(app)?;
+    std::fs::create_dir_all(&dir).ok()?;
     Some(dir)
 }
 
@@ -4694,6 +4695,29 @@ fn file_read_text(path: String, max_bytes: Option<u64>) -> Result<serde_json::Va
     let eol = if text.contains("\r\n") { "CRLF" } else if text.contains('\n') { "LF" } else { "—" };
     Ok(serde_json::json!({ "text": text, "bytes": bytes.len(), "utf8": utf8, "eol": eol }))
 }
+#[tauri::command]
+async fn ocr_file(path: String, lang: Option<String>) -> Result<ocr::OcrOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        ocr::recognize_path(std::path::Path::new(&path), lang.as_deref(), || false)
+    })
+    .await
+    .map_err(|e| format!("文件 OCR 任务失败：{e}"))?
+}
+
+#[tauri::command]
+async fn ocr_bytes(
+    data_base64: String,
+    ext: String,
+    lang: Option<String>,
+) -> Result<ocr::OcrOutput, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = ocr::decode_base64(&data_base64)?;
+        ocr::ocr_image_bytes(&bytes, &ext, lang.as_deref())
+    })
+    .await
+    .map_err(|e| format!("图片 OCR 任务失败：{e}"))?
+}
+
 /// 读一个二进制文件并把内容按 base64 返回（逻辑分析仪的原始二进制导入用）。
 /// 默认上限 64MB —— base64 之后还要过一遍 JSON，太大就别走了。
 #[tauri::command]
@@ -6775,6 +6799,8 @@ pub fn run() {
             file_digest,
             file_read_text,
             file_read_bytes,
+            ocr_file,
+            ocr_bytes,
             bg_list_images,
             bg_load_image,
             file_write_text,
