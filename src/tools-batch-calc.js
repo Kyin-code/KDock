@@ -475,7 +475,15 @@ function batchDelay(ms, signal) {
   });
 }
 
-export async function runBatchQueue({ lines, target, current, gap, signal, write, progress, record, checkLink }) {
+export function parseBatchGap(value) {
+  const raw = String(value ?? "").trim();
+  const ms = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isInteger(ms) || ms > 60000) throw new RangeError("0–60000 ms");
+  return ms;
+}
+
+export async function runBatchQueue({ lines, target, current, gap = 0, signal, write, progress, record, checkLink }) {
+  gap = parseBatchGap(gap);
   target = { ...target };
   const { slotId, mode, lineEnding } = target;
   const pending = lines.slice();
@@ -635,13 +643,23 @@ async function btSendAll() {
   const target = btSnapshot();
   const lines = btLines();
   if (!target.connected || target.reconnecting || !lines.length) return btRenderSend();
+  const input = $id("bt-gap");
+  let gap;
+  try {
+    gap = parseBatchGap(input.value);
+  } catch {
+    input.setAttribute("aria-invalid", "true");
+    btMsg(uiText("间隔应为 0 至 60000 毫秒的整数", "Enter a whole interval from 0 to 60000 ms."), true);
+    input.focus();
+    return;
+  }
   const job = { target, controller: new AbortController(), sent: 0, total: lines.length };
   btSending = job;
   btRenderSend();
   try {
     const result = await runBatchQueue({
       lines, target, current: btTarget, signal: job.controller.signal,
-      gap: Math.min(60000, Math.max(0, Number($id("bt-gap").value) || 0)),
+      gap,
       async checkLink(slotId) {
         const stats = await invoke("get_stats", { slotId });
         return stats.connected && !stats.reconnecting && (stats.slot_id == null || stats.slot_id === slotId)
@@ -967,6 +985,33 @@ function btDiffOpen(on) {
   diff.hidden = !on;
   grid.hidden = on;
   if (on) btDiffRender();
+  $id("bt-diff-open").setAttribute("aria-expanded", String(on));
+  $id(on ? "bt-diff-close" : "bt-diff-open").focus();
+}
+
+function toolLabels(entries) {
+  for (const [id, zh, eng] of entries) {
+    const field = $id(id);
+    if (!field) continue;
+    field.setAttribute("aria-label", uiText(zh, eng));
+    field.style.minWidth = "0";
+  }
+}
+
+function batchLabels() {
+  toolLabels([
+    ["bt-in", "批量文本输入", "Batch input"], ["bt-out", "处理结果", "Processed text"],
+    ["bt-find", "查找内容", "Find text"], ["bt-replace", "替换内容", "Replacement text"],
+    ["bt-gap", "发送间隔（毫秒）", "Send interval in milliseconds"],
+  ]);
+}
+
+function calcLabels() {
+  toolLabels([
+    ["calc-expr", "计算表达式", "Expression"], ["calc-out", "计算结果", "Result"],
+    ["dc-num", "进制转换输入", "Number to convert"], ["dc-json-in", "JSON 输入", "JSON input"],
+    ["dc-json-out", "JSON 结果", "JSON output"], ["calc-split", "显示区高度", "Display height"],
+  ]);
 }
 export function initBatch(opts) {
   if (opts && typeof opts.pushTx === "function") btPushTx = opts.pushTx;
@@ -974,6 +1019,16 @@ export function initBatch(opts) {
   const box = $id("bt-in");
   if (!box || box.__bound) return;
   box.__bound = true;
+  batchLabels();
+  $id("bt-msg")?.setAttribute("role", "status");
+  $id("bt-gap").setAttribute("aria-describedby", "bt-msg");
+  $id("bt-gap").addEventListener("input", e => {
+    if (!e.target.hasAttribute("aria-invalid")) return;
+    e.target.removeAttribute("aria-invalid");
+    btMsg("");
+  });
+  $id("bt-diff-open").setAttribute("aria-controls", "bt-diff");
+  $id("bt-diff-open").setAttribute("aria-expanded", String(!$id("bt-diff").hidden));
 
   for (const id of ["bt-trim", "bt-skip-empty", "bt-dedupe", "bt-sort", "bt-number", "bt-num-start",
                     "bt-prefix", "bt-suffix", "bt-case", "bt-format", "bt-find", "bt-find-word",
@@ -994,6 +1049,7 @@ export function initBatch(opts) {
   $id("bt-replace-one").onclick = btReplaceOne;
   $id("bt-replace-all").onclick = btReplaceAll;
   $id("bt-find").onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     if (e.key === "Enter") { e.preventDefault(); btFindStep(e.shiftKey ? -1 : 1); }
     if (e.key === "Escape") { e.preventDefault(); box.focus(); }
   };
@@ -1057,7 +1113,8 @@ export function initBatch(opts) {
   // F7 / Shift+F7 由全局快捷键动作分发器执行，避免自定义绑定后同一按键被处理两次。
   document.addEventListener("keydown", (e) => {
     const pane = document.querySelector('.workpane[data-work="batch"]');
-    if (!pane || pane.hidden || $id("bt-diff").hidden) return;
+    if (!pane || pane.hidden || $id("bt-diff").hidden || e.defaultPrevented || e.isComposing
+      || e.keyCode === 229 || document.querySelector(".modal:not([hidden]), .kdmodal")) return;
     if (e.key === "Escape") { e.preventDefault(); btDiffOpen(false); }
   });
   // 导入 / 示例（导入也能直接把文件拖到左边那个框上）
@@ -1089,6 +1146,7 @@ export function initBatch(opts) {
   btRender();
   // 切语言时把这一页里"运行时拼出来的"文字重画一遍
   onLang(() => {
+    batchLabels();
     btInitChips();
     btRender();
     btMsg("");
@@ -1174,14 +1232,18 @@ function calcGroup(str, n, sep) {
   }
   return sign + out;
 }
+const calcFinite = value => typeof value === "bigint" || Number.isFinite(value);
+const integerPart = value => typeof value === "bigint" ? value : Math.trunc(value);
+const magnitude = value => value < 0 ? -value : value;
+
 /** 这个值在当前（或指定）进制下人看的样子：10 进制 3 位一逗号，16/2 进制 4 位一空格，8 进制 3 位一空格 */
 function calcFmt(v, base) {
   const b = base || calcBase;
-  if (typeof v === "string") return v;
-  if (!Number.isFinite(v)) return String(v);
-  const iv = Math.trunc(v);
+  if (!calcFinite(v)) return String(v);
+  if (b === "dec" && typeof v === "number" && (!Number.isInteger(v) || Math.abs(v) >= 1e21)) return String(v);
+  const iv = integerPart(v);
   const sign = iv < 0 ? "-" : "";
-  const a = Math.abs(iv);
+  const a = magnitude(iv);
   if (b === "hex") return sign + "0x" + calcGroup(a.toString(16).toUpperCase(), 4, " ");
   if (b === "oct") return sign + "0o" + calcGroup(a.toString(8), 3, " ");
   if (b === "bin") return sign + "0b" + calcGroup(a.toString(2), 4, " ");
@@ -1195,7 +1257,7 @@ const calcNum = (v) => {
   if (Number.isInteger(v) && Math.abs(v) < 1e21) return String(v);
   return String(Number(v.toFixed(10)));
 };
-const u32 = (v) => (Math.trunc(Number(v) || 0) >>> 0);
+const u32 = v => typeof v === "bigint" ? Number(BigInt.asUintN(32, v)) : Math.trunc(Number(v) || 0) >>> 0;
 const u32hex = (v) => "0x" + u32(v).toString(16).toUpperCase().padStart(8, "0");
 
 /** 位宽：跟着"敲进去的数位"或"这个值本身需要多少位"走，凑成 4 的倍数（8~64）。
@@ -1210,7 +1272,7 @@ function calcAutoBits(entryText, v) {
   let bits;
   if (txt) bits = Math.ceil((txt.length * Math.log2(radix)) / 4) * 4;
   else {
-    const n = Math.abs(Math.trunc(Number(v) || 0));
+    const n = magnitude(integerPart(v));
     bits = Math.max(4, n.toString(2).length);
     bits = Math.ceil(bits / 4) * 4;
   }
@@ -1221,12 +1283,26 @@ let calcBits = 32;
 
 function calcEntryValue() {
   const radix = calcBaseRadix();
-  if (radix !== 10) {
-    const n = parseInt(String(calcEntry || "0").replace(/^0[xbo]/i, ""), radix);
+  const raw = String(calcEntry || "0");
+  if (radix === 10 && /[.eE]/.test(raw)) {
+    const n = Number(raw);
     return Number.isFinite(n) ? n : 0;
   }
-  const n = Number(calcEntry);
-  return Number.isFinite(n) ? n : 0;
+  const prefix = { 10: "", 16: "0x", 8: "0o", 2: "0b" }[radix];
+  if (raw.length > CALC_MAX_BITS + 1) throw calcOverflow();
+  if (raw === "-") return 0n;
+  const n = checkedCalc(BigInt(prefix + raw.replace(/^-/, "")));
+  return raw.startsWith("-") ? -n : n;
+}
+
+function fitCalcOutput() {
+  const out = $id("calc-out");
+  if (!out) return;
+  out.title = out.value;
+  out.style.fontSize = "";
+  if (!out.clientWidth || out.scrollWidth <= out.clientWidth) return;
+  const size = parseFloat(getComputedStyle(out).fontSize);
+  if (size > 0) out.style.fontSize = Math.max(12, Math.floor(size * (out.clientWidth - 8) / out.scrollWidth)) + "px";
 }
 
 /** 显示区（大字）= 小字算式下面那一行；按当前进制/浮点模式画 */
@@ -1237,27 +1313,29 @@ function calcRenderBig() {
   const v = calcValue;
   const tag = $id("calc-base");
   const typing = document.activeElement === out;
-  if (calcFloatShow && Number.isFinite(v)) {
-    if (!typing) out.value = String(Math.fround(v));
+  if (calcFloatShow && calcFinite(v)) {
+    if (!typing) out.value = String(Math.fround(Number(v)));
     if (tag) tag.textContent = "FLOAT32";
   } else {
     if (!typing) out.value = calcFmt(v);
     if (tag) tag.textContent = calcBase.toUpperCase();
   }
+  fitCalcOutput();
   const wt = $id("calc-width-tag");
   if (wt) wt.textContent = T("位宽") + " " + calcBits;
   const sub = $id("calc-sub");
   if (sub) {
-    if (!Number.isFinite(v)) sub.textContent = "";
+    if (!calcFinite(v)) sub.textContent = "";
     else {
       const u = u32(v);
-      sub.textContent = (calcFloatShow ? "FLOAT32 " + Math.fround(v) + " · " : "float " + Math.fround(v) + " · ") +
+      sub.textContent = (calcFloatShow ? "FLOAT32 " : "float ") + Math.fround(Number(v)) + " · " +
         "U32 " + calcFmt(u, "hex") + " · " + calcGroup(String(u), 3, ",");
     }
   }
 }
 
 function calcEntryFromValue(v) {
+  if (typeof v === "bigint") return v.toString(calcBaseRadix()).toUpperCase();
   if (!Number.isFinite(v)) return "0";
   const r = calcBaseRadix();
   if (r === 10) return calcNum(v);
@@ -1291,13 +1369,13 @@ function calcSetValue(v, writeExpr) {
   calcValue = v;
   const out = $id("calc-out");
   if (out) {
-    const bad = !Number.isFinite(v) && typeof v !== "string";
+    const bad = !calcFinite(v) && typeof v !== "string";
     out.classList.toggle("bad", bad);
     if (bad) out.value = typeof v === "string" ? v : calcNum(v);
   }
-  if (Number.isFinite(v)) calcBits = calcAutoBits(calcFresh ? null : calcEntry, v);
+  if (calcFinite(v)) calcBits = calcAutoBits(calcFresh ? null : calcEntry, v);
   calcRenderBig();
-  if (out && !Number.isFinite(v) && typeof v !== "string") return;   // 出错时别覆盖错误文字
+  if (out && !calcFinite(v) && typeof v !== "string") return;   // 出错时别覆盖错误文字
   calcRenderRadix(v);
   calcRenderBits();
   ieeeRenderLive(v);
@@ -1326,7 +1404,7 @@ function calcShowStale(stale) {
 
 function calcError(msg) {
   const out = $id("calc-out");
-  if (out) { out.classList.add("bad"); out.value = msg; }
+  if (out) { out.classList.add("bad"); out.value = msg; fitCalcOutput(); }
   calcShowStale(true);
 }
 
@@ -1355,6 +1433,17 @@ function calcRenderPad() {
 }
 
 function calcPadKey(act) {
+  try { applyCalcKey(act); }
+  catch (error) {
+    calcOp = null;
+    calcAcc = null;
+    calcEntry = "0";
+    calcFresh = true;
+    calcError(String(error.message || error));
+  }
+}
+
+function applyCalcKey(act) {
   const [kind, arg] = act.split(":");
   if (kind === "bits") { calcBitsOp(arg); return; }
   if (kind === "mark") { $id("calc-pad-hint").textContent = calcMarkCurrent(); return; }
@@ -1374,34 +1463,27 @@ function calcPadKey(act) {
     calcSetValue(0, false);
     return;
   }
-  if (kind === "pow3") {
-    const v = calcEntryValue() ** 3;
-    calcEntry = String(v);
+  if (kind === "pow3" || kind === "sqr") {
+    const n = calcEntryValue();
+    const exponent = kind === "pow3" ? 3n : 2n;
+    const v = calcFold(n, exponent, "**");
+    calcEntry = calcEntryFromValue(v);
     calcFresh = true;
     $id("calc-pad-hint").textContent = calcNum(v);
     calcSetValue(v, false);
-    calcLogPush(T("立方") + " " + calcFmt(v), v);
+    calcLogPush(`(${n}) ** ${exponent}`, v);
     return;
   }
   if (kind === "fact") {
-    const n0 = Math.trunc(calcEntryValue());
+    const n0 = Math.trunc(Number(calcEntryValue()));
     if (n0 < 0 || n0 > 170) { $id("calc-pad-hint").textContent = T("阶乘只支持 0~170 的整数"); return; }
-    let v = 1;
-    for (let i = 2; i <= n0; i++) v *= i;
-    calcEntry = String(v);
+    let v = 1n;
+    for (let i = 2; i <= n0; i++) v *= BigInt(i);
+    calcEntry = calcEntryFromValue(v);
     calcFresh = true;
     $id("calc-pad-hint").textContent = calcNum(v);
     calcSetValue(v, false);
     calcLogPush(T("阶乘") + " " + n0 + "!", v);
-    return;
-  }
-  if (kind === "sqr") {
-    const v = calcEntryValue() ** 2;
-    calcEntry = String(v);
-    calcFresh = true;
-    $id("calc-pad-hint").textContent = calcNum(v);
-    calcSetValue(v, false);
-    calcLogPush(T("平方") + " " + calcFmt(v), v);
     return;
   }
   if (kind === "hexmode") {                 // 切"键盘按十六进制解释"
@@ -1437,16 +1519,16 @@ function calcPadKey(act) {
     return;
   }
   if (kind === "neg") { calcEntry = calcEntryFromValue(-calcEntryValue()); $id("calc-pad-hint").textContent = calcEntry; calcSetValue(calcEntryValue(), false); return; }
-  if (kind === "pct") { calcEntry = calcEntryFromValue(calcEntryValue() / 100); calcFresh = true; $id("calc-pad-hint").textContent = calcEntry; calcSetValue(calcEntryValue(), true); return; }
-  if (kind === "sqrt") { const v = Math.sqrt(calcEntryValue()); if (v < 0 || !Number.isFinite(v)) return calcError(T("负数不能开平方")); calcEntry = calcEntryFromValue(v); calcFresh = true; $id("calc-pad-hint").textContent = calcEntry; calcSetValue(v, true); return; }
-  if (kind === "inv") { const v = calcEntryValue(); if (v === 0) return calcError(T("0 没有倒数")); calcEntry = calcEntryFromValue(1 / v); calcFresh = true; $id("calc-pad-hint").textContent = calcEntry; calcSetValue(1 / v, true); return; }
+  if (kind === "pct") { calcEntry = calcEntryFromValue(Number(calcEntryValue()) / 100); calcFresh = true; $id("calc-pad-hint").textContent = calcEntry; calcSetValue(calcEntryValue(), true); return; }
+  if (kind === "sqrt") { const v = Math.sqrt(Number(calcEntryValue())); if (v < 0 || !Number.isFinite(v)) return calcError(T("负数不能开平方")); calcEntry = calcEntryFromValue(v); calcFresh = true; $id("calc-pad-hint").textContent = calcEntry; calcSetValue(v, true); return; }
+  if (kind === "inv") { const v = Number(calcEntryValue()); if (v === 0) return calcError(T("0 没有倒数")); calcEntry = calcEntryFromValue(1 / v); calcFresh = true; $id("calc-pad-hint").textContent = calcEntry; calcSetValue(1 / v, true); return; }
   if (kind === "ins") { const inp = $id("calc-expr"); inp.value += arg; inp.focus(); return; }
   if (kind === "op") {
     const cur = calcEntryValue();
     if (arg === "~") {
-      const v = calcFold(cur, 0, "~");
+      const v = calcFold(cur, 0n, "~");
       if (v === null) return;
-      const label = `~${calcFmt(cur)}`;
+      const label = `~(${cur})`;
       calcEntry = calcEntryFromValue(v);
       calcFresh = true;
       calcLogPush(label, v);
@@ -1468,9 +1550,7 @@ function calcPadKey(act) {
     const cur = calcEntryValue();
     const v = calcOp === null ? cur : calcFold(calcAcc, cur, calcOp);
     if (v === null) return;
-    const label = calcOp === null
-      ? (calcBaseRadix() === 10 ? calcNum(cur) : calcFmt(cur))
-      : calcFmt(calcAcc) + " " + calcOp + " " + calcFmt(cur);
+    const label = calcOp === null ? String(cur) : `${calcAcc} ${calcOp} ${cur}`;
     calcAcc = null; calcOp = null; calcFresh = true;
     calcEntry = calcEntryFromValue(v);
     calcLogPush(label, v);
@@ -1480,39 +1560,61 @@ function calcPadKey(act) {
   }
 }
 
-function calcFold(a, b, op) {
-  if (a === null) return b;
-  let v;
-  switch (op) {
-    case "+": v = a + b; break;
-    case "-": v = a - b; break;
-    case "*": v = a * b; break;
-    case "/": if (b === 0) return calcError(T("除数不能是 0")), null; v = a / b; break;
-    case "%": if (b === 0) return calcError(T("除数不能是 0")), null; v = a % b; break;
-    case "**": v = Math.pow(a, b); break;
-    case "&":
-    case "|":
-    case "^":
-    case "~":
-    case "<<":
-    case ">>": {
-      const bits = Math.max(8, Math.min(64, calcBits || 32));
-      const mask = (1n << BigInt(bits)) - 1n;
-      const ba = BigInt(Math.trunc(Number(a) || 0));
-      const bb = BigInt(Math.trunc(Number(b) || 0));
-      let res;
-      if (op === "&") res = ba & bb;
-      else if (op === "|") res = ba | bb;
-      else if (op === "^") res = ba ^ bb;
-      else if (op === "~") res = ~ba;
-      else if (op === "<<") res = ba << (bb < 0n ? 0n : (bb > 64n ? 64n : bb));
-      else res = ba >> (bb < 0n ? 0n : (bb > 64n ? 64n : bb));
-      v = Number(res & mask);
-      return v;
-    }
-    default: v = b;
+const CALC_MAX_BITS = 16384;
+const calcOverflow = () => new RangeError(uiText("结果超出范围", "Result out of range"));
+const bitLength = value => magnitude(value).toString(2).length;
+
+function checkedCalc(value) {
+  if (!calcFinite(value) || (typeof value === "bigint" && bitLength(value) > CALC_MAX_BITS)) throw calcOverflow();
+  return value;
+}
+
+function multiplyIntegers(a, b) {
+  if (a === 0n || b === 0n) return 0n;
+  if (bitLength(a) + bitLength(b) - 1 > CALC_MAX_BITS) throw calcOverflow();
+  return checkedCalc(a * b);
+}
+
+function integerPower(base, exponent) {
+  if (exponent < 0n || exponent > BigInt(CALC_MAX_BITS)) throw calcOverflow();
+  let result = 1n;
+  while (exponent > 0n) {
+    if (exponent & 1n) result = multiplyIntegers(result, base);
+    exponent >>= 1n;
+    if (exponent) base = multiplyIntegers(base, base);
   }
-  return v;
+  return result;
+}
+
+// Expressions and keypad actions use the same operators. Only the dedicated
+// U32 panel applies a width mask, never the right operand's display width.
+function calcFold(a, b, op) {
+  const exact = typeof a === "bigint" && typeof b === "bigint";
+  if (!exact) {
+    a = Number(a);
+    b = Number(b);
+  }
+  if ((op === "/" || op === "%") && (b === 0 || b === 0n)) {
+    throw new Error(op === "/" ? T("除数不能是 0") : T("取余的除数不能是 0"));
+  }
+  switch (op) {
+    case "+": return checkedCalc(a + b);
+    case "-": return checkedCalc(a - b);
+    case "*": return exact ? multiplyIntegers(a, b) : checkedCalc(a * b);
+    case "/": return checkedCalc(a / b);
+    case "%": return checkedCalc(a % b);
+    case "**": return exact ? integerPower(a, b) : checkedCalc(a ** b);
+    case "&": return checkedCalc(a & b);
+    case "|": return checkedCalc(a | b);
+    case "^": return checkedCalc(a ^ b);
+    case "~": return checkedCalc(~a);
+    case "<<":
+    case ">>":
+      if (exact && (b < 0n || b > BigInt(CALC_MAX_BITS))) throw calcOverflow();
+      if (exact && op === "<<" && a !== 0n && bitLength(a) + Number(b) > CALC_MAX_BITS) throw calcOverflow();
+      return checkedCalc(op === "<<" ? a << b : a >> b);
+    default: throw new Error(String(op));
+  }
 }
 
 /* ------------------------- 表达式（C 风格） ------------------------- */
@@ -1531,15 +1633,22 @@ function calcSanitize(src) {
   return s;
 }
 
-function calcEval(src) {
+export function calcEval(src) {
   const s = calcSanitize(src);
   // 手写递归下降（不用 eval/Function）：<< >> ** 必须排在单字符之前，否则会被拆成两个 <
-  const toks = s.match(/0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|\d+\.?\d*(?:[eE][+-]?\d+)?|<<|>>|\*\*|[+\-*/%()<>&|^~,]|\S/g) || [];
+  const toks = s.match(/0[xX][0-9a-fA-F_]+|0[bB][01_]+|0[oO][0-7_]+|(?:\d[\d_]*\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|<<|>>|\*\*|[+\-*/%()<>&|^~,]|\S/g) || [];
+  // Choose one numeric domain before evaluating. Hex digits E and F are
+  // never exponent markers. Integer division truncates towards zero.
+  const exact = !toks.some(t => !/^0[xob]/i.test(t) && /[.eE]/.test(t)) && !/\*\*\s*-/.test(s);
   let i = 0;
-  const num = (t) => {
-    const v = String(t).replace(/_/g, "");
-    const n = /^0[xX]/.test(v) ? parseInt(v, 16) : /^0[bB]/.test(v) ? parseInt(v.slice(2), 2)
-      : /^0[oO]/.test(v) ? parseInt(v.slice(2), 8) : Number(v);
+  const num = t => {
+    const literal = t.replace(/_/g, "");
+    if (/^0[xob]_|__|_$/i.test(t)) throw new Error(T("认不出这个数字：") + t);
+    if (exact) {
+      if (literal.length > CALC_MAX_BITS + 2) throw calcOverflow();
+      return checkedCalc(BigInt(literal));
+    }
+    const n = Number(literal);
     if (!Number.isFinite(n)) throw new Error(T("认不出这个数字：") + t);
     return n;
   };
@@ -1551,47 +1660,34 @@ function calcEval(src) {
     if (t === "(") { i++; const v = expr(); if (!eat(")")) throw new Error(T("括号没闭合")); return v; }
     if (t === "-") { i++; return -primary(); }
     if (t === "+") { i++; return primary(); }
-    if (t === "~") { i++; return ~primary(); }
-    if (!/^[0-9]/.test(t)) throw new Error(T("这里不该出现 ") + t);
+    if (t === "~") { i++; return calcFold(primary(), 0n, "~"); }
+    if (!/^(?:[0-9]|\.\d)/.test(t)) throw new Error(T("这里不该出现 ") + t);
     i++;
     return num(t);
   };
-  const power = () => { const b = primary(); if (eat("**")) return Math.pow(b, power()); return b; };
-  const mul = () => {
-    let v = power();
-    for (;;) {
-      const t = peek();
-      if (t === "*") { i++; v = v * power(); }
-      else if (t === "/") { i++; const d = power(); if (d === 0) throw new Error(T("除数不能是 0")); v = v / d; }
-      else if (t === "%") { i++; const d = power(); if (d === 0) throw new Error(T("取余的除数不能是 0")); v = v % d; }
-      else return v;
-    }
+  const power = () => {
+    const base = primary();
+    if (!eat("**")) return base;
+    return calcFold(base, power(), "**");
   };
-  const sum = () => {
-    let v = mul();
-    for (;;) {
-      const t = peek();
-      if (t === "+") { i++; v = v + mul(); }
-      else if (t === "-") { i++; v = v - mul(); }
-      else return v;
+  const chain = (next, operators) => () => {
+    let value = next();
+    while (operators.includes(peek())) {
+      const op = toks[i++];
+      value = calcFold(value, next(), op);
     }
+    return value;
   };
-  const shift = () => {
-    let v = sum();
-    for (;;) {
-      const t = peek();
-      if (t === "<<") { i++; v = v << sum(); }
-      else if (t === ">>") { i++; v = v >> sum(); }
-      else return v;
-    }
-  };
-  const band = () => { let v = shift(); while (eat("&")) v = v & shift(); return v; };
-  const bxor = () => { let v = band(); while (eat("^")) v = v ^ band(); return v; };
-  const bor = () => { let v = bxor(); while (eat("|")) v = v | bxor(); return v; };
+  const mul = chain(power, ["*", "/", "%"]);
+  const sum = chain(mul, ["+", "-"]);
+  const shift = chain(sum, ["<<", ">>"]);
+  const band = chain(shift, ["&"]);
+  const bxor = chain(band, ["^"]);
+  const bor = chain(bxor, ["|"]);
   const expr = () => bor();
   const val = expr();
   if (i < toks.length) throw new Error(T("多余的字符：") + toks.slice(i).join(" "));
-  return val;
+  return checkedCalc(val);
 }
 
 /** 上面那行小字 = 这一步的算式 */
@@ -1638,11 +1734,11 @@ function calcBindOutInput() {
       calcSetValue(0, false);
       return;
     }
-    calcEntry = t;
+    calcEntry = (out.value.trim().startsWith("-") ? "-" : "") + t;
     calcFresh = false;
-    const n = parseInt(t, radix);
     calcExprClear();
-    calcSetValue(Number.isFinite(n) ? n : 0, false);
+    try { calcSetValue(calcEntryValue(), false); }
+    catch (error) { calcError(String(error.message || error)); }
   };
   out.addEventListener("input", apply);
   out.addEventListener("keydown", (e) => {
@@ -1656,18 +1752,18 @@ function calcRun(expr, record) {
   let v;
   try {
     v = calcEval(src);
-    if (!Number.isFinite(v)) throw new Error(uiText("结果超出范围", "Result out of range"));
+    if (!calcFinite(v)) throw new Error(uiText("结果超出范围", "Result out of range"));
   } catch (e) {
     return calcError(String(e.message || e));
   }
   if (record !== false) calcLogPush(src, v);
   else calcExprLineSet(src);
-  calcEntry = String(v);
+  calcEntry = calcEntryFromValue(v);
   calcFresh = true;
   calcSetValue(v, false);
   // 表达式就是纯数字字面量时，位宽按它的数位来（0x001C → 16 位、0036 → 16 位）。
   // 必须放在 calcSetValue 之后：那里会按"值需要多少位"重算一遍，放前面会被它覆盖掉。
-  if (Number.isFinite(v)) {
+  if (calcFinite(v)) {
     const srcTxt = String(src == null ? "" : src).trim();
     const isLit = /^-?(0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|[0-9]+)$/.test(srcTxt);
     if (isLit) {
@@ -1683,20 +1779,20 @@ function calcRun(expr, record) {
 function calcRenderRadix(v) {
   const rows = [];
   const push = (k, val, cls) => {
-    const r = el("div", "row");
+    const r = copyableRow();
     r.append(el("span", "k", k), el("span", "v" + (cls ? " " + cls : ""), val));
     rows.push(r);
   };
   // 右栏「各进制一览」：四种进制各一行，数值自带分隔符（10 进制 3 位一逗号、16/2 进制 4 位一空格）
-  if (Number.isFinite(v)) {
-    const iv = Math.trunc(v);
+  if (calcFinite(v)) {
+    const iv = integerPart(v);
     push("HEX", calcFmt(iv, "hex"));
     push("DEC", calcFmt(iv, "dec"));
     push("OCT", calcFmt(iv, "oct"));
     push("BIN", calcFmt(iv, "bin"), "wrap");
     if (iv >= 0 && iv <= 0xffffffff) push(T("字节"), T(iv <= 0xff ? "1 字节" : iv <= 0xffff ? "2 字节" : "4 字节"));
     push(T("无符号 32 位"), `${u32hex(iv)}（${calcGroup(String(u32(iv)), 3, ",")}）`);
-    push("float32", String(Math.fround(iv)));
+    push("float32", String(Math.fround(Number(iv))));
   } else {
     push(T("值"), String(v), "bad");
   }
@@ -1789,6 +1885,8 @@ function calcRenderBits() {
     const on = (v >>> bit) & 1;
     b.textContent = on ? "1" : "0";
     b.classList.toggle("on", !!on);
+    b.setAttribute("aria-label", uiText("位 ", "Bit ") + bit);
+    b.setAttribute("aria-pressed", String(!!on));
     b.title = `bit ${bit}（${on ? "1" : "0"}）`;
   });
   // 半字节那行小标：把这一组的 4 位读成一个十六进制位（0xABCD 里那个 A）
@@ -1903,6 +2001,7 @@ function flFromBits() {
       width = (n < 0n ? -n : n) > 0xffffffffn ? 64 : 32;
       hex = (n < 0n ? n + (1n << BigInt(width)) : n).toString(16).toUpperCase().padStart(width / 4, "0");
     }
+    if (hex.length !== width / 4 || !/^[0-9a-f]+$/i.test(hex)) throw new RangeError("32 / 64 bits");
     const bytes = new Uint8Array(width / 8);
     for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
     const dv = new DataView(bytes.buffer);
@@ -1923,7 +2022,7 @@ function flDetail(v, h32, h64) {
   if (!out) return;
   out.textContent = "";
   const push = (k, val, cls) => {
-    const r = el("div", "row");
+    const r = copyableRow();
     r.append(el("span", "k", k), el("span", "v" + (cls ? " " + cls : ""), val));
     out.appendChild(r);
     return r;
@@ -1949,7 +2048,7 @@ function ieeeRenderLive(v) {
   const pane = document.querySelector('[data-work="datacalc"]');
   if (!pane || pane.hidden) return;
   const flIn = $id("fl-float"), bitsIn = $id("fl-bits");
-  if (!flIn || !Number.isFinite(v)) return;
+  if (!flIn || !calcFinite(v)) return;
   if (document.activeElement === flIn || document.activeElement === bitsIn) return;
   flIn.value = String(v);
   flFromFloat();
@@ -1981,8 +2080,23 @@ const DC_ALGS = [
 ];
 let dcFileRes = null;          // 最近一次算出来的结果（核对用）
 
-function digestRow(k, v, mono) {
-  const r = el("div", "row");
+function copyableRow() {
+  const row = el("div", "row");
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
+  row.title = T("点一下复制这一行的值");
+  row.style.minWidth = "0";
+  row.style.overflowWrap = "anywhere";
+  row.onkeydown = e => {
+    if (e.defaultPrevented || e.isComposing || e.repeat || (e.key !== "Enter" && e.key !== " ")) return;
+    e.preventDefault();
+    row.click();
+  };
+  return row;
+}
+
+function digestRow(k, v, mono, ownButton = false) {
+  const r = ownButton ? el("div", "row") : copyableRow();
   r.append(el("span", "k", k), el("span", "v" + (mono ? " calc-file-row" : ""), v));
   return r;
 }
@@ -2282,7 +2396,7 @@ function calcMarkCurrent() {
   if (calcStale) return uiText("请先修正算式", "Fix the expression first");
   const e = ($id("calc-expr").value || "").trim();      // 没算式就只记值
   const val = calcNum(calcValue);
-  if (!Number.isFinite(calcValue)) return T("现在这个值没法标记");
+  if (!calcFinite(calcValue)) return T("现在这个值没法标记");
   const hit = calcHist.find((h) => h.e === e && h.v === val && (h.e || h.v));
   if (hit) {
     hit.marked = !hit.marked;
@@ -2331,17 +2445,18 @@ function toastMini(text) {
 }
 
 /** 任意进制写法的数值字面量 → BigInt（0x / 0b / 0o / 逗号 / 下划线 / 空格 都认） */
-function dcParse(str, defRadix) {
+export function dcParse(str, defRadix = 10) {
   let t = String(str == null ? "" : str).trim().replace(/[,\s_]/g, "");
   if (!t) throw new Error(T("先填一个数"));
+  const neg = t.startsWith("-");
+  if (neg || t.startsWith("+")) t = t.slice(1);
   let radix = defRadix;
   if (/^0[xX]/.test(t)) { radix = 16; t = t.slice(2); }
   else if (/^0[bB]/.test(t)) { radix = 2; t = t.slice(2); }
   else if (/^0[oO]/.test(t)) { radix = 8; t = t.slice(2); }
-  const neg = t.startsWith("-");
-  if (neg) t = t.slice(1);
   if (!t) throw new Error(T("先填一个数"));
   const digits = "0123456789abcdefghijklmnopqrstuvwxyz";
+  if (!Number.isInteger(radix) || radix < 2 || radix > digits.length) throw new RangeError("2–36");
   let v = 0n;
   for (const ch of t.toLowerCase()) {
     const d = digits.indexOf(ch);
@@ -2409,7 +2524,11 @@ function dcChipPaint(id) {
   const box = $id(id);
   if (!box) return;
   const sel = dcChipSel[id] || new Set();
-  for (const b of box.querySelectorAll("button")) b.classList.toggle("on", sel.has(b.dataset.val));
+  for (const b of box.querySelectorAll("button")) {
+    const selected = sel.has(b.dataset.val);
+    b.classList.toggle("on", selected);
+    b.setAttribute("aria-pressed", String(selected));
+  }
 }
 function dcChipVal(id, multi) {
   const arr = [...(dcChipSel[id] || new Set())];
@@ -2583,7 +2702,7 @@ async function dcRsaGen() {
     $id("rsa-key").value = prvPem;          // 默认把私钥放进框里（签名/解密都要它）
     out.appendChild(el("div", "sub", T("密钥对已生成（框里放的是私钥；公钥在下面，复制给对方）")));
     for (const [label, pem] of [[T("公钥"), pubPem], [T("私钥"), prvPem]]) {
-      const row = digestRow(label, pem.replace(/\r?\n/g, " ⏎ "), true);
+      const row = digestRow(label, pem.replace(/\r?\n/g, " ⏎ "), true, true);
       const b = el("button", "btn small", T("复制"));
       b.onclick = async (ev) => {
         ev.stopPropagation();
@@ -2867,7 +2986,7 @@ function initDataCalc() {
 
   // 文件校验
   if ($id("dc-go")) $id("dc-go").onclick = dcGo;
-  if ($id("dc-num")) $id("dc-num").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); dcGo(); } };
+  if ($id("dc-num")) $id("dc-num").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") { e.preventDefault(); dcGo(); } };
   if ($id("calc-file-go")) $id("calc-file-go").onclick = calcFileGo;
   if ($id("calc-file-pick")) {
     $id("calc-file-pick").onclick = async () => {
@@ -3003,7 +3122,7 @@ function bindSections(secs, key, expandId, collapseId) {
   try { open = JSON.parse(localStorage.getItem(key) || "[]") || []; } catch (_) { open = []; }
   // 第一次用（没有记录）就打开第一块，别让整页看着是空的
   const first = !localStorage.getItem(key);
-  const list = open.map(String);
+  const list = Array.isArray(open) ? open.map(String) : [];
   secs.forEach((s, i) => { s.open = first ? i === 0 : list.includes(name(s)); });
   const save = () => { localStorage.setItem(key, JSON.stringify(secs.filter((s) => s.open).map(name))); };
   for (const s of secs) {
@@ -3034,10 +3153,13 @@ export function initCalc() {
   if (!box || box.__bound) return;
   box.__bound = true;
 
+  calcLabels();
+  $id("calc-pad-hint")?.setAttribute("role", "status");
+  $id("dc-json-hint")?.setAttribute("role", "status");
   calcRenderPad();
   initDataCalc();
   box.oninput = () => calcRun(box.value, false);
-  box.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); calcRun(box.value); } };
+  box.onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") { e.preventDefault(); calcRun(box.value); } };
   $id("calc-go").onclick = () => {
     const expr = box.value.trim();
     // 表达式框为空、但键盘上有待计算的 op（例如 7 × 8）时，等号应该作用于键盘累积值
@@ -3067,14 +3189,35 @@ export function initCalc() {
     const view = $id("calc-view"), grip = $id("calc-split");
     if (!view || !grip) return;
     const saved = Number(localStorage.getItem(CALC_SPLIT_KEY) || 0);
-    if (saved >= 18 && saved <= 70) view.style.flexBasis = saved + "%";
+    grip.tabIndex = 0;
+    grip.setAttribute("role", "separator");
+    grip.setAttribute("aria-orientation", "horizontal");
+    grip.setAttribute("aria-controls", "calc-view");
+    grip.setAttribute("aria-valuemin", "18");
+    grip.setAttribute("aria-valuemax", "70");
+    const resize = value => {
+      const pct = Math.round(Math.max(18, Math.min(70, value)) * 10) / 10;
+      view.style.flexBasis = pct + "%";
+      grip.setAttribute("aria-valuenow", String(pct));
+    };
+    if (saved >= 18 && saved <= 70) resize(saved);
+    else grip.setAttribute("aria-valuenow", "33.3");
+    grip.addEventListener("keydown", e => {
+      if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      const now = parseFloat(view.style.flexBasis) || 33.3;
+      const step = e.shiftKey ? 10 : 2;
+      const target = { ArrowUp: now - step, ArrowDown: now + step, Home: 18, End: 70 }[e.key];
+      if (!Number.isFinite(target)) return;
+      e.preventDefault();
+      resize(target);
+      localStorage.setItem(CALC_SPLIT_KEY, parseFloat(view.style.flexBasis).toString());
+    });
     let drag = false;
     grip.addEventListener("pointerdown", (e) => { drag = true; try { grip.setPointerCapture(e.pointerId); } catch (_) {} e.preventDefault(); });
     grip.addEventListener("pointermove", (e) => {
       if (!drag) return;
       const r = view.parentElement.getBoundingClientRect();
-      const pct = Math.max(18, Math.min(70, ((e.clientY - r.top) / r.height) * 100));
-      view.style.flexBasis = Math.round(pct * 10) / 10 + "%";
+      if (r.height > 0) resize(((e.clientY - r.top) / r.height) * 100);
     });
     const done = () => {
       if (!drag) return;
@@ -3084,7 +3227,11 @@ export function initCalc() {
     };
     grip.addEventListener("pointerup", done);
     grip.addEventListener("pointercancel", done);
-    grip.addEventListener("dblclick", () => { view.style.flexBasis = ""; localStorage.removeItem(CALC_SPLIT_KEY); });
+    grip.addEventListener("dblclick", () => {
+      view.style.flexBasis = "";
+      grip.setAttribute("aria-valuenow", "33.3");
+      localStorage.removeItem(CALC_SPLIT_KEY);
+    });
   })();
   // 各进制一览：点一行复制那一行的值
   if ($id("calc-radix2")) {
@@ -3116,7 +3263,8 @@ export function initCalc() {
   });
   // 位板的操作都在键盘里（data-act="bits:xxx"）
   calcBindOutInput();
-  if (window.ResizeObserver) new ResizeObserver(() => calcFitBits()).observe(document.querySelector(".calcprog") || document.body);
+  if (window.ResizeObserver) new ResizeObserver(() => { calcFitBits(); fitCalcOutput(); }).observe(document.querySelector(".calcprog") || document.body);
+  window.addEventListener("resize", fitCalcOutput);
   window.addEventListener("resize", calcFitBits);
   $id("calc-hist-clear").onclick = () => {                 // 只清没标记的
     calcHist = calcHist.filter((h) => h.marked);
@@ -3137,6 +3285,7 @@ export function initCalc() {
   calcRenderBaud();
   calcRenderBits();
   onLang(() => {
+    calcLabels();
     vbRenderPresets();
     vbRender();
     calcRenderHist();

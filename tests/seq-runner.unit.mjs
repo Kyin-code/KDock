@@ -537,4 +537,79 @@ assert.equal(sqMatch({ waitMode: "mask", expect: "A0 01", maskMask: "FF 0F" }, "
   assert.match(logs.join("\n"), /Condition → no/);
 }
 
-console.log(JSON.stringify({ ok: true, tests: 10 }));
+// 11. High-frequency sends preserve the requested gaps, without a 32-step tax.
+{
+  const cycle = async (after, delay, count) => {
+    const send = { id: "tx", type: "step", conn: "main#1", payload: "X", after };
+    const graph = {
+      nodes: [{ id: "s", type: "start" }, send, { id: "d", type: "delay", ms: delay }],
+      edges: [
+        { from: "s", port: "out", to: "tx" },
+        { from: "tx", port: "ok", to: delay ? "d" : "tx" },
+        { from: "d", port: "out", to: "tx" },
+      ],
+    };
+    let clock = 0, sent = 0;
+    const sleeps = [];
+    const out = await runSeqGraph({
+      graph, kinds: KINDS, rx: [], maxSteps: count, now: () => clock,
+      invoke: async () => { sent++; }, lineEnding: () => "none", connText: () => "main",
+      log() {}, mark() {}, setState() {}, isStopped: () => false,
+      waiter: { sleep: async ms => { clock += ms; sleeps.push(ms); } },
+    });
+    assert.equal(out.steps, count);
+    assert.equal(sent, delay ? count / 2 : count);
+    assert.deepEqual(sleeps, after || delay ? Array(sent).fill(after || delay) : []);
+    assert.equal(out.totalMs, sent * (after || delay));
+  };
+  await cycle(0, 0, 200);
+  await cycle(5, 0, 600);
+  await cycle(0, 10, 600);
+}
+
+// 12. Stop during a broadcast must not write to later targets.
+{
+  const writes = [];
+  const out = await runSeqGraph({
+    graph: {
+      nodes: [{ id: "s", type: "start" }, { id: "a", type: "step", conn: MAIN_BROADCAST_CONN, payload: "X" }],
+      edges: [{ from: "s", port: "out", to: "a" }],
+    },
+    kinds: KINDS, rx: [], lineEnding: () => "none", connText: () => "broadcast",
+    getMainSlots: () => [1, 2, 3].map(id => ({ id, connected: true })),
+    invoke: async (cmd, { slotId }) => { writes.push(slotId); },
+    log() {}, mark() {}, setState() {}, isStopped: () => !!writes.length,
+    waiter: createSeqWaiter({ isStopped: () => !!writes.length }),
+  });
+  assert.deepEqual(writes, [1]);
+  assert.equal(out.result, "已停止");
+}
+
+// 13. A priority scheduler that resumes immediately cannot starve a queued timer.
+{
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "scheduler");
+  let stopped = false, yielded = 0;
+  Object.defineProperty(globalThis, "scheduler", {
+    configurable: true, value: { yield: async () => { yielded++; } },
+  });
+  try {
+    const graph = {
+      nodes: [{ id: "s", type: "start" }, { id: "loop", type: "delay", ms: 0 }],
+      edges: [{ from: "s", port: "out", to: "loop" }, { from: "loop", port: "out", to: "loop" }],
+    };
+    const waiter = createSeqWaiter({ isStopped: () => stopped });
+    const result = await runSeqGraph({
+      graph, kinds: KINDS, rx: [], now: () => 0, maxSteps: 1500,
+      isStopped: () => stopped, waiter, log() {}, setState() {},
+      mark(id, step) { if (step === 1) setTimeout(() => { stopped = true; waiter.abort(); }, 0); },
+    });
+    assert.ok(yielded > 0);
+    assert.equal(result.result, "已停止");
+    assert.ok(result.steps <= 512);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "scheduler", previous);
+    else delete globalThis.scheduler;
+  }
+}
+
+console.log(JSON.stringify({ ok: true, tests: 13 }));

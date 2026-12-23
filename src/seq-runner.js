@@ -263,8 +263,6 @@ export async function runSeqGraph(ctx) {
   if (maxSteps !== null && (!Number.isSafeInteger(maxSteps) || maxSteps <= 0)) {
     throw new RangeError(en("最大步数必须是有效的正整数"));
   }
-  const nodeById = (id) => graph.nodes.find((n) => n.id === id);
-  const edgesFrom = (id, port) => graph.edges.filter((e) => e.from === id && e.port === port);
   const matchRxConn = (itemId, connId) => {
     if (connId == null || connId === "") return true;
     if (Array.isArray(connId)) {
@@ -308,10 +306,41 @@ export async function runSeqGraph(ctx) {
     ctx.onStartIssue?.(issue);
     return { result: issue.message, steps: 0, totalMs: 0, issue };
   }
+  // Resolve the graph once per run. Keep declared edge order for fan-out.
+  const nodes = new Map(), links = new Map();
+  for (const node of graph.nodes) if (!nodes.has(node.id)) nodes.set(node.id, node);
+  for (const edge of graph.edges) {
+    if (!links.has(edge.from)) links.set(edge.from, new Map());
+    const ports = links.get(edge.from);
+    if (!ports.has(edge.port)) ports.set(edge.port, []);
+    ports.get(edge.port).push(edge);
+  }
+  const nodeById = id => nodes.get(id);
+  const edgesFrom = (id, port) => links.get(id)?.get(port) || [];
   const start = graph.nodes.find((n) => n.type === "start");
 
   const runConns = {};
   const runT0 = now();
+  // A real delay already hands control back to the UI. Only force a yield
+  // for bursts of synchronous work / immediately resolved promises.
+  let sliceStart = runT0, burst = 0;
+  function resetSlice() {
+    sliceStart = now();
+    burst = 0;
+  }
+  let priorityYield = false;
+  async function yieldToUi() {
+    // A priority continuation can repeatedly beat a queued timer. Alternate
+    // with a timer task during sustained bursts so a timer-driven Stop runs.
+    if (!priorityYield && typeof globalThis.scheduler?.yield === "function") {
+      priorityYield = true;
+      await globalThis.scheduler.yield();
+    } else {
+      priorityYield = false;
+      await new Promise(resolve => setTimeout(resolve, 0));
+    }
+    resetSlice();
+  }
   let result = tr("完成", "Completed");
   setState(en("运行中"));
   log(english
@@ -404,6 +433,7 @@ export async function runSeqGraph(ctx) {
       const okTargets = [];
       const errors = [];
       for (const s of targets) {
+        if (isStopped()) break;
         try {
           await invoke("write_data", { payload, mode, lineEnding: le, slotId: Number(s.id) });
           okTargets.push(s);
@@ -504,6 +534,7 @@ export async function runSeqGraph(ctx) {
       log(tr("   发送失败", "   Send failed") + duration(now() - tx0) + tr("：", ": ") + (e?.message || e), "err");
       return "err";
     }
+    if (isStopped()) return "stopped";
     lastConnId = rxScope;
     const txMs = now() - tx0;
     log(head + duration(txMs, "发送耗时", "sent in"));
@@ -538,6 +569,7 @@ export async function runSeqGraph(ctx) {
       if (afterMs >= 500) log(tr("   发送后延时 ", "   Post-send delay ") + afterMs + " ms…");
       const a0 = now();
       await waiter.sleep(afterMs);
+      resetSlice();
       const aMs = now() - a0;
       if (isStopped()) {
         log(tr("   发送后延时已中止", "   Post-send delay stopped") + duration(aMs, "已过"), "err");
@@ -560,12 +592,11 @@ export async function runSeqGraph(ctx) {
         log(result, "err");
         break;
       }
-      // Branches and zero-delay cycles may never await I/O. Yield a task so
-      // the Stop button and Agent cancellation can still reach the waiter.
-      if (steps && steps % 32 === 0) {
-        await waiter.sleep(1);
+      if (burst >= 256 || (burst > 1 && now() - sliceStart >= 8)) {
+        await yieldToUi();
         if (isStopped()) break;
       }
+      burst++;
       mark(n.id, ++steps);
       if (n.type === "end" || n.type === "fail") {
         if (n.type === "fail") result = tr("失败结束", "Failed");
@@ -590,6 +621,7 @@ export async function runSeqGraph(ctx) {
           if (delayMs >= 500) log(tr("延时 ", "Delay ") + delayMs + " ms…");
           const d0 = now();
           await waiter.sleep(delayMs);
+          resetSlice();
           const dMs = now() - d0;
           if (isStopped()) {
             log(tr("延时已中止", "Delay stopped") + duration(dMs, "已过"), "err");
