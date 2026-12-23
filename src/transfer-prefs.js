@@ -558,11 +558,16 @@ export function createPrefsStore({
   applyUiScale,
   syncUiScaleControls,
   applyAsciiDefault,
+  onLoadError = null,
+  onSaveError = null,
   storage = typeof localStorage !== "undefined" ? localStorage : null,
   doc = typeof document !== "undefined" ? document : null,
 }) {
   let ready = false;
   let lastKey = "";
+  let inFlight = false;
+  let pendingDirty = false;
+  let pendingResolvers = [];
   let preservedExtras = {};
 
   function snapshot() {
@@ -621,24 +626,86 @@ export function createPrefsStore({
     ]);
   }
 
-  function save() {
-    if (!ready) return;
+  function flushNext() {
+    if (!ready || inFlight) return;
     const p = snapshot();
     const key = keyOf(p);
-    if (key === lastKey) return;
-    lastKey = key;
-    invoke("ui_prefs_set", { prefs: p }).catch(() => {});
+    // Deduplicate ONLY when no write is in-flight so A -> B -> A never drops the return to A.
+    if (key === lastKey) {
+      const done = pendingResolvers.splice(0);
+      for (const resolve of done) resolve(true);
+      return;
+    }
+    inFlight = true;
+    pendingDirty = false;
+    const batch = pendingResolvers.splice(0);
+    let writeP;
+    try {
+      writeP = Promise.resolve(invoke("ui_prefs_set", { prefs: p }));
+    } catch (err) {
+      inFlight = false;
+      onSaveError?.(err);
+      for (const resolve of batch) resolve(false);
+      if (pendingDirty) flushNext();
+      return;
+    }
+    writeP.then(
+      () => {
+        inFlight = false;
+        lastKey = key;
+        for (const resolve of batch) resolve(true);
+        if (pendingDirty) flushNext();
+      },
+      (err) => {
+        inFlight = false;
+        onSaveError?.(err);
+        for (const resolve of batch) resolve(false);
+        if (pendingDirty) flushNext();
+      },
+    );
+  }
+
+  function save() {
+    if (!ready) return Promise.resolve(false);
+    if (!inFlight) {
+      const key = keyOf(snapshot());
+      if (key === lastKey) return Promise.resolve(true);
+      return new Promise((resolve) => {
+        pendingResolvers.push(resolve);
+        flushNext();
+      });
+    }
+    pendingDirty = true;
+    return new Promise((resolve) => {
+      pendingResolvers.push(resolve);
+    });
   }
 
   function saveTransfer() {
     const captured = captureTransferPrefsFromDom(doc, getBaud());
     if (captured) writeStoredTransferPrefs(captured, storage);
-    save();
+    return save();
   }
 
   async function load() {
     let raw = null;
-    try { raw = await invoke("ui_prefs_get"); } catch (_) { ready = true; return; }
+    try {
+      raw = await invoke("ui_prefs_get");
+    } catch (err) {
+      onLoadError?.(err);
+      return false;
+    }
+    if (raw !== null && raw !== undefined && (typeof raw !== "object" || Array.isArray(raw))) {
+      onLoadError?.(new Error("Invalid ui-prefs data"));
+      return false;
+    }
+    const isAbsentOrEmpty = raw === null || raw === undefined || Object.keys(raw).length === 0;
+    if (isAbsentOrEmpty) {
+      preservedExtras = {};
+      ready = true;
+      await save();
+      return true;
+    }
     const { prefs: p, extras, migrated } = migrateUiPrefs(raw);
     preservedExtras = extras || {};
     const hasKnown = Boolean(
@@ -651,8 +718,8 @@ export function createPrefsStore({
     );
     if (!hasKnown) {
       ready = true;
-      save();
-      return;
+      lastKey = keyOf(snapshot());
+      return true;
     }
     if (p.theme) storage.setItem("kdock_theme", p.theme);
     if (p.scheme) storage.setItem("kdock_scheme", p.scheme);

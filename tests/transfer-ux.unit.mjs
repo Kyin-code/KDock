@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   analyzeTerminalPaste,
   applyLineEnding,
+  buildTimedSendStep,
   computeTxPreview,
   createSlotAsciiController,
   createSlotHistoryStore,
@@ -9,6 +10,7 @@ import {
   encodeTransferPayload,
   formatHistoryLabel,
   parseHexPayload,
+  parseLoopIntervalMs,
   stripTrailingNewlines,
 } from "../src/transfer-ux.js";
 import { createLiveTerminalModeTracker } from "../src/transfer-raw-queue.js";
@@ -167,6 +169,25 @@ import {
   assert.equal(loop.handleSlotEvent(1, "closed"), true, "closing source slot 1 must stop its loop");
   assert.equal(loop.isActive(), false);
   assert.ok(cleared >= 3);
+
+  // Phase 4 (#447): Strict loop interval validation — reject <=0, non-finite, decimal, garbage, >3600000 (never silently clamp -1/0 to 1ms!)
+  for (const badInterval of [-1, "-1", 0, "0", 0.5, "0.5", 1.5, "1.5", "", "   ", "abc", "10ms", NaN, Infinity, -Infinity, 3_600_001, null, undefined]) {
+    const parsed = parseLoopIntervalMs(badInterval);
+    assert.equal(parsed.valid, false, `must reject invalid interval ${JSON.stringify(badInterval)}`);
+    assert.throws(() => buildTimedSendStep({ payload: "AT", txMode: "text", intervalMs: badInterval }), RangeError);
+    const badStart = loop.start({ slotId: 1, epoch: 2, payload: "AT", txMode: "text", lineEnding: "crlf", intervalMs: badInterval });
+    assert.equal(badStart.ok, false);
+    assert.equal(badStart.reason, "invalid-interval");
+  }
+  assert.equal(parseLoopIntervalMs("1").ms, 1);
+  assert.equal(parseLoopIntervalMs(3_600_000).ms, 3_600_000);
+  assert.equal(buildTimedSendStep({ payload: "AT", txMode: "text", intervalMs: "250" }).intervalMs, 250);
+  // Applying an invalid interval to an already-running valid loop must fail cleanly WITHOUT killing the running loop!
+  assert.equal(loop.start({ slotId: 1, epoch: 2, payload: "KEEP", txMode: "text", lineEnding: "lf", intervalMs: 250 }).ok, true);
+  assert.equal(loop.applyDraft({ slotId: 1, epoch: 2, payload: "KEEP", txMode: "text", lineEnding: "lf", intervalMs: "-1" }).reason, "invalid-interval");
+  assert.equal(loop.isActive(), true, "invalid applyDraft must not kill running valid loop");
+  assert.equal(loop.state().intervalMs, 250);
+  loop.stop("done");
 
   // Rejects Rust-invalid HEX (`41-42`, lone `0x`) and newline-only empty text (`\n`); allows single-space text `" "`!
   assert.equal(loop.start({ slotId: 1, epoch: 2, payload: "41-42", txMode: "hex", intervalMs: 100 }).reason, "invalid-hex");
