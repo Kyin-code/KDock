@@ -1,6 +1,7 @@
 export function createLocalData({ invoke, en, toast, escapeHtml }) {
   /* ── 设置 → 缓存：列出全部持久化数据，按类删除 ─────────────────────── */
   let cacheRows = [], generation = 0;
+  let deleteBusy = false;
 
   async function cacheRender() {
     const box = document.getElementById("cache-list");
@@ -85,7 +86,7 @@ export function createLocalData({ invoke, en, toast, escapeHtml }) {
         ? `${en("已选")} ${selected.length} ${en("项")}${bytes ? " · " + fmtBytes(bytes) : ""}`
         : en("未选择项目");
       const del = document.getElementById("cache-del");
-      if (del) del.disabled = selected.length === 0;
+      if (del) del.disabled = deleteBusy || selected.length === 0;
     }
   }
 
@@ -134,12 +135,44 @@ export function createLocalData({ invoke, en, toast, escapeHtml }) {
       acts.append(cancel, ok);
       box.appendChild(acts);
       mask.appendChild(box);
+      const trigger = document.activeElement;
       document.body.appendChild(mask);
+      let closed = false;
+      const controls = [...boxes, cancel, ok];
+      const focus = (el) => el?.focus({ preventScroll: true });
+      // 独立加载时也约束焦点。主壳已处理的键或上层弹窗交给全局焦点管理器。
       const onKey = (e) => {
-        if (e.key === "Escape") { e.preventDefault(); e.stopImmediatePropagation(); close(null); }
+        if (closed || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+        const top = [...document.querySelectorAll(".kdmodal")].at(-1);
+        if (top !== mask) return;
+        const outside = !mask.contains(document.activeElement);
+        if (e.key === "Escape") {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          close(null);
+        } else if (e.key === "Tab") {
+          const enabled = controls.filter((node) => !node.disabled);
+          const i = enabled.indexOf(document.activeElement);
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const next = i < 0 ? cancel : enabled[(i + (e.shiftKey ? -1 : 1) + enabled.length) % enabled.length];
+          focus(next);
+        } else if ((e.key === "Enter" || e.key === " ") && (outside || e.repeat)) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          if (outside) focus(cancel);
+        }
       };
-      const close = (v) => { document.removeEventListener("keydown", onKey, true); mask.remove(); resolve(v); };
+      function close(keys) {
+        if (closed) return;
+        closed = true;
+        document.removeEventListener("keydown", onKey, true);
+        mask.remove();
+        focus(trigger?.isConnected && trigger !== document.body ? trigger : document.getElementById("cache-del"));
+        resolve(keys);
+      }
       document.addEventListener("keydown", onKey, true);
+      focus(cancel);
       cancel.onclick = () => close(null);
       ok.onclick = () => {
         const keys = boxes.filter((b) => b.checked).map((b) => b.dataset.key);
@@ -151,28 +184,40 @@ export function createLocalData({ invoke, en, toast, escapeHtml }) {
   }
 
   async function cacheDeleteFlow() {
+    if (deleteBusy) return;
     const picked = [...document.querySelectorAll("#cache-list input[type=checkbox]")]
       .filter((c) => c.checked)
       .map((c) => cacheRows.find((x) => x.key === c.dataset.key))
       .filter(Boolean);
     if (!picked.length) return toast(en("先勾选要删的项"));
-    const keys = await kdConfirmDelete(picked);
-    if (!keys) return;
-    // "浏览器本地存储"这一项由前端清（后端只负责文件）
-    const clearLocal = keys.includes("local");
-    const fileKeys = keys.filter((k) => k !== "local");
+    deleteBusy = true;
+    const del = document.getElementById("cache-del");
+    del.setAttribute("aria-disabled", "true");
     try {
+      const keys = await kdConfirmDelete(picked);
+      if (!keys) return;
+      del.disabled = true;
+      const fileKeys = keys.filter((key) => key !== "local");
       if (fileKeys.length) await invoke("cache_delete", { keys: fileKeys });
       if (fileKeys.includes("sessions")) await (await import("./agent-materials.js")).forget();
-      if (clearLocal) {
-        for (const k of Object.keys(localStorage)) {
-          if (k.startsWith("kdock_") || k.startsWith("h7test_")) localStorage.removeItem(k);
+      if (keys.includes("local")) {
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith("kdock_") || key.startsWith("h7test_")) localStorage.removeItem(key);
         }
       }
       toast(en("已删除，正在重启…"));
-      await new Promise((r) => setTimeout(r, 600));
+      await new Promise((resolve) => setTimeout(resolve, 600));
       await invoke("app_restart");
-    } catch (e) { toast(String(e)); }
+    } catch (error) {
+      toast(String(error));
+      // 文件可能已部分删除，不能让旧勾选继续对应失效的行。
+      await cacheRender();
+      document.getElementById("cache-reload")?.focus({ preventScroll: true });
+    } finally {
+      deleteBusy = false;
+      del.removeAttribute("aria-disabled");
+      cacheSum();
+    }
   }
 
   function bindCache() {
@@ -187,7 +232,11 @@ export function createLocalData({ invoke, en, toast, escapeHtml }) {
       document.querySelectorAll("#cache-list input[type=checkbox]").forEach((c) => { c.checked = false; });
       cacheSum();
     };
-    document.getElementById("cache-del").onclick = cacheDeleteFlow;
+    const del = document.getElementById("cache-del");
+    del.onclick = cacheDeleteFlow;
+    del.onkeydown = (event) => {
+      if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+    };
   }
 
   bindCache();

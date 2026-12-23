@@ -56,6 +56,7 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
   function dismiss() {
     clearTimeout(timer);
     clearTimeout(leaveTimer);
+    leaveTimer = null;
     owner?.classList.remove("help-active");
     owner = null;
     card.hidden = true;
@@ -65,47 +66,16 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
     return card.hidden ? sectionFor(document.activeElement) : owner.closest(heading).dataset.helpTopic;
   }
 
-  function place(label) {
-    const unit = scale();
-    const r = label.getBoundingClientRect();
-    const { width, height } = card.getBoundingClientRect();
-    const host = root.getBoundingClientRect();
-    const gap = 10 * unit, edge = 8 * unit;
-    const clamp = (v, max) => Math.max(edge, Math.min(v, max - edge));
-    // Native browser surfaces sit above the DOM. Keep active traces unobstructed too.
-    const avoid = [r];
-    for (const [state, surface] of [
-      [null, "kb-host"],
-      ["#sc-wave-auto:checked", "sc-plot-wrap"],
-      ["#la-dev-start:disabled", "la-canvas"],
-      ["#cap-stop:enabled", "cap-view"],
-      ["#ch-live-dot.live, #ch-live-dot.demo", "chart-box"],
-    ]) {
-      if (state && !document.querySelector(state)) continue;
-      const el = document.getElementById(surface);
-      if (el?.getClientRects().length) avoid.push(el.getBoundingClientRect());
-    }
-    const editor = document.activeElement;
-    if (editor?.matches("input, textarea, [contenteditable=true]")) avoid.push(editor.getBoundingClientRect());
-    for (const [x, y] of [
-      [r.left - gap - width, r.top - 6 * unit],
-      [r.right + gap, r.top - 6 * unit],
-      [r.left, r.bottom + gap],
-      [r.left, r.top - gap - height],
-    ]) {
-      const left = clamp(x, innerWidth - width), top = clamp(y, innerHeight - height);
-      if (avoid.some(b => left < b.right && left + width > b.left && top < b.bottom && top + height > b.top)) continue;
-      card.style.left = (left - host.left) / unit + "px";
-      card.style.top = (top - host.top) / unit + "px";
-      return true;
-    }
-    return false;
-  }
-
   async function show(label) {
     const el = label.closest(heading);
     if (!el) return dismiss();
-    const text = await read(el.dataset.helpTopic);
+    const request = timer;
+    const [text, placement] = await Promise.all([
+      read(el.dataset.helpTopic),
+      import("./context-help-placement.js").catch(() => null),
+    ]);
+    // 离开后即使重新悬停在同一标题，也必须等新定时器到期。
+    if (request !== timer || !placement) return;
     if (owner !== label || !text || !label.matches(":hover") || !label.getClientRects().length ||
         document.querySelector(modal + ", .tb-menu-pop, .wsctxmenu, .agselect-menu:not([hidden])")) return;
     hideTooltip();
@@ -117,7 +87,7 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
     kbd.textContent = key;
     kbd.hidden = !key;
     card.hidden = false;
-    if (!place(label)) return dismiss();
+    if (!placement.placeHelpCard(label, card, root, scale())) return dismiss();
     label.classList.add("help-active");
   }
 
@@ -142,11 +112,19 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
   document.addEventListener("focusout", e => {
     if (e.target.getAttribute?.("aria-describedby") === description.id) e.target.removeAttribute("aria-describedby");
   });
+  function keepOpen() {
+    clearTimeout(leaveTimer);
+    leaveTimer = null;
+  }
+  function deferDismiss() {
+    clearTimeout(leaveTimer);
+    leaveTimer = setTimeout(dismiss, 550);
+  }
   document.addEventListener("pointerover", e => {
-    if (card.contains(e.target)) { clearTimeout(leaveTimer); return; }
+    if (card.contains(e.target)) return keepOpen();
     const label = e.target.closest(".help-label");
     if (!label || e.buttons || e.pointerType === "touch") return;
-    if (label === owner) { clearTimeout(leaveTimer); return; }
+    if (label === owner) return keepOpen();
     dismiss();
     owner = label;
     timer = setTimeout(() => show(label), 600);
@@ -156,7 +134,14 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
     if (e.relatedTarget instanceof Node && (owner.contains(e.relatedTarget) || card.contains(e.relatedTarget))) return;
     clearTimeout(timer);
     if (card.hidden) dismiss();
-    else leaveTimer = setTimeout(dismiss, 250);
+    else deferDismiss();
+  });
+  document.addEventListener("pointermove", e => {
+    if (!leaveTimer || card.hidden || e.buttons) return;
+    // 缓慢跨越标题与卡片之间的缝隙时续期，远离卡片后正常收起。
+    const r = card.getBoundingClientRect(), pad = 12 * scale();
+    if (e.clientX >= r.left - pad && e.clientX <= r.right + pad &&
+        e.clientY >= r.top - pad && e.clientY <= r.bottom + pad) deferDismiss();
   });
   document.addEventListener("pointerdown", e => {
     if (card.contains(e.target)) e.preventDefault();
