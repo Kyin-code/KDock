@@ -26,61 +26,134 @@ export function flashToolUi(tool) {
   };
 }
 
+const local = (english, zh, en) => english ? en : zh;
+
+export function romBootGuide(tool, english = false) {
+  if (tool === "esprom") return local(english,
+    "确认芯片型号和构建输出的偏移。经典 ESP32 手动下载：按住 BOOT (IO0)，按下并松开 EN，再松开 BOOT。串口 TX/RX 交叉并共地，先关闭占用串口的终端。",
+    "Check the chip and build offsets. For classic ESP32, hold BOOT (IO0), press and release EN, then release BOOT. Cross TX/RX, share ground and close any open serial terminal.");
+  const boot = local(english,
+    "先核对芯片的系统存储器启动条件。支持 BOOT0 的常见板卡：BOOT0 拉高，脉冲复位 NRST。完成后恢复正常启动并复位。",
+    "Check the chip’s system boot settings. On boards using BOOT0, set it high and pulse NRST. Restore normal boot and reset after programming.");
+  return boot + (tool === "stm32dfu"
+    ? local(english, "使用连接到 MCU 的 USB 数据口，核对 DFU 设备编号。", " Use the MCU USB data connector and check the DFU device number.")
+    : local(english, "确认 ROM 支持的 UART 引脚，TX/RX 交叉、共地、释放串口。通常使用 8E1，WB0/WL3x 使用无校验。",
+      " Check the ROM UART pins. Cross TX/RX, share ground and release the port. Usually 8E1, no parity for WB0/WL3x."));
+}
+
+function romAddress(value, english) {
+  const raw = String(value ?? "").trim();
+  if (!/^(?:0x[0-9a-f]+|[0-9]+)$/i.test(raw) || Number(raw) > 0xffffffff) {
+    throw new Error(local(english, "无效的烧录地址或偏移", "Invalid flash address or offset"));
+  }
+  return raw;
+}
+
 function stm32Common(o) {
-  const port = String(o.port || "").trim();
-  if (o.tool === "stm32uart" && !port) throw new Error("STM32 UART ROM 需要选择串口");
-  const args = ["-c", o.tool === "stm32dfu" ? "port=USB1" : `port=${port}`];
-  const baud = Number(o.baud) || 0;
-  if (o.tool === "stm32uart" && baud > 0) args.push(`br=${Math.trunc(baud)}`);
+  const uart = o.tool === "stm32uart";
+  const selected = String(o.port || "").trim();
+  const port = uart ? selected : String(o.dfuPort || (/^usb/i.test(selected) ? selected : "USB1")).trim().toUpperCase();
+  if (uart && !port) throw new Error(local(o.english, "STM32 UART ROM 需要选择串口", "Select a UART port"));
+  if (!uart && !/^USB[1-9]\d*$/.test(port)) throw new Error(local(o.english, "请选择有效的 DFU 端口", "Select a valid DFU port"));
+  const args = ["-c", "port=" + port];
+  if (uart) {
+    if (o.baud) {
+      if (!Number.isSafeInteger(Number(o.baud)) || Number(o.baud) <= 0) throw new Error(local(o.english, "无效波特率", "Invalid baud rate"));
+      args.push("br=" + Number(o.baud));
+    }
+    args.push(o.parity === "NONE" ? "P=NONE" : "P=EVEN");
+  }
   const file = String(o.file || "").trim();
-  const isBin = /\.bin$/i.test(file);
-  if (o.action === "flash") {
-    if (!file) throw new Error("先选择要烧录的固件");
-    args.push("-w", file);
-    if (isBin) args.push(String(o.addr || "0x08000000").trim());
-    args.push("-v", "-rst");
+  if (o.action === "flash" || o.action === "verify") {
+    if (!file) throw new Error(local(o.english, "先选择固件文件", "Select a firmware file"));
+    args.push(o.action === "flash" ? "-w" : "-v", file);
+    if (/\.bin$/i.test(file)) args.push(romAddress(o.addr === "" ? "0x08000000" : o.addr ?? "0x08000000", o.english));
+    if (o.action === "flash") args.push("-v");
   } else if (o.action === "erase") {
-    args.push("-e", "all", "-rst");
-  } else if (o.action === "verify") {
-    if (!file) throw new Error("先选择要校验的固件");
-    args.push("-v", file);
-    if (isBin) args.push(String(o.addr || "0x08000000").trim());
-  } else if (o.action === "reset") {
-    args.push("-rst");
+    args.push("-e", "all");
+  }
+  if (o.action === "reset" || (["flash", "erase"].includes(o.action) && o.resetAfter !== false)) args.push("-rst");
+  return args;
+}
+
+function espArgs(o) {
+  const port = String(o.port || "").trim();
+  if (!port) throw new Error(local(o.english, "ESP ROM 烧录需要选择串口", "Select an ESP serial port"));
+  const baud = Number(o.baud || 460800);
+  if (!Number.isSafeInteger(baud) || baud <= 0) throw new Error(local(o.english, "无效波特率", "Invalid baud rate"));
+  const args = ["--port", port, "--baud", String(baud)];
+  if (o.action === "erase") return [...args, "erase_flash"];
+  if (o.action === "reset") return [...args, "run"];
+  args.push(o.action === "verify" ? "verify_flash" : "write_flash");
+  if (o.images != null && !Array.isArray(o.images)) throw new Error(local(o.english, "无效的镜像列表", "Invalid image list"));
+  const images = o.images?.length ? o.images : [{ addr: o.addr || "0x0", file: o.file }];
+  const offsets = new Set();
+  for (const image of images) {
+    const file = String(image?.file || "").trim();
+    if (!file || !/\.bin$/i.test(file)) throw new Error(local(o.english, "ESP ROM 烧录只接受 .bin 文件", "ESP ROM requires .bin files"));
+    const addr = romAddress(image.addr ?? image.offset, o.english);
+    if (offsets.has(Number(addr))) throw new Error(local(o.english, "镜像偏移重复", "Duplicate image offset"));
+    offsets.add(Number(addr));
+    args.push(addr, file);
   }
   return args;
 }
 
 export const FLASH_ROM_TOOLS = {
-  stm32dfu: {
-    exe: "STM32_Programmer_CLI",
-    mk: stm32Common,
-  },
-  stm32uart: {
-    exe: "STM32_Programmer_CLI",
-    mk: stm32Common,
-  },
-  esprom: {
-    exe: "esptool",
-    mk: (o) => {
-      const port = String(o.port || "").trim();
-      const baud = String(o.baud || "460800").trim();
-      const file = String(o.file || "").trim();
-      if (!port) throw new Error("ESP ROM 烧录需要选择串口");
-      const args = ["--port", port, "--baud", baud];
-      if (o.action === "erase") {
-        args.push("erase_flash");
-        return args;
-      }
-      if (o.action === "reset") {
-        args.push("run");
-        return args;
-      }
-      if (!file) throw new Error("先选择要烧录的 .bin 固件");
-      if (!/\.bin$/i.test(file)) throw new Error("ESP ROM 烧录只接受 .bin；多镜像请先合并为一个 bin");
-      const addr = String(o.addr || "0x0").trim();
-      args.push(o.action === "verify" ? "verify_flash" : "write_flash", addr, file);
-      return args;
-    },
-  },
+  stm32dfu: { exe: "STM32_Programmer_CLI", mk: stm32Common },
+  stm32uart: { exe: "STM32_Programmer_CLI", mk: stm32Common },
+  esprom: { exe: "esptool", mk: espArgs },
 };
+
+// 附加参数只接受工具的已知选项。地址、镜像、连接参数和动作均由主表单负责。
+function parseRomExtra({ extra, tool, action }, english) {
+  const tokens = String(extra ?? "").trim().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return [];
+  const esp = tool === "esprom";
+  const invalid = () => {
+    throw new Error(local(english, "附加参数包含不支持的选项、重复项或无效的值", "Unsupported, duplicate or invalid extra argument"));
+  };
+  const rules = esp ? [
+    [["--flash_size", "--flash-size", "-fs"], /^(?:detect|keep|[1248]MB|16MB)$/],
+    [["--flash_freq", "--flash-freq", "-ff"], /^(?:keep|80m|40m|26m|20m)$/],
+    [["--flash_mode", "--flash-mode", "-fm"], /^(?:keep|qio|qout|dio|dout)$/],
+  ] : [
+    [["-vb", "--verbosity"], /^[123]$/],
+  ];
+  if (esp && !["flash", "verify"].includes(action)) invalid();
+  const seen = new Set();
+  const result = [];
+  for (let i = 0; i < tokens.length; i++) {
+    const [key, inline, ...surplus] = tokens[i].split("=");
+    const rule = rules.find(([names]) => names.includes(key));
+    if (!rule || surplus.length || seen.has(rule)) invalid();
+    const value = inline ?? tokens[++i];
+    if (!rule[1].test(value)) invalid();
+    seen.add(rule);
+    result.push(key, value);
+  }
+  return result;
+}
+
+/** 预览和确认使用同一个执行快照。只有探测明确缺少 esptool 时才选择 Python 模块。 */
+export function prepareRomFlash(o, { exe, esptoolAvailable, occupiedPorts = [], english = false } = {}) {
+  if (!isFlashRomTool(o.tool) || !["erase", "reset", "verify", "flash"].includes(o.action)) {
+    throw new Error(local(english, "不支持的 ROM 操作", "Unsupported ROM action"));
+  }
+  const port = String(o.port || "").trim();
+  if (isSerialRomTool(o.tool) && occupiedPorts.some((p) => String(p).trim().toUpperCase() === port.toUpperCase())) {
+    throw new Error(local(english, `${port} 已被占用，请先断开对应传输连接。`, `Disconnect the transfer using ${port} first.`));
+  }
+  const tool = FLASH_ROM_TOOLS[o.tool];
+  const python = o.tool === "esprom" && !exe && esptoolAvailable === false;
+  const command = python ? "python" : exe || tool.exe;
+  const args = tool.mk({ ...o, english });
+  if (python) args.unshift("-m", "esptool");
+  args.push(...parseRomExtra(o, english));
+  const guide = romBootGuide(o.tool, english);
+  const target = isSerialRomTool(o.tool) ? port : args[1].slice(5);
+  const summary = local(english, "请确认目标与操作", "Confirm target and action");
+  const preview = [command, ...args].map((s) => /\s/.test(s) ? JSON.stringify(s) : s).join(" ");
+  const confirmation = `${summary} · ${o.tool} · ${target} · ${o.action}\n${preview}\n\n${guide}`;
+  return Object.freeze({ exe: command, args: Object.freeze(args), guide, confirmation });
+}

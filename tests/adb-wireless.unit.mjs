@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { adbAccess, bindAdbControls } from "../src/adb-pages.js";
+import { adbAccess, assertAdbResult, bindAdbControls, createAdbReady } from "../src/adb-pages.js";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -91,6 +91,8 @@ assert.match(html, /data-adb-preset="wireless"/);
     invoke: async (cmd, args) => {
       calls.push({ cmd, args });
       if (fail) throw new Error("disk full");
+      if (cmd === "adb_uninstall") return { code: 0, text: "Success" };
+      if (cmd === "adb_shell") return { code: 0, stdout: "ok" };
       return { path: "D:/shots/actual.png", bytes: 30 };
     },
     dialog: async (opts) => { dialogs.push(opts); return { ok: answers.shift() }; },
@@ -185,6 +187,49 @@ assert.match(html, /data-adb-preset="wireless"/);
   await view.mouseup({ ...point, x: 99 });
   assert.equal(calls[1].args.kind, "swipe");
   assert.equal(calls[1].args.serial, "phone");
+  calls.length = 0;
+  get("adb-cmd").value = "reboot bootloader";
+  answers = [false];
+  await get("adb-run").onclick();
+  assert.equal(calls.length, 0);
+  assert.ok(dialogs.at(-1).danger && dialogs.at(-1).text.includes("phone"));
+  answers = [true];
+  const reboot = get("adb-run").onclick();
+  dev.value = "second";
+  dev.change();
+  await reboot;
+  assert.equal(calls.length, 0);
+  answers = [true];
+  await get("adb-run").onclick();
+  assert.deepEqual(calls, [{ cmd: "adb_shell", args: { serial: "second", cmd: "reboot bootloader" } }]);
+}
+
+{
+  let attempts = 0, scans = 0;
+  const ready = createAdbReady(async () => ++attempts > 1, async () => { scans++; });
+  assert.deepEqual(await Promise.all([ready(), ready()]), [false, false]);
+  assert.equal(await ready(), true);
+  await ready();
+  assert.deepEqual([attempts, scans], [2, 1]);
+  ready.invalidate();
+  await ready();
+  assert.equal(attempts, 3);
+  let finish;
+  const race = createAdbReady(() => new Promise(resolve => { finish = resolve; }));
+  const pending = race();
+  await Promise.resolve();
+  race.invalidate();
+  finish(true);
+  assert.equal(await pending, false);
+  let fail = true;
+  const retry = createAdbReady(() => { if (fail) throw new Error("unavailable"); });
+  await assert.rejects(retry(), /unavailable/);
+  fail = false;
+  assert.equal(await retry(), true);
+  for (const failure of [{ code: 1 }, { ok: false }, { code: 0, text: "Failure [not installed]" },
+    { code: 0, stderr: "adb: error: device offline" }, { success: false }, "Failure [bad package]",
+    { code: 0, text: "Starting install\n  Failure [bad package]" }, { code: 0, error: "device lost" }]) assert.throws(() => assertAdbResult(failure));
+  assert.equal(assertAdbResult({ code: 0, text: "Success" }).text, "Success");
 }
 
 console.log(JSON.stringify({

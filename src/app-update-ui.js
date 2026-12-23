@@ -1,4 +1,5 @@
 import { remindUpdateLater, skipUpdate, updateIdentity } from "./app-update.js";
+import { shouldYieldDialogEscape } from "./dialog-focus.js";
 
 const APP_UPDATE_READY_KEY = "kdock_update_ready";
 
@@ -24,6 +25,10 @@ export function createAppUpdateUi({
   let speedAnchorBytes = 0;
   let appUpdateError = "";
   let launchFailed = false;
+  let launching = false;
+  let stateRequest = 0;
+  let checkingState = 0;
+  let finishedDownloadId = 0;
   let renderedRelease = null;
   let appUpdateVerified = false;
   let appUpdateSuppressed = false;
@@ -42,6 +47,14 @@ export function createAppUpdateUi({
     return `v${info.latestVersion || ""}${build ? ` (${build})` : ""}`;
   }
 
+  function selectRelease(info) {
+    const same = pendingAppUpdate && updateIdentity(pendingAppUpdate) === updateIdentity(info)
+      && pendingAppUpdate.installerUrl === info.installerUrl;
+    if (!same) stateRequest++;
+    pendingAppUpdate = info;
+    return same;
+  }
+
   function clearPersistedReady() {
     try {
       storage.removeItem(APP_UPDATE_READY_KEY);
@@ -53,6 +66,7 @@ export function createAppUpdateUi({
     try {
       const saved = JSON.parse(storage.getItem(APP_UPDATE_READY_KEY) || "null");
       if (!saved || saved.identity !== updateIdentity(info) || !saved.path) return;
+      if (saved.url != null && saved.url !== info.installerUrl) return;
       pendingAppUpdateDownload = String(saved.path);
       pendingAppUpdateSilent = Boolean(saved.silentUpdate);
       appUpdateVerified = Boolean(saved.verified);
@@ -68,6 +82,7 @@ export function createAppUpdateUi({
     try {
       storage.setItem(APP_UPDATE_READY_KEY, JSON.stringify({
         identity: updateIdentity(pendingAppUpdate),
+        url: pendingAppUpdate.installerUrl,
         path: pendingAppUpdateDownload,
         silentUpdate: pendingAppUpdateSilent,
         verified: appUpdateVerified,
@@ -77,6 +92,7 @@ export function createAppUpdateUi({
   }
 
   function resetState() {
+    stateRequest++;
     pendingAppUpdate = null;
     pendingAppUpdateDownload = null;
     pendingAppUpdateSilent = false;
@@ -215,25 +231,31 @@ export function createAppUpdateUi({
     if (!busy && document.activeElement === el("background")) el("close").focus({ preventScroll: true });
     el("background").hidden = !busy;
     const download = el("download");
-    download.hidden = download.disabled = busy;
+    download.hidden = busy;
+    download.disabled = busy || launching;
+    el("manual").disabled = launching;
     write("download", ready
       ? pendingAppUpdateSilent ? en("立即静默更新") : en("启动安装程序")
       : failed ? en("重试下载") : en("后台下载"));
+  }
+
+  function finishDownloadId() {
+    finishedDownloadId = Math.max(finishedDownloadId, appUpdateDownloadId);
+    appUpdateDownloadId = 0;
   }
 
   function progress(phase, pct, received, total, downloadId = 0) {
     const nextPhase = String(phase || "downloading");
     const mappedPhase = nextPhase === "download" ? "downloading" : nextPhase;
     const id = Number(downloadId) || 0;
-    if (id > 0 && appUpdateDownloadId > 0 && id < appUpdateDownloadId) return;
-    const sameRun = id === 0 || appUpdateDownloadId === 0 || id === appUpdateDownloadId;
+    if (id && (id <= finishedDownloadId || (appUpdateDownloadId && id !== appUpdateDownloadId))) return;
     if (id > 0) appUpdateDownloadId = id;
 
     let nextPct = Number.isFinite(Number(pct)) && Number(pct) >= 0
       ? Math.max(0, Math.min(100, Number(pct)))
       : -1;
     let nextReceived = Math.max(0, Number(received) || 0);
-    if (sameRun && mappedPhase === "downloading" && appUpdatePhase === "downloading") {
+    if (mappedPhase === "downloading" && appUpdatePhase === "downloading") {
       if (nextPct >= 0 && appUpdatePercent >= 0) nextPct = Math.max(appUpdatePercent, nextPct);
       nextReceived = Math.max(appUpdateReceived, nextReceived);
     }
@@ -297,7 +319,8 @@ export function createAppUpdateUi({
   }
 
   async function runDownload(info, { silentStart = false } = {}) {
-    if (!info || appUpdateBusy) return;
+    if (!info || appUpdateBusy || launching) return;
+    stateRequest++;
     launchFailed = false;
     let target = info;
     appUpdateBusy = true;
@@ -339,14 +362,14 @@ export function createAppUpdateUi({
         }
         if (refreshed.status !== "updated") throw firstErr;
         target = refreshed.info;
-        pendingAppUpdate = target;
+        selectRelease(target);
         pendingAppUpdateDownload = null;
         pendingAppUpdateSilent = false;
         appUpdatePhase = "downloading";
         appUpdatePercent = 0;
         appUpdateReceived = 0;
         appUpdateTotal = 0;
-        appUpdateDownloadId = 0;
+        finishDownloadId();
         appUpdateSpeedBps = 0;
         speedAnchorAt = 0;
         speedAnchorBytes = 0;
@@ -373,6 +396,7 @@ export function createAppUpdateUi({
       paintDialog();
       toast(String(e));
     } finally {
+      finishDownloadId();
       appUpdateBusy = false;
       paintDialog();
       paintIndicator();
@@ -380,14 +404,31 @@ export function createAppUpdateUi({
   }
 
   async function syncBackendState(info = pendingAppUpdate) {
-    if (!info?.available || appUpdateBusy) return;
-    let st = null;
-    try { st = await invoke("app_update_state"); } catch (_) { return; }
-    if (!st || st.url !== info.installerUrl) return;
+    if (!info?.available || !info.installerUrl || appUpdateBusy || launching) return;
+    // Rolling releases can share a URL. A → B → A also needs a request counter.
+    const request = ++stateRequest;
+    const identity = updateIdentity(info);
+    const url = info.installerUrl;
+    checkingState = request;
+    let st;
+    try {
+      st = await invoke("app_update_state");
+    } catch (_) {
+      return;
+    } finally {
+      if (checkingState === request) checkingState = 0;
+    }
+    if (request !== stateRequest || launching || appUpdateBusy || !pendingAppUpdate?.available
+      || identity !== updateIdentity(pendingAppUpdate) || url !== pendingAppUpdate.installerUrl
+      || st?.url !== url) return;
+    const id = Number(st.downloadId) || 0;
+    if (id && id < finishedDownloadId) return;
     if (st.active) {
-      progress(st.phase || "download", st.pct, st.received, st.total, st.downloadId);
-      void runDownload(info, { silentStart: true });
+      if (id && id <= finishedDownloadId) return;
+      progress(st.phase || "download", st.pct, st.received, st.total, id);
+      void runDownload(pendingAppUpdate, { silentStart: true });
     } else if (st.downloaded && !pendingAppUpdateDownload) {
+      finishedDownloadId = Math.max(finishedDownloadId, id);
       applyReadyDownload(st.downloaded);
       paintDialog();
       paintIndicator();
@@ -395,6 +436,8 @@ export function createAppUpdateUi({
   }
 
   function open(info = pendingAppUpdate) {
+    // A pending native reply belongs to the displayed release and installer path.
+    if (launching) return;
     const box = document.getElementById("app-update-dlg");
     const text = document.getElementById("app-update-text");
     if (!box || !text) return;
@@ -410,9 +453,7 @@ export function createAppUpdateUi({
       return;
     }
     if (!info?.available) return;
-    const same = pendingAppUpdate && updateIdentity(pendingAppUpdate) === updateIdentity(info);
-    pendingAppUpdate = info;
-    if (!same) {
+    if (!selectRelease(info)) {
       pendingAppUpdateDownload = null;
       pendingAppUpdateSilent = false;
       appUpdateBusy = false;
@@ -435,6 +476,7 @@ export function createAppUpdateUi({
   }
 
   function showForCheck(info, { manual = false, reason = "" } = {}) {
+    if (launching) return;
     if (!info?.available) {
       if (!appUpdateBusy && !pendingAppUpdateDownload) resetState();
       return;
@@ -443,9 +485,7 @@ export function createAppUpdateUi({
       paintIndicator();
       return;
     }
-    const same = pendingAppUpdate && updateIdentity(pendingAppUpdate) === updateIdentity(info);
-    if (!same) {
-      pendingAppUpdate = info;
+    if (!selectRelease(info)) {
       pendingAppUpdateDownload = null;
       pendingAppUpdateSilent = false;
       appUpdateBusy = false;
@@ -459,8 +499,6 @@ export function createAppUpdateUi({
       appUpdateError = "";
       appUpdateVerified = false;
       restoreReady(info);
-    } else {
-      pendingAppUpdate = info;
     }
     appUpdateSuppressed = reason === "skipped" && !manual;
     paintIndicator();
@@ -468,8 +506,11 @@ export function createAppUpdateUi({
   }
 
   async function launch(silent) {
-    if (!pendingAppUpdateDownload || appUpdateBusy) return;
+    if (!pendingAppUpdateDownload || appUpdateBusy || launching) return;
+    stateRequest++;
+    launching = true;
     try {
+      paintDialog();
       await invoke("app_update_launch", {
         path: pendingAppUpdateDownload,
         silent,
@@ -488,6 +529,9 @@ export function createAppUpdateUi({
       paintDialog();
       paintIndicator();
       toast(en("无法启动安装程序：") + message);
+    } finally {
+      launching = false;
+      paintDialog();
     }
   }
 
@@ -499,18 +543,24 @@ export function createAppUpdateUi({
       if (button) button.onclick = fn;
     };
     listen("app-update://progress", (event) => {
-      if (!pendingAppUpdate) return;
+      if (!pendingAppUpdate || launching) return;
       const p = event.payload || {};
       if (p.url && p.url !== pendingAppUpdate.installerUrl) return;
-      if (!appUpdateBusy && (p.phase === "download" || p.phase === "verify")) {
-        appUpdateBusy = true;
+      // Only runDownload owns busy and releases it in finally. An external
+      // progress event may prompt a status read, never replace a pending read.
+      if (appUpdateBusy) {
+        progress(p.phase, p.pct, p.received, p.total, p.downloadId);
+        return;
       }
-      progress(p.phase, p.pct, p.received, p.total, p.downloadId);
+      if (pendingAppUpdateDownload || (checkingState && checkingState === stateRequest)) return;
+      if (Number(p.downloadId) > finishedDownloadId && (p.phase === "download" || p.phase === "verify")) {
+        void syncBackendState();
+      }
     });
     on("app-update-close", hide);
     on("app-update-background", hide);
     on("app-update-skip", () => {
-      if (appUpdateBusy) return;
+      if (appUpdateBusy || launching) return;
       if (pendingAppUpdate) skipUpdate(pendingAppUpdate);
       clearPersistedReady();
       resetState();
@@ -540,7 +590,7 @@ export function createAppUpdateUi({
         }
         if (refreshed.status === "updated") {
           info = refreshed.info;
-          pendingAppUpdate = info;
+          selectRelease(info);
           paintDialog();
           paintIndicator();
         }
@@ -554,7 +604,8 @@ export function createAppUpdateUi({
       if (event.target === box) hide();
     };
     document.addEventListener("keydown", (event) => {
-      if (event.key !== "Escape" || box.hidden) return;
+      if (event.key !== "Escape" || box.hidden || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector(".kdmodal") || shouldYieldDialogEscape(box)) return;
       event.preventDefault();
       event.stopPropagation();
       hide();

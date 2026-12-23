@@ -1,3 +1,5 @@
+import { fitLabel, labelWidth } from "./agent-visualize-layout.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 const el = (name, attrs = {}, text = "") => {
@@ -462,16 +464,16 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
   const outerSpanY = isQuad ? Math.max(spec.bodyH, spec.leadSpan) : spec.bodyH;
 
   // Choose uniform 1:1 pxPerMm so dense pitches remain clearly legible without pin overlap.
-  const minPitchPx = spec.pinCount >= 128 ? 9.5 : spec.pinCount >= 80 ? 11.2 : 14;
+  const minPitchPx = spec.pinCount >= 128 ? 13 : 15;
   const targetByPitch = minPitchPx / Math.max(0.25, spec.pitch);
   const targetByBody = 320 / Math.max(outerSpanX, outerSpanY);
   const pxPerMm = Math.max(targetByPitch, Math.min(48, targetByBody));
 
   const pitchPx = spec.pitch * pxPerMm;
   const fontSize = Math.max(7.4, Math.min(11, pitchPx * 0.72));
-  const maxNameLen = pins.reduce((m, p) => Math.max(m, (p.name || "").length), 0);
+  const maxNameWidth = pins.reduce((m, p) => Math.max(m, labelWidth(p.name || "", fontSize)), 0);
   const pinNumW = spec.pinCount >= 100 ? fontSize * 2.1 : fontSize * 1.6;
-  const pinNameW = hasNamedPins ? Math.min(120, maxNameLen * fontSize * 0.64 + 8) : 0;
+  const pinNameW = hasNamedPins ? Math.min(144, maxNameWidth + 8) : 0;
   const landExtraMm = spec.landPattern ? 0.55 : 0;
   const courtyardExtraMm = spec.landPattern ? 0.28 : 0;
   const landExtraPx = landExtraMm * pxPerMm;
@@ -479,7 +481,7 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
   const labelRing = pinNumW + pinNameW + landExtraPx + courtyardExtraPx + 16;
 
   const padLeft = labelRing + 26;
-  const padRight = labelRing + 34;
+  const padRight = labelRing + 38;
   const padTop = isQuad ? (labelRing + 34) : 44;
   const padBottom = isQuad ? (labelRing + 38) : 46;
 
@@ -525,6 +527,7 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
     const tipParts = [`Pin ${pin.num}`];
     if (pin.name) tipParts.push(pin.name);
     if (pin.desc) tipParts.push(pin.desc);
+    tipParts.push(`X=${+pin.xMm.toFixed(3)} mm, Y=${+pin.yMm.toFixed(3)} mm`);
     const tip = tipParts.join(" · ");
 
     let lx = 0, ly = 0, lw = 0, lh = 0;
@@ -601,9 +604,9 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
     leadGroup.appendChild(lead);
 
     // Pin number + optional pin name
-    const labelText = pin.name ? `${pin.num} ${pin.name}` : String(pin.num);
-    const numFirstRight = pin.name ? `${pin.num} ${pin.name}` : String(pin.num);
-    const numFirstLeft = pin.name ? `${pin.name} ${pin.num}` : String(pin.num);
+    const name = fitLabel(pin.name || "", pinNameW, fontSize);
+    const labelText = name ? `${pin.num} ${name}` : String(pin.num);
+    const numFirstLeft = name ? `${name} ${pin.num}` : String(pin.num);
     const gapOut = spec.landPattern ? (landExtraPx + courtyardExtraPx + 6) : 5;
 
     if (pin.side === "left") {
@@ -620,7 +623,7 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
       const t = el("text", {
         x: tx, y: py + fontSize * 0.34, "text-anchor": "start",
         "font-size": fontSize, class: "agviz-pin-txt", "data-tip": tip,
-      }, numFirstRight);
+      }, labelText);
       t.appendChild(el("title", {}, tip));
       labelGroup.appendChild(t);
     } else if (pin.side === "bottom") {
@@ -704,14 +707,16 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
 
   // Center package typography
   const titleSize = Math.max(11, Math.min(18, Math.min(bodyWpx, bodyHpx) * 0.068));
+  const chipInfo = `${spec.chipSublabel} · e=${spec.pitch}mm`;
+  const typeWidth = Math.max(16, bodyWpx - 2 * (isLeadless ? spec.leadL * pxPerMm : 0) - 18);
   bodyGroup.appendChild(el("text", {
     x: cx, y: cy - (spec.ep ? 0 : 4), "text-anchor": "middle",
-    "font-size": titleSize, class: "agviz-ic-title",
-  }, spec.chipLabel));
+    "font-size": titleSize, class: "agviz-ic-title", "data-tip": spec.chipLabel,
+  }, fitLabel(spec.chipLabel, typeWidth, titleSize)));
   bodyGroup.appendChild(el("text", {
     x: cx, y: cy + titleSize * 1.05, "text-anchor": "middle",
-    "font-size": Math.max(9.5, titleSize * 0.68), class: "agviz-ic-sub",
-  }, `${spec.chipSublabel} · e=${spec.pitch}mm`));
+    "font-size": Math.max(9.5, titleSize * 0.68), class: "agviz-ic-sub", "data-tip": chipInfo,
+  }, fitLabel(chipInfo, typeWidth, Math.max(10, titleSize * 0.68))));
 
   // Put body on top of leads for QFP/DIP/SOIC, leads on top of body for leadless QFN/DFN
   if (isLeadless) {
@@ -726,7 +731,7 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
     `${isLeadless ? (isEnglish ? "Body" : "本体") : (isEnglish ? "Span" : "跨距")} ${outerSpanX} mm`,
     { offset: -5 });
 
-  const rightDimX = viewW - 18;
+  const rightDimX = viewW - 22;
   drawDimLine(svg, rightDimX, by, rightDimX, by + bodyHpx,
     `${isEnglish ? "Body" : "本体"} ${spec.bodyH} mm`,
     { vertical: true, offset: 11 });
@@ -736,8 +741,8 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
   svg.appendChild(el("desc", {}, String(config.source || warning)));
   const footText = `${spec.displayName} · ${spec.bodyW}×${spec.bodyH} mm · Pitch ${spec.pitch} mm${!isLeadless ? ` · Lead Span ${spec.leadSpan} mm` : ""}${spec.ep ? ` · EP ${spec.ep[0]}×${spec.ep[1]} mm` : ""}${spec.landPattern ? (isEnglish ? " · Land Pattern" : " · 含焊盘") : ""}`;
   svg.appendChild(el("text", {
-    x: cx, y: viewH - 8, "text-anchor": "middle", class: "agviz-dim-text",
-  }, footText));
+    x: cx, y: viewH - 8, "text-anchor": "middle", class: "agviz-dim-text", "data-tip": footText,
+  }, fitLabel(footText, viewW - 22, 10)));
 
   const finalLegend = [...legendItems, { name: isEnglish ? "Pin 1 Marker" : "Pin 1 标记", color: "palette:5" }];
   return { svg, legendItems: finalLegend };
@@ -813,18 +818,20 @@ function drawBga(config, layout, { color, isEnglish = false }) {
     circle.appendChild(el("title", {}, tip));
     svg.appendChild(circle);
     if (showInner) {
-      const lbl = pin.name ? pin.name.slice(0, 4) : pin.key;
+      const fontSize = Math.max(8, ballR * 0.75);
+      const lbl = labelWidth(pin.name || "", fontSize) <= ballR * 2 - 1 && pin.name ? pin.name : pin.key;
       svg.appendChild(el("text", {
         x: px, y: py + 2.8, "text-anchor": "middle",
-        "font-size": Math.max(6.8, ballR * 0.72),
+        "font-size": fontSize, style: pin.group === "nc" ? "fill:currentColor" : undefined,
         class: "agviz-bga-lbl",
       }, lbl));
     }
   }
 
+  const caption = `${spec.displayName} (${spec.rows}×${spec.cols}) · ${spec.bodyW}×${spec.bodyH} mm · Pitch ${spec.pitch} mm · ${isEnglish ? "Top View" : "俯视图"}`;
   svg.appendChild(el("text", {
-    x: bx + bodyW / 2, y: viewH - 10, "text-anchor": "middle", class: "agviz-dim-text",
-  }, `${spec.displayName} (${spec.rows}×${spec.cols}) · ${spec.bodyW}×${spec.bodyH} mm · Pitch ${spec.pitch} mm · ${isEnglish ? "Top View" : "俯视图"}`));
+    x: bx + bodyW / 2, y: viewH - 10, "text-anchor": "middle", class: "agviz-dim-text", "data-tip": caption,
+  }, fitLabel(caption, viewW - 18, 10)));
 
   return {
     svg,

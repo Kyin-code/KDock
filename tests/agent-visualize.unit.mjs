@@ -198,3 +198,184 @@ assert.throws(()=>buildPinoutLayout({package:"DIP-8",pins:[{pin:1},{pin:1}]}));
 assert.throws(()=>buildPinoutLayout({package:"BGA-64",pins:{"1":"X",A1:"Y"}}));
 assert.throws(()=>buildPinoutLayout({package:"DIP-8",pins:{"9":"X"}}));
 assert.equal(buildPinoutLayout({package:"DIP-8",pins:["CLK"]}).spec.missing,7);
+
+// 7. Mixed scripts, narrow viewport and dense/unsorted samples.
+import { fitLabel, labelWidth, layoutTicks, indexSamples, nearestSample } from "../src/agent-visualize-layout.js";
+import { renderVisualization } from "../src/agent-visualize.js";
+import { serializeSvgForExport } from "../src/agent-visualize-svg.js";
+
+const longName = "电压通道🔋_CLK_OUT_123456789".repeat(4);
+assert.ok(labelWidth(fitLabel(longName, 84)) <= 84);
+assert.equal(fitLabel("A🔋B", 22), "A…");
+for (const width of [300, 480, 720, 1920, 3840]) {
+  const ticks = layoutTicks(Array.from({ length: 61 }, (_, i) => ({ label: longName + i, x: i * width / 60 })), 0, width);
+  assert.ok(ticks.length >= 2);
+  assert.equal(ticks[0].label, longName + 0);
+  assert.equal(ticks.at(-1).label, longName + 60);
+  ticks.forEach((tick, i) => {
+    assert.ok(tick.start >= 0 && tick.end <= width);
+    if (i) assert.ok(ticks[i - 1].end + 8 <= tick.start);
+  });
+}
+const samples = indexSamples([[20, 11], [2, 15], [2, 3], [6, 0]]);
+assert.equal(nearestSample(samples, 3, 4).index, 2);
+assert.equal(nearestSample(samples, 2, 14).index, 1);
+assert.equal(nearestSample([], 10, 7), null);
+
+// 8. Exercise the actual drawing and interaction code without a browser.
+class Element {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.attrs = new Map();
+    this.dataset = {};
+    this.style = {};
+    this.events = {};
+    this.classList = { add() {}, toggle() {} };
+    this.offsetWidth = 128;
+    this.offsetHeight = 32;
+    this.clientWidth = 480;
+  }
+  setAttribute(k, v) { this.attrs.set(k, String(v)); }
+  getAttribute(k) { return this.attrs.get(k) ?? null; }
+  removeAttribute(k) { this.attrs.delete(k); }
+  append(...nodes) { nodes.forEach(n => this.appendChild(n)); }
+  appendChild(n) { n.remove(); this.children.push(n); n.parentNode = this; return n; }
+  insertBefore(n) { this.children.unshift(n); n.parentNode = this; }
+  replaceChildren() { this.children = []; }
+  remove() {
+    if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(n => n !== this);
+    this.parentNode = null;
+  }
+  addEventListener(k, fn) { this.events[k] = fn; }
+  contains(n) { return n === this || this.children.some(c => c.contains(n)); }
+  matches(selector) {
+    if (selector.startsWith("[")) return this.attrs.has(selector.slice(1, -1));
+    if (selector.startsWith(".")) return (this.className || this.attrs.get("class") || "").split(" ").includes(selector.slice(1));
+    return this.tag === selector;
+  }
+  closest(selector) { return this.matches(selector) ? this : this.parentNode?.closest(selector); }
+  querySelectorAll(selector) {
+    return this.children.flatMap(c => [...(c.matches(selector) ? [c] : []), ...c.querySelectorAll(selector)]);
+  }
+  find(selector) {
+    const node = this.querySelectorAll(selector)[0];
+    assert.ok(node, selector + " missing " + (this.querySelectorAll(".agviz-error")[0]?.textContent || ""));
+    return node;
+  }
+  cloneNode() {
+    const copy = new Element(this.tag);
+    copy.attrs = new Map(this.attrs);
+    copy.textContent = this.textContent;
+    copy.append(...this.children.map(c => c.cloneNode()));
+    return copy;
+  }
+  getBoundingClientRect() { return { left: 0, top: 0, right: 480, bottom: 260, width: 480, height: 260 }; }
+  getScreenCTM() { return { inverse: () => ({ a: 1 }) }; }
+}
+globalThis.document = {
+  documentElement: { dataset: { theme: "system", resolvedTheme: "light" } },
+  createElement: name => new Element(name),
+  createElementNS: (_, name) => new Element(name),
+  createTextNode: text => Object.assign(new Element("#text"), { textContent: text }),
+};
+globalThis.DOMPoint = class {
+  constructor(x, y) { Object.assign(this, { x, y }); }
+  matrixTransform() { return this; }
+};
+globalThis.XMLSerializer = class { serializeToString(node) { return node; } };
+assert.equal(color("palette:5"), color("palette:5", true));
+document.documentElement.dataset.resolvedTheme = "dark";
+assert.equal(color("palette:5"), color("palette:5", false));
+
+function draw(config, width = 480) {
+  const mount = new Element("div");
+  mount.clientWidth = width;
+  renderVisualization(mount, config);
+  const svg = mount.find("svg");
+  const stage = mount.find(".agviz-stage");
+  const tip = mount.find(".agviz-tip");
+  return { mount, svg, stage, tip };
+}
+// A non-zero span below 1e-9 still occupies the full plot. Compare actual
+// geometry against both rendered axes, then inspect the endpoint's exact tip.
+for (const end of [1e-10, 1e-14, 1e-18]) {
+  const micro = draw({
+    type: "line", aspect: "equal", x_unit: "s", y_unit: "V",
+    series: [{ name: "ADC", points: [[0, 0], [end, end]] }],
+  });
+  const [origin, last] = micro.svg.querySelectorAll("circle");
+  const [vertical, horizontal] = micro.svg.querySelectorAll(".agviz-axis");
+  const attr = (node, key) => Number(node.getAttribute(key));
+  assert.ok(Math.abs(attr(origin, "cx") - attr(horizontal, "x1")) < 1e-6);
+  assert.ok(Math.abs(attr(origin, "cy") - attr(vertical, "y2")) < 1e-6);
+  assert.ok(Math.abs(attr(last, "cx") - attr(horizontal, "x2")) < 1e-6);
+  assert.ok(Math.abs(attr(last, "cy") - attr(vertical, "y1")) < 1e-6);
+  assert.ok(attr(last, "cx") - attr(origin, "cx") > 100);
+  for (const cls of [".agviz-xtick", ".agviz-ytick"]) {
+    const values = micro.svg.querySelectorAll(cls).map(t => Number(t.textContent));
+    assert.ok(values.includes(0) && values.includes(end));
+    assert.equal(new Set(values).size, values.length);
+  }
+  micro.stage.events.pointermove({ target: last, clientX: attr(last, "cx"), clientY: attr(last, "cy") });
+  assert.equal(micro.tip.textContent, end + "s · ADC: " + end + "V");
+  const equal = computePlotBox({
+    width: 610, height: 310, hasExplicitHeight: true, compact: false, numericX: true,
+    xDomain: [0, 2 * end, end], yDomain: [0, end, end / 2], equalAspect: true,
+  });
+  assert.ok(Math.abs(equal.plotW / equal.plotH - 2) < 1e-8);
+}
+const graph = draw({
+  type: "line", x: Array.from({ length: 144 }, (_, i) => longName + i),
+  series: [{ name: "ADC", values: Array(144).fill(3.14159265) }], y_unit: "V", y_label: longName,
+});
+assert.equal(graph.svg.querySelectorAll(".agviz-mark").length, 0);
+graph.stage.events.pointermove({ target: graph.svg, clientX: 230, clientY: 102 });
+assert.match(graph.tip.textContent, /ADC: 3\.14159265V/);
+assert.equal(graph.tip.hidden, false);
+graph.svg.setAttribute("style", "width:300%;max-height:none;fill:#abc;stroke:currentColor");
+const snapshot = serializeSvgForExport(graph.svg);
+assert.equal(snapshot.getAttribute("style"), "fill:#abc;stroke:currentColor");
+assert.equal(snapshot.getAttribute("width"), "480");
+assert.equal(snapshot.querySelectorAll("[data-agviz-overlay]").length, 0);
+assert.equal(graph.svg.querySelectorAll("[data-agviz-overlay]").length, 1);
+graph.stage.events.scroll();
+assert.equal(graph.tip.hidden, true);
+const buttons = graph.mount.querySelectorAll("button");
+buttons[2].onclick();
+assert.equal(graph.svg.style.width, "125%");
+graph.stage.scrollLeft = 110;
+graph.stage.scrollTop = 80;
+buttons[1].onclick();
+assert.equal(graph.svg.style.width, "100%");
+assert.equal(graph.stage.scrollLeft + graph.stage.scrollTop, 0);
+
+for (const width of [300, 480, 3840]) {
+  const one = draw({ type: "line", series: [{ points: [["left", 4], ["right", 6]], show_dots: false }] }, width);
+  assert.ok(one.svg.find(".agviz-line").getAttribute("d").startsWith("M"));
+  assert.equal(one.svg.querySelectorAll(".agviz-mark").length, 0);
+  const { svg } = draw({ type: "scatter", show_labels: true, series: [{ points: [[1, 2, longName], [1, 2, longName], [1, 2, longName]] }] }, width);
+  assert.ok(svg.querySelectorAll(".agviz-pt-label").length < 3);
+  const ic = draw({ type: "package", package: "LQFP-144", pins: [longName], chip_label: longName }, width);
+  const rightDim = ic.svg.querySelectorAll(".agviz-dim-text").find(el => el.getAttribute("transform")?.startsWith("rotate(90"));
+  const frameWidth = Number(ic.svg.getAttribute("viewBox").split(" ")[2]);
+  assert.ok(frameWidth - Number(rightDim.getAttribute("x")) >= 11);
+  const lead = ic.svg.find(".agviz-pin-lead");
+  ic.stage.events.pointermove({ target: lead, clientX: 22, clientY: 90 });
+  assert.ok(ic.tip.textContent.includes(longName) && ic.tip.textContent.includes(" mm"));
+  assert.equal(ic.svg.find("[data-agviz-overlay]").children.length, 2);
+  assert.equal(ic.svg.querySelectorAll(".agviz-pin-lead").length, 144);
+  assert.ok(ic.svg.find(".agviz-ic-title").textContent.endsWith("…"));
+  const grid = draw({ type: "pinout", package: "BGA-64", pins: [longName] }, width);
+  assert.equal(grid.svg.find(".agviz-bga-lbl").textContent, "A1");
+  const wave = draw({ type: "timing", signals: [{ name: longName, wave: "P..=..", data: [longName] }] }, width);
+  assert.match(wave.svg.find(".agviz-timing-trace").getAttribute("data-tip"), /↑/);
+  assert.ok(wave.svg.find(".agviz-timing-name").textContent.endsWith("…"));
+  const reg = draw({ type: "register", bits: 32, fields: [{ bit: 0, name: longName, reset: 0 }] }, width);
+  assert.ok(reg.svg.querySelectorAll("[data-tip]").some(el => el.getAttribute("data-tip").includes("Reset=0")));
+  assert.ok(parseInt(reg.svg.style.minWidth, 10) >= 352);
+}
+delete globalThis.document;
+delete globalThis.DOMPoint;
+delete globalThis.XMLSerializer;
+console.log("Responsive SVG, labels, hardware, exact hover values, zoom and export passed");
