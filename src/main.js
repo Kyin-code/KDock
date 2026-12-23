@@ -37,8 +37,10 @@ import { isWebBrowserUrl, normalizeBrowserUrl } from "./browser-url.js";
 import { bindAgentResize, captureAgentChatAnchor, restoreAgentChatAnchor } from "./agent-layout.js";
 import { agentRunPresentation, pendingBatchText } from "./agent-pending.js";
 import { bindAdbControls, showAdbPage } from "./adb-pages.js";
+import { adbAccess, assertAdbResult, createAdbReady } from "./adb-pages.js";
 import { createAdbMirrorCoordinator } from "./adb-mirror-guard.js";
 import { executeMainUpgrade } from "./upgrade-binding.js";
+import { createFilesContextGuard, createTftpServerController } from "./files-guard.js";
 import { findAdbConnectService, normalizeAdbAddress, pairGuidFromText, parseAdbMdns } from "./adb-wireless.js";
 import { logNumberColumnWidth } from "./log-gutter.js";
 import { createAsciiHistory, loadAsciiHistory, saveAsciiHistory } from "./ascii-history.js";
@@ -1037,13 +1039,13 @@ function lineRows(e, prevEntry = null) {
   }).join("");
 }
 
-/** 序号开关统一走这里：存本机、两个页面的勾选框同步、所有日志容器的列跟着显隐、文件列表重画 */
+/** 传输/日志序号开关（独立于文件管理页的 #fl-no） */
 function logNoSet(on, silent) {
   localStorage.setItem("kdock_show_no", on ? "1" : "0");
-  for (const id of ["show-no", "fl-no"]) { const c = $(id); if (c) c.checked = on; }
+  const c = $("show-no");
+  if (c) c.checked = on;
   for (const el of document.querySelectorAll(".lognum")) el.classList.toggle("with-no", on);
-  if ($("rx")) redrawRx();
-  if (!silent && $("fl-items")) flList();
+  if (!silent && $("rx")) redrawRx();
 }
 
 function rxSelectionActive() {
@@ -1461,6 +1463,7 @@ async function doOpen() {
             profile: endpoint,
             remember: rememberSsh,
           });
+          ctrl.onAuthReady(sid, openedEpoch);
         }
       } catch (_) { /* history is best-effort; connection stays usable */ }
     }
@@ -1552,7 +1555,7 @@ function currentLoopDraft() {
     payload: $("tx")?.value || "",
     txMode: txMode(),
     lineEnding: $("line-ending")?.value || "crlf",
-    intervalMs: Math.max(10, Number($("loop-ms")?.value) || 1000),
+    intervalMs: Math.max(1, Math.round(Number($("loop-ms")?.value) || 1000)),
   };
 }
 function notifyLoopDraftChanged() {
@@ -1562,14 +1565,27 @@ function paintLoopBar(st) {
   const bar = $("tx-loop-bar");
   const txt = $("tx-loop-txt");
   const applyBtn = $("tx-loop-apply");
+  const stopBtn = $("tx-loop-stop");
+  const stopFailed = !!st?.stopFailed;
   if ($("loop")) $("loop").checked = !!st?.active;
-  if (bar) bar.hidden = !st?.active;
-  if (txt && st?.active) {
-    const modeTag = st.txMode === "hex" ? "HEX" : `TXT`;
-    txt.textContent = st.dirty
-      ? `${en("循环发送中（已锁定原报文）")} · ${st.intervalMs}ms · ${modeTag}`
-      : `${en("循环中")} ${st.intervalMs}ms · ${modeTag}`;
+  if (bar) bar.hidden = !st?.active && !stopFailed;
+  if (txt) {
+    if (stopFailed) {
+      txt.textContent = `${en("定时发送停止失败，请重试停止")}${st?.error ? `：${st.error}` : ""}`;
+      txt.title = st?.error || "";
+    } else if (st?.active) {
+      const modeTag = st.txMode === "hex" ? "HEX" : "TXT";
+      const engineTag = st.engine === "native" ? ` · ${en("高精度")}` : "";
+      const countTag = st.sent > 0 ? ` · ${st.sent} ${en("次")}` : "";
+      txt.textContent = st.dirty
+        ? `${en("循环发送中（已锁定原报文）")} · ${st.intervalMs}ms · ${modeTag}${engineTag}${countTag}`
+        : `${en("循环中")} ${st.intervalMs}ms · ${modeTag}${engineTag}${countTag}`;
+      txt.title = st.skippedIntervals > 0
+        ? `${en("已跳过超时周期")} ${st.skippedIntervals}`
+        : "";
+    }
   }
+  if (stopBtn) stopBtn.textContent = en(stopFailed ? "重试停止" : "停止");
   if (applyBtn) applyBtn.hidden = !st?.active || !st?.dirty;
   refreshTransferPills();
 }
@@ -1740,7 +1756,7 @@ function stopLoop() {
     loopTimer = null;
   }
   if ($("loop")) $("loop").checked = false;
-  paintLoopBar({ active: false, dirty: false });
+  paintLoopBar(xferLoopCtrl ? xferLoopCtrl.state() : { active: false, dirty: false });
 }
 function toggleLoop() {
   const want = !!$("loop")?.checked;
@@ -1765,6 +1781,7 @@ function toggleLoop() {
       if ($("loop")) $("loop").checked = false;
       if (res.reason === "invalid-hex") toast(`${en("HEX 格式有误：")}${res.error || draft.payload}`, true);
       else if (res.reason === "disconnected") toast(en("请先连接后再开启循环发送"), true);
+      else if (res.reason === "stop-failed") toast(en("上一轮定时发送停止失败，请先重试停止"), true);
       else toast(en("没有可发送的内容"));
       return;
     }
@@ -1781,6 +1798,7 @@ function applyLoopDraft() {
   });
   if (!res.ok) {
     if (res.reason === "invalid-hex") toast(`${en("HEX 格式有误：")}${res.error || draft.payload}`, true);
+    else if (res.reason === "stop-failed") toast(en("上一轮定时发送停止失败，请先重试停止"), true);
     else if (res.reason === "empty") toast(en("没有可发送的内容"));
     return;
   }
@@ -2137,50 +2155,180 @@ function joinPath(dir, name) {
 }
 
 let flLastMainConnected = false;
+let flSelectedName = "";
+let flEmptyMessage = "未连接";
+const FL_NO_KEY = "kdock_fl_no";
+const flCtxGuard = createFilesContextGuard();
+const flNoOn = () => localStorage.getItem(FL_NO_KEY) === "1";
+function flNoSet(on) {
+  localStorage.setItem(FL_NO_KEY, on ? "1" : "0");
+  if ($("fl-no")) $("fl-no").checked = !!on;
+  flRenderItems();
+}
+function flFormatBytes(n) {
+  const v = Number(n);
+  if (!Number.isFinite(v) || v < 0) return "—";
+  if (v < 1024) return `${v} B`;
+  if (v < 1024 * 1024) return `${(v / 1024).toFixed(1)} KB`;
+  if (v < 1024 * 1024 * 1024) return `${(v / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(v / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+function flReadNetDraft() {
+  return {
+    netId: flNetId,
+    proto: flNetProto(),
+    host: $("fl-net-host")?.value.trim() || "",
+    port: flNetPort(),
+    user: $("fl-net-user")?.value.trim() || "",
+  };
+}
+function flCurrentTargetLabel() {
+  const m = $("fl-mode")?.value || "serial";
+  if (FL_NET_MODES.includes(m)) {
+    const bound = flCtxGuard.boundNetTarget();
+    if (bound && bound.netId === flNetId) return bound.label;
+    const h = $("fl-net-host")?.value.trim() || "";
+    return `${m.toUpperCase()} ${h}:${flNetPort()}`;
+  }
+  return m === "serial" ? ($("fl-ports")?.value || "Serial") : `TCP ${$("fl-host")?.value.trim() || ""}:${$("fl-port")?.value || ""}`;
+}
+function flCurrentCtx() {
+  return { mode: $("fl-mode")?.value || "serial", netId: flNetId };
+}
+function flResetFileView(msg = "未连接", { invalidate = true } = {}) {
+  const g = invalidate ? flCtxGuard.invalidateConnection() : flCtxGuard.connGen;
+  flEntries = [];
+  flSelectedName = "";
+  flDirOf = "";
+  flEmptyMessage = msg;
+  flRenderItems();
+  flSyncButtons();
+  return g;
+}
+function flSelectName(name, { scroll = false } = {}) {
+  flSelectedName = name || "";
+  const list = $("fl-items");
+  if (list) {
+    list.dataset.value = flSelectedName;
+    let activeRow = null;
+    for (const row of list.querySelectorAll(".fl-row")) {
+      const active = row.dataset.name === flSelectedName;
+      row.classList.toggle("selected", active);
+      row.setAttribute("aria-selected", String(active));
+      if (active) activeRow = row;
+    }
+    if (activeRow) {
+      list.setAttribute("aria-activedescendant", activeRow.id);
+      if (scroll && typeof activeRow.scrollIntoView === "function") {
+        activeRow.scrollIntoView({ block: "nearest" });
+      }
+    } else {
+      list.removeAttribute("aria-activedescendant");
+    }
+  }
+  flSyncButtons();
+}
+function flRenderItems() {
+  const list = $("fl-items");
+  if (!list) return;
+  list.textContent = "";
+  if (!flEntries.length) {
+    flSelectedName = "";
+    list.dataset.value = "";
+    list.removeAttribute("aria-activedescendant");
+    const empty = document.createElement("div");
+    empty.className = "fl-empty";
+    empty.textContent = en(flEmptyMessage);
+    list.appendChild(empty);
+    return;
+  }
+  if (!flEntries.some((x) => x.name === flSelectedName)) flSelectedName = flEntries[0].name;
+  list.dataset.value = flSelectedName;
+  const showNo = flNoOn();
+  const frag = document.createDocumentFragment();
+  let activeId = "";
+  flEntries.forEach((it, idx) => {
+    const row = document.createElement("div");
+    const isSel = it.name === flSelectedName;
+    row.id = `fl-opt-${idx}`;
+    if (isSel) activeId = row.id;
+    row.className = "fl-row" + (isSel ? " selected" : "");
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", String(isSel));
+    row.dataset.name = it.name;
+    if (it.is_dir) row.dataset.dir = "1";
+    if (showNo) {
+      const no = document.createElement("span");
+      no.className = "fl-col-no";
+      no.textContent = String(idx + 1);
+      row.appendChild(no);
+    }
+    const badge = document.createElement("span");
+    badge.className = "fl-badge " + (it.is_dir ? "is-dir" : "is-file");
+    badge.textContent = it.is_dir ? "DIR" : "FILE";
+    const nameEl = document.createElement("span");
+    nameEl.className = "fl-col-name";
+    nameEl.textContent = it.name;
+    nameEl.title = it.name;
+    const sizeEl = document.createElement("span");
+    sizeEl.className = "fl-col-size";
+    sizeEl.textContent = it.is_dir ? "—" : flFormatBytes(it.size);
+    if (!it.is_dir && Number.isFinite(Number(it.size))) sizeEl.title = `${it.size} B`;
+    row.append(badge, nameEl, sizeEl);
+    if (it.mtime) {
+      const timeEl = document.createElement("span");
+      timeEl.className = "fl-col-time";
+      timeEl.textContent = String(it.mtime);
+      row.appendChild(timeEl);
+    }
+    row.onclick = () => flSelectName(it.name);
+    row.ondblclick = () => { flSelectName(it.name); void flPull(); };
+    frag.appendChild(row);
+  });
+  list.appendChild(frag);
+  if (activeId) list.setAttribute("aria-activedescendant", activeId);
+  else list.removeAttribute("aria-activedescendant");
+}
 function flSyncButtons(mainConnected) {
   if (typeof mainConnected === "boolean") flLastMainConnected = mainConnected;
   const isNet = !!($("fl-mode") && flIsNet());
   const netOn = isNet && !!flNetId;
   const connected = isNet ? netOn : flLastMainConnected;
-  const sel = $("fl-items");
-  if (sel && !connected && !flEntries.length && (!sel.options.length || (sel.options.length === 1 && !sel.options[0].value))) {
-    sel.innerHTML = '<option value="">' + en("未连接") + '</option>';
+  if (!connected && !flEntries.length && flEmptyMessage !== "（读不到）") {
+    flEmptyMessage = "未连接";
+    flRenderItems();
   }
   if ($("fl-reconnect")) $("fl-reconnect").hidden = connected;
   if ($("fl-list")) $("fl-list").classList.toggle("primary", connected);
   if ($("fl-mkdir")) $("fl-mkdir").disabled = !netOn;
-  if ($("fl-del")) $("fl-del").disabled = !netOn || !(sel && sel.value);
+  if ($("fl-del")) $("fl-del").disabled = !netOn || !flSelectedName;
 }
 
 async function flList() {
   const dir = $("fl-dir").value.trim() || "/";
-  const my = ++flSeq;
+  const expectedMode = $("fl-mode")?.value || "serial";
+  const expectedNetId = flNetId;
+  const ticket = flCtxGuard.nextListSeq();
   flState("读取目录 ...");
   try {
     // 网络盘（FTP/FTPS）用 netfs 那套；串口 / TCP 服务通道还是走设备的 cshell / 6666 服务
-    const items = flIsNet() ? await flListNet(dir) : await invoke("device_list", { path: dir });
-    if (my !== flSeq) return;          // 已经有更新的请求了，别拿旧结果覆盖
+    const items = FL_NET_MODES.includes(expectedMode)
+      ? await flListNet(dir, expectedNetId)
+      : await invoke("device_list", { path: dir });
+    if (!flCtxGuard.isListCurrent(ticket, $("fl-mode")?.value || "serial", flNetId, expectedMode, expectedNetId)) return;
     flEntries = items;
     flDirOf = dir;
-    const sel = $("fl-items");
-    sel.innerHTML = "";
-    let idx = 1;
-    for (const it of items) {
-      const o = document.createElement("option");
-      o.value = it.name;
-      if (it.is_dir) o.dataset.dir = "1";
-      const noTxt = logNoOn() ? String(idx++).padStart(3) + "  " : "";      // 左边序号（跟日志同一开关）
-      o.textContent = `${noTxt}${it.is_dir ? "DIR " : "FILE"}   ${String(it.size).padStart(10)}   ${it.name}`;
-      sel.appendChild(o);
-    }
-    if (!items.length) sel.innerHTML = '<option value="">' + en("（空目录）") + '</option>';
-    else sel.selectedIndex = 0;      // 动态塞进去的 option 不会自动选中第一项
+    flEmptyMessage = "（空目录）";
+    flSelectedName = items.length ? items[0].name : "";
+    flRenderItems();
     flSyncButtons();
     flState(`${items.length} ${en("项")}`);
   } catch (e) {
-    if (my !== flSeq) return;
+    if (!flCtxGuard.isListCurrent(ticket, $("fl-mode")?.value || "serial", flNetId, expectedMode, expectedNetId)) return;
     flEntries = [];
-    $("fl-items").innerHTML = '<option value="">' + en("（读不到）") + '</option>';
+    flSelectedName = "";
+    flEmptyMessage = "（读不到）";
+    flRenderItems();
     flSyncButtons();
     flState("失败: " + e, "err");
     toast(String(e), true);
@@ -2188,7 +2336,7 @@ async function flList() {
 }
 
 async function flPull() {
-  const name = $("fl-items").value;
+  const name = flSelectedName;
   if (!name) {
     toast("先在列表里选一个文件（双击也能取）");
     return;
@@ -2200,9 +2348,13 @@ async function flPull() {
     flList();
     return;
   }
+  const snap = flCtxGuard.capture({ ...flCurrentCtx(), dir, targetLabel: flCurrentTargetLabel() });
   const path = joinPath(dir, name);
   const fname = name.replace(/\/+$/, "");
   const saveDir = $("fl-save-dir").value.trim();
+  const tftpHostSnap = snap.mode === "tftp" ? ($("fl-net-host")?.value.trim() || "") : null;
+  const tftpPortSnap = flNetPort();
+  const tftpLocalSnap = $("fl-iface") ? $("fl-iface").value || null : null;
   let save = joinFile(saveDir, fname);
   try {
     const picked = await dlgSave({
@@ -2216,26 +2368,33 @@ async function flPull() {
   } catch (e) {
     void notify({ level: "warn", title: en("文件管理"), message: String(e), duration: 4000, dedupeKey: "fl-save-dlg" });
   }
+  if (!flCtxGuard.matches(snap, flCurrentCtx())) {
+    const msg = en("文件连接或模式已变更，下载已取消");
+    flState(msg, "err");
+    toast(msg, true);
+    return;
+  }
   localStorage.setItem("kdock_save_dir", $("fl-save-dir").value.trim());
   flState(`传输中 ... ${path}`);
   try {
     let r;
-    if (flIsNet()) {
+    if (FL_NET_MODES.includes(snap.mode)) {
       // FTP 走 RETR；TFTP 走 RRQ（后端按 tftp_host 有没有值来分）
-      const h = $("fl-net-host").value.trim();
       r = await invoke("netfs_get", {
-        id: flNetId, path, saveTo: save,
-        tftpHost: flNetProto() === "tftp" ? h : null,
-        tftpPort: flNetPort(),
-        tftpLocal: $("fl-iface") ? $("fl-iface").value || null : null,
+        id: snap.netId, path, saveTo: save,
+        tftpHost: tftpHostSnap,
+        tftpPort: tftpPortSnap,
+        tftpLocal: tftpLocalSnap,
       });
     } else {
       r = await invoke("device_pull", { path, saveTo: save });
     }
+    if (!flCtxGuard.matches(snap, flCurrentCtx())) return;
     flState(`已保存到 ${save}   ${r.bytes} B   crc32=${hex8(r.crc32)}`, "ok");
     toast(`已保存到 ${save}（${r.bytes} B）`, false);
     void notify({ level: "success", title: en("文件管理"), message: `${save} (${r.bytes} B · CRC32 ${hex8(r.crc32)})`, duration: 3600, dedupeKey: "fl-xfer" });
   } catch (e) {
+    if (!flCtxGuard.matches(snap, flCurrentCtx())) return;
     flState("失败: " + e, "err");
     toast(String(e), true);
   }
@@ -2256,9 +2415,9 @@ function flNetPort() {
 }
 
 /** 列目录：网络盘走 netfs_list，返回同样的 {name,size,is_dir} */
-async function flListNet(dir) {
-  if (!flNetId) throw new Error(en("先点「连接」（FTP/FTPS 要登录；TFTP 只是记一下地址）"));
-  const items = await invoke("netfs_list", { id: flNetId, path: dir });
+async function flListNet(dir, netId = flNetId) {
+  if (!netId) throw new Error(en("先点「连接」（FTP/FTPS 要登录；TFTP 只是记一下地址）"));
+  const items = await invoke("netfs_list", { id: netId, path: dir });
   return items.map((x) => ({
     name: x.name,
     size: x.size,
@@ -2276,62 +2435,90 @@ async function flOpenNet() {
   const proto = flNetProto();
   const label = en("连接") + " " + proto.toUpperCase();
   flState(label + " …");
+  let openGen = 0;
   try {
     if (flNetId) await flCloseNet(true);
-    const r = await invoke("netfs_open", {
+    else flResetFileView("未连接");
+    openGen = flCtxGuard.connGen;
+    const openTarget = Object.freeze({
       proto,
       host: $("fl-net-host").value.trim(),
       port: flNetPort(),
       user: $("fl-net-user").value.trim(),
+    });
+    const rawPortDraft = $("fl-net-port").value.trim();
+    if ($("fl-mode").value !== openTarget.proto) return;
+    const r = await invoke("netfs_open", {
+      proto: openTarget.proto,
+      host: openTarget.host,
+      port: openTarget.port,
+      user: openTarget.user,
       password: $("fl-net-pass").value,
       insecure: !!($("fl-net-insecure") && $("fl-net-insecure").checked),
       localAddr: $("fl-iface") ? $("fl-iface").value || null : null,
     });
-    flNetId = Number(r.id) || 0;
+    const newId = Number(r.id) || 0;
+    if (!flCtxGuard.isCurrentGen(openGen) || $("fl-mode").value !== openTarget.proto) {
+      if (newId) await invoke("netfs_close", { id: newId }).catch(() => {});
+      return;
+    }
+    flNetId = newId;
+    flCtxGuard.bindNetTarget(newId, openTarget);
     flState(`${r.label}  ${r.note || ""}`, "ok");
     void notify({ level: "success", title: en("文件管理"), message: `${r.label}${r.note ? " (" + r.note + ")" : ""}`, duration: 3200, dedupeKey: "fl-net" });
-    localStorage.setItem("kdock_fl_net", JSON.stringify({
-      proto, host: $("fl-net-host").value.trim(), port: $("fl-net-port").value.trim(),
-      user: $("fl-net-user").value.trim(),
-    }));
-    if (proto === "tftp") {
-      $("fl-items").innerHTML = '<option value="">' + en("（TFTP 没有列表：直接填路径取/送）") + '</option>';
+    try {
+      localStorage.setItem("kdock_fl_net", JSON.stringify({
+        proto: openTarget.proto, host: openTarget.host, port: rawPortDraft, user: openTarget.user,
+      }));
+    } catch (_) {}
+    if (openTarget.proto === "tftp") {
       flEntries = [];
+      flSelectedName = "";
+      flEmptyMessage = "（TFTP 没有列表：直接填路径取/送）";
+      flRenderItems();
     } else {
       if (!$("fl-dir").value.trim()) $("fl-dir").value = "/";
       flList();
     }
   } catch (e) {
-    flNetId = 0;
-    flState(en("失败: ") + e, "err");
-    toast(String(e), true);
+    if (!openGen || flCtxGuard.isCurrentGen(openGen)) {
+      flNetId = 0;
+      flState(en("失败: ") + e, "err");
+      toast(String(e), true);
+    }
   } finally {
     flNetOpening = false;
     void refreshStats();
   }
 }
 
-async function flCloseNet(silent) {
-  if (flNetId) {
-    const oldId = flNetId;
-    flNetId = 0;
-    await invoke("netfs_close", { id: oldId }).catch(() => {});
-    if (!silent) void notify({ level: "info", title: en("文件管理"), message: `${flNetProto().toUpperCase()} #${oldId}`, duration: 2600, dedupeKey: "fl-net" });
-  }
-  flState(en("未连接"));
-  flEntries = [];
-  flSyncButtons();
-  if (!silent) void refreshStats();
+async function flCloseNet(silent, emptyMsg = "未连接") {
+  const oldId = flNetId;
+  const oldProto = flCtxGuard.boundNetTarget()?.proto || flNetProto();
+  await flCtxGuard.closeSession({
+    netId: oldId,
+    onSyncClear: () => {
+      flNetId = 0;
+      flResetFileView(emptyMsg, { invalidate: false });
+      flState(en("未连接"));
+    },
+    closeRemote: (id) => invoke("netfs_close", { id }).catch(() => {}),
+    onAfterClose: () => {
+      if (!silent) {
+        if (oldId) void notify({ level: "info", title: en("文件管理"), message: `${oldProto.toUpperCase()} #${oldId}`, duration: 2600, dedupeKey: "fl-net" });
+        void refreshStats();
+      }
+    },
+  });
 }
 
-/** 内置 TFTP 服务端：把本机当 TFTP 服务器（设备来取固件 / 把日志写回来） */
-let tftpSrvOn = false;
-function tftpSrvState(text, cls) {
+/** 内置 TFTP 服务端：把本机当 TFTP 服务器（冻结快照确认 + 串行启停 + 防状态脱节） */
+function tftpSrvState(text, cls, runningFlag = false) {
   const d = $("fl-tftp-state");
-  if (d) { d.textContent = en(text); d.className = "dot" + (cls ? " " + cls : ""); }
+  if (d) { d.textContent = text; d.className = "dot" + (cls ? " " + cls : ""); }
   const b = $("fl-tftp-go"), s = $("fl-tftp-stop");
-  if (b) b.disabled = tftpSrvOn;
-  if (s) s.disabled = !tftpSrvOn;
+  if (b) b.disabled = !!runningFlag;
+  if (s) s.disabled = !runningFlag;
 }
 function tftpSrvLog(text) {
   const box = $("fl-tftp-log");
@@ -2340,35 +2527,37 @@ function tftpSrvLog(text) {
   if (box.textContent.length > 40000) box.textContent = box.textContent.slice(-30000);
   box.scrollTop = box.scrollHeight;
 }
-async function tftpSrvStart() {
-  const root = $("fl-tftp-root").value.trim();
-  if (!root) { toast(en("先选一个 TFTP 根目录")); return; }
-  try {
-    const r = await invoke("tftp_server_start", {
-      root, port: Number($("fl-tftp-port").value) || 69,
-      allowWrite: !!($("fl-tftp-write") && $("fl-tftp-write").checked),
-    });
-    tftpSrvOn = true;
-    localStorage.setItem("kdock_tftp", JSON.stringify({ root, port: r.port, write: !!$("fl-tftp-write").checked }));
-    tftpSrvState(`已启动 · UDP ${r.port} · ${r.root}`, "ok");
-    tftpSrvLog(`UDP ${r.port} · ${r.root}`);
-    void notify({ level: "success", title: "TFTP", message: `UDP ${r.port} · ${r.root}`, duration: 3200, dedupeKey: "fl-tftp" });
-  } catch (e) {
-    tftpSrvOn = false;
-    tftpSrvState(en("启动失败: ") + e, "err");
-    toast(String(e));
+function flSyncTftpWriteWarn(show) {
+  if ($("fl-tftp-write-warn")) {
+    $("fl-tftp-write-warn").hidden = typeof show === "boolean"
+      ? !show
+      : !($("fl-tftp-write") && $("fl-tftp-write").checked);
   }
 }
-async function tftpSrvStop() {
-  await invoke("tftp_server_stop").catch(() => {});
-  tftpSrvOn = false;
-  tftpSrvState("未启动");
-}
+const tftpSrvCtrl = createTftpServerController({
+  invoke,
+  confirm: (...args) => agConfirm(...args),
+  readSnapshot: () => ({
+    root: $("fl-tftp-root")?.value || "",
+    port: Number($("fl-tftp-port")?.value) || 69,
+    allowWrite: Boolean($("fl-tftp-write")?.checked),
+  }),
+  onState: tftpSrvState,
+  onLog: tftpSrvLog,
+  onWarnSync: flSyncTftpWriteWarn,
+  onPersist: (cfg) => localStorage.setItem("kdock_tftp", JSON.stringify(cfg)),
+  onToast: (msg, isErr) => toast(msg, !!isErr),
+  onNotify: (n) => void notify(n),
+  en: (t, values) => en(t, values),
+});
+const tftpSrvStart = () => tftpSrvCtrl.start();
+const tftpSrvStop = () => tftpSrvCtrl.stop();
 
 /** 连接/断开：串口/TCP 走主连接，网络盘走 netfs */
 async function flConnect() {
   const m = $("fl-mode").value;
   if (FL_NET_MODES.includes(m)) return flOpenNet();
+  flResetFileView("未连接");
   $("mode").value = m;
   switchMode(m);
   if (m === "serial") {
@@ -2384,16 +2573,51 @@ async function flConnect() {
 
 $("fl-mode").onchange = () => {
   const next = $("fl-mode").value;
-  if (!FL_NET_MODES.includes(next) && flNetId) {
-    void flCloseNet(true);
-    flEntries = [];
-    if ($("fl-items")) $("fl-items").innerHTML = "";
+  const emptyMsg = next === "tftp" ? "（TFTP 没有列表：直接填路径取/送）" : "未连接";
+  // Switching between any protocols (including FTP <-> FTPS <-> TFTP) synchronously clears old listing and closes old session.
+  if (flNetId) {
+    void flCloseNet(true, emptyMsg);
+  } else {
+    flResetFileView(emptyMsg);
   }
   switchPaneMode("fl", next);
   flSyncButtons();
   void refreshStats();
 };
-if ($("fl-items")) $("fl-items").onchange = () => flSyncButtons();
+if ($("fl-items")) $("fl-items").onkeydown = (e) => {
+  if (!flEntries.length) return;
+  const idx = flEntries.findIndex((x) => x.name === flSelectedName);
+  if (e.key === "ArrowDown") {
+    e.preventDefault();
+    flSelectName(flEntries[Math.min(flEntries.length - 1, Math.max(0, idx) + 1)].name, { scroll: true });
+  } else if (e.key === "ArrowUp") {
+    e.preventDefault();
+    flSelectName(flEntries[Math.max(0, (idx < 0 ? 0 : idx) - 1)].name, { scroll: true });
+  } else if (e.key === "Home") {
+    e.preventDefault();
+    flSelectName(flEntries[0].name, { scroll: true });
+  } else if (e.key === "End") {
+    e.preventDefault();
+    flSelectName(flEntries[flEntries.length - 1].name, { scroll: true });
+  } else if (e.key === "Enter") {
+    e.preventDefault();
+    void flPull();
+  } else if (e.key === "Backspace") {
+    e.preventDefault();
+    $("fl-up")?.click();
+  }
+};
+if ($("fl-save-dir-pick")) $("fl-save-dir-pick").onclick = async () => {
+  try {
+    const p = await dlgOpen({ directory: true, multiple: false, title: en("选择下载目录") });
+    if (!p) return;
+    const dir = typeof p === "string" ? p : p.path;
+    if (dir) {
+      $("fl-save-dir").value = dir;
+      localStorage.setItem("kdock_save_dir", dir);
+    }
+  } catch (e) { toast(String(e), true); }
+};
 $("fl-open").onclick = flConnect;
 if ($("fl-reconnect")) $("fl-reconnect").onclick = flConnect;
 $("fl-close").onclick = async () => {
@@ -2403,39 +2627,64 @@ $("fl-close").onclick = async () => {
 $("fl-refresh").onclick = refreshPorts;
 if ($("fl-mkdir")) $("fl-mkdir").onclick = async () => {
   if (!flIsNet()) return toast(en("「新建目录」只在 FTP / FTPS 下可用"));
+  const snap = flCtxGuard.capture({ ...flCurrentCtx(), dir: flDirOf || $("fl-dir").value.trim() || "/" });
   const name = await agDialog({ title: en("新建目录"), text: en("目录名（建在当前路径下）"), input: true });
   if (!name.ok || !name.value) return;
+  if (!flCtxGuard.matches(snap, flCurrentCtx())) {
+    toast(en("文件连接或模式已变更，操作已取消"), true);
+    return;
+  }
   try {
-    await invoke("netfs_mkdir", { id: flNetId, path: joinPath(flDirOf || $("fl-dir").value.trim() || "/", name.value.trim()) });
-    flList();
+    await invoke("netfs_mkdir", { id: snap.netId, path: joinPath(snap.dir, name.value.trim()) });
+    if (flCtxGuard.matches(snap, flCurrentCtx())) flList();
   } catch (e) { flState(en("失败: ") + e, "err"); }
 };
 if ($("fl-del")) $("fl-del").onclick = async () => {
   if (!flIsNet()) return toast(en("「删除」只在 FTP / FTPS 下可用"));
-  const name = $("fl-items").value;
+  const name = flSelectedName;
   if (!name) return toast(en("先在列表里选一个"));
+  const bound = flCtxGuard.boundNetTarget();
+  if (!bound || bound.netId !== flNetId || !flCtxGuard.matchesDraft(flReadNetDraft())) {
+    const msg = en("连接目标已修改，请重新连接后再删除");
+    flState(msg, "err");
+    toast(msg, true);
+    return;
+  }
   const it = flEntries.find((x) => x.name === name);
-  const path = joinPath(flDirOf || $("fl-dir").value.trim() || "/", name);
+  const dir = flDirOf || ($("fl-dir").value.trim() || "/");
+  const snap = flCtxGuard.capture({ ...flCurrentCtx(), dir, targetLabel: bound.label });
+  const path = joinPath(dir, name);
   const r = await agDialog({
     title: en("删除"),
-    text: `确定删掉 ${path}${it && it.is_dir ? en("（目录）") : ""}？删了回不来。`,
+    text: `${en("目标：")}${snap.targetLabel}\n${en("路径：")}${path}${it && it.is_dir ? en("（目录）") : ""}\n\n${en("确定永久删除？删除后无法恢复。")}`,
     danger: true,
     okText: en("删除"),
   });
   if (!r.ok) return;
+  if (!flCtxGuard.matches(snap, flCurrentCtx()) || !flCtxGuard.matchesDraft(flReadNetDraft())) {
+    const msg = en("文件连接或模式已变更，删除已取消");
+    flState(msg, "err");
+    toast(msg, true);
+    return;
+  }
   try {
-    await invoke("netfs_delete", { id: flNetId, path, isDir: !!(it && it.is_dir) });
-    flList();
+    await invoke("netfs_delete", { id: snap.netId, path, isDir: !!(it && it.is_dir) });
+    if (flCtxGuard.matches(snap, flCurrentCtx())) flList();
   } catch (e) { flState(en("失败: ") + e, "err"); }
 };
 if ($("fl-tftp-go")) $("fl-tftp-go").onclick = tftpSrvStart;
 if ($("fl-tftp-stop")) $("fl-tftp-stop").onclick = tftpSrvStop;
 if ($("fl-tftp-pick")) $("fl-tftp-pick").onclick = async () => {
   const p = await dlgOpen({ directory: true, multiple: false, title: en("选 TFTP 根目录") });
-  if (p) { $("fl-tftp-root").value = typeof p === "string" ? p : p.path; }
+  if (p) {
+    $("fl-tftp-root").value = typeof p === "string" ? p : p.path;
+    tftpSrvCtrl.invalidateConfirmation();
+  }
 };
+if ($("fl-tftp-root")) $("fl-tftp-root").addEventListener("input", () => tftpSrvCtrl.invalidateConfirmation());
+if ($("fl-tftp-port")) $("fl-tftp-port").addEventListener("input", () => tftpSrvCtrl.invalidateConfirmation());
 if ($("fl-tftp-write")) $("fl-tftp-write").onchange = () => {
-  if (tftpSrvOn) { tftpSrvStop().then(tftpSrvStart); }   // 开关改了要重启才生效
+  void tftpSrvCtrl.onWriteCheckboxChanged();
 };
 
 /** 文件页的持久化：上次用哪种方式 / FTP 服务器 / 内置 TFTP 服务端的根目录与端口 */
@@ -2458,7 +2707,8 @@ function flRestorePrefs() {
       $("fl-tftp-write").checked = !!t.write;
     }
   } catch (_) {}
-  tftpSrvState("未启动");
+  tftpSrvCtrl.invalidateConfirmation();
+  tftpSrvState(en("未启动"), "", false);
 }
 
 let flSendFile = null;   // { name, bytes }
@@ -2483,26 +2733,32 @@ $("fl-send").onclick = async () => {
   if (!flSendFile) { toast(en("先选一个本机文件")); return; }
   const path = $("fl-send-path").value.trim();
   if (!path) { toast(en("填一下设备上的目标路径")); return; }
-  const n = flSendFile.bytes.length;
+  const snap = flCtxGuard.capture({ ...flCurrentCtx(), dir: flDirOf || $("fl-dir").value.trim() || "/" });
+  const bytes = flSendFile.bytes;
+  const n = bytes.length;
+  const tftpHostSnap = snap.mode === "tftp" ? ($("fl-net-host")?.value.trim() || "") : null;
+  const tftpPortSnap = flNetPort();
+  const tftpLocalSnap = $("fl-iface") ? $("fl-iface").value || null : null;
   flState(`发送中 ... ${path}`);
   try {
     let crc;
-    if (flIsNet()) {
-      const h = $("fl-net-host").value.trim();
+    if (FL_NET_MODES.includes(snap.mode)) {
       const r = await invoke("netfs_put", {
-        id: flNetId, path, data: flSendFile.bytes,
-        tftpHost: flNetProto() === "tftp" ? h : null,
-        tftpPort: flNetPort(),
-        tftpLocal: $("fl-iface") ? $("fl-iface").value || null : null,
+        id: snap.netId, path, data: bytes,
+        tftpHost: tftpHostSnap,
+        tftpPort: tftpPortSnap,
+        tftpLocal: tftpLocalSnap,
       });
       crc = r.crc32;
     } else {
-      crc = await invoke("device_upload", { path, data: flSendFile.bytes });
+      crc = await invoke("device_upload", { path, data: bytes });
     }
+    if (!flCtxGuard.matches(snap, flCurrentCtx())) return;
     flState(`已发送 ${n} B  crc32=${hex8(crc)}`, "ok");
     void notify({ level: "success", title: en("文件管理"), message: `${path} (${n} B · CRC32 ${hex8(crc)})`, duration: 3400, dedupeKey: "fl-xfer" });
     flList();                                  // 刷新列表，能马上看到
   } catch (e) {
+    if (!flCtxGuard.matches(snap, flCurrentCtx())) return;
     flState("失败: " + e, "err");
     toast(String(e), true);
   }
@@ -2510,7 +2766,6 @@ $("fl-send").onclick = async () => {
 
 $("fl-list").onclick = flList;
 $("fl-pull").onclick = flPull;
-$("fl-items").ondblclick = flPull;
 $("fl-dir").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") flList(); };
 $("fl-up").onclick = () => {
   const d = ($("fl-dir").value.trim() || "/").replace(/\/+$/, "");
@@ -3569,7 +3824,7 @@ function ensureCapturePage() {
 let adbDevs = [];
 let adbImg = null, adbLatest = null, adbApplying = false, adbFrames = 0, adbFpsT0 = 0, adbFps = 0;
 let adbWH = { w: 0, h: 0 };
-let adbReady = null;         // 第一次进这一页才去问 adb 在不在
+const ensureAdb = createAdbReady(adbInit, () => adbMdnsScan(true));
 let adbStCount = 1;          // 编号（adb push 能推出多台，这里给"多设备"留位置）
 
 function adbState(text, cls) {
@@ -3840,6 +4095,7 @@ async function adbRefreshDevices(silent) {
     if (!silent) toast(`ADB: ${list.length}`, false);
   } catch (e) {
     adbDevs = [];
+    ensureAdb.invalidate();
     $("adb-dev").innerHTML = '<option value="">' + en("（adb 不可用）") + '</option>';
     adbState(String(e), "err");
     adbControls?.update(false);
@@ -3854,8 +4110,7 @@ async function adbStopMirror(quiet, opts = {}) {
   return adbMirrorCtrl.stop(quiet, opts);
 }
 function adbOnShow() {
-  if (!adbReady) adbReady = adbInit();
-  else adbMdnsScan(true);
+  void ensureAdb().catch(() => {});
 }
 async function adbInit() {
   const st = await invoke("adb_status").catch((e) => ({ ok: false, path: "", version: String(e) }));
@@ -3864,7 +4119,7 @@ async function adbInit() {
     adbLog(en("没找到 adb.exe —— 到「环境配置 → Android Platform Tools（adb）」点一键安装。"));
     adbControls?.update(false);
     adbMirrorCtrl.onDevicesUpdated(false, []);
-    return;
+    return false;
   }
   adbLog(`adb：${st.path}\n${st.version || ""}`);
   adbLog(st.scrcpy ? `scrcpy：${st.scrcpy}` : en("scrcpy：没找到（要丝滑投屏就到「环境配置」装一下）"));
@@ -3872,6 +4127,7 @@ async function adbInit() {
   adbControls?.update(true, []);
   await adbRefreshDevices(true);
   await adbMdnsScan(true);
+  return true;
 }
 async function adbWaitForConnectService(guid, host, attempts = 8) {
   for (let attempt = 0; attempt < attempts; attempt += 1) {
@@ -3917,6 +4173,13 @@ function bindAdb() {
     $("adb-dev")?.addEventListener("change", () => {
       adbMirrorCtrl.onDeviceSelectChange();
     });
+    const syncAdbCompactDrawers = () => {
+      if (window.innerHeight <= 540) {
+        document.querySelectorAll('.adbpane details.adv[open]').forEach((d) => { d.open = false; });
+      }
+    };
+    syncAdbCompactDrawers();
+    window.addEventListener("resize", syncAdbCompactDrawers);
   }
   adbOnShow();
   document.querySelectorAll(".adbtab").forEach((button) => {
@@ -4026,17 +4289,6 @@ function bindAdb() {
     } catch (e) { adbLog("scrcpy 启动失败：" + e); toast(String(e)); }
   };
   $("adb-scrcpy-stop").onclick = () => invoke("adb_scrcpy_stop").catch(() => {});
-  $("adb-run").onclick = async () => {
-    const cmd = $("adb-cmd").value.trim();
-    if (!cmd) return;
-    adbLog("$ " + cmd);
-    try {
-      const r = await invoke("adb_shell", { serial: adbSerial(), cmd });
-      if (r.stdout) adbLog(r.stdout.replace(/\r\n/g, "\n").replace(/\n$/, ""));
-      if (r.stderr) adbLog("[stderr] " + r.stderr.trim());
-      adbLog(`（退出码 ${r.code}）`);
-    } catch (e) { adbLog("执行失败：" + e); }
-  };
   $("adb-cmd").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") $("adb-run").click(); };
   $("adb-clear").onclick = () => { $("adb-log").textContent = ""; };
   $("adb-key-back").onclick = () => adbKey(4);
@@ -4063,20 +4315,35 @@ function bindAdb() {
     const to = $("adb-push-to").value.trim();
     adbLog(`push ${local} → ${to}`);
     try {
-      const r = await invoke("adb_push", { serial: adbSerial(), local, remote: to });
+      const r = assertAdbResult(await invoke("adb_push", { serial: adbSerial(), local, remote: to }));
       adbLog(r.text || "ok");
-    } catch (e) { adbLog("推送失败：" + e); }
+    } catch (e) { adbLog("推送失败：" + e); toast(String(e), true); }
   };
   $("adb-pull").onclick = async () => {
     const from = $("adb-pull-from").value.trim();
     if (!from) { toast(en("先填设备上的路径")); return; }
+    const targetSerial = adbSerial();
+    if (!adbAccess(true, adbDevs, targetSerial, LANG === "en").ready) {
+      toast(en("请连接并选择一台已授权调试设备"), true);
+      return;
+    }
     const save = await dlgSave({ title: en("存到本机"), defaultPath: from.replace(/^.*\//, "") });
     if (!save) return;
-    adbLog(`pull ${from} → ${save}`);
+    if (
+      adbSerial() !== targetSerial
+      || $("adb-pull-from").value.trim() !== from
+      || !adbAccess(true, adbDevs, targetSerial, LANG === "en").ready
+    ) {
+      const msg = en("目标已变化，操作已取消。");
+      adbLog(msg);
+      toast(msg, true);
+      return;
+    }
+    adbLog(`pull [${targetSerial}] ${from} → ${save}`);
     try {
-      const r = await invoke("adb_pull", { serial: adbSerial(), remote: from, saveTo: save });
+      const r = assertAdbResult(await invoke("adb_pull", { serial: targetSerial, remote: from, saveTo: save }));
       adbLog(`${r.text || "ok"}（${r.bytes} B）`);
-    } catch (e) { adbLog("取回失败：" + e); }
+    } catch (e) { adbLog("取回失败：" + e); toast(String(e), true); }
   };
   $("adb-apk-pick").onclick = async () => {
     const p = await dlgOpen({ title: en("选 APK"), multiple: false, directory: false,
@@ -4088,9 +4355,9 @@ function bindAdb() {
     if (!apk) { toast(en("先选一个 APK")); return; }
     adbLog(`install ${apk}`);
     try {
-      const r = await invoke("adb_install", { serial: adbSerial(), apk, reinstall: $("adb-apk-r").checked });
+      const r = assertAdbResult(await invoke("adb_install", { serial: adbSerial(), apk, reinstall: $("adb-apk-r").checked }));
       adbLog(r.text || "ok");
-    } catch (e) { adbLog("安装失败：" + e); }
+    } catch (e) { adbLog("安装失败：" + e); toast(String(e), true); }
   };
   $("adb-pkg-list").onclick = async () => {
     try {
@@ -6913,8 +7180,16 @@ async function initTransferTabs() {
   xferUx = uxMod;
   xferHistoryStore = uxMod.createSlotHistoryStore({ maxItems: 30 });
   asciiSlotCtrl = uxMod.createSlotAsciiController({ storage: localStorage });
+  const nativeTimerBridge = uxMod.createNativeTimedSendBridge({ invoke });
   xferLoopCtrl = uxMod.createTransferLoopController({
     send: (frozen) => sendFrozenPacket({ ...frozen, source: "loop", silentToast: true }),
+    startNativeTimer: (frozen, isStillCurrent) => nativeTimerBridge.start(frozen, isStillCurrent),
+    stopNativeTimer: (opts) => nativeTimerBridge.stop(opts),
+    isNativeTimerAllowed: () => mode !== "ssh",
+    onNativeError: (err) => toast(String(err), true),
+    onSshFallback: (reqMs) => {
+      if (reqMs < 50) toast(en("SSH 不支持高精度定时发送，已改用标准定时"));
+    },
     isSlotSendable: (slotId, epoch) => (
       !asciiClosingSlots.has(slotId) &&
       !asciiDisconnectedSlots.has(slotId) &&
@@ -7079,8 +7354,8 @@ function bindTimestamp() {
     $("show-no").onchange = () => logNoSet($("show-no").checked);
   }
   if ($("fl-no")) {
-    $("fl-no").checked = logNoOn();
-    $("fl-no").onchange = () => logNoSet($("fl-no").checked);
+    $("fl-no").checked = flNoOn();
+    $("fl-no").onchange = () => flNoSet($("fl-no").checked);
   }
   logNoSet(logNoOn(), true);      // 开机就把行号栏的显隐定下来（默认开）
   if ($("show-dir")) {
@@ -7113,6 +7388,7 @@ function markSlotConnected(slotId, { allowSend = true, clearClosing = false } = 
     asciiConnectedSlots.add(sid);
   }
   statsSeq += 1;
+  if (sid === activeMainSlotId() && !flIsNet()) flResetFileView("未连接");
   return nextEpoch;
 }
 
@@ -7127,6 +7403,7 @@ function markSlotDisconnected(slotId, reason = "closed", { closing = false } = {
   asciiSlotCtrl?.resetLine(sid);
   cancelActivePasteModal();
   xferLoopCtrl?.handleSlotEvent(sid, reason);
+  if (sid === activeMainSlotId() && !flIsNet()) flResetFileView("未连接");
   statsSeq += 1;
   return nextEpoch;
 }
@@ -7615,7 +7892,7 @@ const HELP_PAGE_LABEL = {
   upgrade: "固件升级", runtime: "运行结构", flash: "烧录", files: "文件管理", adb: "安卓 ADB",
   env: "环境配置", chart: "实时图表", seq: "中控编排", scope: "示波器",
   capture: "屏幕共享", logic: "逻辑分析仪", usb: "监听", batch: "批量文本",
-  calc: "计算器", datacalc: "数据计算", debug: "调试",
+  calc: "计算器", datacalc: "数据计算", debug: "GDB 调试",
 };
 const HELP_PAGE_ROOT = {
   link: "help-transfer-start", cmds: "help-cmds", agent: "help-agent-chat", talk: "help-agent-talk",
@@ -8674,15 +8951,30 @@ function agDecorateCodeBlocks(root) {
 }
 
 function agDecorateAssistant(root) {
+  const decoratedSid = agMeta?.id || "";
   if (root.querySelector(".agmath, pre[data-lang], .agvizmount") || root.textContent.includes("#p")) {
-    const sid = agMeta?.id;
-    agMaterials().then(m => m.decorate(root, sid, toast)).catch(e=>toast(String(e)));
+    agMaterials().then(m => m.decorate(root, decoratedSid, toast)).catch(e=>toast(String(e)));
   }
   agDecorateCodeBlocks(root);
   if (!root?.querySelector(".agvizmount")) return;
   agVisualImport ||= import("./agent-visualize.js");
   agVisualImport
-    .then(({ renderVisualizations }) => renderVisualizations(root))
+    .then(({ renderVisualizations }) => renderVisualizations(root, {
+      onOpenWorkbench: async ({ title, raw, sessionId }) => {
+        const originSid = String(sessionId || decoratedSid || "");
+        const dock = await bindAgentPanes();
+        if (originSid && (agMeta?.id || "") !== originSid) {
+          dock.openVisualization(title, raw, originSid);
+          return;
+        }
+        if (document.documentElement.classList.contains("noparam")) {
+          agParamsManualOpen = true;
+          agAutoParamsCollapsed = false;
+          setNoParam(false);
+        }
+        dock.openVisualization(title, raw, originSid);
+      },
+    }))
     .catch(() => {});
 }
 
@@ -13265,7 +13557,7 @@ function applyLang(lang) {
 // ---------------- 自绘标题栏：菜单栏 + 窗口按钮 ----------------
 const TB_CORE_PAGES = [["link", "传输"], ["usb", "监听"], ["agent", "Agent"], ["talk", "Agent Talk"],
   ["upgrade", "固件升级"], ["flash", "烧录"], ["files", "文件管理"], ["runtime", "运行结构"], ["env", "环境配置"]];
-const TB_ADV_PAGES = [["cmds", "命令表"], ["kb", "浏览器"], ["adb", "安卓 ADB"], ["debug", "调试"],
+const TB_ADV_PAGES = [["cmds", "命令表"], ["kb", "浏览器"], ["adb", "安卓 ADB"], ["debug", "GDB 调试"],
   ["scope", "示波器"], ["logic", "逻辑分析仪"], ["capture", "屏幕共享"],
   ["chart", "实时图表"], ["seq", "中控编排"], ["batch", "批量文本"], ["calc", "计算器"], ["datacalc", "数据计算"]];
 const TB_PAGES = [...TB_CORE_PAGES, ...TB_ADV_PAGES];
@@ -13709,6 +14001,10 @@ async function main() {
   $("loop-ms").onchange = () => notifyLoopDraftChanged();
   if ($("tx-loop-apply")) $("tx-loop-apply").onclick = applyLoopDraft;
   if ($("tx-loop-stop")) $("tx-loop-stop").onclick = () => {
+    if (xferLoopCtrl?.hasStopFailure?.()) {
+      xferLoopCtrl.retryStop();
+      return;
+    }
     stopLoop();
     toast(en("循环发送已停止"));
   };
@@ -14060,6 +14356,9 @@ async function main() {
       void notify({ level: "info", title: en("连接状态"), message: tag + s, duration: 3200, dedupeKey: `main-link-state-${slotId}` });
     }
     refreshStats();
+  });
+  await listen("timed-send-state", (ev) => {
+    xferLoopCtrl?.handleNativeEvent?.(ev.payload);
   });
 
   // 默认保存目录：优先记住上次用的，否则问后端要（一般是"下载"文件夹）

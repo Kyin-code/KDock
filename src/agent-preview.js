@@ -44,7 +44,7 @@ export function bindPreview({api, tr, state, edit}) {
   }
   function add(s, doc) {
     s.docs ??= [];
-    const existing = s.docs.find(d=>d.path===doc.path && d.local===doc.local);
+    const existing = s.docs.find(d => d.kind !== "viz" && d.path === doc.path && d.local === doc.local);
     if (existing) existing.page = doc.page;
     else {
       if (s.docs.length >= 12) s.docs.shift();
@@ -52,6 +52,22 @@ export function bindPreview({api, tr, state, edit}) {
     }
     s.doc = existing || doc;
     if (s === state() && s.view === "preview") void render(true);
+  }
+  function addVisualization(s, { title = "", rawConfig = "", sessionId = "" } = {}) {
+    s.docs ??= [];
+    const raw = typeof rawConfig === "string" ? rawConfig : JSON.stringify(rawConfig ?? {});
+    const cleanTitle = String(title || "").trim() || tr("可视化图表", "Visualization");
+    const existing = s.docs.find(d => d.kind === "viz" && d.rawConfig === raw);
+    const item = existing || { kind: "viz", title: cleanTitle, rawConfig: raw, sessionId: String(sessionId || "") };
+    if (!existing) {
+      if (s.docs.length >= 12) s.docs.shift();
+      s.docs.push(item);
+    } else if (cleanTitle) {
+      existing.title = cleanTitle;
+    }
+    s.doc = item;
+    if (s === state() && s.view === "preview") void render(true);
+    return item;
   }
   $("dock-file-open").onclick = async () => {
     const s = state();
@@ -79,8 +95,11 @@ export function bindPreview({api, tr, state, edit}) {
     selected = doc;
     for (const d of s.docs) {
       const group = document.createElement("div");
-      const button = action(d.path.split(/[\\/]/).pop(),()=>{ s.doc=d; return render(); });
-      button.title = d.path;
+      const tabLabel = d.kind === "viz"
+        ? (d.title || tr("可视化图表", "Visualization"))
+        : d.path.split(/[\\/]/).pop();
+      const button = action(tabLabel,()=>{ s.doc=d; return render(); });
+      button.title = d.kind === "viz" ? tabLabel : d.path;
       const close = action("×",()=>{
         const i = s.docs.indexOf(d);
         s.docs.splice(i,1);
@@ -94,6 +113,21 @@ export function bindPreview({api, tr, state, edit}) {
     }
     const on = tabs.querySelector(".active");
     if (on) tabs.scrollLeft += on.getBoundingClientRect().left-tabs.getBoundingClientRect().left;
+    if (doc.kind === "viz") {
+      const mount = document.createElement("div");
+      mount.className = "agvizmount agviz-workbench";
+      mount.dataset.viz = encodeURIComponent(doc.rawConfig || "");
+      mount.dataset.session = doc.sessionId || api.meta()?.id || "";
+      body.replaceChildren(mount);
+      try {
+        const { renderVisualization } = await import("./agent-visualize.js");
+        if (generation !== rev) return;
+        renderVisualization(mount);
+      } catch (e) {
+        if (generation === rev) body.textContent = String(e);
+      }
+      return;
+    }
     $("dock-file-refresh").hidden = false;
     body.textContent = tr("读取中…","Loading…");
     try {
@@ -158,5 +192,5 @@ export function bindPreview({api, tr, state, edit}) {
       } else body.textContent=value;
     } catch(e) { if (generation===rev) body.textContent=String(e); }
   }
-  return {add,render,clear};
+  return {add,addVisualization,render,clear};
 }

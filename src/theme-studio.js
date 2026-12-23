@@ -896,34 +896,40 @@ export function createThemeStudio({
           <span class="cardtitle" id="ts-lbl-dyn"></span>
         </div>
         <div class="ts-atm-grid" id="ts-atm-grid"></div>
-        <div class="ts-sliders">
-          <label class="ts-slider">
-            <span id="ts-lbl-atm-int"></span>
-            <input id="ts-atm-int" type="range" min="15" max="100" step="5" />
-            <code id="ts-atm-int-val"></code>
-          </label>
-          <label class="ts-slider">
-            <span id="ts-lbl-glass"></span>
-            <input id="ts-glass" type="range" min="0" max="100" step="2" />
-            <code id="ts-glass-val"></code>
-          </label>
-          <label class="ts-slider">
-            <span id="ts-lbl-glass-blur"></span>
-            <input id="ts-glass-blur" type="range" min="0" max="24" step="1" />
-            <code id="ts-glass-blur-val"></code>
-          </label>
-        </div>
-        <p class="hint ts-scope-note" id="ts-lbl-glass-scope"></p>
-        <div class="ts-subrow">
-          <span class="lb" id="ts-lbl-accent"></span>
-          <div class="ts-accents" id="ts-accents"></div>
-          <label class="ts-colorpick" id="ts-custom-acc-wrap">
-            <input id="ts-custom-acc" type="color" />
-            <span id="ts-lbl-custom-acc"></span>
-          </label>
-        </div>
+        <details class="ts-fold" id="ts-atm-tune" open>
+          <summary id="ts-lbl-atm-tune"></summary>
+          <div class="ts-sliders">
+            <label class="ts-slider">
+              <span id="ts-lbl-atm-int"></span>
+              <input id="ts-atm-int" type="range" min="15" max="100" step="5" />
+              <code id="ts-atm-int-val"></code>
+            </label>
+            <label class="ts-slider">
+              <span id="ts-lbl-glass"></span>
+              <input id="ts-glass" type="range" min="0" max="100" step="2" />
+              <code id="ts-glass-val"></code>
+            </label>
+            <label class="ts-slider">
+              <span id="ts-lbl-glass-blur"></span>
+              <input id="ts-glass-blur" type="range" min="0" max="24" step="1" />
+              <code id="ts-glass-blur-val"></code>
+            </label>
+          </div>
+          <p class="hint ts-scope-note" id="ts-lbl-glass-scope"></p>
+          <div class="ts-subrow">
+            <span class="lb" id="ts-lbl-accent"></span>
+            <div class="ts-accents" id="ts-accents"></div>
+            <label class="ts-colorpick" id="ts-custom-acc-wrap">
+              <input id="ts-custom-acc" type="color" />
+              <span id="ts-lbl-custom-acc"></span>
+            </label>
+          </div>
+        </details>
       </div>
       <div class="ts-section">
+        <div class="ts-head">
+          <span class="cardtitle" id="ts-lbl-term-sec"></span>
+        </div>
         <div class="ts-subrow">
           <label class="lb" for="ts-term-theme" id="ts-lbl-term"></label>
           <select id="ts-term-theme" class="tight"></select>
@@ -978,35 +984,38 @@ export function createThemeStudio({
             <button type="button" id="ts-bg-prev" class="btn small"></button>
             <button type="button" id="ts-bg-next" class="btn small"></button>
           </div>
-          <div class="ts-bg-controls">
-            <div class="ts-bg-sliders">
-              <label class="ts-slider">
-                <span id="ts-lbl-bg-op"></span>
-                <input id="ts-bg-op" type="range" min="5" max="100" step="1" />
-                <code id="ts-bg-op-val"></code>
-              </label>
-              <label class="ts-slider">
-                <span id="ts-lbl-bg-blur"></span>
-                <input id="ts-bg-blur" type="range" min="0" max="24" step="1" />
-                <code id="ts-bg-blur-val"></code>
-              </label>
-              <label class="ts-slider">
-                <span id="ts-lbl-bg-dim"></span>
-                <input id="ts-bg-dim" type="range" min="0" max="75" step="1" />
-                <code id="ts-bg-dim-val"></code>
-              </label>
-              <div class="ts-subrow">
-                <label class="lb" for="ts-bg-scope" id="ts-lbl-bg-scope"></label>
-                <select id="ts-bg-scope" class="tight"></select>
-                <label class="lb" for="ts-bg-fit" id="ts-lbl-bg-fit"></label>
-                <select id="ts-bg-fit" class="tight"></select>
+          <details class="ts-fold" id="ts-bg-tune" open>
+            <summary id="ts-lbl-bg-tune"></summary>
+            <div class="ts-bg-controls">
+              <div class="ts-bg-sliders">
+                <label class="ts-slider">
+                  <span id="ts-lbl-bg-op"></span>
+                  <input id="ts-bg-op" type="range" min="5" max="100" step="1" />
+                  <code id="ts-bg-op-val"></code>
+                </label>
+                <label class="ts-slider">
+                  <span id="ts-lbl-bg-blur"></span>
+                  <input id="ts-bg-blur" type="range" min="0" max="24" step="1" />
+                  <code id="ts-bg-blur-val"></code>
+                </label>
+                <label class="ts-slider">
+                  <span id="ts-lbl-bg-dim"></span>
+                  <input id="ts-bg-dim" type="range" min="0" max="75" step="1" />
+                  <code id="ts-bg-dim-val"></code>
+                </label>
+                <div class="ts-subrow">
+                  <label class="lb" for="ts-bg-scope" id="ts-lbl-bg-scope"></label>
+                  <select id="ts-bg-scope" class="tight"></select>
+                  <label class="lb" for="ts-bg-fit" id="ts-lbl-bg-fit"></label>
+                  <select id="ts-bg-fit" class="tight"></select>
+                </div>
+              </div>
+              <div class="ts-anchor-box">
+                <span class="lb" id="ts-lbl-bg-anchor"></span>
+                <div class="ts-anchor-grid" id="ts-anchor-grid"></div>
               </div>
             </div>
-            <div class="ts-anchor-box">
-              <span class="lb" id="ts-lbl-bg-anchor"></span>
-              <div class="ts-anchor-grid" id="ts-anchor-grid"></div>
-            </div>
-          </div>
+          </details>
         </div>
       </div>
     `;
@@ -1226,6 +1235,9 @@ export function createThemeStudio({
     setTxt("ts-lbl-dark-presets", "深色主题", "Dark themes");
     setTxt("ts-lbl-light-presets", "浅色主题", "Light themes");
     setTxt("ts-lbl-dyn", "动态主题与质感", "Dynamic atmosphere & surface");
+    setTxt("ts-lbl-atm-tune", "质感、通透与强调色微调", "Surface, glass & accent tuning");
+    setTxt("ts-lbl-term-sec", "终端与日志外观", "Terminal & log appearance");
+    setTxt("ts-lbl-bg-tune", "显示效果与对齐参数", "Display & alignment tuning");
     setTxt("ts-lbl-atm-int", "氛围强度", "Atmosphere");
     setTxt("ts-lbl-glass", "面板通透度", "Panel translucency");
     setTxt("ts-lbl-glass-blur", "磨砂模糊度", "Frost blur");

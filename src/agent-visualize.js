@@ -31,6 +31,7 @@ const lineSamples = new WeakMap();
 const zoomCache = new WeakMap();
 let themeObserver = null;
 let resizeObserver = null;
+let workbenchOpener = null;
 
 const isEnglish = () =>
   typeof document !== "undefined" && document.documentElement?.dataset?.lang === "en";
@@ -574,6 +575,19 @@ function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
       await diagramAction(label,mount.dataset.session,config,svgEl);
     };
     tools.append(b);
+  }
+  if (typeof workbenchOpener === "function" && !mount.closest?.(".agentpane")) {
+    const wbBtn = makeToolButton(en ? "Workbench" : "工作台", en ? "Open in right workbench tab" : "在右侧工作台标签页打开");
+    wbBtn.classList.add("agviz-wb-btn");
+    wbBtn.onclick = () => {
+      const raw = mount.dataset.viz ? decodeURIComponent(mount.dataset.viz) : JSON.stringify(config);
+      void Promise.resolve(workbenchOpener({
+        title: config.title || config.type || "",
+        raw,
+        sessionId: mount.dataset.session || "",
+      })).catch(() => {});
+    };
+    tools.append(wbBtn);
   }
   applyZoom(zoomCache.get(mount) ?? 1);
   return tools;
@@ -1209,7 +1223,10 @@ export function renderVisualization(mount, configOverride) {
   renderCache.set(mount, { configOverride, width: mount.clientWidth });
 }
 
-export function renderVisualizations(root = document) {
+export function renderVisualizations(root = document, options = null) {
+  if (options && typeof options.onOpenWorkbench === "function") {
+    workbenchOpener = options.onOpenWorkbench;
+  }
   root.querySelectorAll?.(".agvizmount").forEach((mount) => renderVisualization(mount));
   if (!themeObserver && typeof MutationObserver === "function") {
     themeObserver = new MutationObserver(() => {

@@ -261,6 +261,26 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
 #rt-log-clear { height: 26px; }
 .cmdgrp .btn { height: 22px; }
 
+/* IDEA-style sibling control alignment across toolbars, inline groups & parameter forms */
+:where(.trow, .inline, .btnrow, .dock-actions) { align-items: center; }
+:where(.inline) > :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, .btn:not(.tiny):not(.small)) {
+  min-height: var(--ctl-h-md);
+}
+:where(.inline) > .btn.icon {
+  height: var(--ctl-h-md);
+  min-width: var(--ctl-h-md);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+:where(.field) > :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(#set-output-dir), select) {
+  min-height: var(--ctl-h-md);
+}
+:where(.trow) > :is(select.tight, input.num, input.dirinput:not(#set-output-dir)) {
+  min-height: var(--ctl-h-sm);
+}
+
 /* Ensure every standard <select> keeps unified custom chevron without outranking page overrides */
 :where(select:not(.list):not([multiple]):not([size])) {
   appearance: none;

@@ -86,7 +86,7 @@
 
 /* Content/canvas-tier glass containers */
 :root[data-glass="1"] :is(
-  .rx, .shellcard .outpane > .rx, .agentbox, .agbrbody, .framebox,
+  .rx, .shellcard .outpane > .rx, .agentbox, .agbrbody, .framebox, .fl-list,
   .flashlog, #dbg-out, #fl-log, .seqlog, .ch-stage, .ch-empty, .lawrap, .envlog
 ) {
   background: var(--glass-surface-content);

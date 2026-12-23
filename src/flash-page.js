@@ -2,10 +2,113 @@
  * 烧录页（懒加载模块 src/flash-page.js）：
  * 仅在首次切换到「烧录」页时加载，移出首包预算（连同 ./flash-rom.js）。
  */
-import { FLASH_ROM_TOOLS, flashToolUi, isFlashRomTool, isSerialRomTool } from "./flash-rom.js";
+import {
+  FLASH_ROM_TOOLS,
+  flashToolUi,
+  isFlashRomTool,
+  isSerialRomTool,
+  prepareRomFlash,
+  romBootGuide,
+} from "./flash-rom.js";
 import { resolveUpgradeSlotBinding } from "./upgrade-binding.js";
 
+/**
+ * Strict fail-closed query of serial ports occupied by active Transfer slots.
+ * Never swallows errors or malformed responses into `[]` so ROM flashing cannot
+ * proceed blindly over a busy serial port.
+ */
+export async function resolveOccupiedSerialPorts(invoke) {
+  if (typeof invoke !== "function") {
+    throw new Error("无法校验串口占用状态，已中止烧录");
+  }
+  const slots = await invoke("main_slots_list");
+  if (!Array.isArray(slots)) {
+    throw new Error("无法校验串口占用状态（槽位列表异常），已中止烧录");
+  }
+  return extractOccupiedSerialPorts(slots);
+}
+
+/**
+ * Executes a ROM bootloader action with fail-closed pre-confirm occupied-port check,
+ * confirmation using the frozen prepared snapshot, and post-confirm re-verification
+ * on the frozen target port before invoking `flash_run`.
+ */
+export async function executeRomFlashAction({
+  opts,
+  getCurrentOpts = null,
+  exe = "",
+  esptoolAvailable = null,
+  english = false,
+  invoke,
+  confirm,
+  runFlash,
+  en = (s) => s,
+}) {
+  const frozen = Object.freeze({ ...opts });
+  const serialRom = isSerialRomTool(frozen.tool);
+  const occupiedBefore = serialRom ? await resolveOccupiedSerialPorts(invoke) : [];
+  const prepared = prepareRomFlash(frozen, {
+    exe,
+    esptoolAvailable,
+    occupiedPorts: occupiedBefore,
+    english,
+  });
+  const ok = await confirm(
+    prepared.confirmation,
+    en(frozen.action === "erase" ? "确认 ROM 擦除操作" : "确认 ROM 烧录操作"),
+    frozen.action === "erase",
+    en(frozen.action === "erase" ? "继续擦除" : "确认执行"),
+  );
+  if (!ok) return { ok: false, reason: "cancelled" };
+  if (typeof getCurrentOpts === "function") {
+    const latest = getCurrentOpts();
+    if (
+      latest
+      && (
+        latest.tool !== frozen.tool
+        || (serialRom && String(latest.port || "").trim() !== String(frozen.port || "").trim())
+        || (!serialRom && String(latest.dfuPort || "").trim() !== String(frozen.dfuPort || "").trim())
+      )
+    ) {
+      throw new Error(en("烧录目标在确认期间已变更，已取消执行"));
+    }
+  }
+  if (serialRom) {
+    const occupiedAfter = await resolveOccupiedSerialPorts(invoke);
+    prepareRomFlash(frozen, {
+      exe,
+      esptoolAvailable,
+      occupiedPorts: occupiedAfter,
+      english,
+    });
+  }
+  await runFlash(prepared, frozen);
+  return { ok: true, prepared };
+}
+
 export { resolveUpgradeSlotBinding };
+
+/**
+ * Extract active serial port names currently occupied by connected/reconnecting Transfer slots.
+ */
+export function extractOccupiedSerialPorts(slots) {
+  if (!Array.isArray(slots)) return [];
+  const ports = [];
+  for (const slot of slots) {
+    if (!slot || (!slot.connected && !slot.reconnecting)) continue;
+    const mode = String(slot.mode || "").toLowerCase();
+    const rawPort = String(slot.port || "").trim();
+    if (rawPort && (!mode || mode === "serial")) {
+      ports.push(rawPort);
+      continue;
+    }
+    if (mode !== "serial") continue;
+    const label = String(slot.label || "").trim();
+    const head = label.split(/\s+@\s+/)[0]?.trim() || "";
+    if (head) ports.push(head);
+  }
+  return [...new Set(ports)];
+}
 
 /**
  * Guards asynchronous UDP firmware flashing against slot switches or
@@ -83,6 +186,9 @@ export function createFlashPage({
 }) {
   const udpGuard = createFlashUdpGuard({ getSlotId: getCurrentSlotId, getEpoch: getSlotEpoch });
   let flLogNo = 0;
+  let flEsptoolAvailable = null;
+  let flLastRunMeta = null;
+  const isEnglish = () => document.documentElement?.dataset?.lang === "en";
 
   const FL_TOOLS = {
     openocd: {
@@ -237,6 +343,7 @@ export function createFlashPage({
         const key = pair[0], id = pair[1];
         const t = r[key] || {};
         if (t.found) $(id).value = t.exe;
+        if (key === "esptool") flEsptoolAvailable = Boolean(t.found);
         const from = t.from === "manual" ? en("手动") : t.from === "path" ? "PATH" : en("自动找到");
         seg.push(key + (t.found ? " ✓ " + (t.version || "") + " (" + from + ")" : " ✗ " + en("没找到")));
       }
@@ -259,6 +366,7 @@ export function createFlashPage({
       }
       flCfgSave();
       $("fl-tool-state").textContent = seg.join("  ·  ");
+      flashSync();
     } catch (e) {
       $("fl-tool-state").textContent = en("检测失败: ") + e;
     }
@@ -283,7 +391,14 @@ export function createFlashPage({
       extra: $("fl-extra") ? $("fl-extra").value.trim() : "",
       port: $("fl-rom-port") ? $("fl-rom-port").value : "",
       baud: $("fl-rom-baud") ? Number($("fl-rom-baud").value) || 460800 : 460800,
+      dfuPort: $("fl-rom-dfu-port") ? $("fl-rom-dfu-port").value.trim() || "USB1" : "USB1",
+      parity: $("fl-rom-parity") ? $("fl-rom-parity").value : "EVEN",
+      resetAfter: false,
     };
+  }
+
+  function romToolExe(tool) {
+    return tool === "esprom" ? (FL_CFG.esptool || "") : (FL_CFG.stm32cli || "");
   }
 
   let FL_DEVS = [];
@@ -411,7 +526,13 @@ export function createFlashPage({
     for (const el of document.querySelectorAll(".fl-probe-only")) el.hidden = !ui.probe;
     if ($("fl-netudp-row")) $("fl-netudp-row").hidden = !ui.kdockOta;
     if ($("fl-rom-serial-row")) $("fl-rom-serial-row").hidden = !ui.serialRom;
+    if ($("fl-rom-parity-row")) $("fl-rom-parity-row").hidden = o.tool !== "stm32uart";
+    if ($("fl-rom-dfu-row")) $("fl-rom-dfu-row").hidden = !ui.dfu;
     if ($("fl-rom-dfu-note")) $("fl-rom-dfu-note").hidden = !ui.dfu;
+    if ($("fl-rom-boot-guide")) {
+      $("fl-rom-boot-guide").hidden = !ui.rom;
+      $("fl-rom-boot-guide").textContent = ui.rom ? romBootGuide(o.tool, isEnglish()) : "";
+    }
     if ($("fl-file-addr-row")) $("fl-file-addr-row").hidden = ui.kdockOta;
     if ($("fl-addr-label")) $("fl-addr-label").textContent = en(o.tool === "esprom" ? "Flash 偏移" : "地址");
     if ($("fl-rom-port")) $("fl-rom-port").disabled = !ui.serialRom;
@@ -433,6 +554,15 @@ export function createFlashPage({
     let preview = "";
     try {
       if (ui.kdockOta) preview = `KDock OTA · UDP ${o.netHost}:${o.netPort} · ${o.file || "<选择 .fw 固件>"}`;
+      else if (ui.rom) {
+        const prepared = prepareRomFlash(o, {
+          exe: romToolExe(o.tool),
+          esptoolAvailable: flEsptoolAvailable,
+          occupiedPorts: [],
+          english: isEnglish(),
+        });
+        preview = `${prepared.exe} ${prepared.args.join(" ")}`;
+      }
       else if (o.tool === "jlink") preview = `${t.exe} -CommanderScript <临时脚本>\n脚本内容:\n${t.script(o)}`;
       else preview = `${t.exe} ${t.mk(o).join(" ")}`;
     } catch (e) {
@@ -492,6 +622,11 @@ export function createFlashPage({
       const code = ev.payload;
       const okk = code === 0;
       flashLog(`\n===== 结束，退出码 ${code} =====\n`);
+      if (okk && flLastRunMeta && (flLastRunMeta.tool === "stm32dfu" || flLastRunMeta.tool === "stm32uart")
+          && (flLastRunMeta.action === "flash" || flLastRunMeta.action === "erase")) {
+        flashLog(`${en("提示：ROM 操作已完成。请将 BOOT0 恢复正常启动并手动复位设备。")}\n`);
+      }
+      flLastRunMeta = null;
       $("fl-log").classList.toggle("err", !okk);
       const doneMsg = okk ? en("烧录器正常结束") : `${en("烧录")} · exit ${code}`;
       toast(doneMsg, !okk, true);
@@ -590,6 +725,32 @@ export function createFlashPage({
       }
       return;
     }
+    if (isFlashRomTool(o.tool)) {
+      try {
+        await executeRomFlashAction({
+          opts: o,
+          getCurrentOpts: () => flashOpts(action),
+          exe: romToolExe(o.tool),
+          esptoolAvailable: flEsptoolAvailable,
+          english: isEnglish(),
+          invoke,
+          confirm: agConfirm,
+          en,
+          runFlash: async (prepared, frozen) => {
+            flashLog(`\n===== ${frozen.action} (${frozen.tool}) =====\n`);
+            $("fl-log").classList.remove("err");
+            flLastRunMeta = { tool: frozen.tool, action: frozen.action };
+            flashLog(`> ${prepared.exe} ${prepared.args.join(" ")}\n`);
+            await invoke("flash_run", { exe: prepared.exe, args: [...prepared.args] });
+          },
+        });
+      } catch (e) {
+        flLastRunMeta = null;
+        flashLog(`启动失败: ${e}\n`);
+        toast(String(e), true);
+      }
+      return;
+    }
     if ((action === "flash" || action === "verify") && !o.file) return toast("先选固件文件");
     flashLog(`\n===== ${action} =====\n`);
     $("fl-log").classList.remove("err");
@@ -608,9 +769,11 @@ export function createFlashPage({
         : (FL_CFG.stm32cli || t.exe);
       if (o.tool === "openocd" && FL_CFG.openocd_scripts) args = ["-s", FL_CFG.openocd_scripts, ...args];
       if (o.extra) args = [...args, ...o.extra.split(/\s+/).filter(Boolean)];
+      flLastRunMeta = { tool: o.tool, action };
       flashLog(`> ${exe} ${args.join(" ")}\n`);
       await invoke("flash_run", { exe, args });
     } catch (e) {
+      flLastRunMeta = null;
       flashLog(`启动失败: ${e}\n`);
       toast(String(e));
     }
@@ -668,7 +831,7 @@ export function createFlashPage({
     catch (e) { toast(String(e), true); }
   };
   const on = () => flashSync();
-  ["fl-tool", "fl-adapter", "fl-swd-iface", "fl-speed", "fl-target", "fl-probe", "fl-path", "fl-addr", "fl-extra", "fl-rom-port", "fl-rom-baud", "fl-netudp-host", "fl-netudp-port", "fl-netudp-iface"].forEach((id) => {
+  ["fl-tool", "fl-adapter", "fl-swd-iface", "fl-speed", "fl-target", "fl-probe", "fl-path", "fl-addr", "fl-extra", "fl-rom-port", "fl-rom-baud", "fl-rom-dfu-port", "fl-rom-parity", "fl-netudp-host", "fl-netudp-port", "fl-netudp-iface"].forEach((id) => {
     const el = $(id);
     if (el) { el.onchange = on; el.oninput = on; }
   });
@@ -710,7 +873,9 @@ export function createFlashPage({
   };
   $("fl-do").onclick = () => flashAction("flash");
   $("fl-erase").onclick = async () => {
-    if (!(await agConfirm(en("确定擦除芯片闪存？此操作不可撤销。"), en("擦除芯片"), true, en("擦除")))) return;
+    if (!isFlashRomTool($("fl-tool").value)) {
+      if (!(await agConfirm(en("确定擦除芯片闪存？此操作不可撤销。"), en("擦除芯片"), true, en("擦除")))) return;
+    }
     flashAction("erase");
   };
   $("fl-verify").onclick = () => flashAction("verify");

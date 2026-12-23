@@ -175,7 +175,11 @@ export function canRestoreRuntimeReadyState({
   displayedCacheKey = "",
   currentCacheKey = "",
   lastReadySecs = "",
+  running = false,
+  stateKind = "",
 } = {}) {
+  if (running) return false;
+  if (stateKind && stateKind !== "ready") return false;
   return Boolean(
     hasData
     && lastReadySecs
@@ -2572,6 +2576,8 @@ async function rtInit() {
       displayedCacheKey: rtDisplayedCacheKey,
       currentCacheKey: rtCurrentCacheKey(),
       lastReadySecs: rtLastReadySecs,
+      running: rtRunning,
+      stateKind: rtStateKind,
     })) {
       rtApplyStatusKind("ready", rtLastReadySecs);
     } else {

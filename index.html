@@ -878,7 +878,7 @@
             <button class="navitem" data-tab="cmds"><svg class="navico" aria-hidden="true"><use href="#ni-terminal"></use></svg><span>命令表</span></button>
             <button class="navitem" data-tab="kb" title="共享内部浏览器"><svg class="navico" aria-hidden="true"><use href="#ni-book"></use></svg><span>浏览器</span></button>
             <button class="navitem" data-tab="adb" title="安卓设备：adb 设备 / shell / 推拉文件 / 装 APK / 投屏与反向控制（scrcpy 也在这页）"><svg class="navico" aria-hidden="true"><use href="#ni-phone"></use></svg><span>安卓 ADB</span></button>
-            <button class="navitem" data-tab="debug" title="内嵌调试：GDB（MI）+ GDB Server（openocd / J-Link）"><svg class="navico" aria-hidden="true"><use href="#ni-debug"></use></svg><span>调试</span></button>
+            <button class="navitem" data-tab="debug" title="内嵌调试：GDB（MI）+ GDB Server（openocd / J-Link）"><svg class="navico" aria-hidden="true"><use href="#ni-debug"></use></svg><span data-en="GDB Debug">GDB 调试</span></button>
 
             <div class="navgroup">测量</div>
             <button class="navitem" data-tab="scope"><svg class="navico" aria-hidden="true"><use href="#ni-scope"></use></svg><span>示波器</span></button>
@@ -996,7 +996,7 @@
                     <div class="mline">
                       <label class="lb">行尾</label><select id="line-ending" class="tight"></select>
                       <label class="chk"><input type="checkbox" id="loop" /> 循环</label>
-                      <input id="loop-ms" type="number" min="10" value="1000" class="num" /> ms
+                      <input id="loop-ms" type="number" min="1" max="3600000" value="1000" class="num" /> ms
                     </div>
                   </section>
                   <section class="msec">
@@ -1130,7 +1130,7 @@
         <!-- 环境配置：驱动 / 工具链 一键检测与安装 -->
         <div class="workpane envpane" data-work="env" hidden>
           <div class="trow envpane-head">
-            <span class="lb" data-en="Required">开机必需</span>
+            <span class="lb env-opt-badge" data-en="Optional · ~500 MB">按需可选 · 约 500 MB</span>
             <span class="lb" data-en="Firmware runtime analyzer: Python 3.13 + angr bundled with KDock; no system Python, uv or Graphviz required">固件运行结构分析器：随 KDock 分发的 Python 3.13 + angr；不需要系统 Python / uv / Graphviz</span>
             <span class="grow"></span>
               <span id="env-rt-state" class="rtbadge off" data-en="Checking…">检测中…</span>
@@ -1248,7 +1248,7 @@
         <!-- 文件：大列表当操作区 -->
         <div class="workpane filespane" data-work="files" hidden>
           <div class="trow" data-help-topic="help-files-dir"><span class="lb help-label">设备文件</span><span class="grow"></span>
-            <label class="chk" title="列表左边显示行号（跟传输页的「序号」是同一个开关）"><input type="checkbox" id="fl-no" /> 序号</label>
+            <label class="chk" title="文件列表左边显示序号"><input type="checkbox" id="fl-no" /> 序号</label>
             <span id="fl-state" class="dot"></span></div>
           <div class="trow filespathbar">
             <button id="fl-up" class="btn small" title="返回上级目录">上级</button>
@@ -1258,7 +1258,7 @@
             <button id="fl-del" class="btn small danger" title="删掉列表里选中的那一个（目录也能删，非空目录会被拒绝）">删除选中</button>
             <button id="fl-reconnect" class="btn small primary" data-en="Reconnect" hidden>重新连接</button>
           </div>
-          <select id="fl-items" size="18" class="list biglist"><option value="">未连接</option></select>
+          <div id="fl-items" class="fl-list biglist" role="listbox" tabindex="0" aria-label="设备文件列表"><div class="fl-empty" data-en="Disconnected">未连接</div></div>
         </div>
 
         <!-- 图表：由 src/live-chart.js 懒加载挂载 -->
@@ -2683,7 +2683,13 @@
           </div>
           <div class="state"><span class="dot" id="fl-link">未连接</span></div>
           <div class="cardtitle" data-help-topic="help-files-pull"><span class="help-label">取回本机</span></div>
-          <div class="field"><label for="fl-save-dir" data-en="Save to">下载到</label><input id="fl-save-dir" placeholder="本机目录" data-en-ph="Local folder" /></div>
+          <div class="field">
+            <label for="fl-save-dir" data-en="Save to">下载到</label>
+            <div class="inline">
+              <input id="fl-save-dir" placeholder="本机目录" data-en-ph="Local folder" />
+              <button id="fl-save-dir-pick" class="btn icon" title="选择下载目录">…</button>
+            </div>
+          </div>
           <div class="btnrow"><button id="fl-pull" class="btn" data-en="Download to PC">下载到本机</button></div>
           <div class="cardtitle" data-help-topic="help-files-push"><span class="help-label">发到设备</span></div>
           <div class="field">
@@ -2708,6 +2714,7 @@
             </div>
             <div class="field"><label for="fl-tftp-port">端口</label><input id="fl-tftp-port" type="number" value="69" /></div>
             <div class="trow"><label class="chk" title="打开后允许设备把文件写进来（慎用：会落到根目录下）"><input type="checkbox" id="fl-tftp-write" /> <span data-en="Allow writes">允许写入</span></label></div>
+            <p id="fl-tftp-write-warn" class="hint fl-tftp-warn" hidden data-en="Security notice: TFTP has no authentication. Any device on this LAN can write or overwrite files inside the TFTP root.">安全提示：TFTP 协议无身份认证，开启写入后同网段任意设备均可向根目录写入或覆盖文件。</p>
             <div class="btnrow">
               <button id="fl-tftp-go" class="btn small primary">启动</button>
               <button id="fl-tftp-stop" class="btn small">停止</button>
@@ -3164,8 +3171,20 @@
               </div>
             </div>
             <div class="field"><label for="fl-rom-baud">波特率</label><input id="fl-rom-baud" type="number" value="115200" /></div>
+            <div class="field" id="fl-rom-parity-row" hidden>
+              <label for="fl-rom-parity" data-en="Parity">校验位</label>
+              <select id="fl-rom-parity">
+                <option value="EVEN" selected data-en="Even (8E1)">偶校验 (8E1)</option>
+                <option value="NONE" data-en="None (WB0/WL3x)">无校验 (WB0/WL3x)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" id="fl-rom-dfu-row" hidden>
+            <label for="fl-rom-dfu-port" data-en="DFU port">DFU 端口</label>
+            <input id="fl-rom-dfu-port" value="USB1" placeholder="USB1" />
           </div>
           <p class="hint" id="fl-rom-dfu-note" hidden>STM32 USB DFU 不需要串口；BOOT0=1 后复位/上电，进入系统 Bootloader。</p>
+          <div id="fl-rom-boot-guide" class="fl-rom-guide" hidden></div>
           <div class="field fl-probe-only">
             <label for="fl-target">目标芯片</label>
             <input id="fl-target" value="stm32f4x" list="fl-pyocd-targets" />
