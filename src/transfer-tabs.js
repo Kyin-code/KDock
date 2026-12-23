@@ -1150,6 +1150,7 @@ export async function createTransferTabsBridge(ctx) {
     onUiPrefsSave,
     onNamesChanged,
     onCompare,
+    onArchiveError = null,
   } = ctx;
 
   const $ = (id) => doc.getElementById(id);
@@ -1518,14 +1519,17 @@ export async function createTransferTabsBridge(ctx) {
       archiveTimers.delete(slotId);
     }
     const tab = manager.getLinkTab(slotId);
-    if (!tab) return null;
+    if (!tab) return { ok: true, status: "skipped", stem: null };
     const resolved = resolvePathForTab(tab);
-    if (!resolved.dir) {
+    const hasArchiveDir = Boolean(
+      resolved.dir && (resolved.baseRoot || /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(resolved.dir)),
+    );
+    if (!hasArchiveDir) {
       if (resetAfter) {
         tab.archiveStamp = "";
         tab.archivePrevStem = "";
       }
-      return null;
+      return { ok: true, status: "skipped", stem: null };
     }
     if (!tab.archiveStamp) tab.archiveStamp = formatStamp();
     const stem = `${tab.archiveStamp}_${sanitizePathSegment(resolved.target, "session")}`;
@@ -1539,12 +1543,28 @@ export async function createTransferTabsBridge(ctx) {
         header,
       });
       if (savedStem) tab.archivePrevStem = savedStem;
-    } catch (_) {}
+      tab.archiveError = "";
+    } catch (err) {
+      const errMsg = String(err || "归档写入失败");
+      tab.archiveError = errMsg;
+      const retryFn = (resetAfter && typeof tab._closeArchiveRetry === "function")
+        ? tab._closeArchiveRetry
+        : (() => flushArchive(tab.id, resetAfter));
+      onArchiveError?.({
+        slotId: tab.id,
+        dir: resolved.dir,
+        fileStem: stem,
+        error: errMsg,
+        retry: retryFn,
+      });
+      return { ok: false, status: "error", stem: null, error: errMsg };
+    }
+    const resultStem = tab.archivePrevStem || null;
     if (resetAfter) {
       tab.archiveStamp = "";
       tab.archivePrevStem = "";
     }
-    return tab.archivePrevStem || null;
+    return { ok: true, status: "ok", stem: resultStem };
   }
 
   function noteTraffic(slotId) {
@@ -1889,6 +1909,59 @@ export async function createTransferTabsBridge(ctx) {
     }
   }
 
+  async function closeTabByKey(key, { requireArchiveSuccess = false } = {}) {
+    const target = manager.getTabByKey(key);
+    if (!target) return { ok: false, reason: "missing" };
+    const closingMounted = target.kind === "link" && target.id === mountedLinkId;
+    if (target.kind === "link") {
+      if (manager.linkTabs().length <= 1) return { ok: false, reason: "last-tab" };
+      if (target._closing) return { ok: false, reason: "busy" };
+      target._closing = true;
+      let archiveFailed = false;
+      let failedStamp = "";
+      const prevStamp = target.archiveStamp || "";
+      const prevStem = target.archivePrevStem || "";
+      target._closeArchiveRetry = () => {
+        if (manager.getTabByKey(target.key) !== target || (failedStamp && target.archiveStamp !== failedStamp)) {
+          return Promise.resolve({ ok: false, status: "error", stem: null, error: "session-changed" });
+        }
+        return closeTabByKey(target.key, { requireArchiveSuccess: true });
+      };
+      onBeforeCloseSlot?.(target.id);
+      try {
+        const archRes = await flushArchive(target.id, true);
+        if (!archRes.ok || (requireArchiveSuccess && archRes.status !== "ok")) {
+          archiveFailed = true;
+          if (archRes.status === "skipped") {
+            if (!target.archiveStamp && prevStamp) target.archiveStamp = prevStamp;
+            if (!target.archivePrevStem && prevStem) target.archivePrevStem = prevStem;
+          }
+          failedStamp = target.archiveStamp || "";
+          return {
+            ok: false,
+            reason: archRes.status === "skipped" ? "archive-skipped" : "archive-failed",
+            status: archRes.status,
+            error: archRes.error || "",
+          };
+        }
+        await invoke("main_slot_remove", { slotId: target.id }).catch(() => {});
+      } finally {
+        delete target._closeArchiveRetry;
+        target._closing = false;
+        onAfterCloseSlot?.(target.id, { aborted: archiveFailed });
+      }
+    } else if (target.kind === "compare" && compareCtrlPromise) {
+      const ctrl = await compareCtrlPromise.catch(() => null);
+      ctrl?.removeTab(target.key);
+    }
+    if (closingMounted) mountedLinkId = null;
+    const { nextActive } = manager.closeTab(key);
+    if (nextActive) await switchTo(nextActive.key, { capturePrev: !closingMounted });
+    else ui.render();
+    onNamesChanged?.(null);
+    return { ok: true };
+  }
+
   const ui = mountTransferTabsUi({
     manager,
     doc,
@@ -1912,29 +1985,7 @@ export async function createTransferTabsBridge(ctx) {
     onRename: (tab) => {
       openRenameModal(tab);
     },
-    onClose: async (key) => {
-      const target = manager.getTabByKey(key);
-      if (!target) return;
-      const closingMounted = target.kind === "link" && target.id === mountedLinkId;
-      if (target.kind === "link") {
-        if (manager.linkTabs().length <= 1) return;
-        onBeforeCloseSlot?.(target.id);
-        try {
-          await flushArchive(target.id, true);
-          await invoke("main_slot_remove", { slotId: target.id }).catch(() => {});
-        } finally {
-          onAfterCloseSlot?.(target.id);
-        }
-      } else if (target.kind === "compare" && compareCtrlPromise) {
-        const ctrl = await compareCtrlPromise.catch(() => null);
-        ctrl?.removeTab(target.key);
-      }
-      if (closingMounted) mountedLinkId = null;
-      const { nextActive } = manager.closeTab(key);
-      if (nextActive) await switchTo(nextActive.key, { capturePrev: !closingMounted });
-      else ui.render();
-      onNamesChanged?.(null);
-    },
+    onClose: (key) => closeTabByKey(key),
     onCompare: (leftTab, rightTab) => {
       if (onCompare) onCompare(leftTab, rightTab);
       else void openCompare(leftTab.id, rightTab.id);
@@ -2077,6 +2128,7 @@ export async function createTransferTabsBridge(ctx) {
     exportCsv,
     noteTraffic,
     flushArchive,
+    closeTab: closeTabByKey,
     syncAgentOpened,
     listWorkflowSlots,
     getLogText,

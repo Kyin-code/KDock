@@ -162,6 +162,94 @@ export function createFlashUdpGuard({ getSlotId, getEpoch }) {
   };
 }
 
+export const FLASH_TOOL_DETECT_KEYS = ["openocd", "jlink", "stm32cli", "pyocd", "esptool", "wchlink", "aurix"];
+export const FLASH_TOOL_CFG_KEYS = [...FLASH_TOOL_DETECT_KEYS, "openocd_scripts", "extra"];
+
+/**
+ * Loads persisted `kdock_flash_tools` strictly accepting ONLY:
+ * - `extra` (user extra CLI args), and
+ * - tool paths explicitly marked manual (`manualFlags[k] === true`).
+ * Legacy auto-cached tool paths (without explicit manual flag) are NEVER loaded into `manualCfg`,
+ * so they cannot masquerade as manual overrides or survive an initial scan failure.
+ */
+export function loadFlashManualConfig(rawTools = {}, rawManualFlags = {}) {
+  const srcTools = rawTools && typeof rawTools === "object" && !Array.isArray(rawTools) ? rawTools : {};
+  const srcManual = rawManualFlags && typeof rawManualFlags === "object" && !Array.isArray(rawManualFlags) ? rawManualFlags : {};
+  const manualCfg = {};
+  const manualFlags = {};
+  for (const k of FLASH_TOOL_CFG_KEYS) {
+    const val = typeof srcTools[k] === "string" ? srcTools[k].trim() : "";
+    if (k === "extra") {
+      manualCfg.extra = val;
+    } else if (srcManual[k] === true && val) {
+      manualFlags[k] = true;
+      manualCfg[k] = val;
+    } else {
+      manualCfg[k] = "";
+    }
+  }
+  return { manualCfg, manualFlags };
+}
+
+/**
+ * Reconciles `flash_tools` detection output with persisted tool paths while distinguishing
+ * user-configured manual paths from auto-detected paths:
+ * - Auto-detected paths whose tool is later uninstalled (`found: false` or empty `openocd.scripts`)
+ *   are immediately cleared so stale dead paths never linger or block `python -m esptool` fallback.
+ * - User-configured manual paths are preserved in the input so the user can see/edit them,
+ *   while `esptoolAvailable` accurately reflects `Boolean(detected.esptool?.found)`.
+ */
+export function reconcileFlashToolDetection({
+  manualCfg = null,
+  currentCfg = {},
+  manualFlags = {},
+  detected = {},
+} = {}) {
+  const baseManual = manualCfg && typeof manualCfg === "object" ? manualCfg : currentCfg;
+  const nextManualCfg = { ...baseManual };
+  const nextAutoCfg = {};
+  const nextManual = { ...manualFlags };
+  const nextCfg = { ...baseManual };
+  const results = [];
+
+  for (const key of FLASH_TOOL_DETECT_KEYS) {
+    const info = detected && typeof detected[key] === "object" && detected[key] ? detected[key] : {};
+    const found = Boolean(info.found);
+    const isManual = Boolean(nextManual[key]);
+    if (isManual) {
+      nextAutoCfg[key] = "";
+      nextCfg[key] = typeof nextManualCfg[key] === "string" ? nextManualCfg[key].trim() : "";
+    } else {
+      // Auto-detected results stay strictly in autoCfg and NEVER pollute persisted manualCfg.
+      nextManualCfg[key] = "";
+      nextAutoCfg[key] = found && typeof info.exe === "string" ? info.exe.trim() : "";
+      nextCfg[key] = nextAutoCfg[key];
+    }
+    results.push({ key, found, info });
+  }
+
+  const scripts = typeof detected?.openocd?.scripts === "string" ? detected.openocd.scripts.trim() : "";
+  if (nextManual.openocd_scripts) {
+    nextAutoCfg.openocd_scripts = "";
+    nextCfg.openocd_scripts = typeof nextManualCfg.openocd_scripts === "string" ? nextManualCfg.openocd_scripts.trim() : "";
+  } else {
+    nextManualCfg.openocd_scripts = "";
+    nextAutoCfg.openocd_scripts = scripts;
+    nextCfg.openocd_scripts = scripts;
+  }
+
+  const esptoolAvailable = Boolean(detected?.esptool?.found);
+  return {
+    cfg: nextCfg,
+    manualCfg: nextManualCfg,
+    autoCfg: nextAutoCfg,
+    manualFlags: nextManual,
+    esptoolAvailable,
+    scripts,
+    results,
+  };
+}
+
 export function createFlashPage({
   $,
   invoke,
@@ -296,92 +384,176 @@ export function createFlashPage({
   Object.assign(FL_TOOLS, FLASH_ROM_TOOLS);
 
   const FL_CFG_KEYS = ["openocd", "openocd_scripts", "jlink", "stm32cli", "pyocd", "esptool", "wchlink", "aurix", "extra"];
+  const FL_MANUAL_KEY = "kdock_flash_tools_manual";
+  const FL_TOOL_INPUT_MAP = [
+    ["openocd", "fl-tool-openocd"],
+    ["openocd_scripts", "fl-tool-scripts"],
+    ["jlink", "fl-tool-jlink"],
+    ["stm32cli", "fl-tool-stm32"],
+    ["pyocd", "fl-tool-pyocd"],
+    ["esptool", "fl-tool-esptool"],
+    ["wchlink", "fl-tool-wch"],
+    ["aurix", "fl-tool-aurix"],
+  ];
+  let FL_MANUAL_CFG = {};
+  let FL_AUTO_CFG = {};
   let FL_CFG = {};
+  let FL_MANUAL = {};
+  let flDetectGen = 0;
+  let flDetecting = false;
+  let flLastDetectState = "—";
+
+  function flSyncEffectiveCfg() {
+    const next = {};
+    for (const k of FL_CFG_KEYS) {
+      next[k] = k === "extra"
+        ? (FL_MANUAL_CFG.extra || "")
+        : (FL_MANUAL[k] ? (FL_MANUAL_CFG[k] || "") : (FL_AUTO_CFG[k] || ""));
+    }
+    FL_CFG = next;
+  }
+  function flManualSave() {
+    try { localStorage.setItem(FL_MANUAL_KEY, JSON.stringify(FL_MANUAL)); } catch (_) {}
+  }
+  function flManualCfgSave() {
+    const out = {};
+    for (const k of FL_CFG_KEYS) {
+      out[k] = k === "extra"
+        ? String(FL_MANUAL_CFG.extra || "").trim()
+        : (FL_MANUAL[k] ? String(FL_MANUAL_CFG[k] || "").trim() : "");
+    }
+    FL_MANUAL_CFG = out;
+    flSyncEffectiveCfg();
+    try { localStorage.setItem("kdock_flash_tools", JSON.stringify(FL_MANUAL_CFG)); } catch (_) {}
+  }
+  function flMarkManual(key, val) {
+    const trimmed = String(val || "").trim();
+    flDetectGen += 1;
+    if (flDetecting) {
+      flDetecting = false;
+      if ($("fl-tool-state")) $("fl-tool-state").textContent = flLastDetectState || "—";
+    }
+    if (trimmed) {
+      FL_MANUAL[key] = true;
+      FL_MANUAL_CFG[key] = trimmed;
+      FL_AUTO_CFG[key] = "";
+    } else {
+      delete FL_MANUAL[key];
+      FL_MANUAL_CFG[key] = "";
+      FL_AUTO_CFG[key] = "";
+    }
+    flManualSave();
+    flManualCfgSave();
+  }
   function flCfgLoad() {
-    try { FL_CFG = JSON.parse(localStorage.getItem("kdock_flash_tools") || "{}") || {}; } catch (_) { FL_CFG = {}; }
-    for (const k of FL_CFG_KEYS) if (typeof FL_CFG[k] !== "string") FL_CFG[k] = "";
-    $("fl-tool-openocd").value = FL_CFG.openocd;
-    $("fl-tool-scripts").value = FL_CFG.openocd_scripts;
-    $("fl-tool-jlink").value = FL_CFG.jlink;
-    $("fl-tool-stm32").value = FL_CFG.stm32cli;
-    $("fl-tool-pyocd").value = FL_CFG.pyocd;
-    $("fl-tool-esptool").value = FL_CFG.esptool;
-    $("fl-tool-wch").value = FL_CFG.wchlink;
-    $("fl-tool-aurix").value = FL_CFG.aurix;
-    $("fl-extra").value = FL_CFG.extra;
+    let raw = {};
+    try { raw = JSON.parse(localStorage.getItem("kdock_flash_tools") || "{}") || {}; } catch (_) { raw = {}; }
+    let rawManual = {};
+    try { rawManual = JSON.parse(localStorage.getItem(FL_MANUAL_KEY) || "{}") || {}; } catch (_) { rawManual = {}; }
+    const loaded = loadFlashManualConfig(raw, rawManual);
+    FL_MANUAL_CFG = loaded.manualCfg;
+    FL_MANUAL = loaded.manualFlags;
+    FL_AUTO_CFG = {};
+    for (const [k, id] of FL_TOOL_INPUT_MAP) {
+      $(id).value = FL_MANUAL_CFG[k];
+    }
+    $("fl-extra").value = FL_MANUAL_CFG.extra;
+    flSyncEffectiveCfg();
   }
   function flCfgSave() {
-    FL_CFG = {
-      openocd: $("fl-tool-openocd").value.trim(),
-      openocd_scripts: $("fl-tool-scripts").value.trim(),
-      jlink: $("fl-tool-jlink").value.trim(),
-      stm32cli: $("fl-tool-stm32").value.trim(),
-      pyocd: $("fl-tool-pyocd").value.trim(),
-      esptool: $("fl-tool-esptool").value.trim(),
-      wchlink: $("fl-tool-wch").value.trim(),
-      aurix: $("fl-tool-aurix").value.trim(),
-      extra: $("fl-extra").value.trim(),
-    };
-    localStorage.setItem("kdock_flash_tools", JSON.stringify(FL_CFG));
+    FL_MANUAL_CFG.extra = $("fl-extra").value.trim();
+    for (const [k, id] of FL_TOOL_INPUT_MAP) {
+      if (FL_MANUAL[k]) FL_MANUAL_CFG[k] = $(id).value.trim();
+      else FL_MANUAL_CFG[k] = "";
+    }
+    flManualCfgSave();
   }
 
   async function flDetectTools(clearFirst) {
+    const detectGen = ++flDetectGen;
     if (clearFirst) {
       for (const id of ["fl-tool-openocd", "fl-tool-scripts", "fl-tool-jlink", "fl-tool-stm32", "fl-tool-pyocd", "fl-tool-esptool", "fl-tool-wch", "fl-tool-aurix", "fl-extra"]) $(id).value = "";
+      FL_MANUAL = {};
+      FL_AUTO_CFG = {};
+      FL_MANUAL_CFG = {};
+      for (const k of FL_CFG_KEYS) FL_MANUAL_CFG[k] = "";
+      flLastDetectState = "—";
+      flManualSave();
+      flManualCfgSave();
+    } else {
+      FL_MANUAL_CFG.extra = $("fl-extra").value.trim();
     }
-    flCfgSave();
+    const overridesSnap = { ...FL_MANUAL_CFG };
+    flDetecting = true;
     $("fl-tool-state").textContent = en("检测中…");
     try {
       flBootSet(30, en("检测烧录器…"));
-      const r = await invoke("flash_tools", { overrides: FL_CFG });
-      const seg = [];
-      const map = [
-        ["openocd", "fl-tool-openocd"], ["jlink", "fl-tool-jlink"], ["stm32cli", "fl-tool-stm32"],
-        ["pyocd", "fl-tool-pyocd"], ["esptool", "fl-tool-esptool"], ["wchlink", "fl-tool-wch"], ["aurix", "fl-tool-aurix"],
-      ];
-      for (const pair of map) {
-        const key = pair[0], id = pair[1];
-        const t = r[key] || {};
-        if (t.found) $(id).value = t.exe;
-        if (key === "esptool") flEsptoolAvailable = Boolean(t.found);
-        const from = t.from === "manual" ? en("手动") : t.from === "path" ? "PATH" : en("自动找到");
-        seg.push(key + (t.found ? " ✓ " + (t.version || "") + " (" + from + ")" : " ✗ " + en("没找到")));
+      const r = await invoke("flash_tools", { overrides: overridesSnap });
+      if (detectGen !== flDetectGen) return;
+      const reconciled = reconcileFlashToolDetection({
+        manualCfg: FL_MANUAL_CFG,
+        manualFlags: FL_MANUAL,
+        detected: r || {},
+      });
+      FL_MANUAL_CFG = reconciled.manualCfg;
+      FL_AUTO_CFG = reconciled.autoCfg;
+      FL_CFG = reconciled.cfg;
+      FL_MANUAL = reconciled.manualFlags;
+      flEsptoolAvailable = reconciled.esptoolAvailable;
+      for (const [key, id] of FL_TOOL_INPUT_MAP) {
+        $(id).value = FL_CFG[key] || "";
       }
-      const sc = (r.openocd || {}).scripts || "";
-      if (sc) $("fl-tool-scripts").value = sc;
-      seg.push("scripts" + (sc ? " ✓" : " ✗"));
+      const seg = [];
+      for (const { key, found, info } of reconciled.results) {
+        const from = info.from === "manual" ? en("手动") : info.from === "path" ? "PATH" : en("自动找到");
+        seg.push(key + (found ? " ✓ " + (info.version || "") + " (" + from + ")" : " ✗ " + en("没找到")));
+      }
+      seg.push("scripts" + (reconciled.scripts ? " ✓" : " ✗"));
       flBootSet(40, en("枚举探针…"));
       try {
         const [ports, cmsis] = await Promise.all([
           invoke("list_ports").catch(() => []),
           invoke("cmsis_probe_detail").catch(() => null),
         ]);
+        if (detectGen !== flDetectGen) return;
         const das = (ports || []).find((p) => /Infineon DAS JDS/i.test(`${p.friendly || ""} ${p.description || ""}`));
         seg.push(das ? `DAS ✓ ${das.port_name}` : "DAS ✗");
         const jlink = (ports || []).find((p) => /J-?Link/i.test(`${p.friendly || ""} ${p.description || ""}`));
         seg.push(jlink ? `J-Link probe ✓ ${jlink.port_name}` : "J-Link probe ✗");
         seg.push(cmsis ? `CMSIS-DAP ✓ ${cmsis}` : "CMSIS-DAP ✗");
       } catch (_) {
+        if (detectGen !== flDetectGen) return;
         seg.push("DAS ✗");
       }
-      flCfgSave();
-      $("fl-tool-state").textContent = seg.join("  ·  ");
+      flDetecting = false;
+      flManualCfgSave();
+      flManualSave();
+      flLastDetectState = seg.join("  ·  ");
+      $("fl-tool-state").textContent = flLastDetectState;
       flashSync();
     } catch (e) {
-      $("fl-tool-state").textContent = en("检测失败: ") + e;
+      if (detectGen !== flDetectGen) return;
+      flDetecting = false;
+      flLastDetectState = en("检测失败: ") + e;
+      $("fl-tool-state").textContent = flLastDetectState;
     }
   }
 
   function flashOpts(action) {
+    const tool = $("fl-tool").value;
+    const isRom = isFlashRomTool(tool);
+    const rawFile = $("fl-path").value;
+    const rawRomBaud = $("fl-rom-baud") ? $("fl-rom-baud").value : "";
+    const rawDfuPort = $("fl-rom-dfu-port") ? $("fl-rom-dfu-port").value : "";
     return {
-      tool: $("fl-tool").value,
+      tool,
       adapter: $("fl-adapter") ? $("fl-adapter").value : "cmsis-dap",
       iface: ($("fl-swd-iface") ? $("fl-swd-iface").value : "swd"),
       speed: Number($("fl-speed").value) || 4000,
       target: $("fl-target").value.trim() || "stm32f4x",
       rawTarget: $("fl-target").value.trim(),
       jlinkDev: ($("fl-target").value.trim() || "STM32F407VG").toUpperCase(),
-      file: $("fl-path").value.trim(),
+      file: isRom ? rawFile : rawFile.trim(),
       addr: $("fl-addr").value.trim(),
       action,
       netHost: $("fl-netudp-host") ? $("fl-netudp-host").value.trim() : "",
@@ -390,15 +562,16 @@ export function createFlashPage({
       probe: $("fl-probe") ? $("fl-probe").value.trim() : "",
       extra: $("fl-extra") ? $("fl-extra").value.trim() : "",
       port: $("fl-rom-port") ? $("fl-rom-port").value : "",
-      baud: $("fl-rom-baud") ? Number($("fl-rom-baud").value) || 460800 : 460800,
-      dfuPort: $("fl-rom-dfu-port") ? $("fl-rom-dfu-port").value.trim() || "USB1" : "USB1",
+      baud: isRom ? rawRomBaud : (Number(rawRomBaud) || 460800),
+      dfuPort: isRom ? rawDfuPort : (rawDfuPort.trim() || "USB1"),
       parity: $("fl-rom-parity") ? $("fl-rom-parity").value : "EVEN",
       resetAfter: false,
     };
   }
 
   function romToolExe(tool) {
-    return tool === "esprom" ? (FL_CFG.esptool || "") : (FL_CFG.stm32cli || "");
+    if (tool === "esprom") return flEsptoolAvailable === false ? "" : (FL_CFG.esptool || "");
+    return FL_CFG.stm32cli || "";
   }
 
   let FL_DEVS = [];
@@ -896,7 +1069,7 @@ export function createFlashPage({
   };
   $("fl-log-clear").onclick = () => { $("fl-log").innerHTML = ""; flLogNo = 0; };
   $("fl-dev-goto").onclick = () => { $("fl-dev-filter").focus(); $("fl-dev-filter").select(); };
-  const browseTool = (btnId, inputId, dir) => {
+  const browseTool = (btnId, inputId, cfgKey, dir) => {
     $(btnId).onclick = async () => {
       try {
         const p = await dlgOpen({
@@ -908,20 +1081,26 @@ export function createFlashPage({
         if (!p) return;
         const path0 = typeof p === "string" ? p : p.path;
         $(inputId).value = path0;
+        flMarkManual(cfgKey, path0);
         flCfgSave();
         await flDetectTools(false);
       } catch (e) { toast(String(e)); }
     };
   };
-  browseTool("fl-browse-openocd", "fl-tool-openocd", false);
-  browseTool("fl-browse-scripts", "fl-tool-scripts", true);
-  browseTool("fl-browse-jlink", "fl-tool-jlink", false);
-  browseTool("fl-browse-stm32", "fl-tool-stm32", false);
-  browseTool("fl-browse-pyocd", "fl-tool-pyocd", false);
-  browseTool("fl-browse-esptool", "fl-tool-esptool", false);
-  browseTool("fl-browse-wch", "fl-tool-wch", false);
-  browseTool("fl-browse-aurix", "fl-tool-aurix", false);
-  for (const id of ["fl-tool-openocd", "fl-tool-scripts", "fl-tool-jlink", "fl-tool-stm32", "fl-tool-pyocd", "fl-tool-esptool", "fl-tool-wch", "fl-tool-aurix"]) $(id).oninput = () => flCfgSave();
+  browseTool("fl-browse-openocd", "fl-tool-openocd", "openocd", false);
+  browseTool("fl-browse-scripts", "fl-tool-scripts", "openocd_scripts", true);
+  browseTool("fl-browse-jlink", "fl-tool-jlink", "jlink", false);
+  browseTool("fl-browse-stm32", "fl-tool-stm32", "stm32cli", false);
+  browseTool("fl-browse-pyocd", "fl-tool-pyocd", "pyocd", false);
+  browseTool("fl-browse-esptool", "fl-tool-esptool", "esptool", false);
+  browseTool("fl-browse-wch", "fl-tool-wch", "wchlink", false);
+  browseTool("fl-browse-aurix", "fl-tool-aurix", "aurix", false);
+  for (const [cfgKey, id] of FL_TOOL_INPUT_MAP) {
+    $(id).oninput = () => {
+      flMarkManual(cfgKey, $(id).value);
+      flCfgSave();
+    };
+  }
   if ($("fl-extra")) $("fl-extra").oninput = () => { flCfgSave(); flashSync(); };
   $("fl-tool-detect").onclick = () => flDetectTools(false);
   $("fl-tool-clear").onclick = () => flDetectTools(true);

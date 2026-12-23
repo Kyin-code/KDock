@@ -6,7 +6,6 @@ import { open as dlgOpen, save as dlgSave } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
 import { createShortcutManager, eventToShortcut } from "./shortcuts.js";
-import { bindPageFind } from "./page-find.js";
 import { bindSeqLimit } from "./seq-limit.js";
 import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
 import { createSessionStatus, paintSessionRow } from "./agent-session-status.js";
@@ -39,7 +38,6 @@ import { agentRunPresentation, pendingBatchText } from "./agent-pending.js";
 import { bindAdbControls, showAdbPage } from "./adb-pages.js";
 import { adbAccess, assertAdbResult, createAdbReady } from "./adb-pages.js";
 import { createAdbMirrorCoordinator } from "./adb-mirror-guard.js";
-import { executeMainUpgrade } from "./upgrade-binding.js";
 import { findAdbConnectService, normalizeAdbAddress, pairGuidFromText, parseAdbMdns } from "./adb-wireless.js";
 import { logNumberColumnWidth } from "./log-gutter.js";
 import { createAsciiHistory, loadAsciiHistory, saveAsciiHistory } from "./ascii-history.js";
@@ -1556,7 +1554,7 @@ function currentLoopDraft() {
     payload: $("tx")?.value || "",
     txMode: txMode(),
     lineEnding: $("line-ending")?.value || "crlf",
-    intervalMs: Math.max(1, Math.round(Number($("loop-ms")?.value) || 1000)),
+    intervalMs: $("loop-ms")?.value ?? "",
   };
 }
 function notifyLoopDraftChanged() {
@@ -1781,6 +1779,7 @@ function toggleLoop() {
     if (!res.ok) {
       if ($("loop")) $("loop").checked = false;
       if (res.reason === "invalid-hex") toast(`${en("HEX 格式有误：")}${res.error || draft.payload}`, true);
+      else if (res.reason === "invalid-interval") toast(en(res.error || "循环间隔必须为 1–3600000 的正整数（毫秒）"), true);
       else if (res.reason === "disconnected") toast(en("请先连接后再开启循环发送"), true);
       else if (res.reason === "stop-failed") toast(en("上一轮定时发送停止失败，请先重试停止"), true);
       else toast(en("没有可发送的内容"));
@@ -1799,6 +1798,7 @@ function applyLoopDraft() {
   });
   if (!res.ok) {
     if (res.reason === "invalid-hex") toast(`${en("HEX 格式有误：")}${res.error || draft.payload}`, true);
+    else if (res.reason === "invalid-interval") toast(en(res.error || "循环间隔必须为 1–3600000 的正整数（毫秒）"), true);
     else if (res.reason === "stop-failed") toast(en("上一轮定时发送停止失败，请先重试停止"), true);
     else if (res.reason === "empty") toast(en("没有可发送的内容"));
     return;
@@ -2097,6 +2097,7 @@ $("upg-go").onclick = async () => {
   const targetSlotId = activeMainSlotId();
   upgSubmitting = true;
   try {
+    const { executeMainUpgrade } = await import("./upgrade-binding.js");
     await executeMainUpgrade({
       snapshot: {
         source: frozenSource,
@@ -3308,8 +3309,29 @@ function ensureCapturePage() {
 let adbDevs = [];
 let adbImg = null, adbLatest = null, adbApplying = false, adbFrames = 0, adbFpsT0 = 0, adbFps = 0;
 let adbWH = { w: 0, h: 0 };
+let adbAvailable = false;
 const ensureAdb = createAdbReady(adbInit, () => adbMdnsScan(true));
 let adbStCount = 1;          // 编号（adb push 能推出多台，这里给"多设备"留位置）
+
+function requireAdbReadyDevice() {
+  const serial = adbSerial();
+  const access = adbAccess(adbAvailable, adbDevs, serial, LANG === "en");
+  if (!access.ready) {
+    toast(access.hint || en("请连接并选择一台已授权调试设备"), true);
+    return "";
+  }
+  return serial;
+}
+
+function validateAdbEndpoint(raw) {
+  const parsed = normalizeAdbAddress(raw);
+  const host = String(parsed.host || "").trim();
+  const port = Number(parsed.port);
+  if (!host || /\s/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
+    return { ok: false, host: "", port: 0, target: "" };
+  }
+  return { ok: true, host, port, target: `${host}:${port}` };
+}
 
 function adbState(text, cls) {
   const d = $("adb-state");
@@ -3449,6 +3471,43 @@ function renderAdbWireless(services) {
     box.appendChild(row);
   }
 }
+function selectAdbAutoConnectService(services, { guid = "", host = "" } = {}) {
+  const connectable = (services || []).filter(
+    (s) => s && (s.kind === "adb-tls-connect" || s.kind === "adb") && s.host && Number(s.port) > 0,
+  );
+  const dedupe = (list) => {
+    const seen = new Set();
+    return list.filter((s) => {
+      const k = `${s.host}:${s.port}`;
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+  };
+  const pickUnique = (pool) => {
+    if (pool.length > 1) return { ok: false, service: null, ambiguous: true };
+    if (pool.length === 1) {
+      const svc = findAdbConnectService(pool, { guid, host });
+      return svc ? { ok: true, service: svc, ambiguous: false } : { ok: false, service: null, ambiguous: false };
+    }
+    return null;
+  };
+  if (guid) {
+    const byGuid = dedupe(connectable.filter((s) => s.name === guid));
+    const tlsRes = pickUnique(byGuid.filter((s) => s.kind === "adb-tls-connect"));
+    if (tlsRes) return tlsRes;
+    const anyGuidRes = pickUnique(byGuid);
+    if (anyGuidRes) return anyGuidRes;
+  }
+  const normalizedHost = String(host || "").trim();
+  if (!normalizedHost) return { ok: false, service: null, ambiguous: false };
+  const tlsHostRes = pickUnique(dedupe(connectable.filter((s) => s.kind === "adb-tls-connect" && s.host === normalizedHost)));
+  if (tlsHostRes) return tlsHostRes;
+  const legacyHostRes = pickUnique(dedupe(connectable.filter((s) => s.kind === "adb" && s.host === normalizedHost)));
+  if (legacyHostRes) return legacyHostRes;
+  return { ok: false, service: null, ambiguous: false };
+}
+
 async function adbMdnsScan(silent) {
   try {
     const r = await invoke("adb_mdns");
@@ -3459,11 +3518,13 @@ async function adbMdnsScan(silent) {
     if (connectable && $("adb-connect-addr") && !$("adb-connect-addr").value.trim()) {
       adbSetConnectAddress(connectable);
     }
-    if (!silent) return r;
+    return { ...r, services: adbMdnsLast.slice() };
   } catch (e) {
+    adbMdnsLast = [];
+    renderAdbWireless([]);
     if (!silent) toast(String(e));
+    return null;
   }
-  return null;
 }
 function adbClearMirrorView() {
   adbLatest = null;
@@ -3554,6 +3615,7 @@ const adbMirrorCtrl = createAdbMirrorCoordinator({
 async function adbRefreshDevices(silent) {
   try {
     const list = await invoke("adb_devices");
+    adbAvailable = true;
     adbDevs = list;
     const sel = $("adb-dev");
     const keep = sel.value;
@@ -3578,6 +3640,7 @@ async function adbRefreshDevices(silent) {
     renderAdbWireless(adbMdnsLast);
     if (!silent) toast(`ADB: ${list.length}`, false);
   } catch (e) {
+    adbAvailable = false;
     adbDevs = [];
     ensureAdb.invalidate();
     $("adb-dev").innerHTML = '<option value="">' + en("（adb 不可用）") + '</option>';
@@ -3599,12 +3662,14 @@ function adbOnShow() {
 async function adbInit() {
   const st = await invoke("adb_status").catch((e) => ({ ok: false, path: "", version: String(e) }));
   if (!st.ok) {
+    adbAvailable = false;
     adbState(en("没找到 adb"), "err");
     adbLog(en("没找到 adb.exe —— 到「环境配置 → Android Platform Tools（adb）」点一键安装。"));
     adbControls?.update(false);
     adbMirrorCtrl.onDevicesUpdated(false, []);
     return false;
   }
+  adbAvailable = true;
   adbLog(`adb：${st.path}\n${st.version || ""}`);
   adbLog(st.scrcpy ? `scrcpy：${st.scrcpy}` : en("scrcpy：没找到（要丝滑投屏就到「环境配置」装一下）"));
   adbState("已找到 adb", "ok");
@@ -3614,21 +3679,35 @@ async function adbInit() {
   return true;
 }
 async function adbWaitForConnectService(guid, host, attempts = 8) {
+  let lastScanFailed = false;
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    await adbMdnsScan(true);
-    const service = findAdbConnectService(adbMdnsLast, { guid, host });
-    if (service) return service;
+    const scan = await adbMdnsScan(true);
+    if (!scan) {
+      lastScanFailed = true;
+    } else {
+      lastScanFailed = false;
+      const pick = selectAdbAutoConnectService(scan.services, { guid, host });
+      if (pick.ok) return { service: pick.service, ambiguous: false, scanFailed: false };
+      if (pick.ambiguous) return { service: null, ambiguous: true, scanFailed: false };
+    }
     await new Promise((resolve) => setTimeout(resolve, 650));
   }
-  return null;
+  return { service: null, ambiguous: false, scanFailed: lastScanFailed };
 }
 async function adbAutoConnectAfterPair(guid, host, wlLog) {
   wlLog(en("等待无线调试连接服务广播…"));
-  const service = await adbWaitForConnectService(guid, host);
-  if (!service) {
-    wlLog(en("已配对，但暂时没发现连接端口。请保持「无线调试」页面打开，再点「扫描设备」。"));
+  const found = await adbWaitForConnectService(guid, host);
+  if (found.ambiguous) {
+    wlLog(en("已配对，但同主机检测到多个无线调试端口，请从列表手动选择对应端口连接。"));
     return false;
   }
+  if (!found.service) {
+    wlLog(en(found.scanFailed
+      ? "已配对，但 mDNS 扫描失败，请确认无线调试已开启后手动点「扫描设备」连接。"
+      : "已配对，但暂时没发现连接端口。请保持「无线调试」页面打开，再点「扫描设备」。"));
+    return false;
+  }
+  const service = found.service;
   adbSetConnectAddress(service);
   wlLog(`$ adb connect ${service.host}:${service.port}`);
   try {
@@ -3706,8 +3785,8 @@ function bindAdb() {
     box.hidden = false;
     box.textContent += t + "\n";
   };
-  const pairArgs = () => normalizeAdbAddress($("adb-pair-addr").value);
-  const connectArgs = () => normalizeAdbAddress($("adb-connect-addr").value);
+  const pairArgs = () => validateAdbEndpoint($("adb-pair-addr").value);
+  const connectArgs = () => validateAdbEndpoint($("adb-connect-addr").value);
   if ($("adb-mdns")) $("adb-mdns").onclick = async () => {
     wlLog("$ adb mdns services");
     const r = await adbMdnsScan(false);
@@ -3718,45 +3797,42 @@ function bindAdb() {
   };
   if ($("adb-pair")) $("adb-pair").onclick = async () => {
     const a = pairArgs();
-    const code = $("adb-wl-code").value.trim();
-    if (!a.host || !a.port || !code) { toast(en("配对要填 地址 + 配对端口 + 6 位配对码")); return; }
-    wlLog(`$ adb pair ${a.target} ${code}`);
+    const code = String($("adb-wl-code").value ?? "");
+    if (!a.ok || !/^\d{6}$/.test(code)) {
+      toast(en("配对要填有效地址（端口 1–65535）+ 6 位数字配对码"), true);
+      return;
+    }
+    const redactCode = (s) => (code ? String(s || "").split(code).join("******") : String(s || ""));
+    wlLog(`$ adb pair ${a.target} ******`);
     try {
-      const r = await invoke("adb_pair", { host: a.host, port: a.port, code });
-      const text = r.text || "";
+      const r = assertAdbResult(await invoke("adb_pair", { host: a.host, port: a.port, code }));
+      const text = redactCode(r.text || "");
       const guid = pairGuidFromText(text);
       adbPairedRemember({ guid, host: a.host });
       wlLog(text || en("配对成功"));
       void notify({ level: "success", title: en("安卓 ADB"), message: en("配对成功，正在自动连接"), duration: 3000, dedupeKey: "adb-link" });
       await adbAutoConnectAfterPair(guid, a.host, wlLog);
     } catch (e) {
-      const m = String(e);
-      if (/already|known|paired/i.test(m)) {
-        adbPairedRemember({ host: a.host });
-        wlLog(en("这台设备已经配对过，跳过配对，直接查找连接端口。"));
-        toast(en("已配对过，正在自动连接"));
-        await adbAutoConnectAfterPair("", a.host, wlLog);
-      } else {
-        wlLog(en("配对失败：") + m);
-        toast(m);
-      }
+      const safeErr = redactCode(e);
+      wlLog(en("配对失败：") + safeErr);
+      toast(safeErr, true);
     }
   };
   if ($("adb-connect")) $("adb-connect").onclick = async () => {
     const a = connectArgs();
-    if (!a.host || !a.port) { toast(en("要填 mDNS 扫描到的连接地址，不能使用配对端口")); return; }
+    if (!a.ok) { toast(en("要填有效连接地址（端口 1–65535），不能使用配对端口"), true); return; }
     wlLog(`$ adb connect ${a.target}`);
     try {
-      const r = await invoke("adb_connect", { host: a.host, port: a.port });
+      const r = assertAdbResult(await invoke("adb_connect", { host: a.host, port: a.port }));
       wlLog(r.text || "已连接");
       adbPairedRemember({ host: a.host, port: a.port });
       await adbRefreshDevices(true);
       await adbMdnsScan(true);
-    } catch (e) { wlLog(en("连接失败：") + e); toast(String(e)); }
+    } catch (e) { wlLog(en("连接失败：") + e); toast(String(e), true); }
   };
   if ($("adb-disconnect")) $("adb-disconnect").onclick = async () => {
     const a = connectArgs();
-    if (!a.host || !a.port) { toast(en("要填连接地址")); return; }
+    if (!a.ok) { toast(en("要填有效连接地址（端口 1–65535）"), true); return; }
     try {
       const r = await invoke("adb_disconnect", { host: a.host, port: a.port });
       wlLog(r.text || "已断开");
@@ -3766,11 +3842,13 @@ function bindAdb() {
   $("adb-mir").onclick = adbMirrorStart;
   $("adb-mir-stop").onclick = () => adbStopMirror();
   $("adb-scrcpy").onclick = async () => {
+    const targetSerial = requireAdbReadyDevice();
+    if (!targetSerial) return;
     try {
-      const r = await invoke("adb_scrcpy_run", { serial: adbSerial(), args: $("adb-scrcpy-args").value.trim() });
+      const r = await invoke("adb_scrcpy_run", { serial: targetSerial, args: $("adb-scrcpy-args").value.trim() });
       adbLog(`scrcpy 已启动（pid ${r.pid}）：${r.exe}`);
       void notify({ level: "success", title: en("安卓 ADB"), message: `scrcpy (pid ${r.pid})`, duration: 2800, dedupeKey: "adb-mirror" });
-    } catch (e) { adbLog("scrcpy 启动失败：" + e); toast(String(e)); }
+    } catch (e) { adbLog("scrcpy 启动失败：" + e); toast(String(e), true); }
   };
   $("adb-scrcpy-stop").onclick = () => invoke("adb_scrcpy_stop").catch(() => {});
   $("adb-cmd").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") $("adb-run").click(); };
@@ -3780,10 +3858,14 @@ function bindAdb() {
   $("adb-key-apps").onclick = () => adbKey(187);
   $("adb-key-power").onclick = () => adbKey(26);
   $("adb-text-send").onclick = async () => {
+    const targetSerial = requireAdbReadyDevice();
+    if (!targetSerial) return;
     const t = $("adb-text").value;
     if (!t) return;
-    try { await invoke("adb_input", { serial: adbSerial(), kind: "text", text: t }); adbLog(`input text ${t}`); }
-    catch (e) { adbLog("输入失败：" + e); }
+    try {
+      await invoke("adb_input", { serial: targetSerial, kind: "text", text: t });
+      adbLog(`${en("已发送文本输入")}（${Array.from(t).length} ${en("字符")}）`);
+    } catch (e) { adbLog("输入失败：" + e); }
   };
   $("adb-text").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") $("adb-text-send").click(); };
   $("adb-pick").onclick = async () => {
@@ -3794,12 +3876,14 @@ function bindAdb() {
     adbLog("选了：" + p);
   };
   $("adb-push").onclick = async () => {
+    const targetSerial = requireAdbReadyDevice();
+    if (!targetSerial) return;
     const local = ($("adb-push-to").dataset.local || "").trim();
     if (!local) { toast(en("先点「选择本机文件」")); return; }
     const to = $("adb-push-to").value.trim();
-    adbLog(`push ${local} → ${to}`);
+    adbLog(`push [${targetSerial}] ${local} → ${to}`);
     try {
-      const r = assertAdbResult(await invoke("adb_push", { serial: adbSerial(), local, remote: to }));
+      const r = assertAdbResult(await invoke("adb_push", { serial: targetSerial, local, remote: to }));
       adbLog(r.text || "ok");
     } catch (e) { adbLog("推送失败：" + e); toast(String(e), true); }
   };
@@ -3807,16 +3891,13 @@ function bindAdb() {
     const from = $("adb-pull-from").value.trim();
     if (!from) { toast(en("先填设备上的路径")); return; }
     const targetSerial = adbSerial();
-    if (!adbAccess(true, adbDevs, targetSerial, LANG === "en").ready) {
-      toast(en("请连接并选择一台已授权调试设备"), true);
-      return;
-    }
+    if (!requireAdbReadyDevice()) return;
     const save = await dlgSave({ title: en("存到本机"), defaultPath: from.replace(/^.*\//, "") });
     if (!save) return;
     if (
       adbSerial() !== targetSerial
       || $("adb-pull-from").value.trim() !== from
-      || !adbAccess(true, adbDevs, targetSerial, LANG === "en").ready
+      || !adbAccess(adbAvailable, adbDevs, targetSerial, LANG === "en").ready
     ) {
       const msg = en("目标已变化，操作已取消。");
       adbLog(msg);
@@ -3835,17 +3916,21 @@ function bindAdb() {
     if (p) { $("adb-pkg").dataset.apk = p; adbLog("APK：" + p); }
   };
   $("adb-apk-go").onclick = async () => {
+    const targetSerial = requireAdbReadyDevice();
+    if (!targetSerial) return;
     const apk = ($("adb-pkg").dataset.apk || "").trim();
     if (!apk) { toast(en("先选一个 APK")); return; }
-    adbLog(`install ${apk}`);
+    adbLog(`install [${targetSerial}] ${apk}`);
     try {
-      const r = assertAdbResult(await invoke("adb_install", { serial: adbSerial(), apk, reinstall: $("adb-apk-r").checked }));
+      const r = assertAdbResult(await invoke("adb_install", { serial: targetSerial, apk, reinstall: $("adb-apk-r").checked }));
       adbLog(r.text || "ok");
     } catch (e) { adbLog("安装失败：" + e); toast(String(e), true); }
   };
   $("adb-pkg-list").onclick = async () => {
+    const targetSerial = requireAdbReadyDevice();
+    if (!targetSerial) return;
     try {
-      const list = await invoke("adb_packages", { serial: adbSerial(), filter: $("adb-pkg").value.trim() });
+      const list = await invoke("adb_packages", { serial: targetSerial, filter: $("adb-pkg").value.trim() });
       adbLog(`第三方包 ${list.length} 个：\n` + list.join("\n"));
       if (list.length && !$("adb-pkg").value.trim()) $("adb-pkg").value = list[0];
     } catch (e) { adbLog("列包失败：" + e); }
@@ -3869,12 +3954,18 @@ function bindAdb() {
   for (const [name, cmd] of QUICK) {
     const b = document.createElement("button");
     b.className = "btn small"; b.textContent = en(name); b.title = cmd;
-    b.onclick = () => { $("adb-cmd").value = cmd; $("adb-run").click(); };
+    b.onclick = () => {
+      if (!requireAdbReadyDevice()) return;
+      $("adb-cmd").value = cmd;
+      $("adb-run").click();
+    };
     box.appendChild(b);
   }
 }
 async function adbKey(code) {
-  try { await invoke("adb_input", { serial: adbSerial(), kind: "key", text: String(code) }); adbLog(`keyevent ${code}`); }
+  const targetSerial = requireAdbReadyDevice();
+  if (!targetSerial) return;
+  try { await invoke("adb_input", { serial: targetSerial, kind: "key", text: String(code) }); adbLog(`keyevent ${code}`); }
   catch (e) { adbLog("按键失败：" + e); }
 }
 
@@ -5063,14 +5154,47 @@ const cmdDefaults = async () => {
   return { groups };
 };
 
+function sanitizeCommandTable(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !Array.isArray(raw.groups)) return null;
+  const groups = [];
+  for (const g of raw.groups) {
+    if (!g || typeof g !== "object" || typeof g.name !== "string") continue;
+    const items = Array.isArray(g.items)
+      ? g.items
+          .filter((it) => it && typeof it === "object" && typeof it.name === "string" && it.name.trim())
+          .map((it) => ({
+            name: it.name.trim(),
+            args: typeof it.args === "string" ? it.args : "",
+            desc: typeof it.desc === "string" ? it.desc : "",
+          }))
+      : [];
+    groups.push({ name: g.name, items });
+  }
+  return { groups };
+}
+
 async function cmdTableLoad() {
   let t = null;
-  try { t = await invoke("command_table_get"); } catch (_) { t = null; }
-  if (!t || !Array.isArray(t.groups) || !t.groups.length) {
+  let loadFailed = false;
+  try {
+    t = await invoke("command_table_get");
+  } catch (err) {
+    loadFailed = true;
+    toast(`${en("读取指令表失败，已暂用默认指令表（未覆盖磁盘文件）：")}${err}`, true);
+  }
+  if (loadFailed) {
     CMD_TABLE = await cmdDefaults();
-    await cmdTableSave();          // 首次运行：把默认指令集落盘
+  } else if (t === null || t === undefined) {
+    CMD_TABLE = await cmdDefaults();
+    await cmdTableSave();          // 首次运行（文件不存在）：把默认指令集落盘
   } else {
-    CMD_TABLE = t;
+    const clean = sanitizeCommandTable(t);
+    if (!clean) {
+      toast(en("指令表格式损坏，已暂用默认指令表（未覆盖磁盘文件）"), true);
+      CMD_TABLE = await cmdDefaults();
+    } else {
+      CMD_TABLE = clean;           // 合法空组 { groups: [] } 也完整保留，绝不覆写
+    }
   }
   buildCmdTable();
 }
@@ -5186,9 +5310,15 @@ async function cmdEditCommand(presetGroup) {
   if (!v || !v.name.trim()) return false;
   const gname = v.group.trim() || en("自定义");
   let g = CMD_TABLE.groups.find((x) => x.name === gname);
+  const createdGroup = !g;
   if (!g) { g = { name: gname, items: [] }; CMD_TABLE.groups.push(g); }
   g.items.push({ name: v.name.trim(), args: v.args.trim(), desc: v.desc.trim() });
-  await cmdTableSave(); buildCmdTable();
+  if (!(await cmdTableSave())) {
+    g.items.pop();
+    if (createdGroup) CMD_TABLE.groups.pop();
+    return false;
+  }
+  buildCmdTable();
   toast(en("已加入指令表：") + v.name.trim());
   return true;
 }
@@ -5204,10 +5334,15 @@ async function cmdEditOne(g, it) {
     ],
   });
   if (!v) return false;
+  const prev = { name: it.name, args: it.args, desc: it.desc };
   it.name = v.name.trim() || it.name;
   it.args = v.args.trim();
   it.desc = v.desc.trim();
-  await cmdTableSave(); buildCmdTable();
+  if (!(await cmdTableSave())) {
+    Object.assign(it, prev);
+    return false;
+  }
+  buildCmdTable();
   return true;
 }
 
@@ -5279,9 +5414,12 @@ function cmdOpenEditor() {
     e.preventDefault();
     const r = node.getBoundingClientRect();
     const after = e.clientY > r.top + r.height / 2;
+    let prevGroups = null;
+    let prevItems = null;
     if (kind === "group") {
       const from = CMD_TABLE.groups.indexOf(drag.g);
       if (from < 0 || drag.g === g) { clearDrop(); return; }
+      prevGroups = CMD_TABLE.groups.slice();
       CMD_TABLE.groups.splice(from, 1);
       const to = CMD_TABLE.groups.indexOf(g) + (after ? 1 : 0);
       CMD_TABLE.groups.splice(to, 0, drag.g);
@@ -5289,12 +5427,19 @@ function cmdOpenEditor() {
       const items = g.items || (g.items = []);
       const from = items.indexOf(drag.it);
       if (from < 0 || drag.it === it) { clearDrop(); return; }
+      prevItems = items.slice();
       items.splice(from, 1);
       const to = items.indexOf(it) + (after ? 1 : 0);
       items.splice(to, 0, drag.it);
     }
     drag = null; clearDrop();
-    await cmdTableSave(); buildCmdTable(); redraw();
+    if (!(await cmdTableSave())) {
+      if (prevGroups) CMD_TABLE.groups = prevGroups;
+      if (prevItems) g.items = prevItems;
+      buildCmdTable(); redraw();
+      return;
+    }
+    buildCmdTable(); redraw();
   };
 
   const closeMask = () => { mask.remove(); document.removeEventListener("keydown", onKey); };
@@ -5336,13 +5481,25 @@ function cmdOpenEditor() {
       gRen.onclick = async () => {
         const v = await kdForm({ title: en("改指令组名"), fields: [{ id: "name", label: en("组名"), value: g.name }] });
         if (!v) return;
-        g.name = v.name.trim() || g.name;
-        await cmdTableSave(); buildCmdTable(); redraw();
+        const prevName = g.name;
+        const nextName = v.name.trim() || prevName;
+        if (nextName === prevName) return;
+        g.name = nextName;
+        if (!(await cmdTableSave())) {
+          g.name = prevName;
+          return;
+        }
+        buildCmdTable(); redraw();
       };
       gDel.onclick = async () => {
         if (!(await agConfirm(`${en("删掉指令组")}「${g.name}」${en("连同里面的")} ${(g.items || []).length} ${en("条指令？")}`, en("删除指令组"), true))) return;
+        const prevGroups = CMD_TABLE.groups.slice();
         CMD_TABLE.groups = CMD_TABLE.groups.filter((x) => x !== g);
-        await cmdTableSave(); buildCmdTable(); redraw();
+        if (!(await cmdTableSave())) {
+          CMD_TABLE.groups = prevGroups;
+          return;
+        }
+        buildCmdTable(); redraw();
       };
       addHere.onclick = async () => { if (await cmdEditCommand(g.name)) redraw(); };
 
@@ -5366,8 +5523,13 @@ function cmdOpenEditor() {
         ed.onclick = async () => { if (await cmdEditOne(g, it)) redraw(); };
         const del = mkBtn("✕", "danger", en("删掉这条指令"));
         del.onclick = async () => {
-          g.items = (g.items || []).filter((x) => x !== it);
-          await cmdTableSave(); buildCmdTable(); redraw();
+          const prevItems = (g.items || []).slice();
+          g.items = prevItems.filter((x) => x !== it);
+          if (!(await cmdTableSave())) {
+            g.items = prevItems;
+            return;
+          }
+          buildCmdTable(); redraw();
         };
         const grip = mkGrip(en("拖动排序（同一组内）"), row, () => { drag = { kind: "item", g, it }; });
         row.ondragover = (e) => dragOver(e, row, "item", g);
@@ -5386,14 +5548,24 @@ function cmdOpenEditor() {
     const v = await kdForm({ title: en("新增指令组"), fields: [{ id: "name", label: en("组名"), ph: en("例：我的板子专用") }] });
     if (!v || !v.name.trim()) return;
     if (CMD_TABLE.groups.some((x) => x.name === v.name.trim())) return toast(en("这个组已经存在"));
-    CMD_TABLE.groups.push({ name: v.name.trim(), items: [] });
-    await cmdTableSave(); buildCmdTable(); redraw();
+    const nextGrp = { name: v.name.trim(), items: [] };
+    CMD_TABLE.groups.push(nextGrp);
+    if (!(await cmdTableSave())) {
+      CMD_TABLE.groups.pop();
+      return;
+    }
+    buildCmdTable(); redraw();
   };
   addCmd.onclick = async () => { if (await cmdEditCommand()) redraw(); };
   reset.onclick = async () => {
     if (!(await agConfirm(en("恢复成内置的标准 Linux 指令集？你自己加的组和指令会丢掉。"), en("恢复默认指令表"), true, en("恢复")))) return;
+    const prev = CMD_TABLE;
     CMD_TABLE = await cmdDefaults();
-    await cmdTableSave(); buildCmdTable(); redraw();
+    if (!(await cmdTableSave())) {
+      CMD_TABLE = prev;
+      return;
+    }
+    buildCmdTable(); redraw();
     toast(en("已恢复默认指令表"));
   };
 
@@ -5419,15 +5591,45 @@ const QS_DEFAULT = [
   { label: "时间", payload: "date", hex: false },
   { label: "进程", payload: "ps aux", hex: false },
 ];
+function sanitizeQuickSendItems(raw, defaults = QS_DEFAULT) {
+  const fallback = () => defaults.map((x) => ({ ...x }));
+  if (raw === null || raw === undefined) return fallback();
+  let parsed = raw;
+  if (typeof raw === "string") {
+    if (!raw.trim()) return fallback();
+    try { parsed = JSON.parse(raw); } catch (_) { return fallback(); }
+  }
+  if (!Array.isArray(parsed)) return fallback();
+  if (parsed.length === 0) return [];
+  const clean = [];
+  for (const it of parsed) {
+    if (!it || typeof it !== "object" || Array.isArray(it)) continue;
+    if (typeof it.payload !== "string" || !it.payload.trim()) continue;
+    const payload = it.payload;
+    const label = typeof it.label === "string" && it.label.trim()
+      ? it.label.trim()
+      : payload.trim().slice(0, 12);
+    clean.push({ label, payload, hex: Boolean(it.hex) });
+  }
+  return clean.length ? clean : fallback();
+}
 function qsLoad() {
   try {
-    const v = JSON.parse(localStorage.getItem("kdock_quick") || "null");
-    if (Array.isArray(v) && v.length) return v;
-  } catch (_) {}
-  return QS_DEFAULT.slice();
+    return sanitizeQuickSendItems(localStorage.getItem("kdock_quick"), QS_DEFAULT);
+  } catch (_) {
+    return QS_DEFAULT.map((x) => ({ ...x }));
+  }
 }
 let qsItems = qsLoad();
-function qsSave() { localStorage.setItem("kdock_quick", JSON.stringify(qsItems)); }
+function qsSave() {
+  try {
+    localStorage.setItem("kdock_quick", JSON.stringify(qsItems));
+    return true;
+  } catch (e) {
+    toast(`${en("快捷发送保存失败：")}${e}`, true);
+    return false;
+  }
+}
 
 async function sendPayload(payload, hex) {
   if (!payload) return false;
@@ -5521,9 +5723,15 @@ async function qsEditEntry(i) {
     }
   }
   const one = { label: String(v.label == null ? "" : v.label).trim() || payload.slice(0, 12), payload, hex: isHex };
-  if (i >= 0) { qsItems[i] = one; toast(en("已保存")); }
-  else { qsItems.push(one); toast(en("已加入快捷发送")); }
-  qsSave();
+  const prev = i >= 0 ? qsItems[i] : null;
+  if (i >= 0) qsItems[i] = one;
+  else qsItems.push(one);
+  if (!qsSave()) {
+    if (i >= 0) qsItems[i] = prev;
+    else qsItems.pop();
+    return false;
+  }
+  toast(en(i >= 0 ? "已保存" : "已加入快捷发送"));
   qsRender();
   return true;
 }
@@ -5652,7 +5860,10 @@ async function qsDelItem(i) {
   if (!(await agConfirm(`${en("确定删除快捷发送")}「${label}」？`, en("删除快捷发送"), true, en("删除")))) return false;
   if (qsItems[i] !== it) return false;
   qsItems.splice(i, 1);
-  qsSave();
+  if (!qsSave()) {
+    qsItems.splice(i, 0, it);
+    return false;
+  }
   qsRender();
   return true;
 }
@@ -5795,8 +6006,96 @@ function envProg(pct, name) {
   if (nm && name != null) nm.textContent = en(name);
 }
 
+function createEnvScanCoordinator() {
+  let gen = 0;
+  let state = "idle"; // "idle" | "scanning" | "ready" | "error"
+  let data = null;
+  let err = "";
+  let activePromise = null;
+  return {
+    snapshot: () => ({ gen, state, data, err }),
+    needsScan: (force) => Boolean(force || !data),
+    beginScan() {
+      gen += 1;
+      state = "scanning";
+      err = "";
+      activePromise = null;
+      return gen;
+    },
+    trackScan(myGen, promise) {
+      if (myGen !== gen) return;
+      const settled = Promise.resolve(promise).then(() => {}, () => {});
+      activePromise = settled;
+      settled.finally(() => {
+        if (activePromise === settled) activePromise = null;
+      });
+    },
+    async waitForLatest() {
+      let guard = 0;
+      while (state === "scanning" && activePromise && guard < 16) {
+        guard += 1;
+        await activePromise;
+      }
+      if (state === "ready" && data) return { status: "ok", ok: true, data };
+      if (state === "error") return { status: "error", ok: false, error: err };
+      return { status: "pending", ok: false, error: err };
+    },
+    resolveScan(myGen, nextData) {
+      if (myGen !== gen) return { status: "stale", ok: false };
+      data = nextData;
+      state = "ready";
+      err = "";
+      return { status: "ok", ok: true };
+    },
+    rejectScan(myGen, error) {
+      if (myGen !== gen) return { status: "stale", ok: false };
+      data = null;
+      state = "error";
+      err = String(error);
+      return { status: "error", ok: false, error: err };
+    },
+    useCache() {
+      if (state !== "scanning" && data) state = "ready";
+      return { status: "ok", ok: true, cached: true };
+    },
+    clearData() {
+      data = null;
+    },
+    seedIdle(nextData) {
+      if (!data && state === "idle") {
+        data = nextData;
+        state = "ready";
+      }
+    },
+  };
+}
+
+const envScanCtrl = createEnvScanCoordinator();
 let envScanState = "idle"; // "idle" | "scanning" | "ready" | "error"
 let envScanErr = "";
+
+function syncEnvScanVars() {
+  const s = envScanCtrl.snapshot();
+  envData = s.data;
+  envScanState = s.state;
+  envScanErr = s.err;
+}
+
+function envRenderErrorState(errText) {
+  const box = $("env-grid");
+  if ($("env-sum")) $("env-sum").textContent = en("扫描失败");
+  if ($("env-hint-line")) $("env-hint-line").textContent = en("扫描失败：") + errText;
+  envSyncRequiredBtn();
+  envRenderFirst();
+  if (!box) return;
+  box.textContent = "";
+  const empty = envEl("div", "envempty");
+  empty.appendChild(envEl("p", "hint", en("扫描失败：") + errText));
+  const retry = envEl("button", "btn small primary", en("重新扫描"));
+  retry.onclick = () => envRefresh(true);
+  empty.appendChild(retry);
+  box.appendChild(empty);
+}
 
 function envSyncRequiredBtn() {
   const btn = $("env-fix-required");
@@ -5833,37 +6132,41 @@ function envSyncRequiredBtn() {
 
 async function envRefresh(force) {
   const box = $("env-grid");
-  if (!box) return;
+  if (!box) return { ok: false, status: "error", error: en("未知错误") };
   envSyncDirInputs();
-  if (!envData || force) {
-    envScanState = "scanning";
-    envScanErr = "";
+  if (envScanCtrl.needsScan(force)) {
+    const myGen = envScanCtrl.beginScan();
+    syncEnvScanVars();
     envSyncRequiredBtn();
     envRenderFirst();
     if (!envData) { box.textContent = ""; box.appendChild(envEl("p", "hint", en("正在扫描本机…"))); }
-    try {
-      envData = await invoke("env_scan", { force: !!force, dir: envDirPref() || null });
-      envScanState = "ready";
-    } catch (e) {
-      envScanState = "error";
-      envScanErr = String(e);
-      envSyncRequiredBtn();
-      envRenderFirst();
-      box.textContent = "";
-      const empty = envEl("div", "envempty");
-      empty.appendChild(envEl("p", "hint", en("扫描失败：") + envScanErr));
-      const retry = envEl("button", "btn small primary", en("重新扫描"));
-      retry.onclick = () => envRefresh(true);
-      empty.appendChild(retry);
-      box.appendChild(empty);
-      return;
-    }
-  } else {
-    envScanState = "ready";
+    const scanTask = (async () => {
+      try {
+        const next = await invoke("env_scan", { force: !!force, dir: envDirPref() || null });
+        const res = envScanCtrl.resolveScan(myGen, next);
+        if (res.status === "stale") return res;
+        syncEnvScanVars();
+        envSyncRequiredBtn();
+        envRenderGrid();
+        envRenderFirst();
+        return res;
+      } catch (e) {
+        const res = envScanCtrl.rejectScan(myGen, e);
+        if (res.status === "stale") return res;
+        syncEnvScanVars();
+        envRenderErrorState(res.error);
+        return res;
+      }
+    })();
+    envScanCtrl.trackScan(myGen, scanTask);
+    return await scanTask;
   }
+  envScanCtrl.useCache();
+  syncEnvScanVars();
   envSyncRequiredBtn();
   envRenderGrid();
   envRenderFirst();
+  return { ok: true, status: "ok" };
 }
 
 function envRenderGrid() {
@@ -5986,7 +6289,7 @@ function envRenderFirst() {
     row(en("状态"), en(envScanState === "scanning" ? "正在扫描本机…" : "尚未扫描"), "");
     return;
   }
-  if (envScanState === "error" && !envData) {
+  if (envScanState === "error") {
     row(en("状态"), en("扫描失败"), "err");
     return;
   }
@@ -6024,10 +6327,22 @@ async function envInstall(id, opts) {
     if (log) envLog(String(log));
     const rebootRequired = String(log || "").includes("KDOCK_REBOOT_REQUIRED");
     envLog(en("完成，重新扫描…"));
-    envData = null;
-    await envRefresh(true);
-    const all = (envData && envData.items) || [];
-    const miss = (envData && envData.missingRequired) || [];
+    envScanCtrl.clearData();
+    syncEnvScanVars();
+    let rescanRes = await envRefresh(true);
+    if (rescanRes.status === "stale") {
+      rescanRes = await envScanCtrl.waitForLatest();
+      syncEnvScanVars();
+    }
+    if (rescanRes.status !== "ok" || !envData) {
+      const errMsg = en("安装后重新扫描失败：") + (rescanRes.error || envScanErr || en("未知错误"));
+      envLog(errMsg);
+      toast(errMsg, true);
+      if (opts && opts.throw) throw new Error(errMsg);
+      return `${it ? it.name : id}：${log ? String(log) : "ok"}\n${errMsg}`;
+    }
+    const all = envData.items || [];
+    const miss = envData.missingRequired || [];
     const now = all.find((x) => x.id === id);
     const driverStillPending = !!it && /驱动/.test(String(it.kind || "")) && (!now || !now.installed);
     const wchPending = id === "wchlink" && now && !now.driverReady;
@@ -6072,7 +6387,8 @@ async function envFirstRunCheck() {
   if (localStorage.getItem("kdock_env_skip") === "1") return;
   try {
     const d = await invoke("env_scan", { dir: envDirPref() || null });
-    if (!envData) envData = d;
+    envScanCtrl.seedIdle(d);
+    syncEnvScanVars();
     if (d.missingRequired && d.missingRequired.length) {
       const names = d.missingRequired.map((k) => {
         const it = (d.items || []).find((x) => x.id === k);
@@ -6142,7 +6458,12 @@ function __envRuntimeBind() {
 function bindEnv() {
   envSyncDirInputs();
   const setDir = (v) => { localStorage.setItem("kdock_env_dir", v || ""); envSyncDirInputs(); };
-  if ($("env-scan")) $("env-scan").onclick = async () => { envLog(en("开始扫描本机…")); await envRefresh(true); envLog(en("扫描完成")); };
+  if ($("env-scan")) $("env-scan").onclick = async () => {
+    envLog(en("开始扫描本机…"));
+    const res = await envRefresh(true);
+    if (res.status === "ok") envLog(en("扫描完成"));
+    else if (res.status === "error") envLog(en("扫描失败：") + (res.error || envScanErr || en("未知错误")));
+  };
   if ($("env-fix-required")) $("env-fix-required").onclick = async () => {
     if (envScanState === "error") { await envRefresh(true); return; }
     const miss = (envData ? envData.items || [] : []).filter((x) => x.required && !x.installed);
@@ -6744,6 +7065,8 @@ async function uiPrefsLoad() {
       if ($("opt-ascii-default")) $("opt-ascii-default").checked = !!on;
       syncAsciiScopeLabels();
     },
+    onLoadError: (err) => toast(`${en("读取偏好失败（未覆盖磁盘文件）：")}${err}`, true),
+    onSaveError: (err) => toast(`${en("偏好保存失败：")}${err}`, true),
   });
   await prefsStore.load();
   syncThemeStudioRuntimeIfNeeded(true);
@@ -6835,6 +7158,21 @@ async function initTransferTabs() {
     },
     ensureMissingPort: ensureMissingPortOption,
     onPathChange: (_, ch) => { if (ch) outLogPath = ""; outHeadRefresh(); },
+    onArchiveError: (info) => {
+      const msg = `${en("自动归档失败：")}${info.error}`;
+      toast(msg, true);
+      void notify({
+        level: "error",
+        title: en("自动归档失败"),
+        message: `${info.fileStem || ""}${info.fileStem ? " · " : ""}${info.error}`,
+        duration: 8000,
+        dedupeKey: `xfer-archive-${info.slotId}`,
+        actions: [{
+          label: en("重试"),
+          onClick: () => { void info.retry(); },
+        }],
+      });
+    },
     onRefreshStats: refreshStats,
     getGlobalAsciiDefault,
     onApplyMountedAscii: applyMountedAsciiState,
@@ -6868,8 +7206,9 @@ async function initTransferTabs() {
     onBeforeCloseSlot: (slotId) => {
       markSlotDisconnected(slotId, "closed", { closing: true });
     },
-    onAfterCloseSlot: (slotId) => {
+    onAfterCloseSlot: (slotId, opts = {}) => {
       asciiClosingSlots.delete(slotId);
+      if (opts?.aborted) return;
       liveTermModes.removeSlot(slotId);
       rxFramingApi?.clearSlotFraming(slotId);
       asciiSlotCtrl?.removeSlot(slotId);
@@ -7670,6 +8009,12 @@ function findDialogInput() {
     || document.querySelector("#settings-modal:not([hidden]) #settings-search");
 }
 
+function readPageFindSelection() {
+  const batch = document.querySelector(".workpane:not([hidden]) #bt-in");
+  const selected = batch ? batch.value.slice(batch.selectionStart, batch.selectionEnd) : window.getSelection()?.toString();
+  return selected?.trim() && selected.length <= 240 && !/[\r\n]/.test(selected) ? selected : "";
+}
+
 function findInPage() {
   const field = findDialogInput();
   if (field) {
@@ -7684,7 +8029,7 @@ function findInPage() {
     return;
   }
   closeTransientPopovers();
-  void openSearch("page", pageFind.selection());
+  void openSearch("page", pageFind ? pageFind.selection() : readPageFindSelection());
 }
 let shortcutSettingsUi = null;
 let shortcutSettingsPromise = null;
@@ -7743,7 +8088,6 @@ function syncShortcutHints() {
 }
 
 function bindShortcuts() {
-  pageFind = bindPageFind(() => LANG === "en");
   shortcutManager = createShortcutManager({
     handlers: {
       "app.find": findInPage,
@@ -7819,8 +8163,13 @@ function syncSettingsHeader() {
 }
 let settingsFinderReady;
 function ensureFinder() {
-  return settingsFinderReady ??= import("./settings-finder.js").then(({ bindFinder }) => bindFinder({
-    en, invoke, openSettings, closeSettings, openHelp, showPane, toast, pageFind,
+  return settingsFinderReady ??= Promise.all([
+    import("./settings-finder.js"),
+    pageFind ? Promise.resolve(null) : import("./page-find.js"),
+  ]).then(([{ bindFinder }, pfMod]) => {
+    if (!pageFind && pfMod) pageFind = pfMod.bindPageFind(() => LANG === "en");
+    return bindFinder({
+      en, invoke, openSettings, closeSettings, openHelp, showPane, toast, pageFind,
     async showWorkspace(id) {
       agFocus();
       await agTreeRefresh;
@@ -7862,7 +8211,8 @@ function ensureFinder() {
       document.querySelector(selector)?.scrollIntoView({block:"nearest"});
       return true;
     },
-  })).catch(error => { settingsFinderReady = null; toast(String(error)); });
+  });
+  }).catch(error => { settingsFinderReady = null; toast(String(error)); });
 }
 function openGlobalSearch() { return openSearch("global", ""); }
 async function openSearch(mode, query) {
@@ -11910,6 +12260,30 @@ function agRenderSkillTable() {
   box.appendChild(foot);
 }
 
+function formatSafeMcpDisplay(m, tr = en) {
+  if (m?.url) {
+    try {
+      const u = new URL(String(m.url).trim());
+      if (/^https?:$/i.test(u.protocol) && u.host) {
+        const rawPath = u.pathname || "/";
+        const safePath = /^\/(?:(?:mcp|sse)\/?)?$/i.test(rawPath) ? rawPath : "/…";
+        return `${u.protocol}//${u.host}${safePath}`;
+      }
+      return tr("远程 MCP");
+    } catch (_) {
+      return tr("远程 MCP");
+    }
+  }
+  if (m?.command) {
+    const cmd = String(m.command).trim();
+    if (!cmd || /\s/.test(cmd) || cmd.startsWith("-") || /[=?@]/.test(cmd)) return "stdio";
+    const base = cmd.replace(/^.*[\\/]/, "");
+    if (!base || base === "." || base === ".." || base.startsWith("-") || !/^[\w.-]+$/.test(base)) return "stdio";
+    return base;
+  }
+  return "";
+}
+
 function agRenderMcpTable() {
   const box = agEl("ag-mcp-table");
   if (!box) return;
@@ -11925,8 +12299,9 @@ function agRenderMcpTable() {
     nm.textContent = m.name || m.id;
     const d = document.createElement("span");
     d.className = "d";
-    d.textContent = [m.command, ...(m.args || [])].join(" ");
-    d.title = d.textContent;
+    const summary = formatSafeMcpDisplay(m);
+    d.textContent = summary;
+    d.title = summary;
     const sw = document.createElement("input");
     sw.type = "checkbox"; sw.className = "sw"; sw.checked = !!m.enabled;
     sw.title = en(m.enabled ? "已启用（工具会挂给 agent）" : "已停用");
@@ -12542,10 +12917,32 @@ const AG_HOST = {
   },
   // 环境配置：扫本机（只读）+ 装 / 更新（要审批；装的时候切到环境页让用户看着）
   async env_scan(a) {
-    const d = await invoke("env_scan", { force: !!(a && a.force), dir: envDirPref() || null });
-    envData = d;
-    envRenderGrid();
+    const myGen = envScanCtrl.beginScan();
+    syncEnvScanVars();
+    envSyncRequiredBtn();
     envRenderFirst();
+    const scanTask = (async () => {
+      try {
+        const d = await invoke("env_scan", { force: !!(a && a.force), dir: envDirPref() || null });
+        const okRes = envScanCtrl.resolveScan(myGen, d);
+        if (okRes.status === "ok") {
+          syncEnvScanVars();
+          envSyncRequiredBtn();
+          envRenderGrid();
+          envRenderFirst();
+        }
+        return d;
+      } catch (e) {
+        const errRes = envScanCtrl.rejectScan(myGen, e);
+        if (errRes.status === "error") {
+          syncEnvScanVars();
+          envRenderErrorState(errRes.error);
+        }
+        throw e;
+      }
+    })();
+    envScanCtrl.trackScan(myGen, scanTask);
+    const d = await scanTask;
     const items = d.items || [];
     const line = (x) => {
       const st = x.installed
@@ -12558,7 +12955,16 @@ const AG_HOST = {
   },
   async env_install(a) {
     showPane("env");                       // 用户得看得见进度和日志
-    if (!envData) await envRefresh(true);
+    if (!envData) {
+      let res = await envRefresh(true);
+      if (res.status === "stale") {
+        res = await envScanCtrl.waitForLatest();
+        syncEnvScanVars();
+      }
+      if (res.status !== "ok" || !envData) {
+        throw new Error(en("环境扫描失败：") + (res.error || envScanErr || en("未知错误")));
+      }
+    }
     return (await envInstall(a.id, { throw: true, dir: (a && a.dir) || null })) || "（没有返回）";
   },
   async ui_goto(a) {

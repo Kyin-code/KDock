@@ -2165,6 +2165,10 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   color: #fb923c;
   background: rgba(251, 146, 60, .14);
 }
+:root[data-resolved-theme="light"] .xfer-tab-sub.miss {
+  color: #9a3412;
+  background: rgba(194, 65, 12, .12);
+}
 .xfer-tab-unread {
   font-size: 10px;
   line-height: 15px;
@@ -9475,4 +9479,132 @@ html[data-tab="upgrade"] .outhead #out-dir { display:none; }
   .adbmirrorpage .capview.grown { min-height: 108px; }
   .adblogpage > .trow > #adb-cmd { height: 28px; min-height: 28px; }
   .adblogpage > .trow > .btn.small { height: 28px; min-height: 28px; }
+}
+
+/* ── Phase 4: Ultra-short viewports (e.g. 854×480 @ 200% = CSS 427×240) ── */
+@container app (max-height: 340px) {
+  .topbar { height: 32px; padding: 0 8px; }
+  .bottombar { height: 22px; }
+  .workpane[data-work="agent"] {
+    overflow-y: auto;
+    overflow-x: hidden;
+    gap: 3px;
+    padding-block: 3px;
+  }
+  .workpane[data-work="agent"] > #ag-box {
+    flex: 1 0 44px;
+    min-height: 44px;
+  }
+  .workpane[data-work="agent"] > .inpane {
+    flex: 0 0 auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+    gap: 3px;
+    padding: 4px 5px;
+  }
+  .workpane[data-work="agent"] #ag-input {
+    min-height: 28px;
+    height: 32px;
+    padding: 4px 8px;
+  }
+  .workpane[data-work="agent"] > .inpane > .agcomposer {
+    flex: 0 0 auto;
+    padding-bottom: 2px;
+  }
+  .workpane.kbpane {
+    padding: 0 4px 4px;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  #kb-surface {
+    --kb-icon: 24px;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  #kb-surface .kbtabs,
+  #kb-surface .kbtoolbar {
+    flex: 0 0 26px;
+  }
+  #kb-surface .kbtab,
+  #kb-surface .kblocation,
+  #kb-surface .kbaddresseditor,
+  #kb-surface :is(.kbtabnew, .kbicon) {
+    height: 24px;
+  }
+  .kbhost {
+    min-height: 76px;
+  }
+  .kbhost > .kbempty {
+    padding: 6px 8px;
+    gap: 4px;
+    overflow-y: auto;
+    justify-content: safe center;
+  }
+  .kbhost > .kbempty :is(.kbemptyicon, .kbemptysub) {
+    display: none;
+  }
+}
+@media (max-height: 340px) {
+  .topbar { height: 32px; padding: 0 8px; }
+  .bottombar { height: 22px; }
+  .workpane[data-work="agent"] {
+    overflow-y: auto;
+    overflow-x: hidden;
+    gap: 3px;
+    padding-block: 3px;
+  }
+  .workpane[data-work="agent"] > #ag-box {
+    flex: 1 0 44px;
+    min-height: 44px;
+  }
+  .workpane[data-work="agent"] > .inpane {
+    flex: 0 0 auto;
+    min-height: 0;
+    max-height: none;
+    overflow: visible;
+    gap: 3px;
+    padding: 4px 5px;
+  }
+  .workpane[data-work="agent"] #ag-input {
+    min-height: 28px;
+    height: 32px;
+    padding: 4px 8px;
+  }
+  .workpane[data-work="agent"] > .inpane > .agcomposer {
+    flex: 0 0 auto;
+    padding-bottom: 2px;
+  }
+  .workpane.kbpane {
+    padding: 0 4px 4px;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  #kb-surface {
+    --kb-icon: 24px;
+    overflow-y: auto;
+    overflow-x: hidden;
+  }
+  #kb-surface .kbtabs,
+  #kb-surface .kbtoolbar {
+    flex: 0 0 26px;
+  }
+  #kb-surface .kbtab,
+  #kb-surface .kblocation,
+  #kb-surface .kbaddresseditor,
+  #kb-surface :is(.kbtabnew, .kbicon) {
+    height: 24px;
+  }
+  .kbhost {
+    min-height: 76px;
+  }
+  .kbhost > .kbempty {
+    padding: 6px 8px;
+    gap: 4px;
+    overflow-y: auto;
+    justify-content: safe center;
+  }
+  .kbhost > .kbempty :is(.kbemptyicon, .kbemptysub) {
+    display: none;
+  }
 }

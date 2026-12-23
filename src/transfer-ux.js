@@ -263,17 +263,51 @@ export function computeTxPreview({
   };
 }
 
+export const LOOP_INTERVAL_MIN_MS = 1;
+export const LOOP_INTERVAL_MAX_MS = 3_600_000;
+
+/**
+ * Strictly parses a cyclic-send interval in milliseconds.
+ * Rejects empty text, negative numbers, 0, non-finite values, decimals,
+ * out-of-range values, and garbage text so invalid input is NEVER silently
+ * clamped to 1 ms (1000 Hz) or diverged from the displayed UI value.
+ */
+export function parseLoopIntervalMs(raw, { minMs = LOOP_INTERVAL_MIN_MS, maxMs = LOOP_INTERVAL_MAX_MS } = {}) {
+  const errRange = `循环间隔必须为 ${minMs}–${maxMs} 的正整数（毫秒）`;
+  if (raw === null || raw === undefined) {
+    return { valid: false, ms: 0, error: errRange };
+  }
+  let value;
+  if (typeof raw === "number") {
+    value = raw;
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed || !/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) {
+      return { valid: false, ms: 0, error: errRange };
+    }
+    value = Number(trimmed);
+  } else {
+    return { valid: false, ms: 0, error: errRange };
+  }
+  if (!Number.isFinite(value) || !Number.isInteger(value) || value < minMs || value > maxMs) {
+    return { valid: false, ms: 0, error: errRange };
+  }
+  return { valid: true, ms: value, error: "" };
+}
+
 export function buildTimedSendStep(spec) {
   const txMode = spec?.txMode === "hex" ? "hex" : "text";
   const lineEnding = txMode === "hex" ? "none" : (spec?.lineEnding || "crlf");
-  const rawMs = Number(spec?.intervalMs);
-  const rounded = Number.isFinite(rawMs) && spec?.intervalMs !== "" && spec?.intervalMs != null ? Math.round(rawMs) : 1000;
+  const parsed = parseLoopIntervalMs(spec?.intervalMs);
+  if (!parsed.valid) {
+    throw new RangeError(parsed.error);
+  }
   return {
     payload: String(spec?.payload ?? ""),
     mode: txMode,
     lineEnding,
     raw: false,
-    intervalMs: Math.max(1, Math.min(3_600_000, rounded)),
+    intervalMs: parsed.ms,
   };
 }
 
@@ -658,8 +692,6 @@ export function createTransferLoopController({
       onNativeError?.(stoppingHandle.error || "上一轮定时发送停止失败，请先重试停止");
       return { ok: false, reason: "stop-failed", error: stoppingHandle.error };
     }
-    const prevRunIdBeforeRestart = nativeRunId || lastStoppedRunId || stoppingHandle?.runId || "";
-    stop("restart");
     const payload = String(next?.payload || "");
     if (isCompareActive()) return { ok: false, reason: "compare" };
     const slotId = Number(next.slotId) || 1;
@@ -675,11 +707,16 @@ export function createTransferLoopController({
     if (!encoded.bytes.length) {
       return { ok: false, reason: "empty" };
     }
-    const rawMs = Number(next.intervalMs);
-    const requestedMs = Number.isFinite(rawMs) && next.intervalMs !== "" && next.intervalMs != null ? Math.round(rawMs) : 1000;
+    const parsedInterval = parseLoopIntervalMs(next?.intervalMs);
+    if (!parsedInterval.valid) {
+      return { ok: false, reason: "invalid-interval", error: parsedInterval.error };
+    }
+    const requestedMs = parsedInterval.ms;
     const nativeAllowed = Boolean(startNativeTimer) && isNativeTimerAllowed(slotId) !== false;
     const minMs = nativeAllowed ? 1 : 10;
-    const intervalMs = Math.max(minMs, Math.min(3_600_000, requestedMs));
+    const intervalMs = Math.max(minMs, requestedMs);
+    const prevRunIdBeforeRestart = nativeRunId || lastStoppedRunId || stoppingHandle?.runId || "";
+    stop("restart");
     const myGen = ++gen;
     spec = Object.freeze({ slotId, epoch, payload, txMode, lineEnding, intervalMs });
     dirty = false;
@@ -838,10 +875,10 @@ export function createTransferLoopController({
     if (!spec) return true;
     const txMode = draft?.txMode === "hex" ? "hex" : "text";
     const lineEnding = txMode === "hex" ? "none" : (draft?.lineEnding || "crlf");
+    const parsedInterval = parseLoopIntervalMs(draft?.intervalMs);
+    if (!parsedInterval.valid) return false;
     const minMs = minIntervalFor(spec.slotId);
-    const rawMs = Number(draft?.intervalMs);
-    const rounded = Number.isFinite(rawMs) && draft?.intervalMs !== "" && draft?.intervalMs != null ? Math.round(rawMs) : 1000;
-    const intervalMs = Math.max(minMs, Math.min(3_600_000, rounded));
+    const intervalMs = Math.max(minMs, parsedInterval.ms);
     return (
       String(draft?.payload ?? "") === spec.payload &&
       txMode === spec.txMode &&

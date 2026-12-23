@@ -502,3 +502,81 @@
 @container talk (max-width:990px) {
   #talk-space.show-shelf #talk-shelf { --talk-alpha:var(--glass-modal,90%); }
 }
+/* Ultra-short viewports (e.g. 854×480 @ 200% = CSS 427×240):
+   allow vertical wheel scrolling on #talk-root and compact top bars so #talk-message and #talk-send remain reachable. */
+@container app (max-height: 340px) {
+  #talk-root {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px 6px;
+  }
+  #talk-space {
+    flex: 0 0 auto;
+    min-height: max-content;
+    gap: 3px;
+  }
+  #talk-pane, .talk-page, #talk-room, .talk-stage {
+    flex: 0 0 auto;
+    min-height: auto;
+  }
+  #talk-room {
+    grid-template-rows: auto auto;
+    row-gap: 3px;
+  }
+  #talk-rail { gap: 4px; }
+  #talk-rail .btn { min-height: 24px; padding: 2px 7px; }
+  .talk-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 4px;
+    padding: 2px 4px;
+  }
+  .talk-heading { flex: 1 1 auto; min-width: 72px; }
+  #talk-root .talk-heading h2 { font-size: 13px; }
+  #talk-root .talk-bar .btn { min-height: 24px; padding: 2px 6px; font-size: 11px; }
+  #talk-view-tools { margin: 0 4px 2px; gap: 4px; }
+  #talk-root #talk-view-tools select { min-height: 24px; padding: 2px 26px 2px 6px; }
+  #talk-feed { flex: 0 0 auto; min-height: 40px; max-height: 84px; padding: 3px 4px; }
+  #talk-compose { flex: 0 0 auto; margin: 2px 4px 4px; padding: 3px 6px; }
+  #talk-root #talk-message { min-height: 24px; padding: 2px 4px; }
+  #talk-root .talk-actions { margin-top: 2px; gap: 4px; }
+  #talk-root .talk-actions .btn { min-height: 24px; height: 24px; padding: 0 7px; }
+}
+@media (max-height: 340px) {
+  #talk-root {
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 4px 6px;
+  }
+  #talk-space {
+    flex: 0 0 auto;
+    min-height: max-content;
+    gap: 3px;
+  }
+  #talk-pane, .talk-page, #talk-room, .talk-stage {
+    flex: 0 0 auto;
+    min-height: auto;
+  }
+  #talk-room {
+    grid-template-rows: auto auto;
+    row-gap: 3px;
+  }
+  #talk-rail { gap: 4px; }
+  #talk-rail .btn { min-height: 24px; padding: 2px 7px; }
+  .talk-bar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 4px;
+    padding: 2px 4px;
+  }
+  .talk-heading { flex: 1 1 auto; min-width: 72px; }
+  #talk-root .talk-heading h2 { font-size: 13px; }
+  #talk-root .talk-bar .btn { min-height: 24px; padding: 2px 6px; font-size: 11px; }
+  #talk-view-tools { margin: 0 4px 2px; gap: 4px; }
+  #talk-root #talk-view-tools select { min-height: 24px; padding: 2px 26px 2px 6px; }
+  #talk-feed { flex: 0 0 auto; min-height: 40px; max-height: 84px; padding: 3px 4px; }
+  #talk-compose { flex: 0 0 auto; margin: 2px 4px 4px; padding: 3px 6px; }
+  #talk-root #talk-message { min-height: 24px; padding: 2px 4px; }
+  #talk-root .talk-actions { margin-top: 2px; gap: 4px; }
+  #talk-root .talk-actions .btn { min-height: 24px; height: 24px; padding: 0 7px; }
+}

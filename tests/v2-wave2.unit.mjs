@@ -52,9 +52,11 @@ const read = (p) => readFile(resolve(root, p), "utf8");
     { payload: "AT", mode: "text", lineEnding: "crlf", raw: false, intervalMs: 5 },
   );
   assert.deepEqual(
-    buildTimedSendStep({ payload: "41 54", txMode: "hex", lineEnding: "crlf", intervalMs: 0 }),
+    buildTimedSendStep({ payload: "41 54", txMode: "hex", lineEnding: "crlf", intervalMs: 1 }),
     { payload: "41 54", mode: "hex", lineEnding: "none", raw: false, intervalMs: 1 },
   );
+  assert.throws(() => buildTimedSendStep({ payload: "41 54", txMode: "hex", intervalMs: 0 }), RangeError);
+  assert.throws(() => buildTimedSendStep({ payload: "41 54", txMode: "hex", intervalMs: -1 }), RangeError);
 
   const calls = [];
   let runSeq = 0;
