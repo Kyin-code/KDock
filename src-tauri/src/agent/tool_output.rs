@@ -40,6 +40,42 @@ fn clean<'a>(tool: &str, text: &'a str) -> Cow<'a, str> {
 }
 
 fn summary(tool: &str, text: &str, limit: usize, saved: Option<&str>) -> Option<String> {
+    if matches!(
+        tool,
+        "ocr_read" | "edithere_annotate" | "edithere_export" | "edithere_status"
+    ) {
+        // Preserve valid JSON, counters and the artifact path when text or
+        // many comments exceed a small model's budget.
+        let mut v: Value = serde_json::from_str(text).ok()?;
+        let map = v.as_object_mut()?;
+        map.insert("truncated".into(), json!(true));
+        map.insert("output_read".into(), json!(saved));
+        if let Some(Value::String(s)) = map.get_mut("text") {
+            *s = take_head_tokens(s, limit / 2);
+        }
+        loop {
+            let encoded = v.to_string();
+            if llm::estimate_tokens(&encoded) <= limit {
+                return Some(encoded);
+            }
+            if v.get_mut("annotations")
+                .and_then(Value::as_array_mut)
+                .and_then(Vec::pop)
+                .is_some()
+            {
+                continue;
+            }
+            if let Some(s) = v
+                .get("text")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                v["text"] = json!(take_head_tokens(s, llm::estimate_tokens(s) / 2));
+            } else {
+                return Some(json!({"truncated":true,"output_read":saved}).to_string());
+            }
+        }
+    }
     if tool == "la_read" {
         if let Some(report) = logic_report(text, saved, limit) {
             if llm::estimate_tokens(&report) <= limit {
@@ -183,6 +219,26 @@ mod tests {
     fn reading_an_output_never_spills_another_copy() {
         let page = render("output_read", &"🙂".repeat(5000), 8000, |_| panic!());
         assert!(llm::estimate_tokens(&page) <= tool_result_budget("output_read", 8000).tokens);
+    }
+
+    #[test]
+    fn visual_results_keep_json_metadata_and_a_recovery_page_within_budget() {
+        let ocr = json!({"text":"你好\n".repeat(3000),"language":"zh-CN","line_count":3000,"elapsed_ms":20});
+        let notes = json!({"artifact_path":"feedback.json","annotation_count":6,"annotations":vec!["长批注".repeat(40);6]});
+        for (name, full) in [("ocr_read", ocr), ("edithere_annotate", notes)] {
+            let reply = render(name, &full.to_string(), 8000, |_| Some("detail.txt".into()));
+            assert!(llm::estimate_tokens(&reply) <= tool_result_budget(name, 8000).tokens);
+            let v: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(v["output_read"], "detail.txt");
+            assert_eq!(v["truncated"], true);
+            if name == "ocr_read" {
+                assert_eq!(v["line_count"], 3000);
+                assert!(v["text"].as_str().unwrap().starts_with("你好"));
+            } else {
+                assert_eq!(v["artifact_path"], "feedback.json");
+                assert_eq!(v["annotation_count"], 6);
+            }
+        }
     }
 
     #[test]

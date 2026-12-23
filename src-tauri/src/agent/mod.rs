@@ -29,6 +29,7 @@ pub mod talk;
 pub mod terminal;
 mod tool_output;
 pub mod tools;
+mod visual_feedback;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1846,7 +1847,10 @@ fn tool_result_budget(tool: &str, context_tokens: usize) -> ToolResultBudget {
         "terminal_read" | "terminal_start" => ToolResultBudget::new(scaled(1200), 35, true),
         "la_read" | "la_state" | "la_decoders" => ToolResultBudget::new(scaled(1600), 80, false),
         "workspace_read" | "document_read" | "web_fetch" | "browser_read" | "browser_snapshot"
-        | "screen_ocr" | "image_ocr" => ToolResultBudget::new(scaled(1400), 75, false),
+        | "screen_ocr" | "image_ocr" | "ocr_read" => ToolResultBudget::new(scaled(1400), 75, false),
+        "edithere_status" | "edithere_export" | "edithere_annotate" => {
+            ToolResultBudget::new(scaled(1400), 85, false)
+        }
         "parallel_read" | "tool_batch" => ToolResultBudget::new(scaled(1800), 65, true),
         "flash" | "firmware_upgrade" | "ssh_run" => ToolResultBudget::new(scaled(720), 35, true),
         other if other.starts_with("mcp__") => ToolResultBudget::new(scaled(480), 45, true),
@@ -2398,7 +2402,137 @@ fn compact_if_needed(
 
 // ── 跑一轮 ──────────────────────────────────────────────────────────
 
-/// host 工具：让前端去做，再把结果要回来
+// Queuing for an interactive canvas must be cancellable too. A different
+// session may hold the gate for several minutes.
+fn host_gate_until(
+    st: &AgentState,
+    deadline: Instant,
+    stopped: impl Fn() -> bool,
+) -> Result<std::sync::MutexGuard<'_, ()>, String> {
+    loop {
+        if stopped() {
+            return Err("用户停止了这一轮".into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err("等待前端工具空闲超时".into());
+        }
+        match st.host_gate.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(left.min(Duration::from_millis(25)))
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err("前端工具锁不可用".into()),
+        }
+    }
+}
+
+fn emit_host_cancel(app: &AppHandle, id: u64, session: &str) {
+    emit(
+        app,
+        "agent://host_cancel",
+        json!({"id":id,"session":session}),
+    );
+}
+
+// Exactly one of stop, timeout or the frontend result owns each sender.
+// Notify the actual canvas before waking its caller and releasing the gate.
+fn cancel_host_waiters(
+    st: &AgentState,
+    wanted: Option<&std::collections::HashSet<String>>,
+    mut cancel: impl FnMut(u64, &str),
+) -> Result<(), String> {
+    let pending: Vec<_> = {
+        let mut waiters = st.host_waiters.lock().map_err(|_| "host mutex")?;
+        let ids: Vec<_> = waiters
+            .iter()
+            .filter(|(_, (sid, _))| {
+                wanted
+                    .map(|sessions| sessions.contains(sid))
+                    .unwrap_or(true)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| waiters.remove(&id).map(|(sid, tx)| (id, sid, tx)))
+            .collect()
+    };
+    for (id, sid, tx) in pending {
+        cancel(id, &sid);
+        let _ = tx.send(Err("用户停止了这一轮".into()));
+    }
+    Ok(())
+}
+
+fn resolve_host_result(
+    st: &AgentState,
+    id: u64,
+    result: Result<String, String>,
+) -> Result<bool, String> {
+    let pending = st
+        .host_waiters
+        .lock()
+        .map_err(|_| "host mutex")?
+        .remove(&id);
+    Ok(match pending {
+        Some((_, tx)) => tx.send(result).is_ok(),
+        None => false,
+    })
+}
+
+fn host_reply(
+    st: &AgentState,
+    session: &str,
+    deadline: Instant,
+    stopped: impl Fn() -> bool,
+    send: impl FnOnce(u64) -> Result<(), String>,
+    cancel: impl FnOnce(u64, &str),
+) -> Result<String, String> {
+    let id = st.host_seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let (tx, rx) = std::sync::mpsc::channel();
+    st.host_waiters
+        .lock()
+        .map_err(|_| "前端等待队列不可用")?
+        .insert(id, (session.to_string(), tx));
+    let result = (|| {
+        if stopped() {
+            return Err("用户停止了这一轮".into());
+        }
+        if Instant::now() >= deadline {
+            return Err("等待前端工具结果超时".into());
+        }
+        send(id)?;
+        loop {
+            if stopped() {
+                return Err("用户停止了这一轮".into());
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err("等待前端工具结果超时".into());
+            }
+            match rx.recv_timeout(left.min(Duration::from_millis(50))) {
+                Ok(_) if stopped() => return Err("用户停止了这一轮".into()),
+                Ok(result) => return result,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Err("前端工具调用中断".into()),
+            }
+        }
+    })();
+    let pending = st
+        .host_waiters
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&id);
+    // agent_stop and agent_host_result take the sender first. If it remains
+    // here, this call timed out or stopped before the frontend could reply.
+    if let Some((sid, _)) = pending {
+        if result.is_err() {
+            cancel(id, &sid);
+        }
+    }
+    result
+}
+
 fn host_call(
     app: &AppHandle,
     st: &AgentState,
@@ -2407,58 +2541,35 @@ fn host_call(
     args: &Value,
     timeout_ms: u64,
 ) -> Result<String, String> {
-    if stop_requested() {
-        return Err("用户停止了这一轮".into());
-    }
-    // 示波器 / 流程 / 逻辑分析仪都是同一个前端页面，多个会话同时操作会互相覆盖。
-    // 这里给 host 工具加一个进程内的串行门：不同会话排队，但不会丢结果。
-    let _gate = st.host_gate.lock().map_err(|_| "host gate mutex".to_string())?;
-    if stop_requested() {
-        return Err("用户停止了这一轮".into());
-    }
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let _gate = host_gate_until(st, deadline, stop_requested)?;
     let live = store::session_meta_of(app, session).ok_or("会话已不存在")?;
     if store::tools_off(app).iter().any(|name| name == tool)
-        || (live.perm == "read" && tools::is_dangerous(tool))
+        || !tools::can_dispatch(&live, tool, args, true)
     {
         return Err("排队期间权限或工具开关发生变化".into());
     }
-    let id = st.host_seq.fetch_add(1, Ordering::Relaxed) + 1;
-    let (tx, rx) = std::sync::mpsc::channel();
-    st.host_waiters
-        .lock()
-        .map_err(|_| "host mutex".to_string())?
-        .insert(id, (session.to_string(), tx));
-    emit(
-        app,
-        "agent://host_call",
-        json!({ "id": id, "session": session, "tool": tool, "args": args }),
-    );
-    let deadline = std::time::Instant::now() + Duration::from_millis(timeout_ms);
-    let result = loop {
-        if stop_requested() {
-            break Err(std::sync::mpsc::RecvTimeoutError::Disconnected);
-        }
-        let rem = deadline.saturating_duration_since(std::time::Instant::now());
-        if rem.is_zero() {
-            break Err(std::sync::mpsc::RecvTimeoutError::Timeout);
-        }
-        match rx.recv_timeout(rem.min(Duration::from_millis(200))) {
-            Ok(v) => break Ok(v),
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(e) => break Err(e),
-        }
-    };
-    if let Ok(mut map) = st.host_waiters.lock() {
-        map.remove(&id);
-    }
-    match result {
-        Ok(r) => r,
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err("用户停止了这一轮".into()),
-        Err(_) => Err(format!(
-            "前端没在 {}ms 内回这个工具的结果（{tool}）",
-            timeout_ms
-        )),
-    }
+    host_reply(
+        st,
+        session,
+        deadline,
+        stop_requested,
+        |id| {
+            // Serialize publication with removal. A stop that took the sender
+            // before this point must not leave a subsequently opened canvas.
+            let waiters = st.host_waiters.lock().map_err(|_| "host mutex")?;
+            if !waiters.contains_key(&id) || stop_requested() {
+                return Err("用户停止了这一轮".into());
+            }
+            app.emit(
+                "agent://host_call",
+                json!({"id":id,"session":session,"tool":tool,"args":args}),
+            )
+            .map_err(|e| format!("无法发送前端工具 {tool}：{e}"))
+        },
+        |id, sid| emit_host_cancel(app, id, sid),
+    )
+    .map_err(|e| format!("{tool}：{e}"))
 }
 
 /// perm=ask：把"要不要执行 xxx"推给前端，等用户点
@@ -3593,31 +3704,9 @@ pub fn agent_stop(app: AppHandle, session: Option<String>) -> Result<Value, Stri
     for (_id, tx) in approvals {
         let _ = tx.send(false);
     }
-    let hosts: Vec<Sender<Result<String, String>>> = {
-        let mut g = st
-            .host_waiters
-            .lock()
-            .map_err(|_| "host mutex".to_string())?;
-        let ids: Vec<u64> = g
-            .iter()
-            .filter(|(_, (sid, _))| session.is_none() || want.contains(sid))
-            .map(|(id, _)| *id)
-            .collect();
-        ids.into_iter()
-            .filter_map(|id| g.remove(&id).map(|(_, tx)| tx))
-            .collect()
-    };
-    let had_hosts = !hosts.is_empty();
-    for tx in hosts {
-        let _ = tx.send(Err("用户停止了这一轮".into()));
-    }
-    if had_hosts {
-        emit(
-            &app,
-            "agent://host_cancel",
-            json!({ "session": session.clone().unwrap_or_default() }),
-        );
-    }
+    cancel_host_waiters(&st, wanted.as_ref(), |id, sid| {
+        emit_host_cancel(&app, id, sid)
+    })?;
     Ok(json!({ "ok": true, "approvalsResolved": n }))
 }
 
@@ -3630,17 +3719,10 @@ pub fn agent_host_result(
     result: String,
 ) -> Result<Value, String> {
     let st = app.state::<Arc<AgentState>>().inner().clone();
-    let tx = st
-        .host_waiters
-        .lock()
-        .map_err(|_| "host mutex".to_string())?
-        .remove(&id);
-    match tx {
-        Some((_sid, tx)) => {
-            let _ = tx.send(if ok { Ok(result) } else { Err(result) });
-            Ok(json!({ "ok": true }))
-        }
-        None => Ok(json!({ "ok": false, "reason": "已经没有等这个 id 的调用了" })),
+    if resolve_host_result(&st, id, if ok { Ok(result) } else { Err(result) })? {
+        Ok(json!({ "ok": true }))
+    } else {
+        Ok(json!({ "ok": false, "reason": "已经没有等这个 id 的调用了" }))
     }
 }
 
@@ -4257,6 +4339,138 @@ mod tests {
             .insert("session-b".into(), stopped.clone());
         assert!(finish_run_slot(&st, "session-b", &stopped).is_none());
         assert!(!st.running(Some("session-b")), "停止后不能自动续跑");
+    }
+
+    #[test]
+    fn visual_host_wait_cancels_while_queued_or_displayed_without_leaving_a_sender() {
+        use std::cell::Cell;
+        let state = AgentState::default();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let busy = state.host_gate.lock().unwrap();
+        assert!(host_gate_until(&state, deadline, || true).is_err());
+        assert!(host_gate_until(&state, Instant::now(), || false).is_err());
+        drop(busy);
+        let stopped = Cell::new(false);
+        let cancelled = Cell::new(0);
+        let result = host_reply(
+            &state,
+            "session",
+            deadline,
+            || stopped.get(),
+            |id| {
+                assert!(state.host_waiters.lock().unwrap().contains_key(&id));
+                stopped.set(true);
+                Ok(())
+            },
+            |id, _| cancelled.set(id),
+        );
+        assert!(result.is_err() && cancelled.get() > 0);
+        assert!(state.host_waiters.lock().unwrap().is_empty());
+        assert!(host_reply(
+            &state,
+            "session",
+            Instant::now(),
+            || false,
+            |_| panic!("expired requests must not open the canvas"),
+            |_, _| {}
+        )
+        .is_err());
+        assert!(state.host_waiters.lock().unwrap().is_empty());
+        let result = host_reply(
+            &state,
+            "session",
+            deadline,
+            || false,
+            |id| {
+                assert!(resolve_host_result(&state, id, Ok("done".into())).unwrap());
+                Ok(())
+            },
+            |_, _| panic!("completed request must not be cancelled"),
+        );
+        assert_eq!(result.unwrap(), "done");
+        assert!(state.host_waiters.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn visual_host_parent_stop_targets_only_its_own_descendants_and_ids() {
+        let st = AgentState::default();
+        let mut rx = Vec::new();
+        for (id, sid) in [
+            (11, "child"),
+            (12, "grandchild"),
+            (13, "other"),
+            (14, "child"),
+        ] {
+            let (tx, receiver) = std::sync::mpsc::channel();
+            st.host_waiters.lock().unwrap().insert(id, (sid.into(), tx));
+            rx.push(receiver);
+        }
+        let wanted = session_closure(
+            &[
+                ("child".into(), "parent".into()),
+                ("grandchild".into(), "child".into()),
+            ],
+            "parent",
+        );
+        let mut events = Vec::new();
+        cancel_host_waiters(&st, Some(&wanted), |id, sid| {
+            events.push((id, sid.to_owned()))
+        })
+        .unwrap();
+        events.sort();
+        assert_eq!(
+            events,
+            [
+                (11, "child".into()),
+                (12, "grandchild".into()),
+                (14, "child".into())
+            ]
+        );
+        for i in [0, 1, 3] {
+            assert!(rx[i].try_recv().unwrap().is_err());
+        }
+        assert_eq!(st.host_waiters.lock().unwrap().len(), 1);
+        assert!(!resolve_host_result(&st, 11, Ok("late".into())).unwrap());
+        assert!(resolve_host_result(&st, 13, Ok("other done".into())).unwrap());
+        assert_eq!(rx[2].try_recv().unwrap().unwrap(), "other done");
+        assert!(st.host_waiters.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn visual_host_stop_all_notifies_every_canvas_once() {
+        let st = AgentState::default();
+        let mut rx = Vec::new();
+        for (id, sid) in [(1, "a"), (3, "b")] {
+            let (tx, receiver) = std::sync::mpsc::channel();
+            st.host_waiters.lock().unwrap().insert(id, (sid.into(), tx));
+            rx.push(receiver);
+        }
+        let mut events = Vec::new();
+        for _ in 0..2 {
+            cancel_host_waiters(&st, None, |id, sid| events.push((id, sid.to_owned()))).unwrap();
+        }
+        events.sort();
+        assert_eq!(events, [(1, "a".into()), (3, "b".into())]);
+        assert!(rx.iter().all(|r| r.try_recv().unwrap().is_err()));
+        assert!(st.host_waiters.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn visual_host_timeout_removes_the_waiter_and_ignores_late_results() {
+        let st = AgentState::default();
+        let mut cancelled = None;
+        let result = host_reply(
+            &st,
+            "child",
+            Instant::now() + Duration::from_millis(25),
+            || false,
+            |_| Ok(()),
+            |id, sid| cancelled = Some((id, sid.to_owned())),
+        );
+        assert!(result.unwrap_err().contains("超时"));
+        assert_eq!(cancelled, Some((1, "child".to_string())));
+        assert!(!resolve_host_result(&st, 1, Ok("late".into())).unwrap());
+        assert!(st.host_waiters.lock().unwrap().is_empty());
     }
 
     #[test]

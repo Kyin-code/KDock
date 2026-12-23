@@ -1017,6 +1017,36 @@ fn build_catalog() -> Vec<ToolDef> {
         false,
     );
 
+    push(
+        "ocr_read",
+        "本地识别工作区图片的文字，返回 text、language、line_count 和 elapsed_ms。lang 默认 auto，单张不超过 20 MiB。",
+        json!({"type":"object","properties":{"path":{"type":"string","minLength":1},"lang":{"type":"string","enum":["auto","zh","en"]}},"required":["path"]}),
+        false,
+    );
+    push(
+        "edithere_status",
+        "查看 KDock 内置标注能力、支持的反馈格式和本机 CLI 可用性，不启动外部程序。",
+        json!({"type":"object","properties":{}}),
+        false,
+    );
+    push(
+        "edithere_annotate",
+        "请用户在 KDock 内置画布标注工作区图片。image_path 和 images 二选一，最多 16 张，每张不超过 20 MiB。返回摘要和本会话的 artifact_path。",
+        json!({"type":"object","properties":{
+            "image_path":{"type":"string","minLength":1},
+            "images":{"type":"array","items":{"type":"string","minLength":1}},
+            "title":{"type":"string","maxLength":200},"prompt":{"type":"string","maxLength":4000},
+            "timeout_s":{"type":"integer","default":300}
+        }}),
+        false,
+    );
+    push(
+        "edithere_export",
+        "离线解析工作区内或本会话保存的视觉反馈 JSON（最多 10 MiB），返回紧凑标注摘要。不会打开内容中引用的文件或网址。",
+        json!({"type":"object","properties":{"path":{"type":"string","minLength":1}},"required":["path"]}),
+        false,
+    );
+
     for def in &mut t {
         contract::limits(def);
     }
@@ -1646,7 +1676,10 @@ fn subagent_meta(ctx: &ToolCtx, sid: &str) -> Result<store::SessionMeta, String>
 fn parallel_safe(name: &str) -> bool {
     matches!(
         name,
-        "workspace_read"
+        "ocr_read"
+            | "edithere_status"
+            | "edithere_export"
+            | "workspace_read"
             | "workspace_list"
             | "workspace_search"
             | "workspace_diff"
@@ -2611,6 +2644,7 @@ pub fn is_dangerous(name: &str) -> bool {
             | "skill_create" | "skill_update"
             | "skill_delete" | "flow_run" | "capture_save"
             | "la_config" | "la_capture" | "la_save"
+            | "edithere_annotate"
             | "env_install"
             | "scope_connect" | "scope" | "scope_control" | "flow_stop"
             | "adb_connect" | "adb_pair" | "screen_open" | "screen_close"
@@ -2746,6 +2780,10 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
         return (ctx.host)(name, args, timeout_ms);
     }
     match name {
+        "ocr_read" => super::visual_feedback::ocr_read(ctx, args),
+        "edithere_status" => Ok(super::visual_feedback::status()),
+        "edithere_annotate" => super::visual_feedback::annotate(ctx, args, recheck),
+        "edithere_export" => super::visual_feedback::export(ctx, args),
         "port_list" => {
             let ports = crate::list_ports()?;
             if ports.is_empty() {
