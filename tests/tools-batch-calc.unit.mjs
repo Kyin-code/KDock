@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBatchLinkMonitor, formatToolJson, initCalc, runBatchQueue } from "../src/tools-batch-calc.js";
+import { calcEval, createBatchLinkMonitor, dcParse, formatToolJson, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
 
 function fixture() {
   const target = { slotId: 7, connected: true, epoch: 10, mode: "text", lineEnding: "crlf" };
@@ -14,6 +14,29 @@ function fixture() {
     progress: (n) => progress.push(n),
   };
 }
+
+test("invalid batch gaps never result in an unpaced write", async () => {
+  assert.equal(parseBatchGap("0"), 0);
+  assert.equal(parseBatchGap(" 60000 "), 60000);
+  for (const gap of ["", "  ", -1, 1.5, 60001, Infinity, "NaN", null]) {
+    const job = fixture();
+    job.gap = gap;
+    await assert.rejects(runBatchQueue(job), RangeError);
+    assert.equal(job.writes.length, 0);
+  }
+});
+
+test("arbitrary-radix integers retain signs, full width and group separators", t => {
+  globalThis.window = {};
+  t.after(() => { delete globalThis.window; });
+  assert.equal(dcParse("-0x8000_0000_0000_0000"), -(1n << 63n));
+  assert.equal(dcParse("+0b1010 0101"), 165n);
+  assert.equal(dcParse("0o777"), 511n);
+  assert.equal(dcParse("18,446,744,073,709,551,615"), (1n << 64n) - 1n);
+  assert.equal(dcParse("z", 36), 35n);
+  for (const bad of ["0b2", "-0x", "0x-ff", "0o8", "--2", ""]) assert.throws(() => dcParse(bad));
+  assert.throws(() => dcParse("2", 37), RangeError);
+});
 
 test("batch snapshots the input, slot, mode and EOL", async () => {
   const job = fixture();
@@ -156,12 +179,49 @@ test("duplicate detection uses decoded keys per object and preserves every value
   assert.throws(() => formatToolJson("[01]"), SyntaxError);
 });
 
+test("integer expressions preserve low bits, signs and operator precedence above 2^53", t => {
+  globalThis.window = {};
+  globalThis.document = { documentElement: { dataset: { lang: "en" } } };
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  const all = (1n << 64n) - 1n;
+  for (const [input, expected] of [
+    ["0xFFFFFFFFFFFFFFFF & 0xFF", 255n],
+    ["0x20000000000001", 9007199254740993n],
+    ["0xFFFFFFFFFFFFFFFF", all],
+    ["(1 << 63) | 0b1010", (1n << 63n) + 10n],
+    ["0xFFFF_FFFF_FFFF_FFFF >> 60", 15n],
+    ["0xFFFFFFFFFFFFFFFF ^ 0o377", all - 255n],
+    ["~0xFFFFFFFF00000000 & 0xFFFFFFFFFFFFFFFF", 4294967295n],
+    ["0xDEAD_BEEF + 18_446_744_073_709_551_615 - 0xDEADBEEF", all],
+    ["18446744073709551615 * 3 / 3", all],
+    ["-9 / 2", -4n], ["-9 % 2", -1n],
+    ["2 ** 64 - 1", all], ["1 << 32 + 2", 1n << 34n],
+    ["1.5 + .25", 1.75], ["2e-3 * 0xFF", 0.51], ["1.0 / 2", 0.5], ["2 ** -2", 0.25],
+  ]) assert.equal(calcEval(input), expected, input);
+  for (const bad of ["1/0", "1%0", "1 << 999999999", "2 ** 999999999", "0x_3", "3__4", "0b2"]) {
+    assert.throws(() => calcEval(bad), bad);
+  }
+});
+
+test("integer expression limits apply to intermediate results as well as the displayed result", t => {
+  globalThis.document = { documentElement: { dataset: { lang: "en" } } };
+  t.after(() => { delete globalThis.document; });
+  assert.equal(calcEval("2 ** 16383 >> 16383"), 1n);
+  assert.equal(calcEval("1 << 32"), 4294967296n);
+  for (const expr of ["(2 ** 16384) - 1", "1 << 16384", "(1 << 8192) * (1 << 8192)",
+    "((1 << 16383) + (1 << 16383)) >> 1", "2 ** (2 ** 100)"]) {
+    assert.throws(() => calcEval(expr), RangeError, expr);
+  }
+});
+
 test("calculator and JSON events mark old values, recover and update history language", (t) => {
   const hooks = [];
   function element() {
     return {
       value: "", style: {}, children: [], textContent: "", attrs: {},
-      classList: { add() {}, toggle() {} }, addEventListener() {},
+      classList: { add() {}, toggle() {} }, handlers: {}, dataset: {},
+      addEventListener(key, handler) { this.handlers[key] = handler; },
+      querySelectorAll(key) { return key === "button" ? this.children : []; },
       setAttribute(name, value) { this.attrs[name] = value; },
       toggleAttribute(name, value) { this.attrs[name] = value; },
       append(...items) { this.children.push(...items); },
@@ -175,20 +235,56 @@ test("calculator and JSON events mark old values, recover and update history lan
     };
   }
   const ids = [
-    "calc-expr", "calc-go", "calc-out", "calc-expr-line", "calc-sub", "calc-radix2", "calc-pad-hint",
-    "calc-hist", "calc-hist-count", "calc-hist-clear", "calc-hist-clear-all",
+    "calc-pad", "calc-expr", "calc-go", "calc-out", "calc-expr-line", "calc-sub", "calc-radix2", "calc-pad-hint",
+    "calc-hist", "calc-hist-count", "calc-hist-clear", "calc-hist-clear-all", "calc-view", "calc-split", "dc-bits", "dc-num", "dc-out",
     "dc-json-in", "dc-json-out", "dc-json-fmt", "dc-json-check", "dc-json-hint",
   ];
   const nodes = new Map(ids.map((id) => [id, element()]));
+  const bases = ["dec", "hex", "oct", "bin"].map(base => ({ dataset: { base } }));
   const get = (id) => nodes.get(id);
   globalThis.document = {
     getElementById: get, createElement: element, documentElement: { dataset: { lang: "zh" } },
-    querySelector: () => null, querySelectorAll: () => [],
+    querySelector: () => null, querySelectorAll: selector => selector === ".calcbasebtn" ? bases : [],
   };
   globalThis.window = { addEventListener() {}, kdockOnLang(fn) { hooks.push(fn); } };
   t.after(() => { delete globalThis.document; delete globalThis.window; });
+  const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const store = new Map();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: key => store.get(key), setItem: (key, v) => store.set(key, v), removeItem: key => store.delete(key),
+  } });
+  t.after(() => {
+    if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+    else delete globalThis.localStorage;
+  });
   initCalc();
   const expr = get("calc-expr");
+  assert.equal(expr.attrs["aria-label"], "计算表达式");
+  assert.equal(get("dc-json-hint").attrs.role, "status");
+  expr.onkeydown({ key: "Enter", isComposing: true, preventDefault: () => assert.fail("IME submit") });
+  const grip = get("calc-split");
+  assert.equal(grip.tabIndex, 0);
+  assert.equal(grip.attrs.role, "separator");
+  for (const [key, pct] of [["End", 70], ["ArrowDown", 70], ["Home", 18], ["ArrowUp", 18], ["ArrowDown", 20]]) {
+    grip.handlers.keydown({ key, preventDefault() {} });
+    assert.equal(get("calc-view").style.flexBasis, pct + "%");
+    assert.equal(grip.attrs["aria-valuenow"], String(pct));
+  }
+  grip.handlers.dblclick();
+  assert.equal(get("calc-view").style.flexBasis, "");
+  get("dc-num").value = "-0x1";
+  const widths = get("dc-bits").children;
+  widths.at(-1).onclick();
+  assert.equal(widths[0].attrs["aria-pressed"], "false");
+  assert.equal(widths.at(-1).attrs["aria-pressed"], "true");
+  const output = get("dc-out").children[0];
+  assert.equal(output.attrs.role, "button");
+  assert.equal(output.tabIndex, 0);
+  assert.match(output.children.at(-1).textContent, /FFFF FFFF FFFF FFFF/);
+  let copied = 0;
+  output.click = () => { copied++; };
+  for (const key of ["Enter", " ", "x"]) output.onkeydown({ key, preventDefault() {} });
+  assert.equal(copied, 2);
   expr.value = "7*6";
   get("calc-go").onclick();
   assert.equal(get("calc-out").value, "42");
@@ -207,6 +303,7 @@ test("calculator and JSON events mark old values, recover and update history lan
   hooks.forEach((fn) => fn());
   assert.match(get("calc-sub").children[0].textContent, /Last valid value/);
   assert.match(get("calc-hist-count").textContent, /1 entry/);
+  assert.equal(expr.attrs["aria-label"], "Expression");
   expr.value = "8*6";
   expr.oninput();
   assert.equal(get("calc-out").value, "48");
@@ -222,4 +319,63 @@ test("calculator and JSON events mark old values, recover and update history lan
   assert.match(get("dc-json-hint").textContent, /duplicate key/);
   get("dc-json-check").onclick();
   assert.match(get("dc-json-hint").textContent, /duplicate key/);
+  const result = get("calc-out");
+  for (const [expression, expected] of [
+    ["0xFFFFFFFFFFFFFFFF & 0xFF", "255"],
+    ["0x20000000000001", "9,007,199,254,740,993"],
+    ["1.25 / 2", "0.625"],
+    ["0xFFFFFFFFFFFFFFFF", "18,446,744,073,709,551,615"],
+  ]) {
+    expr.value = expression;
+    get("calc-go").onclick();
+    assert.equal(result.value, expected);
+    assert.equal(result.title, expected);
+    assert.equal(expr.attrs["aria-invalid"], "false");
+  }
+  bases[1].onclick();
+  assert.equal(result.value, "0xFFFF FFFF FFFF FFFF");
+  bases[3].onclick();
+  assert.equal(result.title.replaceAll(" ", ""), "0b" + "1".repeat(64));
+  bases[0].onclick();
+  assert.equal(result.value, "18,446,744,073,709,551,615");
+  assert.match(get("calc-sub").textContent, /U32 0xFFFF FFFF/);
+  result.value = "9007199254740993";
+  result.handlers.input();
+  result.handlers.blur();
+  assert.equal(result.value, "9,007,199,254,740,993");
+
+  // Exercise the rendered keypad handlers, with no direct calls to the parser.
+  const press = (...actions) => {
+    for (const act of actions) {
+      const key = get("calc-pad").children.find(child => child.dataset.act === act);
+      assert.ok(key && !key.disabled, act);
+      key.onclick();
+    }
+  };
+  const digits = n => [...String(n)].map(ch => "d:" + ch);
+  const value = () => BigInt(result.value.replaceAll(",", ""));
+  press("clear", "d:1", "op:<<", "d:3", "d:2", "eq");
+  assert.equal(value(), 4294967296n);
+  press("op:>>", "d:3", "d:2", "eq");
+  assert.equal(value(), 1n);
+  const n = 9007199254740993n;
+  press("clear", ...digits(n), "op:**", "d:3", "eq");
+  assert.equal(value(), n ** 3n);
+  press("clear", ...digits(n), "sqr");
+  assert.equal(value(), n ** 2n);
+  press("clear", ...digits(n), "pow3");
+  assert.equal(value(), n ** 3n);
+  for (const op of ["sqr", "pow3", "op:**", "op:<<"]) {
+    expr.value = "1 << 8192";
+    expr.oninput();
+    const previous = get("calc-hist-count").textContent;
+    if (op.startsWith("op:")) press(op, ...digits(16384), "eq");
+    else press(op);
+    assert.equal(expr.attrs["aria-invalid"], "true", op);
+    assert.match(result.value, /out of range/i);
+    assert.equal(get("calc-hist-count").textContent, previous, op);
+  }
+  press("clear", "d:2", "op:**", ...digits(63), "eq");
+  assert.equal(value(), 1n << 63n);
+  assert.equal(expr.attrs["aria-invalid"], "false");
 });

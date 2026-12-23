@@ -98,7 +98,7 @@ export function composeSkillMarkdown({ name, description, declaredScope, tags, t
     const v = String(s || "").trim();
     return /[:#\\\n\r"']/.test(v) ? JSON.stringify(v) : v;
   };
-  const fm = [`name: ${safeVal(name)}`];
+  const fm = name?.trim() ? [`name: ${safeVal(name)}`] : [];
   if (String(description || "").trim()) fm.push(`description: ${safeVal(description)}`);
   if (declaredScope?.trim()) fm.push(`scope: ${safeVal(declaredScope)}`);
   for (const [key, list] of Object.entries({ tags, triggers })) {
@@ -427,8 +427,18 @@ export function createSkillsMcpStudio({
     renderSkillsStudio();
   }
 
+  function archiveTarget(row) {
+    const name = row.archiveId || row.slug;
+    if (!name || (!row.archiveId && sk.archiveList.filter(a => a.slug === row.slug).length !== 1)) {
+      throw new Error(pick("归档标识不唯一，请刷新后重试", "Archive ID is ambiguous. Refresh the list and try again."));
+    }
+    return name;
+  }
+
   function combinedSkills() {
-    const globals = (getGlobalSkills() || []).map((s) => ({ ...s, _scope: "global", _ws: "" }));
+    const globals = (getGlobalSkills() || []).map((s) => ({
+      ...s, _scope: s.source === "builtin" || s.scope === "builtin" ? "builtin" : "global", _ws: "",
+    }));
     const locals = (sk.wsSkills || []).map((s) => ({ ...s, enabled: s.enabled !== false }));
     let list = sk.scopeFilter === "global" ? globals
       : sk.scopeFilter === "workspace" ? locals
@@ -436,7 +446,7 @@ export function createSkillsMcpStudio({
     const kw = sk.search.trim().toLowerCase();
     if (kw) {
       list = list.filter((s) =>
-        `${s.slug || ""} ${s.name || ""} ${s.description || ""} ${s.tags || ""} ${s.triggers || ""} ${s.declaredScope || ""}`.toLowerCase().includes(kw)
+        `${s.slug || ""} ${s.name || ""} ${s.description || ""} ${s.tags || ""} ${s.triggers || ""} ${s.declaredScope || ""} ${s.source || ""}`.toLowerCase().includes(kw)
       );
     }
     return list;
@@ -452,6 +462,7 @@ export function createSkillsMcpStudio({
         scope: defScope,
         workspace: defScope === "workspace" ? sk.selectedWs : "",
         origSlug: "",
+        storageName: "",
         name: "",
         description: "",
         body: "",
@@ -466,7 +477,7 @@ export function createSkillsMcpStudio({
     try {
       const raw = item._scope === "workspace"
         ? await invoke("agent_skill_read", { name: item.slug, scope: "workspace", workspace: item._ws })
-        : await invoke("agent_skill_read", { name: item.slug });
+        : await invoke("agent_skill_read", { name: item.slug, scope: item._scope });
       if (request !== editorRequest || !currentSkill(item)) return;
       const parsed = parseSkillMarkdown(raw);
       sk.editingSkill = {
@@ -474,18 +485,19 @@ export function createSkillsMcpStudio({
         scope: item._scope,
         workspace: item._ws || "",
         origSlug: item.slug,
-        name: parsed.name || item.slug,
+        storageName: item.slug,
+        name: parsed.name,
         description: parsed.description || item.description || "",
         declaredScope: parsed.declaredScope,
         tags: parsed.tags,
         triggers: parsed.triggers,
         body: parsed.body || "",
         extraLines: parsed.extraLines || [],
-        rawMode: skillNeedsRaw(raw),
+        rawMode: item._scope === "builtin" || skillNeedsRaw(raw),
         rawText: String(raw || ""),
       };
       renderSkillsStudio();
-      focusEditor($("sk-ed-desc"));
+      focusEditor($(sk.editingSkill.rawMode ? "sk-ed-raw" : "sk-ed-desc"));
     } catch (e) {
       toast(String(e), true);
     }
@@ -499,16 +511,18 @@ export function createSkillsMcpStudio({
       ed.workspace = ed.scope === "workspace"
         ? ($("sk-ed-ws")?.value || sk.selectedWs || sk.wsList[0]?.path || "") : "";
     }
+    if (ed.isNew && $("sk-ed-name")) ed.storageName = $("sk-ed-name").value.trim();
     if (ed.rawMode) {
       const rawEl = $("sk-ed-raw");
       // The DOM normalizes textarea newlines. Retain the original BOM/CRLF
       // and trailing whitespace until the user actually changes the text.
       if (rawEl && rawEl.value !== ed.rawText.replace(/\r\n?/g, "\n")) ed.rawText = rawEl.value;
-      const nmEl = $("sk-ed-name");
-      if (nmEl) ed.name = nmEl.value.trim();
     } else {
       const previous = composeSkillMarkdown(ed);
-      if ($("sk-ed-name")) ed.name = $("sk-ed-name").value.trim();
+      if ($("sk-ed-declared-name")) {
+        const declared = $("sk-ed-declared-name").value.trim();
+        ed.name = declared || (ed.isNew || ed.name ? ed.storageName : "");
+      }
       if ($("sk-ed-desc")) ed.description = $("sk-ed-desc").value.trim();
       if ($("sk-ed-body")) ed.body = $("sk-ed-body").value;
       if ($("sk-ed-declared")) ed.declaredScope = $("sk-ed-declared").value.trim();
@@ -522,8 +536,8 @@ export function createSkillsMcpStudio({
   async function saveSkillEditor() {
     syncSkillEditorFromDom();
     const ed = sk.editingSkill;
-    if (!ed) return;
-    const saveName = (ed.origSlug || ed.name || "").trim();
+    if (!ed || ed.scope === "builtin") return;
+    const saveName = (ed.origSlug || ed.storageName || "").trim();
     if (!saveName) return toast(pick("请先填写技能名称", "Please enter a skill name"), true);
     if (ed.scope === "workspace" && !ed.workspace) {
       return toast(pick("请先选择目标工作区", "Please select a workspace"), true);
@@ -546,7 +560,7 @@ export function createSkillsMcpStudio({
   }
 
   async function deleteSkillItem(item) {
-    if (!currentSkill(item)) return;
+    if (!currentSkill(item) || item._scope === "builtin") return;
     const where = item._scope === "workspace"
       ? pick(`工作区 ${item._ws}（删除前自动归档）`, `workspace ${item._ws} (archived automatically)`)
       : pick("全局", "global");
@@ -573,6 +587,7 @@ export function createSkillsMcpStudio({
   }
 
   async function convertGlobalSkill(item) {
+    if (item._scope !== "global") return;
     const ws = sk.selectedWs || sk.wsList[0]?.path || "";
     if (!ws) return toast(pick("还没有工作区，请先在 Agent 侧栏创建一个工作区", "Create a workspace in Agent first"), true);
     const wsName = sk.wsList.find((w) => w.path === ws)?.name || ws;
@@ -595,28 +610,41 @@ export function createSkillsMcpStudio({
     }
   }
 
+  function showSkillNames() {
+    const info = $("sk-ed-names");
+    if (!info) return;
+    const storage = $("sk-ed-name")?.value.trim() || "";
+    const declared = parseSkillMarkdown($("sk-ed-raw")?.value).name;
+    info.hidden = storage === declared;
+    info.textContent = info.hidden ? "" : pick(
+      `存储名为「${storage || "—"}」，源码 name 为「${declared || "—"}」。保存时保留源码原文。`,
+      `Storage name “${storage || "—"}” differs from source name “${declared || "—"}”. The source is saved as written.`,
+    );
+  }
+
   function renderSkillsSubtab(host) {
     if (sk.editingSkill) {
       const ed = sk.editingSkill;
+      const builtin = ed.scope === "builtin";
       const wsOpts = sk.wsList.map((w) =>
         `<option value="${esc(w.path)}" ${w.path === ed.workspace ? "selected" : ""}>${esc(w.name || w.path)}</option>`
       ).join("");
       host.innerHTML = `
         <div class="sms-ed-head">
           <button type="button" id="sk-ed-back" class="btn small">← ${pick("返回列表", "Back")}</button>
-          <strong class="sms-ed-title">${ed.isNew ? pick("新建技能", "New skill") : `${pick("编辑技能", "Edit skill")} · ${esc(ed.origSlug)}`}</strong>
-          <span class="sms-pill ${ed.scope === "workspace" ? "ok" : "pri"}">${ed.scope === "workspace" ? pick("工作区", "Workspace") : pick("全局", "Global")}</span>
+          <strong class="sms-ed-title">${ed.isNew ? pick("新建技能", "New skill") : `${builtin ? pick("查看技能", "View skill") : pick("编辑技能", "Edit skill")} · ${esc(ed.origSlug)}`}</strong>
+          <span class="sms-pill ${ed.scope === "workspace" ? "ok" : "pri"}">${builtin ? pick("内置", "Built-in") : ed.scope === "workspace" ? pick("工作区", "Workspace") : pick("全局", "Global")}</span>
           <span class="grow"></span>
-          <div class="seg sms-mode-seg">
-            <label><input type="radio" name="sk-ed-mode" value="form" ${!ed.rawMode ? "checked" : ""} /> ${pick("表单", "Form")}</label>
+          <div class="seg sms-mode-seg" ${builtin ? "hidden" : ""}>
+            <label><input type="radio" name="sk-ed-mode" ${builtin ? "disabled" : ""} value="form" ${!ed.rawMode ? "checked" : ""} /> ${pick("表单", "Form")}</label>
             <label><input type="radio" name="sk-ed-mode" value="raw" ${ed.rawMode ? "checked" : ""} /> ${pick("源码", "Raw MD")}</label>
           </div>
         </div>
         <div class="sms-ed-card">
           <div class="sms-ed-grid">
             <label class="sms-field">
-              <span>${pick("技能名称", "Skill name")}</span>
-              <input id="sk-ed-name" value="${esc(ed.name)}" placeholder="${pick("例如 stm32-flash 或 串口排查", "e.g. uart-debug")}" ${!ed.isNew ? "readonly" : ""} />
+              <span>${pick("存储名", "Storage name")}</span>
+              <input id="sk-ed-name" value="${esc(ed.origSlug || ed.storageName)}" placeholder="${pick("例如 stm32-flash 或 串口排查", "e.g. uart-debug")}" ${!ed.isNew ? "readonly" : ""} />
             </label>
             ${ed.isNew ? `
               <label class="sms-field">
@@ -629,7 +657,7 @@ export function createSkillsMcpStudio({
             ` : `
               <div class="sms-field">
                 <span>${pick("当前路径范围", "Scope")}</span>
-                <div class="sms-readonly">${ed.scope === "workspace" ? esc(ed.workspace) : pick("全局技能目录", "Global skills directory")}</div>
+                <div class="sms-readonly">${builtin ? pick("内置 · 只读", "Built-in · read only") : ed.scope === "workspace" ? esc(ed.workspace) : pick("全局技能目录", "Global skills directory")}</div>
               </div>
             `}
           </div>
@@ -642,9 +670,14 @@ export function createSkillsMcpStudio({
           ${ed.rawMode ? `
             <label class="sms-field">
               <span>SKILL.md ${pick("完整源码（含 YAML frontmatter）", "raw source (with YAML frontmatter)")}</span>
-              <textarea id="sk-ed-raw" rows="13" class="sms-codearea">${esc(ed.rawText)}</textarea>
+              <textarea id="sk-ed-raw" rows="13" class="sms-codearea" aria-describedby="sk-ed-names" ${builtin ? "readonly" : ""}>${esc(ed.rawText)}</textarea>
+              <span id="sk-ed-names" role="status" style="overflow-wrap:anywhere"></span>
             </label>
           ` : `
+            <label class="sms-field">
+              <span>${pick("声明名 (name)", "Declared name (name)")}</span>
+              <input id="sk-ed-declared-name" value="${esc(ed.name)}" placeholder="${ed.isNew ? pick("默认同存储名", "Defaults to storage name") : pick("未声明", "Not declared")}" />
+            </label>
             <label class="sms-field">
               <span>${pick("触发说明 (description)", "Trigger description")}</span>
               <textarea id="sk-ed-desc" rows="2" placeholder="${pick("简述何时使用此技能", "When should the Agent load this skill?")}">${esc(ed.description)}</textarea>
@@ -667,16 +700,22 @@ export function createSkillsMcpStudio({
             </label>
           `}
           <div class="sms-ed-foot">
-            ${!ed.isNew ? `<button type="button" id="sk-ed-del" class="btn small danger">${pick("删除技能", "Delete")}</button>` : ""}
+            ${!ed.isNew && !builtin ? `<button type="button" id="sk-ed-del" class="btn small danger">${pick("删除技能", "Delete")}</button>` : ""}
             <span class="grow"></span>
             <button type="button" id="sk-ed-cancel" class="btn small">${pick("取消", "Cancel")}</button>
-            <button type="button" id="sk-ed-save" class="btn small primary">${pick("保存技能", "Save skill")}</button>
+            ${builtin ? "" : `<button type="button" id="sk-ed-save" class="btn small primary">${pick("保存技能", "Save skill")}</button>`}
           </div>
         </div>
       `;
       $("sk-ed-back").onclick = () => { sk.editingSkill = null; renderSkillsStudio(); };
       $("sk-ed-cancel").onclick = () => { sk.editingSkill = null; renderSkillsStudio(); };
-      if (ed.rawMode && $("sk-ed-raw")) $("sk-ed-raw").value = ed.rawText;
+      if (ed.rawMode && $("sk-ed-raw")) {
+        $("sk-ed-raw").value = ed.rawText;
+        if (builtin) return;
+        $("sk-ed-name").oninput = showSkillNames;
+        $("sk-ed-raw").oninput = showSkillNames;
+        showSkillNames();
+      }
       $("sk-ed-save").onclick = () => saveSkillEditor();
       if ($("sk-ed-ws")) $("sk-ed-ws").onchange = syncSkillEditorFromDom;
       if ($("sk-ed-del")) {
@@ -701,7 +740,8 @@ export function createSkillsMcpStudio({
               return;
             }
             const parsed = parseSkillMarkdown(ed.rawText);
-            if (parsed.name && ed.isNew) ed.name = parsed.name;
+            ed.name = parsed.name;
+            if (ed.isNew && !ed.storageName) ed.storageName = parsed.name;
             ed.description = parsed.description;
             ed.declaredScope = parsed.declaredScope;
             ed.tags = parsed.tags;
@@ -830,6 +870,8 @@ export function createSkillsMcpStudio({
       row.innerHTML = `
         <div class="sms-mini-copy">
           <strong>${esc(a.slug)}</strong>
+          ${a.archiveId ? `<span style="overflow-wrap:anywhere">${esc(a.archiveId)}</span>` : ""}
+          ${a.workspace ? `<span style="overflow-wrap:anywhere">${esc(a.workspace)}</span>` : ""}
           <span>${((a.size || 0) / 1024).toFixed(1)} KB · ${a.from === "workspace" ? pick("来自工作区", "From workspace") : pick("来自全局", "From global")}</span>
         </div>
         <div class="sms-mini-acts">
@@ -840,7 +882,7 @@ export function createSkillsMcpStudio({
       `;
       row.querySelector(".act-g").onclick = async () => {
         try {
-          await invoke("agent_skill_archive_restore", { name: a.slug, scope: "global" });
+          await invoke("agent_skill_archive_restore", { name: archiveTarget(a), scope: "global" });
           toast(pick("已还原到全局技能", "Restored to global skills"));
           await onSkillsReload();
           await refreshSkillData();
@@ -850,21 +892,22 @@ export function createSkillsMcpStudio({
       if (bw) {
         bw.onclick = async () => {
           try {
-            await invoke("agent_skill_archive_restore", { name: a.slug, scope: "workspace", workspace: a.workspace });
+            await invoke("agent_skill_archive_restore", { name: archiveTarget(a), scope: "workspace", workspace: a.workspace });
             toast(pick("已还原到工作区", "Restored to workspace"));
             await refreshSkillData();
           } catch (e) { toast(String(e), true); }
         };
       }
       row.querySelector(".act-d").onclick = async () => {
+        const label = [a.slug, a.archiveId, a.workspace].filter(Boolean).join(" · ");
         const ok = await agConfirm(
-          pick(`永久删除归档「${a.slug}」？删除后无法恢复。`, `Permanently delete archive "${a.slug}"?`),
+          pick(`永久删除归档「${label}」？删除后无法恢复。`, `Permanently delete archive "${label}"?`),
           pick("删除归档", "Delete archive"),
           true,
         );
         if (!ok) return;
         try {
-          await invoke("agent_skill_archive_delete", { name: a.slug });
+          await invoke("agent_skill_archive_delete", { name: archiveTarget(a) });
           await refreshSkillData();
         } catch (e) { toast(String(e), true); }
       };
@@ -924,12 +967,13 @@ export function createSkillsMcpStudio({
       const card = document.createElement("div");
       card.className = "sms-card" + (!s.enabled ? " off" : "");
       const kb = Number.isFinite(s.size) ? `${(s.size / 1024).toFixed(1)} KB` : "";
-      const isGlobal = s._scope === "global";
+      const isGlobal = s._scope === "global", builtin = s._scope === "builtin";
       card.innerHTML = `
         <div class="sms-card-main">
           <div class="sms-card-top">
             <strong class="sms-card-name" title="${esc(s.path || "")}">${esc(s.slug)}</strong>
-            <span class="sms-pill ${isGlobal ? "pri" : "ok"}">${isGlobal ? pick("全局", "Global") : pick("工作区", "Workspace")}</span>
+            <span class="sms-pill ${isGlobal ? "pri" : "ok"}">${builtin ? pick("内置", "Built-in") : isGlobal ? pick("全局", "Global") : pick("工作区", "Workspace")}</span>
+            ${s.source ? `<span class="sms-meta">${pick("来源", "Source")} · ${esc(s.source)}</span>` : ""}
             ${kb ? `<span class="sms-meta">${kb}</span>` : ""}
             ${s.declaredScope ? `<span class="sms-meta">scope · ${esc(s.declaredScope)}</span>` : ""}
             ${skillList(s.tags).map(tag => `<span class="sms-pill">${esc(tag)}</span>`).join("")}
@@ -938,15 +982,15 @@ export function createSkillsMcpStudio({
           ${s.triggers?.length ? `<div class="sms-meta">${pick("触发词", "Triggers")} · ${esc(skillList(s.triggers).join(" · "))}</div>` : ""}
         </div>
         <div class="sms-card-acts">
-          ${isGlobal || s.source ? `
+          ${isGlobal || builtin || s.source ? `
             <label class="ts-switch sms-sw" title="${pick(s.enabled ? "已启用" : "已停用", s.enabled ? "Enabled" : "Disabled")}">
               <input type="checkbox" ${s.enabled ? "checked" : ""} />
               <span class="ts-switch-track"></span>
             </label>
           ` : `<span class="sms-meta">${pick("随项目生效", "Active")}</span>`}
-          <button type="button" class="btn small act-edit">${pick("编辑", "Edit")}</button>
+          <button type="button" class="btn small act-edit">${builtin ? pick("查看", "View") : pick("编辑", "Edit")}</button>
           ${isGlobal && sk.wsList.length ? `<button type="button" class="btn small act-move" title="${pick("转为工作区专属", "Move to workspace")}">${pick("转工作区", "Move")}</button>` : ""}
-          <button type="button" class="btn small danger act-del">${pick("删除", "Delete")}</button>
+          ${builtin ? "" : `<button type="button" class="btn small danger act-del">${pick("删除", "Delete")}</button>`}
         </div>
       `;
       const sw = card.querySelector(".sms-sw input");
@@ -954,9 +998,13 @@ export function createSkillsMcpStudio({
         sw.onchange = async () => {
           try {
             if (!currentSkill(s)) return;
-            await invoke("agent_skill_set_enabled", { name: s.slug, on: sw.checked, scope: s._scope, workspace: s._ws || null });
+            sw.disabled = true;
+            await invoke("agent_skill_set_enabled", {
+              name: s.slug, on: sw.checked, scope: s._scope,
+              ...(s._scope === "workspace" ? { workspace: s._ws } : {}),
+            });
             s.enabled = sw.checked;
-            if (!isGlobal) {
+            if (s._scope === "workspace") {
               const entry = sk.wsSkills.find(item => item.slug === s.slug);
               if (entry && currentSkill(s)) entry.enabled = sw.checked;
             }
@@ -965,13 +1013,13 @@ export function createSkillsMcpStudio({
           } catch (e) {
             toast(String(e), true);
             sw.checked = !sw.checked;
-          }
+          } finally { sw.disabled = false; }
         };
       }
       card.querySelector(".act-edit").onclick = () => openSkillEditor(s);
       const mv = card.querySelector(".act-move");
       if (mv) mv.onclick = () => void convertGlobalSkill(s);
-      card.querySelector(".act-del").onclick = () => deleteSkillItem(s);
+      if (!builtin) card.querySelector(".act-del").onclick = () => deleteSkillItem(s);
       box.appendChild(card);
     }
   }

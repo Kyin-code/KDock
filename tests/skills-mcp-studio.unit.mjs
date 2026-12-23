@@ -274,18 +274,21 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
     createElement: node, querySelector: () => null,
   };
   try {
-    const workspaceRequests = [];
+    const workspaceRequests = [], archives = [], archiveCalls = [], globalSkills = [], switches = [];
     let raw = "\uFEFF---\r\nname: same\r\ntags: [one, two]\r\n---\r\n\r\nBody  \r\n";
     const servers = [{ id: "same", url: "https://a.test" }];
     const handshake = pending(), tools = pending();
     let toolsCalls = 0;
     const studio = createSkillsMcpStudio({
-      getLang: () => "en", getCurrentWorkspace: () => "A", getGlobalSkills: () => [],
+      getLang: () => "en", getCurrentWorkspace: () => "A", getGlobalSkills: () => globalSkills,
       onSkillsReload: async () => {}, getMcps: () => servers,
-      agConfirm: async msg => { prompts.push(msg); return false; },
+      agConfirm: async msg => { prompts.push(msg); return msg.startsWith("Permanently"); },
       toast: msg => notices.push(msg),
       invoke: async (cmd, args) => {
         if (cmd === "agent_workspaces") return workspaces;
+        if (cmd === "agent_skill_archive") return archives;
+        if (cmd.startsWith("agent_skill_archive_")) archiveCalls.push([cmd, args]);
+        if (cmd === "agent_skill_set_enabled") switches.push(args);
         if (cmd === "agent_skills_workspace") return workspaceRequests.shift()?.promise || [{ slug: "same", source: args.workspace }];
         if (cmd === "agent_skill_read") { reads.push(args); return raw; }
         if (cmd === "agent_skill_save") writes.push(args);
@@ -343,6 +346,109 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
     assert.equal(writes.at(-1).scope, "workspace");
     assert.match(writes.at(-1).content, /name: fresh/);
 
+    // 19. Raw name is metadata. Saving unchanged source must address the stored slug.
+    raw = "---\nname: another\n---\nBody\n";
+    await cards.at(-1).querySelector(".act-edit").onclick();
+    get("raw").onchange();
+    assert.match(get("sk-ed-names").textContent, /same.*another/);
+    get("sk-ed-raw").value = raw.replace("another", "same");
+    get("sk-ed-raw").oninput();
+    assert.equal(get("sk-ed-names").hidden, true);
+    get("sk-ed-raw").value = raw;
+    await get("sk-ed-save").onclick();
+    assert.equal(writes.at(-1).name, "same");
+    assert.equal(writes.at(-1).content, raw);
+
+    // Raw → form → changed description: storage and metadata must stay independent.
+    const checkStorage = async (storage, declared) => {
+      get("raw").onchange();
+      get("sk-ed-raw").value = "---\nname: " + declared + "\n---\nOriginal body\n";
+      get("form").onchange();
+      assert.equal(get("sk-ed-name").value, storage);
+      assert.equal(get("sk-ed-declared-name").value, declared);
+      get("sk-ed-desc").value = "changed";
+      await get("sk-ed-save").onclick();
+      const saved = writes.at(-1);
+      assert.equal(saved.name, storage);
+      assert.equal(parseSkillMarkdown(saved.content).name, declared);
+      assert.equal(parseSkillMarkdown(saved.content).description, "changed");
+      assert.match(saved.content, /Original body/);
+    };
+    get("sk-btn-new").onclick();
+    get("sk-ed-name").value = "B";
+    await checkStorage("B", "A");
+    const stored = pending();
+    workspaceRequests.push(stored);
+    stored.resolve([{ slug: "S", source: "workspace" }]);
+    await studio.mountSkills();
+    raw = "---\nname: old\n---\nBody\n";
+    await cards.at(-1).querySelector(".act-edit").onclick();
+    await checkStorage("S", "B");
+
+    // An existing file need not have a declared name. No-op edits preserve its exact bytes.
+    raw = "\uFEFF---\r\ndescription: existing  \r\ntags: [one, two]\r\n---\r\n\r\nBody  \r\n";
+    for (const switchToSource of [false, true]) {
+      await cards.at(-1).querySelector(".act-edit").onclick();
+      assert.equal(get("sk-ed-declared-name").value, "");
+      if (switchToSource) {
+        get("raw").onchange();
+        assert.equal(get("sk-ed-raw").value, raw);
+        get("sk-ed-raw").value = raw.replace(/\r\n/g, "\n");
+      }
+      await get("sk-ed-save").onclick();
+      assert.equal(writes.at(-1).name, "same");
+      assert.equal(writes.at(-1).content, raw);
+    }
+
+    // 20. Archive edits prefer stable IDs; a legacy slug has to be unambiguous.
+    archives.push(
+      { archiveId: "id-A", slug: "same", workspace: "A" },
+      { archiveId: "id-B", slug: "same", workspace: "B" },
+      { slug: "older" }, { slug: "same" },
+    );
+    await studio.mountSkills();
+    get("sk-btn-archive").onclick();
+    const [rowA, rowB, legacy, duplicate] = cards.filter(c => c.className === "sms-mini-row").slice(-4);
+    assert.match(rowB.innerHTML, /id-B/);
+    await rowA.querySelector(".act-g").onclick();
+    await rowB.querySelector(".act-w").onclick();
+    await rowB.querySelector(".act-d").onclick();
+    assert.match(prompts.at(-1), /id-B/);
+    await legacy.querySelector(".act-g").onclick();
+    await duplicate.querySelector(".act-g").onclick();
+    assert.deepEqual(archiveCalls, [
+      ["agent_skill_archive_restore", { name: "id-A", scope: "global" }],
+      ["agent_skill_archive_restore", { name: "id-B", scope: "workspace", workspace: "B" }],
+      ["agent_skill_archive_delete", { name: "id-B" }],
+      ["agent_skill_archive_restore", { name: "older", scope: "global" }],
+    ]);
+    assert.match(notices.at(-1), /ambiguous/);
+
+    // 21. Use actual backend scope for toggles, including legacy and built-in skills.
+    globalSkills.push({ slug: "same", source: "builtin", enabled: true });
+    const list = pending();
+    list.resolve([{ slug: "same", source: "legacy", tags: ["<tag>"], triggers: ["probe"] }]);
+    workspaceRequests.push(list);
+    await studio.mountSkills();
+    const [builtin, local] = cards.slice(-2);
+    assert.match(local.innerHTML, /Source · legacy/);
+    assert.match(local.innerHTML, /&lt;tag&gt;/);
+    assert.match(local.innerHTML, /probe/);
+    assert.doesNotMatch(builtin.innerHTML, /act-del|act-move/);
+    for (const card of [builtin, local]) {
+      const sw = card.querySelector(".sms-sw input");
+      sw.checked = false;
+      await sw.onchange();
+    }
+    assert.deepEqual(switches, [
+      { name: "same", scope: "builtin", on: false },
+      { name: "same", scope: "workspace", workspace: "B", on: false },
+    ]);
+    await builtin.querySelector(".act-edit").onclick();
+    assert.deepEqual(reads.at(-1), { name: "same", scope: "builtin" });
+    assert.match(body, /sk-ed-raw[^>]*readonly/);
+    assert.doesNotMatch(body, /id="sk-ed-(save|del)"/);
+
     await studio.mountMcp();
     const before = notices.length;
     const first = cards.at(-1).querySelector(".act-test").onclick();
@@ -364,4 +470,4 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
     else globalThis.document = previous;
   }
 }
-console.log(JSON.stringify({ ok: true, tests: 18 }));
+console.log(JSON.stringify({ ok: true, tests: 24 }));
