@@ -4,7 +4,7 @@ export function bindDialogFocus(syncBrowser) {
   const targets = {
     "settings-modal": ["#settings-close", ".modaltab.active"],
     "help-modal": ["#help-close", "#help-search"],
-    "app-update-dlg": ["#app-update-close", "#app-update-download"],
+    "app-update-dlg": ["#app-update-close", "#app-update-background:not([hidden]), #app-update-download:not([hidden])"],
     "ag-dlg": ["#ag-dlg-cancel", "#ag-dlg-input:not([hidden]), #ag-dlg-cancel"],
   };
   const visible = el => el && el.getClientRects().length && getComputedStyle(el).visibility !== "hidden";

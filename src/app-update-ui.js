@@ -23,6 +23,8 @@ export function createAppUpdateUi({
   let speedAnchorAt = 0;
   let speedAnchorBytes = 0;
   let appUpdateError = "";
+  let launchFailed = false;
+  let renderedRelease = null;
   let appUpdateVerified = false;
   let appUpdateSuppressed = false;
 
@@ -113,14 +115,15 @@ export function createAppUpdateUi({
     button.style.setProperty("--update-pct", `${percent}%`);
     let label = `${en("发现新版本")} ${versionText()}`;
     if (state === "downloading") {
-      label = appUpdatePercent >= 0
+      label = appUpdatePercent >= 0 && appUpdateTotal > 0
         ? `${en("后台下载更新")} ${Math.round(percent)}%`
         : en("后台下载更新");
     } else if (state === "ready") {
       label = `${versionText()} ${en("已下载，点击安装")}`;
     } else if (state === "error") {
-      label = `${en("更新下载失败，点击重试")}：${appUpdateError}`;
+      label = (launchFailed ? en("无法启动安装程序：") : en("下载失败：")) + appUpdateError;
     }
+    if (state === "downloading" && appUpdatePhase === "verify") label = en("正在校验安装包…");
     button.title = label;
     button.setAttribute("aria-label", label);
   }
@@ -132,86 +135,90 @@ export function createAppUpdateUi({
       : `${Math.round(bps / 1024)} KB/s`;
   }
 
-  function statusMessage() {
-    if (appUpdatePhase === "error") return `${en("下载失败：")}${appUpdateError}`;
-    if (appUpdatePhase === "ready" || appUpdatePhase === "done") {
-      const readyText = pendingAppUpdateSilent
-        ? en("安装包下载完成，点击“立即静默更新”将沿用上次安装目录并自动重启 KDock")
-        : en("安装包下载完成，请点击“启动安装程序”");
-      return appUpdateVerified
-        ? `${en("安装包已下载，SHA-256 校验通过")}。${readyText}`
-        : `${en("安装包已下载；旧版更新清单未提供 SHA-256")}。${readyText}`;
-    }
-    if (appUpdatePhase === "verify") return en("正在校验安装包…");
-    if (appUpdatePhase === "downloading") {
-      const speedText = formatSpeed(appUpdateSpeedBps);
-      const speedSuffix = speedText ? ` · ${speedText}` : "";
-      if (appUpdateTotal > 0 && appUpdatePercent >= 0) {
-        const gotMb = appUpdateReceived / 1048576;
-        const totalMb = appUpdateTotal / 1048576;
-        return `${en("正在下载安装包…")} ${Math.round(appUpdatePercent)}% · ${gotMb.toFixed(1)} / ${totalMb.toFixed(1)} MB${speedSuffix}`;
-      }
-      if (appUpdateReceived > 0) {
-        return `${en("正在下载安装包…")} ${(appUpdateReceived / 1048576).toFixed(1)} MB${speedSuffix}`;
-      }
-      return en("正在下载安装包…");
-    }
-    return "";
-  }
-
   function paintDialog() {
-    const box = document.getElementById("app-update-dlg");
-    const text = document.getElementById("app-update-text");
-    if (!box || !text || !pendingAppUpdate) return;
+    const el = id => document.getElementById("app-update-" + id);
+    const box = el("dlg");
+    if (!box || !pendingAppUpdate) return;
     const info = pendingAppUpdate;
-    const currentBuild = String(info.currentBuild || "").slice(0, 7);
-    const latestBuild = String(info.latestBuild || "").slice(0, 7);
-    const notes = String(info.notes || "").trim().slice(0, 600);
-    text.textContent = [
-      `${en("当前版本")} v${info.currentVersion}${currentBuild ? ` (${currentBuild})` : ""} → v${info.latestVersion}${latestBuild ? ` (${latestBuild})` : ""}`,
-      notes,
-      en("下载会在后台继续，关闭此窗口不会影响下载；完成后从右上角更新按钮安装。"),
-    ].filter(Boolean).join("\n\n");
+    const ready = !!pendingAppUpdateDownload;
+    const failed = appUpdatePhase === "error";
+    const verifying = appUpdatePhase === "verify" || appUpdatePhase === "done";
+    const busy = appUpdateBusy && !ready && !failed;
+    const state = failed ? "error" : ready ? "ready" : busy ? (verifying ? "verify" : "downloading") : "idle";
+    box.dataset.state = state;
+    const titles = {
+      idle: en("发现新版本"),
+      downloading: en("正在下载更新"),
+      verify: en("正在校验安装包…"),
+      ready: en("更新已就绪"),
+      error: launchFailed ? en("无法启动安装程序") : en("下载失败"),
+    };
+    // Keep the live heading and release notes stable during progress events.
+    const write = (id, value) => {
+      const node = el(id);
+      if (node.textContent !== value) node.textContent = value;
+    };
+    write("title", titles[state]);
+    if (renderedRelease !== info) {
+      renderedRelease = info;
+      const sameVersion = info.currentVersion === info.latestVersion;
+      for (const key of ["current", "latest"]) {
+        const build = String(info[key + "Build"] || "").slice(0, 7);
+        const version = "v" + info[key + "Version"];
+        write(key, version + (sameVersion && build ? " (" + build + ")" : ""));
+        el(key).title = build ? version + " (" + build + ")" : version;
+      }
+      const notes = String(info.notes || "").trim();
+      el("notes").hidden = !notes;
+      write("text", notes);
+      const date = new Date(info.publishedAt || "");
+      write("date", Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : "");
+      el("text").scrollTop = 0;
+    }
 
-    const wrap = document.getElementById("app-update-progress");
-    const bar = document.getElementById("app-update-progress-bar");
-    const status = document.getElementById("app-update-status");
-    const download = document.getElementById("app-update-download");
-    const manual = document.getElementById("app-update-manual");
-    const skip = document.getElementById("app-update-skip");
-    const later = document.getElementById("app-update-later");
-    const message = statusMessage();
-    const showProgress = appUpdatePhase !== "idle" && appUpdatePhase !== "";
-    if (wrap) {
-      wrap.hidden = !showProgress;
-      wrap.classList.toggle("indeterminate", appUpdateBusy && appUpdatePercent < 0);
-      wrap.classList.toggle("error", appUpdatePhase === "error");
+    const known = appUpdatePercent >= 0 && appUpdateTotal > 0;
+    const percent = Math.round(appUpdatePercent);
+    const mb = bytes => (bytes / 1048576).toFixed(1);
+    const progressBar = el("progress");
+    progressBar.hidden = !busy;
+    progressBar.classList.toggle("indeterminate", !known || verifying);
+    if (busy && known && !verifying) progressBar.setAttribute("aria-valuenow", String(percent));
+    else progressBar.removeAttribute("aria-valuenow");
+    el("progress-bar").style.width = known && !verifying ? percent + "%" : "32%";
+    write("percent", busy && known && !verifying ? percent + "%" : "");
+    let detail = "";
+    let hint = en("下载完成后，点击右上角的更新按钮安装。");
+    if (failed) {
+      detail = appUpdateError;
+      hint = en("重试时会重新检查最新版本。");
+    } else if (ready) {
+      detail = appUpdateVerified ? en("SHA-256 校验通过") : en("更新清单未提供 SHA-256，无法校验");
+      if (appUpdateReceived) detail += " · " + mb(appUpdateReceived) + " MB";
+      hint = pendingAppUpdateSilent
+        ? en("静默更新将沿用当前安装目录，并自动重启 KDock。")
+        : en("启动安装程序后，请按提示完成更新。");
+    } else if (busy) {
+      if (!verifying) {
+        const size = known ? mb(appUpdateReceived) + " / " + mb(appUpdateTotal) + " MB"
+          : appUpdateReceived ? mb(appUpdateReceived) + " MB" : en("正在连接下载服务器…");
+        detail = [size, formatSpeed(appUpdateSpeedBps)].filter(Boolean).join(" · ");
+      }
+      hint = en("关闭窗口后仍会继续，可在右上角查看进度。");
     }
-    if (bar) {
-      bar.style.width = (appUpdateBusy && appUpdatePercent < 0
-        ? 28
-        : Math.max(0, Math.min(100, Number(appUpdatePercent) || 0))) + "%";
-    }
-    if (status) {
-      status.hidden = !message;
-      status.textContent = message;
-      status.classList.toggle("error", appUpdatePhase === "error");
-    }
-    if (manual) manual.hidden = !pendingAppUpdateDownload || !pendingAppUpdateSilent || appUpdateBusy;
-    if (skip) skip.hidden = appUpdateBusy || !!pendingAppUpdateDownload;
-    if (later) later.hidden = appUpdateBusy || !!pendingAppUpdateDownload;
-    if (download) {
-      download.disabled = appUpdateBusy;
-      download.textContent = appUpdateBusy
-        ? en("后台下载中…")
-        : pendingAppUpdateDownload
-          ? pendingAppUpdateSilent
-            ? en("立即静默更新")
-            : en("启动安装程序")
-          : appUpdatePhase === "error"
-            ? en("重试下载")
-            : en("后台下载");
-    }
+    el("status").hidden = !detail;
+    el("status").classList.toggle("verified", ready && appUpdateVerified);
+    write("detail", detail);
+    write("hint", hint);
+    el("manual").hidden = !ready || !pendingAppUpdateSilent;
+    el("skip").hidden = el("later").hidden = busy || ready;
+    // Finishing a background transfer must not move Enter onto Install.
+    if (!busy && document.activeElement === el("background")) el("close").focus({ preventScroll: true });
+    el("background").hidden = !busy;
+    const download = el("download");
+    download.hidden = download.disabled = busy;
+    write("download", ready
+      ? pendingAppUpdateSilent ? en("立即静默更新") : en("启动安装程序")
+      : failed ? en("重试下载") : en("后台下载"));
   }
 
   function progress(phase, pct, received, total, downloadId = 0) {
@@ -291,6 +298,7 @@ export function createAppUpdateUi({
 
   async function runDownload(info, { silentStart = false } = {}) {
     if (!info || appUpdateBusy) return;
+    launchFailed = false;
     let target = info;
     appUpdateBusy = true;
     if (!silentStart) {
@@ -360,7 +368,7 @@ export function createAppUpdateUi({
       toast(`${readyText}${box?.hidden ? en("，可从右上角更新按钮继续") : ""}`);
     } catch (e) {
       appUpdatePhase = "error";
-      appUpdatePercent = 100;
+      appUpdatePercent = -1;
       appUpdateError = String(e);
       paintDialog();
       toast(String(e));
@@ -424,7 +432,6 @@ export function createAppUpdateUi({
     paintIndicator();
     box.hidden = false;
     syncNativeView?.();
-    setTimeout(() => document.getElementById("app-update-download")?.focus(), 30);
   }
 
   function showForCheck(info, { manual = false, reason = "" } = {}) {
@@ -476,6 +483,7 @@ export function createAppUpdateUi({
       appUpdateVerified = false;
       clearPersistedReady();
       appUpdatePhase = "error";
+      launchFailed = true;
       appUpdateError = message;
       paintDialog();
       paintIndicator();
@@ -499,7 +507,8 @@ export function createAppUpdateUi({
       }
       progress(p.phase, p.pct, p.received, p.total, p.downloadId);
     });
-    on("app-update-close", () => hide());
+    on("app-update-close", hide);
+    on("app-update-background", hide);
     on("app-update-skip", () => {
       if (appUpdateBusy) return;
       if (pendingAppUpdate) skipUpdate(pendingAppUpdate);

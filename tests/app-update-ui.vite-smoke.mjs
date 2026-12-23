@@ -113,17 +113,28 @@ try {
       downloadCalls,
     };
 
+    progressHandler({ payload: { phase: "download", pct: -1, received: 80, total: 0 } });
+    ui.open(info);
+    const bar = document.getElementById("app-update-progress");
+    const background = document.getElementById("app-update-background");
+    const unknownSize = !bar.hidden && bar.classList.contains("indeterminate") &&
+      !bar.hasAttribute("aria-valuenow") && !document.getElementById("app-update-percent").textContent;
     progressHandler({ payload: { phase: "download", pct: 42, received: 420, total: 1000 } });
     ui.open(info);
     const progressUi = {
       visible: !dialog.hidden,
       text: document.getElementById("app-update-status").textContent,
-      buttonText: downloadButton.textContent,
+      backgroundAction: !background.hidden && downloadButton.hidden && downloadButton.disabled,
+      percent: bar.getAttribute("aria-valuenow"),
+      unknownSize,
     };
     // Out-of-order / regressive progress on same download must never tick backward.
     progressHandler({ payload: { phase: "download", pct: 28, received: 280, total: 1000, url: info.installerUrl, downloadId: 1 } });
     const progressAfterRegress = document.getElementById("app-update-status").textContent;
-    dialog.click();
+    progressHandler({ payload: { phase: "verify", pct: 100, received: 1000, total: 1000 } });
+    progressUi.verifying = dialog.dataset.state === "verify" && !bar.hidden &&
+      !bar.hasAttribute("aria-valuenow") && downloadButton.hidden;
+    background.click();
     const backgroundClose = dialog.hidden;
 
     resolveDownload({
@@ -140,6 +151,7 @@ try {
 
     updateButton.click();
     const readyDialog = {
+      verified: bar.hidden && document.getElementById("app-update-detail").textContent.includes("SHA-256 校验通过"),
       visible: !dialog.hidden,
       buttonText: downloadButton.textContent,
     };
@@ -251,11 +263,12 @@ try {
   }
   if (!result.progressUi.visible || !result.progressUi.text.includes("42%")
       || !result.progressAfterRegress.includes("42%")
-      || result.progressUi.buttonText !== "后台下载中…" || !result.backgroundClose) {
+      || !result.progressUi.backgroundAction || result.progressUi.percent !== "42"
+      || !result.progressUi.unknownSize || !result.progressUi.verifying || !result.backgroundClose) {
     throw new Error(`Background progress/reopen is wrong: ${JSON.stringify(result)}`);
   }
   if (result.ready.state !== "ready" || !result.ready.stored?.path
-      || !result.readyDialog.visible || result.readyDialog.buttonText !== "启动安装程序") {
+      || !result.readyDialog.verified || !result.readyDialog.visible || result.readyDialog.buttonText !== "启动安装程序") {
     throw new Error(`Downloaded state was lost: ${JSON.stringify(result)}`);
   }
   if (result.restored.state !== "ready" || result.restored.buttonText !== "启动安装程序"
@@ -287,7 +300,15 @@ try {
       if (command === "app_update_check") {
         // An immediate mock would re-enable the button before Chromium blurs it.
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-        return { available: true, currentVersion: "1.0.0", latestVersion: "1.0.1", latestBuild: "newbuild" };
+        return { available: true, currentVersion: "1.0.0", latestVersion: "1.0.1", latestBuild: "newbuild",
+          installerUrl: "mock", notes: "Release notes ".repeat(100) + "<b>plain text</b>" };
+      }
+      if (command === "app_update_download") {
+        if (!window.retried) {
+          window.retried = true;
+          throw new Error("HTTP 503 " + "x".repeat(300));
+        }
+        return new Promise(resolve => { window.finishUpdate = resolve; });
       }
       return invoke.call(backend, command, args);
     };
@@ -330,6 +351,30 @@ try {
   assert.equal(await app.evaluate(() => window.searchFocusCount), 0);
   await app.keyboard.press("Control+f");
   await app.waitForSelector('#settings-search:focus[aria-expanded="true"]');
+  await app.keyboard.press("Escape");
+  await app.click("#set-check-update");
+  await app.waitForSelector("#app-update-dlg:not([hidden])");
+  assert.ok((await app.locator("#app-update-text").innerText()).endsWith("<b>plain text</b>"));
+  await app.click("#app-update-download");
+  await app.click("#settings-close");
+  await app.click('#tb-update[data-state="error"]');
+  await app.setViewportSize({ width: 900, height: 600 });
+  assert.ok(await app.locator("#app-update-progress").isHidden());
+  assert.match(await app.locator("#app-update-detail").innerText(), /HTTP 503/);
+  assert.ok(await app.locator("#app-update-dlg .dlgbox").evaluate(box => {
+    const rect = box.getBoundingClientRect();
+    return rect.bottom <= innerHeight && rect.top >= 0 &&
+      [box, ...box.querySelectorAll(".updbody, #app-update-text")].every(el => el.scrollWidth <= el.clientWidth + 1);
+  }));
+  await app.click("#app-update-download");
+  await app.click('#tb-update[data-state="downloading"]');
+  await app.waitForSelector("#app-update-background:focus");
+  await app.evaluate(() => window.finishUpdate({ path: "mock", verified: false, silentUpdate: true, bytes: 1048576 }));
+  await app.waitForSelector('#app-update-dlg[data-state="ready"]');
+  assert.equal(await active(), "app-update-close");
+  assert.match(await app.locator("#app-update-detail").innerText(), /无法校验/);
+  assert.ok(await app.isVisible("#app-update-manual"));
+  assert.equal(await app.evaluate(() => window.searchFocusCount), 1);
   await app.close();
 
   console.log(JSON.stringify({ ok: true, ...result }, null, 2));

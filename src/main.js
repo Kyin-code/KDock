@@ -13758,7 +13758,7 @@ function agRenderAbout() {
   const full = document.getElementById("set-about");
   if (full) {
     full.textContent = "";
-    aboutRow(full, en("作者"), "Kyin (任开炎)", "", KDOCK_AUTHOR);
+    aboutRow(full, en("作者"), "Kyin", "", KDOCK_AUTHOR);
     aboutRow(full, en("仓库"), KDOCK_REPO, "mono", KDOCK_REPO);
     aboutRow(full, en("开源协议"), en("Apache-2.0（见仓库里的 LICENSE / NOTICE）"));
     aboutRow(full, en("构建"), en("Tauri 2 · Rust + 原生 JS"));

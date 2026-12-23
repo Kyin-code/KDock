@@ -241,18 +241,39 @@
     <div id="app-update-dlg" class="modal" role="dialog" aria-modal="true" aria-labelledby="app-update-title" hidden>
       <div class="dlgbox">
         <div class="dlghead">
-          <div class="dlgtitle" id="app-update-title" data-en="New version available">发现新版本</div>
+          <svg class="updicon" viewBox="0 0 24 24" aria-hidden="true">
+            <path class="upd-arrow" d="M12 3v12m-5-5 5 5 5-5M4 16v2a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-2"/>
+            <path class="upd-check" d="M3 12l6 6L21 6"/>
+            <path class="upd-alert" d="M12 7v6m0 4v.1M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0"/>
+          </svg>
+          <div class="grow">
+            <div class="dlgtitle" id="app-update-title" aria-live="polite"></div>
+            <div class="updversions">KDock <span id="app-update-current"></span>
+              <span aria-hidden="true">→</span> <strong id="app-update-latest"></strong>
+            </div>
+          </div>
           <button type="button" id="app-update-close" class="dlgclose" title="关闭" aria-label="关闭">×</button>
         </div>
-        <div class="dlgtext" id="app-update-text"></div>
-        <div id="app-update-progress" class="updprogress" hidden><div id="app-update-progress-bar"></div></div>
-        <div id="app-update-status" class="updstatus" hidden></div>
+        <div class="updbody">
+          <section id="app-update-notes" hidden>
+            <div class="updmeta"><strong data-en="Release notes">更新说明</strong><span id="app-update-date"></span></div>
+            <div id="app-update-text"></div>
+          </section>
+          <div id="app-update-status" class="updstatus" hidden>
+            <span id="app-update-detail"></span><strong id="app-update-percent"></strong>
+          </div>
+          <div id="app-update-progress" class="updprogress" role="progressbar" aria-labelledby="app-update-title" hidden>
+            <div id="app-update-progress-bar"></div>
+          </div>
+          <div id="app-update-hint" class="updhint"></div>
+        </div>
         <div class="trow dlgacts">
-          <button id="app-update-skip" class="btn small" data-en="Skip this version">本次跳过</button>
-          <button id="app-update-later" class="btn small" data-en="Remind me later">稍后提醒</button>
+          <button id="app-update-skip" class="btn small" data-en="Skip this version">跳过此版本</button>
           <span class="grow"></span>
+          <button id="app-update-later" class="btn small" data-en="Remind me later">稍后提醒</button>
+          <button id="app-update-background" class="btn small" data-en="Continue in background" hidden>转到后台</button>
           <button id="app-update-manual" class="btn small" data-en="Open installer" hidden>手动安装</button>
-          <button id="app-update-download" class="btn small primary" data-en="Download in background">后台下载</button>
+          <button id="app-update-download" class="btn small primary">后台下载</button>
         </div>
       </div>
     </div>
