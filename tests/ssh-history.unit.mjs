@@ -168,6 +168,42 @@ assert.equal(classifySshOutput("PS C:\\Users\\dev> "), "ready");
   assert.equal(committed[0].profile.host, "ok.local");
   assert.equal(committed[0].remember, true);
   assert.equal(secretWrites.length, 1);
+
+  // 2h) 4B-1 backend-verified SSH auth receipt (#308): onAuthReady commits custom-prompt sessions
+  //     after verifyConnected succeeds, while still failing closed on stale epoch / disconnect / verify error.
+  verifyImpl = async (slotId, epoch) => slotId === 1 && epoch === 8;
+  guard.begin({ slotId: 1, epoch: 8, profile: { host: "custom-prompt.local", user: "ops", password: "secret" }, remember: true });
+  assert.equal(guard.onAuthReady(1, 7), false, "stale epoch onAuthReady must be ignored");
+  assert.equal(guard.onAuthReady(1, 8), true);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(guard.hasPending(1), false);
+  assert.equal(committed.length, 2);
+  assert.equal(committed[1].profile.host, "custom-prompt.local");
+  assert.equal(secretWrites.length, 2);
+
+  // 2i) onAuthReady fails closed if disconnect arrives while verifyConnected is pending.
+  verifyImpl = () => new Promise((resolve) => { resolveVerify = resolve; });
+  guard.begin({ slotId: 1, epoch: 9, profile: { host: "auth-ready-drop.local", user: "ops", password: "secret" }, remember: true });
+  assert.equal(guard.onAuthReady(1, 9), true);
+  assert.equal(guard.onDisconnect(1, "closed"), true);
+  resolveVerify(true);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(committed.length, 2, "disconnect mid-onAuthReady verify must not commit");
+  assert.equal(secretWrites.length, 2);
+
+  // 2j) onAuthReady fails closed if verifyConnected throws.
+  verifyImpl = async () => { throw new Error("slot closed"); };
+  guard.begin({ slotId: 1, epoch: 10, profile: { host: "auth-ready-throw.local", user: "ops", password: "secret" }, remember: true });
+  assert.equal(guard.onAuthReady(1, 10), true);
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(guard.hasPending(1), false);
+  assert.equal(committed.length, 2);
+  assert.equal(secretWrites.length, 2);
 }
 
 // 3. Transfer prefs persistence (#280/#286): unverified SSH host/user edits never leak into saved prefs.

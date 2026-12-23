@@ -263,11 +263,145 @@ export function computeTxPreview({
   };
 }
 
+export function buildTimedSendStep(spec) {
+  const txMode = spec?.txMode === "hex" ? "hex" : "text";
+  const lineEnding = txMode === "hex" ? "none" : (spec?.lineEnding || "crlf");
+  const rawMs = Number(spec?.intervalMs);
+  const rounded = Number.isFinite(rawMs) && spec?.intervalMs !== "" && spec?.intervalMs != null ? Math.round(rawMs) : 1000;
+  return {
+    payload: String(spec?.payload ?? ""),
+    mode: txMode,
+    lineEnding,
+    raw: false,
+    intervalMs: Math.max(1, Math.min(3_600_000, rounded)),
+  };
+}
+
+/**
+ * Strict slot-binding lookup for Rust high-resolution timer (`timed_send_start`).
+ * Fails closed on IPC errors, malformed payloads, disconnected/reconnecting slots, or empty connectionId.
+ */
+async function resolveStrictTimedBinding(invoke, slotId) {
+  const sid = Number(slotId);
+  if (!Number.isSafeInteger(sid) || sid < 1) {
+    throw new Error("定时发送槽位无效");
+  }
+  const list = await invoke("main_slots_list");
+  if (!Array.isArray(list)) {
+    throw new Error("无法校验连接槽位状态，已拒绝启动定时发送");
+  }
+  const row = list.find((item) => Number(item?.id) === sid);
+  if (!row || !row.connected || row.reconnecting) {
+    throw new Error("当前槽位未连接或正在重连，无法启动定时发送");
+  }
+  const connectionId = typeof row.connectionId === "string" ? row.connectionId.trim() : "";
+  if (!connectionId) {
+    throw new Error("当前连接缺少有效标识，已拒绝启动定时发送");
+  }
+  return { slotId: sid, connectionId };
+}
+
+/**
+ * Rust high-resolution timer bridge for non-SSH cyclic sends (`timed_send_start` / `timed_send_stop` / `timed_send_state`).
+ * - Fails closed on binding lookup failures, slot disconnects, or malformed start responses.
+ * - Downgrades to JS interval timing ONLY when `isOfflineEnv()` explicitly reports an offline non-Tauri environment.
+ * - Verifies old runs have settled via `timed_send_state` before launching a replacement run.
+ * - Propagates `timed_send_stop` failures so the controller retains the stop handle and blocks overlapping restarts.
+ */
+export function createNativeTimedSendBridge({
+  invoke,
+  resolveBinding = null,
+  isOfflineEnv = () => typeof window !== "undefined" && !window.__TAURI_INTERNALS__,
+  sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
+  maxBusyRetries = 12,
+} = {}) {
+  async function waitIdle(slotId, prevRunId = "", isStillCurrent = () => true) {
+    if (typeof invoke !== "function") return;
+    for (let attempt = 0; attempt <= maxBusyRetries; attempt += 1) {
+      if (!isStillCurrent()) return;
+      const state = await invoke("timed_send_state", { slotId });
+      if (!isStillCurrent()) return;
+      if (!state || typeof state !== "object") return;
+      const status = String(state.status || "");
+      const active = status === "running" || status === "stopping";
+      if (!active) return;
+      if (prevRunId && state.runId && String(state.runId) !== String(prevRunId)) return;
+      if (attempt >= maxBusyRetries) {
+        throw new Error("上一轮定时发送尚未停稳，请重试");
+      }
+      await sleep(15);
+    }
+  }
+
+  return {
+    waitIdle,
+    async start(spec, isStillCurrent = () => true) {
+      if (isOfflineEnv()) return { fallbackJs: true };
+      if (typeof invoke !== "function") {
+        throw new Error("后端定时发送接口不可用");
+      }
+      if (!isStillCurrent()) return null;
+      const binding = typeof resolveBinding === "function"
+        ? await resolveBinding(spec.slotId)
+        : await resolveStrictTimedBinding(invoke, spec.slotId);
+      if (!isStillCurrent()) return null;
+      if (!binding || !binding.connectionId) {
+        throw new Error("当前槽位未连接或缺少连接标识，已拒绝启动定时发送");
+      }
+      if (spec.prevRunId) {
+        await waitIdle(spec.slotId, spec.prevRunId, isStillCurrent);
+        if (!isStillCurrent()) return null;
+      }
+      const step = buildTimedSendStep(spec);
+      let attempt = 0;
+      while (true) {
+        if (!isStillCurrent()) return null;
+        try {
+          const snap = await invoke("timed_send_start", {
+            slotId: spec.slotId,
+            connectionId: binding.connectionId,
+            steps: [step],
+            repeat: 0,
+          });
+          if (!snap || typeof snap !== "object" || !snap.runId) {
+            throw new Error("后端定时发送未返回有效任务句柄");
+          }
+          return {
+            runId: String(snap.runId),
+            connectionId: String(snap.connectionId || binding.connectionId),
+            slotId: Number(snap.slotId) || spec.slotId,
+          };
+        } catch (err) {
+          const msg = String(err || "");
+          if (msg.includes("本槽位已有定时任务运行中") && attempt < maxBusyRetries && isStillCurrent()) {
+            attempt += 1;
+            await waitIdle(spec.slotId, spec.prevRunId || "", isStillCurrent);
+            if (!isStillCurrent()) return null;
+            await sleep(15);
+            continue;
+          }
+          throw err;
+        }
+      }
+    },
+    async stop({ slotId, runId }) {
+      if (typeof invoke !== "function" || !runId) return;
+      await invoke("timed_send_stop", { slotId, runId });
+      await waitIdle(slotId, runId, () => true);
+    },
+  };
+}
+
 /**
  * Frozen loop-send controller:
  * - Captures `(slotId, epoch, payload, txMode, lineEnding, intervalMs)` at loop start.
  * - Editing draft/encoding/EOL/interval never silently alters the active loop; instead marks
  *   `dirty = true` until the user explicitly calls `applyDraft(...)` or restarts the loop.
+ * - Supports Rust high-resolution timer (`startNativeTimer` / `stopNativeTimer` / `handleNativeEvent`)
+ *   for non-SSH connections (1..3600000 ms) with:
+ *     - Early event caching by `runId` before start receipt, consuming ONLY matching `(runId, connectionId)`.
+ *     - Retained stop handle on `stopNativeTimer` failure (blocks overlapping restarts and allows `retryStop()`).
+ *     - Clean JS fallback ONLY when explicitly indicated (`{ fallbackJs: true }`) or on SSH transport.
  * - Stops immediately if source slot disconnects, reconnects (epoch changes), closes, or enters compare view.
  */
 export function createTransferLoopController({
@@ -277,18 +411,205 @@ export function createTransferLoopController({
   onStateChange = null,
   setTimer = (fn, ms) => setInterval(fn, ms),
   clearTimer = (id) => clearInterval(id),
+  startNativeTimer = null,
+  stopNativeTimer = null,
+  isNativeTimerAllowed = () => true,
+  onNativeError = null,
+  onSshFallback = null,
 } = {}) {
   let gen = 0;
   let timer = null;
   let busy = false;
   let spec = null;
   let dirty = false;
+  let engine = "js";
+  let nativeRunId = "";
+  let nativeConnectionId = "";
+  let nativePending = false;
+  let lastStoppedRunId = "";
+  let stoppingHandle = null;
+  let nativeGate = Promise.resolve();
+  let activeNativeOps = 0;
+  const earlyEvents = new Map();
+  let sent = 0;
+  let txBytes = 0;
+  let rxBytes = 0;
+  let skippedIntervals = 0;
+  let maxLatenessUs = 0;
 
-  const snapshot = () => (spec ? { ...spec, active: true, dirty } : { active: false, dirty: false });
+  const isStillActive = (myGen, frozen) => (
+    myGen === gen
+    && !!spec
+    && !isCompareActive()
+    && isSlotSendable(frozen.slotId, frozen.epoch)
+  );
+
+  const snapshot = () => (spec
+    ? {
+        ...spec,
+        active: true,
+        dirty,
+        engine,
+        runId: nativeRunId,
+        connectionId: nativeConnectionId,
+        nativePending,
+        stopFailed: stoppingHandle?.status === "stop-failed",
+        stoppingHandle: stoppingHandle ? { ...stoppingHandle } : null,
+        sent,
+        txBytes,
+        rxBytes,
+        skippedIntervals,
+        maxLatenessUs,
+      }
+    : {
+        active: false,
+        dirty: false,
+        stopFailed: stoppingHandle?.status === "stop-failed",
+        stoppingHandle: stoppingHandle ? { ...stoppingHandle } : null,
+        error: stoppingHandle?.error || "",
+      });
   const emit = () => onStateChange?.(snapshot());
 
-  function stop(reason = "manual") {
-    const wasActive = !!spec || timer !== null;
+  function minIntervalFor(slotId) {
+    return startNativeTimer && isNativeTimerAllowed(slotId) !== false ? 1 : 10;
+  }
+
+  function trackNativeGate(promise) {
+    activeNativeOps += 1;
+    let decremented = false;
+    const done = () => {
+      if (!decremented) {
+        decremented = true;
+        activeNativeOps = Math.max(0, activeNativeOps - 1);
+      }
+    };
+    const wrapped = Promise.resolve(promise).then(
+      (v) => { done(); return v; },
+      (e) => { done(); throw e; },
+    );
+    const settled = wrapped.then(() => {}, () => {});
+    nativeGate = nativeGate.then(() => settled, () => settled);
+    return wrapped;
+  }
+
+  function abortOnStopFailed(myGen) {
+    if (myGen !== gen) return;
+    if (timer !== null) {
+      clearTimer(timer);
+      timer = null;
+    }
+    busy = false;
+    spec = null;
+    dirty = false;
+    engine = "js";
+    nativeRunId = "";
+    nativeConnectionId = "";
+    nativePending = false;
+    earlyEvents.clear();
+    onStateChange?.({
+      active: false,
+      dirty: false,
+      reason: "stop-failed",
+      stopFailed: true,
+      stoppingHandle: stoppingHandle ? { ...stoppingHandle } : null,
+      error: stoppingHandle?.error || "",
+    });
+  }
+
+  function runNativeStop(handle, { track = true } = {}) {
+    if (!handle?.runId || typeof stopNativeTimer !== "function") return Promise.resolve(true);
+    handle.status = "stopping";
+    handle.error = "";
+    stoppingHandle = handle;
+    const p = Promise.resolve()
+      .then(() => stopNativeTimer({ slotId: handle.slotId, runId: handle.runId }))
+      .then(() => {
+        if (stoppingHandle && stoppingHandle.runId === handle.runId) {
+          stoppingHandle = null;
+          if (!spec) onStateChange?.({ active: false, dirty: false, reason: "stopped", stopFailed: false, stoppingHandle: null });
+        }
+        return true;
+      })
+      .catch((err) => {
+        const msg = String(err || "停止定时发送失败");
+        if (stoppingHandle && stoppingHandle.runId === handle.runId) {
+          stoppingHandle.status = "stop-failed";
+          stoppingHandle.error = msg;
+        } else {
+          stoppingHandle = { ...handle, status: "stop-failed", error: msg };
+        }
+        onNativeError?.(err);
+        onStateChange?.({
+          active: false,
+          dirty: false,
+          reason: "stop-failed",
+          stopFailed: true,
+          stoppingHandle: { ...stoppingHandle },
+          error: msg,
+        });
+        return false;
+      });
+    return track ? trackNativeGate(p) : p;
+  }
+
+  function startJsInterval(myGen, frozen) {
+    const jsMs = Math.max(10, frozen.intervalMs);
+    timer = setTimer(async () => {
+      if (myGen !== gen || busy || !spec) return;
+      if (isCompareActive() || !isSlotSendable(spec.slotId, spec.epoch)) {
+        stop("slot-invalid");
+        return;
+      }
+      busy = true;
+      try {
+        const ok = await send(frozen);
+        if (myGen === gen) {
+          if (ok) {
+            sent += 1;
+            if (isCompareActive() || !isSlotSendable(frozen.slotId, frozen.epoch)) {
+              stop("slot-invalid");
+            } else {
+              emit();
+            }
+          } else {
+            stop("send-error");
+          }
+        }
+      } catch (_) {
+        if (myGen === gen) stop("send-error");
+      } finally {
+        if (myGen === gen) busy = false;
+      }
+    }, jsMs);
+  }
+
+  function applyNativeEvent(ev) {
+    if (!spec || engine !== "native") return false;
+    if (ev.connectionId) nativeConnectionId = String(ev.connectionId);
+    if (Number.isFinite(Number(ev.sent))) sent = Number(ev.sent);
+    if (Number.isFinite(Number(ev.txBytes))) txBytes = Number(ev.txBytes);
+    if (Number.isFinite(Number(ev.rxBytes))) rxBytes = Number(ev.rxBytes);
+    if (Number.isFinite(Number(ev.skippedIntervals))) skippedIntervals = Number(ev.skippedIntervals);
+    if (Number.isFinite(Number(ev.maxLatenessUs))) maxLatenessUs = Number(ev.maxLatenessUs);
+    const status = String(ev.status || "");
+    if (status === "failed") {
+      if (ev.error) onNativeError?.(ev.error);
+      stop("failed", { skipNativeStop: true, error: ev.error ? String(ev.error) : "" });
+      return true;
+    }
+    if (status === "stopped" || status === "completed") {
+      stop(status, { skipNativeStop: true });
+      return true;
+    }
+    emit();
+    return true;
+  }
+
+  function stop(reason = "manual", { skipNativeStop = false, error = "" } = {}) {
+    const wasActive = !!spec || timer !== null || !!nativeRunId;
+    const prevSlot = spec?.slotId;
+    const prevRunId = nativeRunId;
+    const prevConnId = nativeConnectionId;
     gen += 1;
     if (timer !== null) {
       clearTimer(timer);
@@ -297,16 +618,52 @@ export function createTransferLoopController({
     busy = false;
     spec = null;
     dirty = false;
-    if (wasActive) onStateChange?.({ active: false, dirty: false, reason });
+    engine = "js";
+    nativeRunId = "";
+    nativeConnectionId = "";
+    nativePending = false;
+    earlyEvents.clear();
+    sent = 0;
+    txBytes = 0;
+    rxBytes = 0;
+    skippedIntervals = 0;
+    maxLatenessUs = 0;
+    if (prevRunId) {
+      lastStoppedRunId = prevRunId;
+      if (!skipNativeStop && typeof stopNativeTimer === "function") {
+        void runNativeStop({ slotId: prevSlot, runId: prevRunId, connectionId: prevConnId, status: "stopping", error: "" });
+      }
+    }
+    if (wasActive) {
+      const ev = {
+        active: false,
+        dirty: false,
+        reason,
+        stopFailed: stoppingHandle?.status === "stop-failed",
+        stoppingHandle: stoppingHandle ? { ...stoppingHandle } : null,
+      };
+      if (error) ev.error = error;
+      onStateChange?.(ev);
+    }
     return wasActive;
   }
 
+  function retryStop() {
+    if (!stoppingHandle) return { ok: false, reason: "idle" };
+    return { ok: true, promise: runNativeStop(stoppingHandle) };
+  }
+
   function start(next) {
+    if (stoppingHandle && stoppingHandle.status === "stop-failed") {
+      onNativeError?.(stoppingHandle.error || "上一轮定时发送停止失败，请先重试停止");
+      return { ok: false, reason: "stop-failed", error: stoppingHandle.error };
+    }
+    const prevRunIdBeforeRestart = nativeRunId || lastStoppedRunId || stoppingHandle?.runId || "";
     stop("restart");
     const payload = String(next?.payload || "");
     if (isCompareActive()) return { ok: false, reason: "compare" };
     const slotId = Number(next.slotId) || 1;
-    const epoch = Number(next.epoch) || 1;
+    const epoch = next?.epoch == null ? 1 : (Number.isFinite(Number(next.epoch)) ? Number(next.epoch) : 0);
     if (!isSlotSendable(slotId, epoch)) return { ok: false, reason: "disconnected" };
 
     const txMode = next.txMode === "hex" ? "hex" : "text";
@@ -318,40 +675,173 @@ export function createTransferLoopController({
     if (!encoded.bytes.length) {
       return { ok: false, reason: "empty" };
     }
-    const intervalMs = Math.max(10, Math.round(Number(next.intervalMs) || 1000));
+    const rawMs = Number(next.intervalMs);
+    const requestedMs = Number.isFinite(rawMs) && next.intervalMs !== "" && next.intervalMs != null ? Math.round(rawMs) : 1000;
+    const nativeAllowed = Boolean(startNativeTimer) && isNativeTimerAllowed(slotId) !== false;
+    const minMs = nativeAllowed ? 1 : 10;
+    const intervalMs = Math.max(minMs, Math.min(3_600_000, requestedMs));
     const myGen = ++gen;
     spec = Object.freeze({ slotId, epoch, payload, txMode, lineEnding, intervalMs });
     dirty = false;
+    sent = 0;
+    txBytes = 0;
+    rxBytes = 0;
+    skippedIntervals = 0;
+    maxLatenessUs = 0;
+    earlyEvents.clear();
 
-    timer = setTimer(async () => {
-      if (myGen !== gen || busy || !spec) return;
-      if (isCompareActive() || !isSlotSendable(spec.slotId, spec.epoch)) {
-        stop("slot-invalid");
-        return;
-      }
+    if (nativeAllowed) {
+      engine = "native";
+      nativePending = true;
       const frozen = spec;
-      busy = true;
-      try {
-        const ok = await send(frozen);
-        if (myGen === gen && (!ok || isCompareActive() || !isSlotSendable(frozen.slotId, frozen.epoch))) {
-          stop(ok ? "slot-invalid" : "send-error");
-        }
-      } catch (_) {
-        if (myGen === gen) stop("send-error");
-      } finally {
-        if (myGen === gen) busy = false;
-      }
-    }, intervalMs);
+      const priorGate = nativeGate;
+      emit();
+      const startPipeline = Promise.resolve(priorGate)
+        .then(async () => {
+          if (!isStillActive(myGen, frozen)) {
+            if (myGen === gen && spec) stop("slot-invalid", { skipNativeStop: true });
+            return;
+          }
+          if (stoppingHandle) {
+            abortOnStopFailed(myGen);
+            return;
+          }
+          const res = await startNativeTimer(
+            { ...frozen, prevRunId: prevRunIdBeforeRestart },
+            () => isStillActive(myGen, frozen),
+          );
+          if (!isStillActive(myGen, frozen)) {
+            if (res?.runId && typeof stopNativeTimer === "function") {
+              // Complete rollback stop inside the shared gate so later runs (native OR SSH JS) wait for it.
+              await runNativeStop(
+                {
+                  slotId: frozen.slotId,
+                  runId: String(res.runId),
+                  connectionId: String(res.connectionId || ""),
+                  status: "stopping",
+                  error: "",
+                },
+                { track: false },
+              );
+            }
+            if (myGen === gen && spec) {
+              if (stoppingHandle) abortOnStopFailed(myGen);
+              else stop("slot-invalid", { skipNativeStop: true });
+            }
+            return;
+          }
+          nativePending = false;
+          if (res && res.fallbackJs === true) {
+            engine = "js";
+            earlyEvents.clear();
+            startJsInterval(myGen, frozen);
+            emit();
+            return;
+          }
+          if (!res || !res.runId) {
+            const errMsg = "后端定时发送未返回有效任务句柄";
+            onNativeError?.(errMsg);
+            stop("send-error", { skipNativeStop: true, error: errMsg });
+            return;
+          }
+          nativeRunId = String(res.runId);
+          nativeConnectionId = String(res.connectionId || "");
+          lastStoppedRunId = "";
+          const early = earlyEvents.get(nativeRunId) || null;
+          earlyEvents.clear();
+          if (
+            early
+            && Number(early.slotId) === frozen.slotId
+            && (!early.connectionId || !nativeConnectionId || String(early.connectionId) === nativeConnectionId)
+          ) {
+            applyNativeEvent(early);
+            return;
+          }
+          emit();
+        })
+        .catch((err) => {
+          if (myGen !== gen) return;
+          nativePending = false;
+          earlyEvents.clear();
+          onNativeError?.(err);
+          stop("send-error", { skipNativeStop: true, error: String(err) });
+        });
+      trackNativeGate(startPipeline);
+      return { ok: true, spec, engine: "native" };
+    }
 
+    engine = "js";
+    const isSshFallback = Boolean(startNativeTimer && isNativeTimerAllowed(slotId) === false);
+    if (activeNativeOps > 0 || stoppingHandle) {
+      // Wait for any in-flight native start and its rollback stop before launching SSH/JS timer.
+      const frozen = spec;
+      const priorGate = nativeGate;
+      emit();
+      Promise.resolve(priorGate).then(() => {
+        if (!isStillActive(myGen, frozen)) {
+          if (myGen === gen && spec) stop("slot-invalid", { skipNativeStop: true });
+          return;
+        }
+        if (stoppingHandle) {
+          abortOnStopFailed(myGen);
+          return;
+        }
+        if (isSshFallback) onSshFallback?.(requestedMs);
+        startJsInterval(myGen, frozen);
+        emit();
+      });
+      return { ok: true, spec, engine: "js" };
+    }
+    if (isSshFallback) {
+      onSshFallback?.(requestedMs);
+    }
+    startJsInterval(myGen, spec);
     emit();
-    return { ok: true, spec };
+    return { ok: true, spec, engine: "js" };
+  }
+
+  function handleNativeEvent(ev) {
+    if (!ev || typeof ev !== "object") return false;
+    const evRunId = ev.runId != null ? String(ev.runId) : "";
+    const status = String(ev.status || "");
+    const terminal = status === "stopped" || status === "completed" || status === "failed";
+    if (
+      stoppingHandle
+      && evRunId
+      && evRunId === stoppingHandle.runId
+      && Number(ev.slotId) === stoppingHandle.slotId
+      && terminal
+    ) {
+      stoppingHandle = null;
+      if (!spec) {
+        onStateChange?.({ active: false, dirty: false, reason: status, stopFailed: false, stoppingHandle: null });
+        return true;
+      }
+    }
+    if (!spec || engine !== "native") return false;
+    if (Number(ev.slotId) !== spec.slotId || !evRunId) return false;
+    if (nativePending || !nativeRunId) {
+      // Cache early events keyed by runId until start receipt reveals the true (runId, connectionId).
+      if (earlyEvents.size >= 32) {
+        const firstKey = earlyEvents.keys().next().value;
+        if (firstKey !== undefined) earlyEvents.delete(firstKey);
+      }
+      earlyEvents.set(evRunId, ev);
+      return false;
+    }
+    if (evRunId !== nativeRunId) return false;
+    if (nativeConnectionId && ev.connectionId && String(ev.connectionId) !== nativeConnectionId) return false;
+    return applyNativeEvent(ev);
   }
 
   function matchesSpec(draft) {
     if (!spec) return true;
     const txMode = draft?.txMode === "hex" ? "hex" : "text";
     const lineEnding = txMode === "hex" ? "none" : (draft?.lineEnding || "crlf");
-    const intervalMs = Math.max(10, Math.round(Number(draft?.intervalMs) || 1000));
+    const minMs = minIntervalFor(spec.slotId);
+    const rawMs = Number(draft?.intervalMs);
+    const rounded = Number.isFinite(rawMs) && draft?.intervalMs !== "" && draft?.intervalMs != null ? Math.round(rawMs) : 1000;
+    const intervalMs = Math.max(minMs, Math.min(3_600_000, rounded));
     return (
       String(draft?.payload ?? "") === spec.payload &&
       txMode === spec.txMode &&
@@ -393,11 +883,14 @@ export function createTransferLoopController({
   return {
     start,
     stop,
+    retryStop,
     applyDraft,
     onDraftEdited,
     handleSlotEvent,
+    handleNativeEvent,
     isActive: () => !!spec,
     isDirty: () => dirty,
+    hasStopFailure: () => stoppingHandle?.status === "stop-failed",
     state: snapshot,
   };
 }

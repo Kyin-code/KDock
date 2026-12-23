@@ -7,8 +7,54 @@ const byId = id => document.getElementById(id);
 const shellTools = new Set(["local_run","workspace_run","workspace_test","workspace_check","ssh_run","adb_shell"]);
 const gitTools = new Set(["workspace_diff","workspace_edit","workspace_write","workspace_patch","workspace_apply_patch"]);
 
+const WORKBENCH_VIEWS = new Set(["skills", "terminal", "browser", "editor", "git", "preview", "monitor"]);
+
+/**
+ * Browser-style workbench tab state:
+ * - Overview (`skills`) is permanently pinned and cannot be closed.
+ * - Context tabs open on demand (user click or Agent tool activity) and can be closed
+ *   individually, smoothly returning focus to the most recent open tab (or `skills`).
+ */
+export function createWorkbenchTabState(pinnedView = "skills") {
+  const openTabs = new Set([pinnedView]);
+  const history = [pinnedView];
+  let active = pinnedView;
+  return {
+    get active() { return active; },
+    get openTabs() { return new Set(openTabs); },
+    isOpen(view) { return openTabs.has(view); },
+    markOpen(view) {
+      if (!WORKBENCH_VIEWS.has(view)) return false;
+      // Background agent activity lights up the tab without mutating the user's visited back-stack.
+      openTabs.add(view);
+      return true;
+    },
+    open(view) {
+      if (!WORKBENCH_VIEWS.has(view)) return active;
+      openTabs.add(view);
+      const idx = history.indexOf(view);
+      if (idx >= 0) history.splice(idx, 1);
+      history.push(view);
+      active = view;
+      return active;
+    },
+    close(view) {
+      if (view === pinnedView || !openTabs.has(view)) {
+        return { closed: false, active };
+      }
+      openTabs.delete(view);
+      const idx = history.indexOf(view);
+      if (idx >= 0) history.splice(idx, 1);
+      if (active === view) {
+        active = history[history.length - 1] || pinnedView;
+      }
+      return { closed: true, active };
+    },
+  };
+}
+
 function fresh() {
-  return {view:"skills", pinned:false, alerts:new Set(), draft:"", name:"", dirty:false,
+  return {view:"skills", tabs:createWorkbenchTabState("skills"), pinned:false, alerts:new Set(), draft:"", name:"", dirty:false,
     pending:[], log:"", command:"", history:[], cursor:0, running:false, agent:false, staged:false};
 }
 
@@ -37,14 +83,57 @@ export function bindInspector(api) {
     }};
   const monitor=bindMonitor(hooks), preview=bindPreview(hooks), consolePane=bindConsole(hooks);
 
+  // Attach inline browser-style close affordances for closeable context tabs (keeping skills pinned).
+  for (const tab of tabs) {
+    const view = tab.dataset.agp;
+    if (view === "skills") {
+      tab.classList.add("is-pinned");
+      continue;
+    }
+    if (!tab.querySelector(".agptab-close")) {
+      const closeBtn = document.createElement("i");
+      closeBtn.className = "agptab-close";
+      closeBtn.setAttribute("role", "button");
+      closeBtn.setAttribute("tabindex", "-1");
+      closeBtn.textContent = "×";
+      closeBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        closeTab(view);
+      });
+      tab.appendChild(closeBtn);
+    }
+  }
+
+  function closeTab(view) {
+    const res = current.tabs.close(view);
+    if (!res.closed) return false;
+    current.alerts.delete(view);
+    if (view === "preview") preview.clear();
+    if (current.view !== res.active) {
+      select(res.active);
+    } else {
+      labels();
+    }
+    return true;
+  }
+
   function labels() {
     for (const tab of tabs) {
+      const view = tab.dataset.agp;
       const txt = tab.querySelector("span");
-      if (!txt.dataset.zh) txt.dataset.zh = ({skills:"Agent 信息",browser:"浏览器",editor:"编辑器",terminal:"终端",git:"Git 比对",preview:"预览",monitor:"信号"})[tab.dataset.agp];
+      if (!txt.dataset.zh) txt.dataset.zh = ({skills:"Agent 信息",browser:"浏览器",editor:"编辑器",terminal:"终端",git:"Git 比对",preview:"预览",monitor:"信号"})[view];
       tab.title = tr(txt.dataset.zh,txt.dataset.en);
       tab.setAttribute("aria-label",tab.title);
-      tab.classList.toggle("has-update",current.alerts.has(tab.dataset.agp));
-      tab.classList.toggle("has-draft",tab.dataset.agp === "editor" && current.dirty);
+      tab.classList.toggle("is-open", current.tabs.isOpen(view));
+      tab.classList.toggle("has-update",current.alerts.has(view));
+      tab.classList.toggle("has-draft",view === "editor" && current.dirty);
+      const closeBtn = tab.querySelector(".agptab-close");
+      if (closeBtn) {
+        const closeLabel = tr("关闭 ","Close ") + tab.title;
+        closeBtn.title = closeLabel;
+        closeBtn.setAttribute("aria-label", closeLabel);
+      }
     }
     pin.setAttribute("aria-pressed",String(current.pinned));
     pin.title = current.pinned ? tr("取消固定，跟随 Agent","Unpin and follow Agent") : tr("固定当前视图","Pin this view");
@@ -56,16 +145,16 @@ export function bindInspector(api) {
     paintTerm();
   }
   function select(view) {
-    current.view = view;
-    current.alerts.delete(view);
+    current.view = current.tabs.open(view);
+    current.alerts.delete(current.view);
     for (const b of tabs) {
-      const on = b.dataset.agp === view;
+      const on = b.dataset.agp === current.view;
       b.classList.toggle("active",on);
       b.setAttribute("aria-pressed",String(on));
     }
-    for (const p of panel.querySelectorAll(".agppane")) p.hidden = p.dataset.agpane !== view;
-    if (view === "git") void refreshDiff();
-    if (view === "terminal" && !current.interactive) output.scrollTop = output.scrollHeight;
+    for (const p of panel.querySelectorAll(".agppane")) p.hidden = p.dataset.agpane !== current.view;
+    if (current.view === "git") void refreshDiff();
+    if (current.view === "terminal" && !current.interactive) output.scrollTop = output.scrollHeight;
     labels();
     void preview.render();
     void monitor.render();
@@ -73,6 +162,7 @@ export function bindInspector(api) {
     api.sync();
   }
   function follow(state, view) {
+    state.tabs.markOpen(view);
     if (state !== current || !shown() || (state.view !== view &&
         (state.pinned || (state.view === "editor" && state.dirty) ||
           (state.view === "terminal" && (state.command || state.running || state.interactive || !byId("dock-wait").hidden)) ||
@@ -325,8 +415,15 @@ export function bindInspector(api) {
       const s=get(id);
       let view=a.view;
       if (view==="preview"){
-        if(!a.path || /(^[\\/]|:|(?:^|[\\/])\.\.(?:$|[\\/]))/.test(a.path))throw Error("Expected a workspace-relative path");
-        preview.add(s,{path:String(a.path),page:Math.max(1,Math.floor(a.page)||1),local:false});
+        if (a.viz) {
+          preview.addVisualization(s, { title: a.title || "", rawConfig: a.viz, sessionId: id });
+        } else {
+          if(!a.path || /(^[\\/]|:|(?:^|[\\/])\.\.(?:$|[\\/]))/.test(a.path))throw Error("Expected a workspace-relative path");
+          preview.add(s,{path:String(a.path),page:Math.max(1,Math.floor(a.page)||1),local:false});
+        }
+      } else if (view==="visualize") {
+        view = "preview";
+        preview.addVisualization(s, { title: a.title || "", rawConfig: a.viz ?? a.config ?? a, sessionId: id });
       } else if (view==="serial") {
         view="monitor";
         s.slot=Number(a.slot_id)||api.slot();
@@ -350,6 +447,20 @@ export function bindInspector(api) {
       else loadDoc(current,name,text,"Agent",true);
       select("editor");
     },
+    openVisualization(title, rawConfig, sessionId = "") {
+      const origin = String(sessionId || "");
+      if (origin && sid && origin !== sid) {
+        const targetState = get(origin);
+        preview.addVisualization(targetState, { title, rawConfig, sessionId: origin });
+        targetState.tabs.markOpen("preview");
+        targetState.alerts.add("preview");
+        return false;
+      }
+      preview.addVisualization(current, { title, rawConfig, sessionId: origin || sid });
+      select("preview");
+      return true;
+    },
+    closeTab,
     receive(id, title, text) {
       const state = get(id || "");
       const doc = {name:String(title || "note.txt"),text:String(text || "")};
