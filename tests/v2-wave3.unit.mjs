@@ -751,6 +751,39 @@ const read = (p) => readFile(resolve(root, p), "utf8");
     deferredWrites.shift()();
     assert.equal(await pA, true);
     assert.equal(writes.at(-1), "dark", "final persisted disk state must be A (dark)");
+
+    // Smoke-Fix (#522): queued save() while inFlight MUST capture snapshot synchronously at call time,
+    // so clearing localStorage before flushNext() runs NEVER overwrites native prefs with themeStudio:null!
+    const snapWrites = [];
+    const snapDeferred = [];
+    mem.clear();
+    mem.set("kdock_theme", "dark");
+    mem.set("kdock_theme_studio", JSON.stringify({ scene: "meadow", logTransparency: 30 }));
+    const sSnap = makeStore((cmd, args) => {
+      if (cmd === "ui_prefs_get") return Promise.resolve({ theme: "dark", prefsVersion: 2, themeStudio: { scene: "meadow", logTransparency: 30 } });
+      if (cmd === "ui_prefs_set") {
+        snapWrites.push(structuredClone(args.prefs));
+        return new Promise((resolve) => snapDeferred.push(resolve));
+      }
+      return Promise.resolve(null);
+    });
+    await sSnap.load();
+    mem.set("kdock_theme_studio", JSON.stringify({ scene: "meadow", logTransparency: 55 }));
+    const p1 = sSnap.save();
+    mem.set("kdock_theme_studio", JSON.stringify({ scene: "meadow", logTransparency: 75 }));
+    const p2 = sSnap.save();
+    // Simulate test clearing localStorage immediately after slider changes before in-flight write resolves
+    mem.clear();
+    snapDeferred.shift()();
+    assert.equal(await p1, true);
+    assert.equal(snapWrites.length, 2, "queued snapshot must flush after first write resolves");
+    assert.deepEqual(
+      snapWrites[1].themeStudio,
+      { scene: "meadow", logTransparency: 75 },
+      "queued save() must write the synchronously captured themeStudio snapshot, NOT null from cleared storage",
+    );
+    snapDeferred.shift()();
+    assert.equal(await p2, true);
   }
 
   // 6c) transfer-tabs closeTab: distinguishes skipped (no archive dir) vs archive failure;
@@ -1172,4 +1205,4 @@ const read = (p) => readFile(resolve(root, p), "utf8");
   assert.match(talkCss, /@container app \(max-height:\s*340px\)[\s\S]*#talk-root[\s\S]*overflow-y:\s*auto/);
 }
 
-console.log(JSON.stringify({ ok: true, suite: "v2-wave3-f1-p4-r4" }));
+console.log(JSON.stringify({ ok: true, suite: "v2-wave3-f1-p4-smoke" }));
