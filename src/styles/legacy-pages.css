@@ -9492,8 +9492,11 @@ html[data-tab="upgrade"] .outhead #out-dir { display:none; }
     padding-block: 3px;
   }
   .workpane[data-work="agent"] > #ag-box {
-    flex: 1 0 44px;
-    min-height: 44px;
+    flex: 1 0 68px;
+    min-height: 68px;
+  }
+  .workpane[data-work="agent"] #ag-chat {
+    min-height: 54px;
   }
   .workpane[data-work="agent"] > .inpane {
     flex: 0 0 auto;
@@ -9555,8 +9558,11 @@ html[data-tab="upgrade"] .outhead #out-dir { display:none; }
     padding-block: 3px;
   }
   .workpane[data-work="agent"] > #ag-box {
-    flex: 1 0 44px;
-    min-height: 44px;
+    flex: 1 0 68px;
+    min-height: 68px;
+  }
+  .workpane[data-work="agent"] #ag-chat {
+    min-height: 54px;
   }
   .workpane[data-work="agent"] > .inpane {
     flex: 0 0 auto;

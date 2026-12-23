@@ -567,6 +567,7 @@ export function createPrefsStore({
   let lastKey = "";
   let inFlight = false;
   let pendingDirty = false;
+  let pendingSnapshot = null;
   let pendingResolvers = [];
   let preservedExtras = {};
 
@@ -628,7 +629,9 @@ export function createPrefsStore({
 
   function flushNext() {
     if (!ready || inFlight) return;
-    const p = snapshot();
+    const p = pendingSnapshot ?? snapshot();
+    pendingSnapshot = null;
+    pendingDirty = false;
     const key = keyOf(p);
     // Deduplicate ONLY when no write is in-flight so A -> B -> A never drops the return to A.
     if (key === lastKey) {
@@ -637,7 +640,6 @@ export function createPrefsStore({
       return;
     }
     inFlight = true;
-    pendingDirty = false;
     const batch = pendingResolvers.splice(0);
     let writeP;
     try {
@@ -667,14 +669,18 @@ export function createPrefsStore({
 
   function save() {
     if (!ready) return Promise.resolve(false);
+    const snap = snapshot();
     if (!inFlight) {
-      const key = keyOf(snapshot());
+      const key = keyOf(snap);
       if (key === lastKey) return Promise.resolve(true);
+      pendingSnapshot = snap;
+      pendingDirty = true;
       return new Promise((resolve) => {
         pendingResolvers.push(resolve);
         flushNext();
       });
     }
+    pendingSnapshot = snap;
     pendingDirty = true;
     return new Promise((resolve) => {
       pendingResolvers.push(resolve);
