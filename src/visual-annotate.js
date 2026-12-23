@@ -92,7 +92,7 @@ export async function annotateImages(args,{invoke,loadImage,signal,
     const prompt = make("p","va-prompt",String(args.prompt || "").slice(0,4096));
     const select = make("select","va-images"), status = make("span","va-status");
     const note = make("textarea","va-note"), general = make("textarea","va-general");
-    const svg = svgElement("svg",{width:"100%",height:"100%",preserveAspectRatio:"none"});
+    const svg = svgElement("svg",{class:"va-svg",width:"100%",height:"100%",preserveAspectRatio:"none"});
     let index = 0, selected = null, nextId = 1, mode = "point", drag, image;
     let revision = 0, disposed = false, loading = false, saving = false;
     const modes = new Map([["point",t("点选","Point")],["rect",t("框选","Box")],["arrow",t("移动箭头","Move arrow")]]);
@@ -171,7 +171,7 @@ export async function annotateImages(args,{invoke,loadImage,signal,
     async function decode(item) {
       const raw = await read(item.path);
       if (disposed) throw abort();
-      const img = make("img","va-image");
+      const img = make("img","va-image va-img");
       img.alt = "";
       img.draggable = false;
       img.src = imageDataUrl(raw);
@@ -202,7 +202,8 @@ export async function annotateImages(args,{invoke,loadImage,signal,
         image = img;
         canvas.replaceChildren(image,svg);
         canvas.hidden = false;
-        Object.assign(image.style,{display:"block",width:"100%",height:"auto"});
+        // The image is the only in-flow child. Its intrinsic ratio and the CSS size limits
+        // define the canvas; the absolute SVG covers exactly that box at any UI zoom.
         svg.setAttribute("viewBox","0 0 " + page().width + " " + page().height);
         status.textContent = t("点击添加点，拖动绘制框或移动箭头。","Click to mark a point or drag a box or arrow.");
       } catch (e) {
@@ -277,7 +278,6 @@ export async function annotateImages(args,{invoke,loadImage,signal,
     svg.onlostpointercapture = svg.onpointercancel = e => {
       if (drag?.pointer === e.pointerId) { drag = null; draw(); }
     };
-    Object.assign(canvas.style,{position:"relative",width:"100%",height:"auto"});
     Object.assign(svg.style,{position:"absolute",inset:"0",touchAction:"none",cursor:"crosshair"});
     status.setAttribute("role","status");
     modal.setAttribute("role","dialog");

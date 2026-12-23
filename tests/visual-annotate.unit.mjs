@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { annotationPages, annotationPoint, annotationMark, visualFeedback, annotateImages } from "../src/visual-annotate.js";
 
 const box = {left:45,top:80,width:200,height:100};
@@ -20,12 +21,20 @@ await assert.rejects(annotateImages({images:["a.png"]},{signal:aborted.signal}),
 
 const oldDocument = globalThis.document, oldObserver = globalThis.ResizeObserver;
 const nodes = [], events = new Map();
-let disconnected = 0;
+// The canvas shrink-wraps the image. The SVG overlays it without influencing layout.
+const css = await readFile(new URL("../src/styles/legacy-pages.css",import.meta.url),"utf8");
+const rule = selector => css.split(selector + " {")[1]?.split("}")[0] || "";
+assert.match(rule(".va-canvas"),/width:\s*fit-content/);
+assert.match(rule(".va-canvas > img"),/width:\s*auto/);
+assert.match(rule(".va-canvas > img"),/height:\s*auto/);
+assert.match(rule(".va-canvas > svg"),/position:\s*absolute/);
+assert.match(rule(".va-canvas > svg"),/inset:\s*0/);
+let disconnected = 0, portrait = false;
 function node(tag) {
-  const el = {tag,style:{},dataset:{},value:"",classList:{add(){},toggle(){}},setAttribute(){},removeAttribute(){},
-    append(...items){this.lastElementChild = items.at(-1);},replaceChildren(){},remove(){this.removed=true;},
+  const el = {tag,style:{},dataset:{},value:"",classList:{add(){},toggle(){}},attrs:{},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(){},
+    append(...items){this.lastElementChild = items.at(-1);},replaceChildren(...items){this.children=items;},remove(){this.removed=true;},
     querySelectorAll(){return [];},focus(){},setPointerCapture(){},scrollIntoView(){},
-    naturalWidth:1200,naturalHeight:600,getBoundingClientRect:()=>box,decode:async()=>{}};
+    naturalWidth:portrait ? 600 : 1200,naturalHeight:portrait ? 1200 : 600,getBoundingClientRect:()=>box,decode:async()=>{}};
   nodes.push(el);
   return el;
 }
@@ -43,12 +52,35 @@ try {
   await settle();
   assert.deepEqual(seen,["a.png"]);
   const svg = nodes.find(n=>n.tag==="svg");
+  const canvas = nodes.find(n=>n.className==="va-canvas");
+  function assertIntrinsicSize(width,height) {
+    const [img,overlay] = canvas.children;
+    assert.equal(overlay,svg);
+    assert.equal(svg.attrs.class,"va-svg");
+    assert.equal(svg.attrs.viewBox,"0 0 " + width + " " + height);
+    assert.equal(img.naturalWidth / img.naturalHeight,width / height);
+    for (const layer of [canvas,img]) {
+      assert.equal(layer.style.width,undefined,"inline width would override intrinsic sizing");
+      assert.equal(layer.style.height,undefined,"inline height would override intrinsic sizing");
+    }
+    for (const zoom of [1,1.5,2]) {
+      const rect = {left:15,top:10,width:width*zoom/4,height:height*zoom/4};
+      assert.deepEqual(annotationPoint(15+rect.width/2,10+rect.height/2,rect,width,height),{x:width/2,y:height/2});
+      assert.deepEqual(annotationPoint(15+rect.width,10+rect.height,rect,width,height),{x:width-1,y:height-1});
+    }
+  }
+  assertIntrinsicSize(1200,600);
   const down = {button:0,isPrimary:true,pointerId:5,clientX:145,clientY:130,target:{closest:()=>null},preventDefault(){}};
   svg.onpointerdown(down);
   svg.onpointerup(down);
   const note = nodes.find(n=>n.className==="va-note");
   note.value = "标记";
   note.oninput();
+  portrait = true;
+  const picker = nodes.find(n=>n.className==="va-images");
+  picker.selectedIndex = 1;
+  await picker.onchange();
+  assertIntrinsicSize(600,1200);
   nodes.find(n=>n.className==="va-general").value = "overall";
   await nodes.find(n=>n.textContent==="Done").onclick();
   const feedback = await result;
@@ -56,7 +88,7 @@ try {
   assert.equal(feedback.comment,"overall");
   assert.deepEqual(seen,["a.png","b.png"]);
   assert.deepEqual(feedback.images[0].annotations,[{id:1,type:"point",x:600,y:300,x2:600,y2:300,comment:"标记"}]);
-  assert.deepEqual(feedback.images[1],{path:"b.png",width:1200,height:600,annotations:[]});
+  assert.deepEqual(feedback.images[1],{path:"b.png",width:600,height:1200,annotations:[]});
   assert.equal(events.size,0);
   const controller = new AbortController();
   let late;
