@@ -140,6 +140,7 @@ try {
     resolveDownload({
       path: "C:\\Users\\test\\AppData\\Local\\com.kyin.kdock\\updates\\KDock_0.3.26_x64-setup.exe",
       verified: true,
+      sha256: info.sha256,
       silentUpdate: false,
       bytes: 1000,
     });
@@ -169,6 +170,16 @@ try {
       downloadCalls,
       launchCalls,
     };
+
+    // A previously verified package cannot authorize a manifest with no digest.
+    restoredUi.open({ ...info, sha256: "" });
+    const manualButton = document.getElementById("app-update-manual");
+    downloadButton.click();
+    manualButton.click();
+    if (dialog.dataset.state !== "error" || !downloadButton.disabled || !manualButton.disabled
+        || !manualButton.hidden || downloadCalls !== 1 || launchCalls !== 1) {
+      throw new Error("Missing SHA-256 must block downloads and both launch actions");
+    }
 
     // 回归场景：滚动 test-latest 删除旧版 0.3.50 后下载遇 404，应自动刷新清单切到 0.3.52 并完成下载。
     const staleInfo = {
@@ -214,6 +225,7 @@ try {
           return {
             path: "C:\\Users\\test\\AppData\\Local\\com.kyin.kdock\\updates\\KDock_0.3.52_x64-setup.exe",
             verified: true,
+            sha256: freshInfo.sha256,
             silentUpdate: true,
             bytes: 2048,
           };
@@ -267,7 +279,7 @@ try {
       || !result.progressUi.unknownSize || !result.progressUi.verifying || !result.backgroundClose) {
     throw new Error(`Background progress/reopen is wrong: ${JSON.stringify(result)}`);
   }
-  if (result.ready.state !== "ready" || !result.ready.stored?.path
+  if (result.ready.state !== "ready" || !result.ready.stored?.path || result.ready.stored.sha256 !== "a".repeat(64)
       || !result.readyDialog.verified || !result.readyDialog.visible || result.readyDialog.buttonText !== "启动安装程序") {
     throw new Error(`Downloaded state was lost: ${JSON.stringify(result)}`);
   }
@@ -281,7 +293,8 @@ try {
       || !result.staleRecovery.attemptedUrls[0].includes("0.3.50")
       || !result.staleRecovery.attemptedUrls[1].includes("0.3.52")
       || result.staleRecovery.state !== "ready"
-      || result.staleRecovery.stored?.identity !== "0.3.52|fresh52") {
+      || result.staleRecovery.stored?.identity !== "0.3.52|fresh52"
+      || result.staleRecovery.stored.sha256 !== "c".repeat(64)) {
     throw new Error(`Stale 404 auto-recovery failed: ${JSON.stringify(result.staleRecovery)}`);
   }
 
@@ -301,14 +314,18 @@ try {
         // An immediate mock would re-enable the button before Chromium blurs it.
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         return { available: true, currentVersion: "1.0.0", latestVersion: "1.0.1", latestBuild: "newbuild",
-          installerUrl: "mock", notes: "Release notes ".repeat(100) + "<b>plain text</b>" };
+          installerUrl: "mock", sha256: "d".repeat(64), notes: "Release notes ".repeat(100) + "<b>plain text</b>" };
       }
       if (command === "app_update_download") {
         if (!window.retried) {
           window.retried = true;
           throw new Error("HTTP 503 " + "x".repeat(300));
         }
-        return new Promise(resolve => { window.finishUpdate = resolve; });
+        return new Promise(resolve => {
+          window.finishUpdate = () => resolve({
+            path: "mock", sha256: args.sha256, verified: true, silentUpdate: true, bytes: 1048576,
+          });
+        });
       }
       return invoke.call(backend, command, args);
     };
@@ -369,10 +386,10 @@ try {
   await app.click("#app-update-download");
   await app.click('#tb-update[data-state="downloading"]');
   await app.waitForSelector("#app-update-background:focus");
-  await app.evaluate(() => window.finishUpdate({ path: "mock", verified: false, silentUpdate: true, bytes: 1048576 }));
+  await app.evaluate(() => window.finishUpdate());
   await app.waitForSelector('#app-update-dlg[data-state="ready"]');
   assert.equal(await active(), "app-update-close");
-  assert.match(await app.locator("#app-update-detail").innerText(), /无法校验/);
+  assert.match(await app.locator("#app-update-detail").innerText(), /SHA-256 校验通过/);
   assert.ok(await app.isVisible("#app-update-manual"));
   assert.equal(await app.evaluate(() => window.searchFocusCount), 1);
   await app.close();
