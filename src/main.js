@@ -271,6 +271,7 @@ let rxClearTimer = null;
 const liveTs = createLiveTimestampGuard(() => Date.now());
 const liveTermModes = createLiveTerminalModeTracker();
 let paintAsciiResend = null;
+let clearTermGhostForSlot = null;
 function slotTermModes(slotId = activeMainSlotId(), epoch = null) {
   const sid = Number(slotId) || activeMainSlotId();
   const ep = epoch ?? asciiRawQueue.generation(sid);
@@ -281,6 +282,8 @@ let terminalKeysPromise = null;
 let terminalKeys = null;
 let termMod = null;
 let termRenderer = null;
+let termSuggester = null;
+let termLineSync = null;
 let sqLogNo = 0;            // 编排运行日志的行号
 
 /** 序号开关（默认开）：三处日志（传输 #rx / 烧录 #fl-log / 编排 #sq-log）和文件列表共用一个设置 */
@@ -764,6 +767,8 @@ async function ensureTerminalKeys() {
   terminalKeys = keys;
   termMod = term;
   if (!termRenderer) termRenderer = term.createTermRenderer();
+  if (!termSuggester && term.createTerminalSuggester) termSuggester = term.createTerminalSuggester();
+  if (!termLineSync && term.createTerminalLineSync) termLineSync = term.createTerminalLineSync();
   return terminalKeys;
 }
 
@@ -2267,6 +2272,7 @@ const WORK_OF = {
   usb: "usb",
   kb: "kb",
   adb: "adb",
+  ocr: "ocr",
 };
 
 /** 窄窗时参数区是「整行挪到下面」的一条：按当前这张面板的内容量决定它多高（30~55vh 之间），
@@ -7289,6 +7295,7 @@ function markSlotConnected(slotId, { allowSend = true, clearClosing = false } = 
   sshHistoryApi?.onSlotReplaced(sid, nextEpoch);
   liveTermModes.reset(sid, nextEpoch);
   asciiSlotCtrl?.resetLine(sid);
+  clearTermGhostForSlot?.(sid);
   cancelActivePasteModal();
   if (clearClosing) asciiClosingSlots.delete(sid);
   if (!allowSend || asciiClosingSlots.has(sid)) {
@@ -7312,6 +7319,7 @@ function markSlotDisconnected(slotId, reason = "closed", { closing = false } = {
   const nextEpoch = asciiRawQueue.clear(sid);
   liveTermModes.reset(sid, nextEpoch);
   asciiSlotCtrl?.resetLine(sid);
+  clearTermGhostForSlot?.(sid);
   cancelActivePasteModal();
   xferLoopCtrl?.handleSlotEvent(sid, reason);
   if (sid === activeMainSlotId() && !flIsNet()) filesPageApi?.resetView("未连接");
@@ -7327,23 +7335,23 @@ function isSlotAsciiConnected(slotId) {
 }
 
 async function sendRawText(text, slotId = activeMainSlotId(), { isCurrent = null } = {}) {
-  if (!text) return;
+  if (!text) return false;
   const sid = Number(slotId) || activeMainSlotId();
-  if (!isSlotAsciiConnected(sid)) return;
-  if (isCurrent && !isCurrent()) return;
+  if (!isSlotAsciiConnected(sid)) return false;
+  if (isCurrent && !isCurrent()) return false;
   // raw:true —— 后端不做任何行尾加工，敲什么发什么（回车就是一个 \r）
   // 错误向上抛给 asciiRawQueue，由队列按当前代次丢弃残尾并提示，防止旧残尾粘到下一次按键
   const ack = await invoke("write_data", {
     payload: text, mode: "text", lineEnding: "none", raw: true, slotId: sid,
   });
-  if ((isCurrent && !isCurrent()) || !isSlotAsciiConnected(sid)) return;
+  if ((isCurrent && !isCurrent()) || !isSlotAsciiConnected(sid)) return false;
   if (sid !== activeMainSlotId()) {
     if (!xferTabs || xferTabs.manager.getLinkTab(sid)) {
       xferTabs?.pushBgEntry(sid, {
         dir: "TX", ts_ms: Date.now(), text: ack?.text ?? text, hex: ack?.hex || "", ascii: ack?.ascii || "", interactive: true,
       });
     }
-    return;
+    return true;
   }
   if (!rxPaused) pushAsciiTx(text, ack);
   else {
@@ -7353,6 +7361,7 @@ async function sendRawText(text, slotId = activeMainSlotId(), { isCurrent = null
     if (rxPausedQueue.length > MAX_RX) rxPausedQueue = rxPausedQueue.slice(-MAX_RX);
     refreshTransferPills();
   }
+  return true;
 }
 
 const asciiRawQueue = createAsciiRawQueue({
@@ -7383,21 +7392,39 @@ function bindAsciiMode() {
     const le = $("term-eol")?.value || "cr";
     return le === "crlf" ? "\r\n" : le === "lf" ? "\n" : "\r";
   };
-  const queueRaw = (text, slotId = activeMainSlotId(), expectedEpoch = null) => {
+  const queueRaw = (text, slotId = activeMainSlotId(), expectedEpoch = null, hooks = null) => {
     if (!text) return false;
     const sid = Number(slotId) || activeMainSlotId();
     if ($("autoscroll")?.checked && sid === activeMainSlotId()) stickBottom = true;
-    return asciiRawQueue.enqueue(sid, text, expectedEpoch);
+    return asciiRawQueue.enqueue(sid, text, expectedEpoch, hooks);
+  };
+  let termGhost = null;
+  const syncTermGhost = (sid = activeMainSlotId()) => {
+    const bar = $("term-ghost-bar");
+    if (!bar || !termLineSync) { termGhost = null; if (bar) bar.hidden = true; return; }
+    const id = Number(sid) || activeMainSlotId();
+    const res = termLineSync.syncBar(id, {
+      bar, srcEl: $("term-ghost-src"), typedEl: $("term-ghost-typed"), suffixEl: $("term-ghost-suffix"),
+      activeSlotId: activeMainSlotId(), asciiMode, suggester: termSuggester, st: slotState(id),
+    });
+    if (res !== undefined) termGhost = res;
   };
   const paintResend = (slotId = activeMainSlotId()) => {
     const button = $("ascii-resend");
-    if (!button) return;
-    const st = slotState(slotId);
-    button.disabled = st.history.size === 0;
-    const last = st.history.entries[st.history.size - 1] || "";
-    button.title = last ? `重发上一条：${last}` : "还没有可重发的命令";
+    if (button) {
+      const st = slotState(slotId);
+      button.disabled = st.history.size === 0;
+      const last = st.history.entries[st.history.size - 1] || "";
+      button.title = last ? `重发上一条：${last}` : "还没有可重发的命令";
+    }
+    if (Number(slotId) === activeMainSlotId()) syncTermGhost(slotId);
   };
   paintAsciiResend = paintResend;
+  clearTermGhostForSlot = (slotId = activeMainSlotId()) => {
+    const id = Number(slotId) || activeMainSlotId();
+    termLineSync?.resetSlot(id);
+    if (id === activeMainSlotId()) syncTermGhost(id);
+  };
   const persistHistory = (slotId = activeMainSlotId()) => {
     if (asciiSlotCtrl) asciiSlotCtrl.persistHistory(slotId);
     else saveAsciiHistory(localStorage, slotState(slotId).history.entries);
@@ -7412,22 +7439,63 @@ function bindAsciiMode() {
       st.lineKnown = true;
       st.history.reset();
     }
+    termLineSync?.resetSlot(slotId);
+    if (Number(slotId) === activeMainSlotId()) syncTermGhost(slotId);
   };
-  const replaceAsciiLine = (next) => {
-    const sid = activeMainSlotId();
+  const lineSyncDeps = {
+    capture: (id) => asciiRawQueue.capture(id),
+    enqueue: queueRaw,
+    getEpoch: (id) => asciiRawQueue.generation(id),
+    getActiveSlotId: activeMainSlotId,
+    isAsciiMode: () => asciiMode,
+    getSlotState: slotState,
+    onSync: syncTermGhost,
+  };
+  const sendTrackedLineWrite = (slotId, payload, nextLine) => {
+    const id = Number(slotId) || activeMainSlotId();
+    return !!termLineSync?.runTrackedWrite({ slotId: id, payload, nextLine, st: slotState(id), ...lineSyncDeps });
+  };
+  const acceptTermGhost = (sid = activeMainSlotId()) => {
+    const id = Number(sid) || activeMainSlotId();
+    if (!asciiMode || id !== activeMainSlotId() || !termGhost || !termSuggester) return false;
+    const res = termSuggester.accept(slotState(id).line, termGhost);
+    if (!res) { syncTermGhost(id); return false; }
+    const ok = res.replace ? replaceAsciiLine(res.nextLine, id) : (res.delta ? sendTrackedLineWrite(id, res.delta, res.nextLine) : false);
+    if (ok) $("rx")?.focus();
+    return ok;
+  };
+  if ($("term-ghost-accept")) $("term-ghost-accept").onclick = () => { acceptTermGhost(); };
+  if ($("term-ghost-dismiss")) $("term-ghost-dismiss").onclick = () => {
+    const id = activeMainSlotId();
+    termLineSync?.dismiss(id, slotState(id).line);
+    syncTermGhost(id);
+    $("rx")?.focus();
+  };
+
+  const canReplace = (sid, st) => {
+    if (termLineSync ? !termLineSync.canReplaceLine(sid, st) : !st.lineKnown) {
+      toast(en("请先回车确认当前行"));
+      return false;
+    }
+    return true;
+  };
+  const replaceAsciiLine = (next, slotId = activeMainSlotId()) => {
+    const sid = Number(slotId) || activeMainSlotId();
     const st = slotState(sid);
+    if (!canReplace(sid, st)) return false;
     const len = [...st.line].length;
     const end = terminalKeys?.terminalKeySequence({ key: "End" }, slotTermModes(sid)) || "\u001b[F";
-    const erase = len > 0 ? end + "\b".repeat(len) : "";
-    st.line = next;
-    st.cursor = [...next].length;
-    st.lineKnown = true;
-    if (erase || next) queueRaw(erase + next);
+    return sendTrackedLineWrite(sid, (len > 0 ? end + "\b".repeat(len) : "") + next, next);
   };
   const submitAsciiLine = () => {
     const sid = activeMainSlotId();
     const st = slotState(sid);
-    const submitted = st.lineKnown ? st.line : "";
+    termLineSync?.bumpInput(sid, st);
+    if (!st.lineKnown) {
+      termLineSync?.runUnknownSubmit({ slotId: sid, eol: termLineEnding(), ...lineSyncDeps });
+      return;
+    }
+    const submitted = st.line;
     queueRaw(termLineEnding(), sid);
     if (submitted.trim()) {
       st.history.commit(submitted);
@@ -7436,6 +7504,7 @@ function bindAsciiMode() {
     st.line = "";
     st.cursor = 0;
     st.lineKnown = true;
+    syncTermGhost(sid);
   };
 
   paintResend();
@@ -7516,6 +7585,8 @@ function bindAsciiMode() {
     await ensureTerminalKeys();
     if (!asciiMode || !snap.isValid(activeMainSlotId())) return;
     const curSt = slotState(snap.slotId);
+    if (!canReplace(snap.slotId, curSt)) return;
+    termLineSync?.bumpInput(snap.slotId, curSt);
     const len = [...curSt.line].length;
     const erase = len > 0
       ? terminalKeys.terminalKeySequence({ key: "End" }, slotTermModes(snap.slotId, snap.epoch)) + "\b".repeat(len)
@@ -7594,8 +7665,10 @@ function bindAsciiMode() {
     if (ev.ctrlKey && !ev.altKey && (key === "ArrowUp" || key === "ArrowDown")) {
       ev.preventDefault();
       ev.stopPropagation();
+      if (!canReplace(sid, st)) return;
+      termLineSync?.bumpInput(sid, st);
       const value = key === "ArrowUp"
-        ? st.history.previous(st.lineKnown ? st.line : "")
+        ? st.history.previous(st.line)
         : st.history.next();
       if (value != null) replaceAsciiLine(value);
       return;
@@ -7605,6 +7678,22 @@ function bindAsciiMode() {
       ev.stopPropagation();
       submitAsciiLine();
       return;
+    }
+
+    if (!ev.ctrlKey && !ev.altKey && !ev.metaKey && termGhost && st.lineKnown && st.cursor === [...st.line].length) {
+      if (key === "Tab" || key === "ArrowRight") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        acceptTermGhost(sid);
+        return;
+      }
+      if (key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        termLineSync?.dismiss(sid, st.line);
+        syncTermGhost(sid);
+        return;
+      }
     }
 
     const sequence = terminalKeys.terminalKeySequence(ev, slotTermModes(sid));
@@ -7617,6 +7706,7 @@ function bindAsciiMode() {
       resetAsciiLine(sid);
       return;
     }
+    termLineSync?.bumpInput(sid, st);
     if (key === "Backspace") {
       if (st.lineKnown && st.cursor > 0) {
         const chars = [...st.line];
@@ -7625,6 +7715,7 @@ function bindAsciiMode() {
         st.cursor -= 1;
       }
       queueRaw(sequence, sid);
+      syncTermGhost(sid);
       return;
     }
     if (key === "Delete") {
@@ -7634,32 +7725,38 @@ function bindAsciiMode() {
         st.line = chars.join("");
       }
       queueRaw(sequence, sid);
+      syncTermGhost(sid);
       return;
     }
     if (key === "ArrowLeft") {
       if (st.lineKnown) st.cursor = Math.max(0, st.cursor - 1);
       queueRaw(sequence, sid);
+      syncTermGhost(sid);
       return;
     }
     if (key === "ArrowRight") {
       if (st.lineKnown) st.cursor = Math.min([...st.line].length, st.cursor + 1);
       queueRaw(sequence, sid);
+      syncTermGhost(sid);
       return;
     }
     if (key === "ArrowUp" || key === "ArrowDown") {
       st.lineKnown = false;
       queueRaw(sequence, sid);
+      syncTermGhost(sid);
       return;
     }
     if (key === "Home" || key === "End") {
       if (st.lineKnown) st.cursor = key === "Home" ? 0 : [...st.line].length;
       queueRaw(sequence, sid);
+      syncTermGhost(sid);
       return;
     }
     if (ev.ctrlKey || ev.altKey || ev.key === "Tab" || ev.key === "Escape"
         || ev.key.startsWith("Page") || /^F\d+$/.test(ev.key)) {
       st.lineKnown = false;
       queueRaw(sequence, sid);
+      syncTermGhost(sid);
       return;
     }
     if (key.length === 1) {
@@ -7670,6 +7767,7 @@ function bindAsciiMode() {
         st.cursor += 1;
       }
       queueRaw(sequence, sid);
+      syncTermGhost(sid);
     }
   });
   $("rx").addEventListener("paste", async (ev) => {
@@ -7707,7 +7805,8 @@ function bindAsciiMode() {
     if (!text) return;
     if (!queueRaw(terminalKeys.terminalPastePayload(text, slotTermModes(snap.slotId, snap.epoch)), snap.slotId, snap.epoch)) return;
     const st = slotState(snap.slotId);
-    if (!st.lineKnown) return;
+    termLineSync?.bumpInput(snap.slotId, st);
+    if (!st.lineKnown) { syncTermGhost(snap.slotId); return; }
     const chars = [...st.line];
     const before = chars.slice(0, st.cursor).join("");
     const after = chars.slice(st.cursor).join("");
@@ -7718,6 +7817,8 @@ function bindAsciiMode() {
     if (lines.length) {
       st.history.reset();
       persistHistory(snap.slotId);
+    } else {
+      syncTermGhost(snap.slotId);
     }
   });
 }
@@ -12973,7 +13074,7 @@ const AG_HOST = {
                   runtime: "runtime", chart: "chart", capture: "capture", scope: "scope",
                   logic: "logic", commands: "cmds", cmds: "cmds",
                   usb: "usb", monitor: "usb", adb: "adb", android: "adb",
-                  batch: "batch", calculator: "calc", calc: "calc", datacalc: "datacalc",
+                  batch: "batch", calculator: "calc", calc: "calc", datacalc: "datacalc", ocr: "ocr",
                   env: "env", kb: "kb", knowledge: "kb", browser: "kb", agent: "agent", debug: "debug" };
     const raw = String((a && a.page) || "").trim().toLowerCase();
     const tab = map[raw] || raw;
@@ -13537,7 +13638,7 @@ const TB_CORE_PAGES = [["link", "传输"], ["usb", "监听"], ["agent", "Agent"]
   ["upgrade", "固件升级"], ["flash", "烧录"], ["files", "文件管理"], ["runtime", "运行结构"], ["env", "环境配置"]];
 const TB_ADV_PAGES = [["cmds", "命令表"], ["kb", "浏览器"], ["adb", "安卓 ADB"], ["debug", "GDB 调试"],
   ["scope", "示波器"], ["logic", "逻辑分析仪"], ["capture", "屏幕共享"],
-  ["chart", "实时图表"], ["seq", "中控编排"], ["batch", "批量文本"], ["calc", "计算器"], ["datacalc", "数据计算"]];
+  ["chart", "实时图表"], ["seq", "中控编排"], ["batch", "批量文本"], ["calc", "计算器"], ["datacalc", "数据计算"], ["ocr", "文字识别"]];
 const TB_PAGES = [...TB_CORE_PAGES, ...TB_ADV_PAGES];
 const TB_THEME_NAME = { dark: "暗色", light: "亮色", auto: "跟随系统" };
 function tbCmd(action) { return invoke("win_ctl", { action }).catch((e) => toast("窗口操作失败: " + e)); }

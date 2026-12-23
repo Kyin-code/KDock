@@ -487,3 +487,303 @@ export function createTermRenderer() {
     },
   };
 }
+
+/**
+ * Common embedded / Linux / RTOS / U-Boot / AT shell commands used by the
+ * Winc/Zed-style inline ghost completion bar when no per-slot history entry matches.
+ */
+export const COMMON_EMBEDDED_COMMANDS = Object.freeze([
+  "ls -la",
+  "dmesg | tail -n 50",
+  "ifconfig",
+  "ip addr",
+  "ip route",
+  "ps aux",
+  "top",
+  "free -h",
+  "df -h",
+  "uname -a",
+  "cat /proc/cpuinfo",
+  "cat /proc/meminfo",
+  "journalctl -f",
+  "systemctl status ",
+  "ping -c 4 ",
+  "netstat -tulnp",
+  "ss -tulnp",
+  "lsusb",
+  "lspci",
+  "lsblk",
+  "gpioinfo",
+  "i2cdetect -y ",
+  "devmem ",
+  "tail -f ",
+  "grep -rn ",
+  "find . -name ",
+  "printenv",
+  "saveenv",
+  "boot",
+  "md.b ",
+  "mw.b ",
+  "help",
+  "version",
+  "reset",
+  "reboot",
+  "poweroff",
+  "AT+GMR",
+  "AT+RST",
+  "AT+CWMODE=",
+  "AT+CWJAP=",
+  "AT+CIFSR",
+]);
+
+/**
+ * Pure Winc/Zed-style inline terminal command suggester:
+ * - Searches per-slot command history (MRU, newest first) before built-in embedded commands.
+ * - Matches strictly longer prefix candidates so the UI can render only the ghost suffix
+ *   and accept via Tab / ArrowRight without interfering when no suggestion applies.
+ */
+export function createTerminalSuggester({ builtin = COMMON_EMBEDDED_COMMANDS } = {}) {
+  const builtins = Array.isArray(builtin)
+    ? builtin.filter((x) => typeof x === "string" && x.trim().length > 0)
+    : [];
+
+  function suggest(rawLine, historyEntries = []) {
+    const line = String(rawLine ?? "");
+    if (!line || !line.trim() || /[\r\n]/.test(line)) return null;
+    const lower = line.toLowerCase();
+    const isAllLower = line === lower;
+
+    // 1) MRU per-slot command history (exact prefix first, then smart-case if typed all-lowercase)
+    const hist = Array.isArray(historyEntries) ? historyEntries : [];
+    let caseFallback = null;
+    for (let i = hist.length - 1; i >= 0; i -= 1) {
+      const cand = typeof hist[i] === "string" ? hist[i] : "";
+      if (cand.length <= line.length) continue;
+      if (cand.startsWith(line)) {
+        return { full: cand, suffix: cand.slice(line.length), source: "history", exactPrefix: true };
+      }
+      if (!caseFallback && isAllLower && cand.toLowerCase().startsWith(lower)) {
+        caseFallback = { full: cand, suffix: cand.slice(line.length), source: "history", exactPrefix: false };
+      }
+    }
+    if (caseFallback) return caseFallback;
+
+    // 2) Built-in embedded command dictionary
+    for (const cand of builtins) {
+      if (cand.length <= line.length) continue;
+      if (cand.startsWith(line)) {
+        return { full: cand, suffix: cand.slice(line.length), source: "builtin", exactPrefix: true };
+      }
+      if (!caseFallback && isAllLower && cand.toLowerCase().startsWith(lower)) {
+        caseFallback = { full: cand, suffix: cand.slice(line.length), source: "builtin", exactPrefix: false };
+      }
+    }
+    return caseFallback;
+  }
+
+  function accept(rawLine, suggestion) {
+    if (!suggestion || typeof suggestion.full !== "string" || !suggestion.full) return null;
+    const line = String(rawLine ?? "");
+    if (suggestion.full.startsWith(line)) {
+      return {
+        nextLine: suggestion.full,
+        delta: suggestion.full.slice(line.length),
+        replace: false,
+      };
+    }
+    if (suggestion.full.toLowerCase().startsWith(line.toLowerCase())) {
+      return {
+        nextLine: suggestion.full,
+        delta: "",
+        replace: true,
+      };
+    }
+    return null;
+  }
+
+  return { suggest, accept };
+}
+
+/**
+ * Per-slot async write coordinator for terminal ghost completion & line replace.
+ * Ensures local `line`/`cursor` only advance after the actual async `write_data`
+ * succeeds, while isolating cross-slot switches, stale epochs, and in-flight edits.
+ */
+export function createTerminalLineSync() {
+  const slots = new Map();
+  let nextReq = 0;
+
+  const get = (slotId) => {
+    const id = Number(slotId) || 1;
+    let rec = slots.get(id);
+    if (!rec) {
+      rec = { inputSeq: 0, pending: null, dismissed: "" };
+      slots.set(id, rec);
+    }
+    return rec;
+  };
+
+  return {
+    bumpInput(slotId, st = null) {
+      const rec = get(slotId);
+      const hadPending = !!rec.pending;
+      rec.inputSeq += 1;
+      rec.pending = null;
+      rec.dismissed = "";
+      if (hadPending && st) st.lineKnown = false;
+      return { inputSeq: rec.inputSeq, invalidatedPending: hadPending };
+    },
+    dismiss(slotId, line) {
+      get(slotId).dismissed = String(line ?? "");
+    },
+    isDismissed(slotId, line) {
+      return get(slotId).dismissed === String(line ?? "");
+    },
+    hasPending(slotId) {
+      return !!get(slotId).pending;
+    },
+    canReplaceLine(slotId, st) {
+      return !get(slotId).pending && !!st?.lineKnown;
+    },
+    beginUnknownSubmit(slotId, epoch) {
+      const id = Number(slotId) || 1;
+      const rec = get(id);
+      return { slotId: id, epoch: Number(epoch) || 1, inputSeq: rec.inputSeq };
+    },
+    commitUnknownSubmit(token, { st, epoch }) {
+      if (!token || !st) return { applied: false, reason: "invalid" };
+      const rec = get(token.slotId);
+      if (Number(epoch) !== token.epoch) return { applied: false, reason: "stale-epoch" };
+      if (rec.inputSeq !== token.inputSeq || rec.pending) return { applied: false, reason: "in-flight-input" };
+      st.line = "";
+      st.cursor = 0;
+      st.lineKnown = true;
+      rec.dismissed = "";
+      return { applied: true, reason: "ok" };
+    },
+    resetSlot(slotId) {
+      const rec = get(slotId);
+      rec.inputSeq += 1;
+      rec.pending = null;
+      rec.dismissed = "";
+    },
+    beginWrite(slotId, { epoch, line, cursor, lineKnown = true, nextLine }) {
+      const id = Number(slotId) || 1;
+      const rec = get(id);
+      nextReq += 1;
+      const token = {
+        slotId: id,
+        reqId: nextReq,
+        epoch: Number(epoch) || 1,
+        inputSeq: rec.inputSeq,
+        expectedLine: String(line ?? ""),
+        expectedCursor: Number(cursor) || 0,
+        expectedLineKnown: !!lineKnown,
+        nextLine: String(nextLine ?? ""),
+      };
+      rec.pending = token;
+      return token;
+    },
+    commitSuccess(token, { st, activeSlotId, asciiMode, epoch }) {
+      if (!token || !st) return { applied: false, reason: "invalid" };
+      const rec = get(token.slotId);
+      const isSamePending = !!rec.pending && rec.pending.reqId === token.reqId;
+      if (isSamePending) rec.pending = null;
+      if (!isSamePending) return { applied: false, reason: "stale-req" };
+      if (Number(epoch) !== token.epoch) return { applied: false, reason: "stale-epoch" };
+      if (rec.inputSeq !== token.inputSeq) return { applied: false, reason: "in-flight-input" };
+      if (!asciiMode || (Number(activeSlotId) || 1) !== token.slotId) {
+        st.lineKnown = false;
+        return { applied: false, reason: "inactive-slot" };
+      }
+      if (!!st.lineKnown !== token.expectedLineKnown || st.line !== token.expectedLine || st.cursor !== token.expectedCursor) {
+        return { applied: false, reason: "line-changed" };
+      }
+      st.line = token.nextLine;
+      st.cursor = [...token.nextLine].length;
+      st.lineKnown = true;
+      rec.dismissed = "";
+      return { applied: true, reason: "ok" };
+    },
+    commitFailure(token) {
+      if (!token) return false;
+      const rec = get(token.slotId);
+      if (rec.pending && rec.pending.reqId === token.reqId) {
+        rec.pending = null;
+        return true;
+      }
+      return false;
+    },
+    syncBar(slotId, { bar, srcEl, typedEl, suffixEl, activeSlotId, asciiMode, suggester, st }) {
+      if (!bar) return null;
+      const id = Number(slotId) || 1;
+      if (id !== (Number(activeSlotId) || 1)) return undefined;
+      const curLen = [...(st?.line || "")].length;
+      if (!asciiMode || !suggester || !st?.lineKnown || st.cursor !== curLen || !st.line.trim()
+        || get(id).pending || get(id).dismissed === st.line) {
+        bar.hidden = true;
+        return null;
+      }
+      const cand = suggester.suggest(st.line, st.history?.entries || []);
+      if (!cand) {
+        bar.hidden = true;
+        return null;
+      }
+      if (srcEl) srcEl.textContent = cand.source === "history" ? "HIST" : "CMD";
+      if (typedEl) typedEl.textContent = st.line;
+      if (suffixEl) suffixEl.textContent = cand.suffix;
+      bar.hidden = false;
+      return cand;
+    },
+    runTrackedWrite({ slotId, payload, nextLine, st, capture, enqueue, getEpoch, getActiveSlotId, isAsciiMode, getSlotState, onSync }) {
+      const id = Number(slotId) || 1;
+      if (!payload) {
+        this.bumpInput(id);
+        st.line = nextLine;
+        st.cursor = [...nextLine].length;
+        st.lineKnown = true;
+        onSync(id);
+        return true;
+      }
+      const snap = capture(id);
+      if (!snap?.validAtCapture) return false;
+      const token = this.beginWrite(id, {
+        epoch: snap.epoch, line: st.line, cursor: st.cursor, lineKnown: st.lineKnown, nextLine,
+      });
+      onSync(id);
+      const ok = enqueue(payload, id, snap.epoch, {
+        onSuccess: () => {
+          this.commitSuccess(token, {
+            st: getSlotState(id), activeSlotId: getActiveSlotId(), asciiMode: isAsciiMode(), epoch: getEpoch(id),
+          });
+          if (getActiveSlotId() === id) onSync(id);
+        },
+        onError: () => {
+          this.commitFailure(token);
+          if (getActiveSlotId() === id) onSync(id);
+        },
+      });
+      if (!ok) {
+        this.commitFailure(token);
+        onSync(id);
+        return false;
+      }
+      return true;
+    },
+    runUnknownSubmit({ slotId, eol, capture, enqueue, getEpoch, getActiveSlotId, getSlotState, onSync }) {
+      const id = Number(slotId) || 1;
+      const snap = capture(id);
+      if (!snap?.validAtCapture) { onSync(id); return false; }
+      const tok = this.beginUnknownSubmit(id, snap.epoch);
+      enqueue(eol, id, snap.epoch, {
+        onSuccess: () => {
+          this.commitUnknownSubmit(tok, { st: getSlotState(id), epoch: getEpoch(id) });
+          if (getActiveSlotId() === id) onSync(id);
+        },
+        onError: () => { if (getActiveSlotId() === id) onSync(id); },
+      });
+      onSync(id);
+      return true;
+    },
+  };
+}

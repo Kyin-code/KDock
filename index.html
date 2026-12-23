@@ -69,6 +69,10 @@
       <symbol id="ni-hash" viewBox="0 0 24 24">
         <path d="M10 3 8 21M16 3l-2 18M4 9h16M3 15h16"/>
       </symbol>
+      <symbol id="ni-ocr" viewBox="0 0 24 24">
+        <path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/>
+        <path d="M8 9h8M8 12h6M8 15h8"/>
+      </symbol>
       <symbol id="ni-scope" viewBox="0 0 24 24">
         <rect x="3" y="4" width="18" height="16" rx="2"/>
         <path d="M6 12h3l2-5 3 10 2-5h2"/>
@@ -891,6 +895,7 @@
             <button class="navitem" data-tab="batch" title="多行文本批量处理 / 逐行发到串口"><svg class="navico" aria-hidden="true"><use href="#ni-text"></use></svg><span>批量文本</span></button>
             <button class="navitem" data-tab="calc" title="程序员计算器：表达式、32 位控制板、历史记录"><svg class="navico" aria-hidden="true"><use href="#ni-calc"></use></svg><span>计算器</span></button>
             <button class="navitem" data-tab="datacalc" title="文件校验 / 哈希、浮点、进制字节序、AES / RSA"><svg class="navico" aria-hidden="true"><use href="#ni-hash"></use></svg><span>数据计算</span></button>
+            <button class="navitem" data-tab="ocr" title="图片文字识别（OCR）：拖拽、粘贴截图或选文件，并可由 Agent 调用"><svg class="navico" aria-hidden="true"><use href="#ni-ocr"></use></svg><span data-en="OCR">文字识别</span></button>
           </div>
         </div>
       </nav>
@@ -1073,6 +1078,14 @@
               <textarea id="tx" data-help-context="help-transfer-receive" rows="3" placeholder="输入文本"></textarea>
               <button id="send" class="btn send-inline" title="发送输入框内容">发送</button>
             </div>
+          </div>
+          <div id="term-ghost-bar" class="term-ghost-bar" hidden aria-live="polite">
+            <span id="term-ghost-src" class="term-ghost-tag">HIST</span>
+            <span class="term-ghost-preview"><span id="term-ghost-typed" class="term-ghost-typed"></span><span id="term-ghost-suffix" class="term-ghost-suffix"></span></span>
+            <span class="grow"></span>
+            <kbd class="term-ghost-kbd">Tab / →</kbd>
+            <button type="button" id="term-ghost-accept" class="btn tiny" data-en="Accept">采纳</button>
+            <button type="button" id="term-ghost-dismiss" class="btn tiny" title="关闭建议 (Esc)">×</button>
           </div>
           <div id="xfer-term-bar" class="term-bar" hidden>
             <span class="term-live-dot" aria-hidden="true"></span>
@@ -1258,7 +1271,27 @@
             <button id="fl-del" class="btn small danger" title="删掉列表里选中的那一个（目录也能删，非空目录会被拒绝）">删除选中</button>
             <button id="fl-reconnect" class="btn small primary" data-en="Reconnect" hidden>重新连接</button>
           </div>
+          <div class="fl-nav-strip">
+            <nav id="fl-breadcrumbs" class="fl-breadcrumbs" aria-label="当前路径导航"><button type="button" class="fl-crumb is-current" data-path="/">/</button></nav>
+            <div class="fl-filter-bar">
+              <input id="fl-filter" class="fl-filter-input" type="search" placeholder="过滤文件名…" aria-label="过滤文件名" data-en-placeholder="Filter filenames…" />
+              <span id="fl-filter-count" class="fl-filter-count"></span>
+              <button type="button" id="fl-filter-clear" class="btn tiny" hidden data-en="Clear">清空</button>
+            </div>
+          </div>
           <div id="fl-items" class="fl-list biglist" role="listbox" tabindex="0" aria-label="设备文件列表"><div class="fl-empty" data-en="Disconnected">未连接</div></div>
+          <details id="fl-preview-drawer" class="fl-preview-drawer">
+            <summary class="fl-preview-sum">
+              <span class="fl-preview-title" data-en="Preview & Outline">文件预览与大纲</span>
+              <span id="fl-preview-meta" class="fl-preview-meta" data-en="No file selected">未选中文件</span>
+              <span class="grow"></span>
+              <span id="fl-preview-lang" class="fl-badge is-file" hidden>FILE</span>
+            </summary>
+            <div class="fl-preview-body">
+              <div id="fl-preview-code" class="fl-preview-code" data-code-slot="files"><p class="hint" data-en="Select or pull a text/source file to inspect with syntax highlight and symbol outline.">选择或下载源码/文本文件后，可在此查看高亮预览与结构大纲。</p></div>
+              <aside id="fl-preview-outline-slot" class="fl-preview-outline-slot" data-outline-slot="files" aria-label="文件结构大纲"></aside>
+            </div>
+          </details>
         </div>
 
         <!-- 图表：由 src/live-chart.js 懒加载挂载 -->
@@ -1383,6 +1416,26 @@
 
         <!-- 数据计算：文件校验 / 浮点 / 进制 / AES / RSA —— 每块都是"标题 + 可折叠主体"，
              这样一屏能把标题全列出来，点哪块才展开哪块（展开状态记在 localStorage 里） -->
+        <!-- 文字识别（OCR）：独立容器 #ocr-page，由 Phase 5B 懒加载挂载 src/ocr-page.js -->
+        <div class="workpane ocrpane" data-work="ocr" hidden>
+          <div id="ocr-page" class="ocr-page">
+            <div class="ocr-root">
+              <div class="ocr-toolbar">
+                <span class="lb" data-en="OCR">文字识别</span>
+                <span class="ocr-status hint" data-en="Drag, paste screenshot (Ctrl+V) or pick an image">拖拽图片、Ctrl+V 贴图或选文件识别文字</span>
+              </div>
+              <div class="ocr-body">
+                <div class="ocr-drop" tabindex="0">
+                  <span data-en="Drop image here or press Ctrl+V">拖拽图片到此处，或直接按 Ctrl+V 粘贴截图</span>
+                </div>
+                <div class="ocr-result">
+                  <textarea class="mono" readonly placeholder="识别结果将显示在这里…" data-en-placeholder="Recognized text will appear here…"></textarea>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="workpane" data-work="datacalc" hidden>
           <div class="trow dctools">
             <span class="lb">数据计算</span>
@@ -2931,6 +2984,12 @@
           <p class="hint">位时间 = 1 / 波特率。开 8N1 时一个字节 10 位，所以 115200 下发一个字节约 86.8 µs。</p>
           <div class="cardtitle" data-help-topic="help-datacalc-main"><span class="help-label">说明</span></div>
           <p class="hint">左边是「文件校验 / 浮点 / 进制字节序 / AES / RSA」。AES 与 RSA 走系统的 WebCrypto（浏览器内实现，不发到网上）；密钥只在你本机的框里，不写盘。</p>
+        </div>
+
+        <!-- 文字识别（OCR）参数说明 -->
+        <div class="parampane" data-param="ocr" hidden>
+          <div class="cardtitle"><span data-en="Local OCR">本地文字识别</span></div>
+          <p class="hint" data-en="Runs locally on Windows OCR without uploading images. Agent can also invoke ocr_read on workspace screenshots.">完全在本机调用 Windows OCR 识别，不上传图片。Agent 也可通过 ocr_read 工具直接读取工作区截图文字。</p>
         </div>
 
         <!-- 浏览器页使用整块工作区；右栏只保留共享浏览器入口。 -->

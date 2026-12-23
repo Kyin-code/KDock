@@ -1811,7 +1811,7 @@ try {
   if (!await badge.isVisible()) throw new Error("Collapsing tools should restore their count");
   const advancedCount = await badge.textContent();
   if (!advancedClosed || !advancedOpened) throw new Error("Advanced navigation did not toggle correctly");
-  if (Number(advancedCount) !== 11) throw new Error(`Advanced count should be 11, got ${advancedCount}`);
+  if (Number(advancedCount) !== 12) throw new Error(`Advanced count should be 12, got ${advancedCount}`);
 
   console.log(JSON.stringify({
     ok: true,
