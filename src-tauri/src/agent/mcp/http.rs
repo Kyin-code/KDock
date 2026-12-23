@@ -128,6 +128,37 @@ fn endpoint(base: &Url, raw: &str) -> Result<Url> {
     Ok(url)
 }
 
+fn loopback(base: &Url) -> bool {
+    match base.host() {
+        Some(url::Host::Domain(name)) => {
+            name.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|v| v.is_loopback())
+        }
+        None => false,
+    }
+}
+
+#[test]
+fn only_loopback_bypasses_proxy() {
+    let local = |host| loopback(&Url::parse(&format!("http://{host}/mcp")).unwrap());
+    for host in [
+        "localhost",
+        "LOCALHOST.",
+        "127.0.0.1:1122",
+        "127.0.0.2",
+        "[::1]",
+        "[::ffff:127.0.0.1]",
+    ] {
+        assert!(local(host));
+    }
+    for host in ["localhost.example", "10.0.0.1", "[::2]", "example.com"] {
+        assert!(!local(host));
+    }
+}
+
 pub(super) struct HttpTransport {
     agent: ureq::Agent,
     base: Url,
@@ -147,12 +178,15 @@ impl HttpTransport {
         {
             return Err("MCP 需要有效 HTTP(S) 地址".into());
         }
+        let mut builder = ureq::AgentBuilder::new()
+            .redirects(0)
+            .timeout_connect(Duration::from_secs(10))
+            .timeout_read(Duration::from_secs(120));
+        if loopback(&base) {
+            builder = builder.try_proxy_from_env(false);
+        }
         Ok(Self {
-            agent: ureq::AgentBuilder::new()
-                .redirects(0)
-                .timeout_connect(Duration::from_secs(10))
-                .timeout_read(Duration::from_secs(120))
-                .build(),
+            agent: builder.build(),
             base,
             headers: server.headers.clone(),
             session: None,

@@ -885,9 +885,21 @@ fn make_session_id(ts: i64) -> String {
     format!("s{ts}-{}-{seq}", std::process::id())
 }
 
-pub fn session_new(app: &AppHandle, title: &str, workspace: &str) -> Result<SessionMeta, String> {
+pub(super) struct ChildSession<'a> {
+    pub parent: &'a str,
+    pub role: String,
+    pub summary: String,
+}
+
+pub(super) fn session_new(
+    app: &AppHandle,
+    title: &str,
+    workspace: &Workspace,
+    provider: Option<String>,
+    child: Option<ChildSession<'_>>,
+) -> Result<SessionMeta, String> {
     let ts = now_ms();
-    let meta = SessionMeta {
+    let mut meta = SessionMeta {
         id: make_session_id(ts),
         title: if title.trim().is_empty() { "新会话".into() } else { title.trim().to_string() },
         created: ts,
@@ -895,8 +907,8 @@ pub fn session_new(app: &AppHandle, title: &str, workspace: &str) -> Result<Sess
         provider_id: String::new(),
         model: String::new(),
         reasoning_effort: String::new(),
-        workspace: workspace.to_string(),
-        ws: String::new(),
+        workspace: workspace.path.clone(),
+        ws: workspace.id.clone(),
         last_tokens: 0,
         total_prompt: 0,
         total_completion: 0,
@@ -931,19 +943,54 @@ pub fn session_new(app: &AppHandle, title: &str, workspace: &str) -> Result<Sess
         agent_role: default_agent_role(),
         task_summary: String::new(),
     };
+    let cfg = load_providers(app);
+    meta.provider_id = provider
+        .filter(|id| !id.is_empty())
+        .or(cfg.active_id)
+        .unwrap_or_default();
+    if let Some(p) = cfg.providers.iter().find(|p| p.id == meta.provider_id) {
+        meta.model = p.model.clone();
+        meta.reasoning_effort = p.reasoning_effort.clone();
+    }
+
+    // Publish once, with all identity and permission fields initialized. No
+    // second write can undo a change made immediately after creation.
     let path = session_meta(app, &meta.id)?;
     let events = session_jsonl(app, &meta.id)?;
-    with_session_lock(&path, || {
-        std::fs::File::create(events).map_err(|e| e.to_string())?;
-        write_json(&path, &meta)
-    })?;
+    let publish = |new: &SessionMeta| {
+        std::fs::File::create(&events).map_err(|e| e.to_string())?;
+        write_json(&path, new)
+    };
+    if let Some(child) = child {
+        let parent_path = session_meta(app, child.parent)?;
+        with_live_session(&parent_path, || {
+            let parent = read_meta(&parent_path, child.parent)
+                .filter(|m| m.id == child.parent && m.perm != "read")
+                .ok_or("父会话已不可用或已改为只读")?;
+            meta.perm = parent.perm;
+            meta.sandbox_mode = parent.sandbox_mode;
+            meta.sandbox_network = parent.sandbox_network;
+            meta.reasoning_effort = parent.reasoning_effort;
+            meta.allow = parent.allow;
+            meta.allow_cmd = parent.allow_cmd;
+            if !parent.workspace.trim().is_empty() {
+                meta.workspace = parent.workspace;
+            }
+            meta.parent_session = parent.id;
+            meta.agent_role = child.role;
+            meta.task_summary = child.summary;
+            publish(&meta)
+        })?;
+    } else {
+        with_session_lock(&path, || publish(&meta))?;
+    }
     Ok(meta)
 }
 
-pub fn session_update_meta(app: &AppHandle, meta: &SessionMeta) -> Result<(), String> {
-    let path = session_meta(app, &meta.id)?;
-    with_live_session(&path, || write_json(&path, meta))
-}
+mod changes;
+pub(super) use changes::{
+    session_edit, session_grant, session_set_permission, session_set_sandbox,
+};
 
 pub fn session_meta_of(app: &AppHandle, id: &str) -> Option<SessionMeta> {
     let path = session_meta(app, id).ok()?;
@@ -981,7 +1028,11 @@ fn touch_meta(path: &Path, id: &str, turns: u32) -> Option<SessionMeta> {
 /// 追加一条事件（一行 JSON）。**每次打开追加**，所以掉电最多丢最后一行。
 pub fn session_append(app: &AppHandle, id: &str, event: &Event) -> Result<(), String> {
     let path = session_jsonl(app, id)?;
-    let mut line = serde_json::to_string(&event.clone().stamp()).map_err(|e| e.to_string())?;
+    let mut public = event.clone().stamp();
+    if let Event::ToolCall { name, args, .. } = &mut public {
+        *args = super::redact::safe_args(name, args);
+    }
+    let mut line = serde_json::to_string(&public).map_err(|e| e.to_string())?;
     line.push('\n');
     append_line(&session_meta(app, id)?, &path, line.as_bytes())
 }
@@ -997,21 +1048,28 @@ fn append_line(meta: &Path, path: &Path, line: &[u8]) -> Result<(), String> {
     })
 }
 
-/// 原始 JSONL 文本（**包含已经被摘要覆盖的那部分**）—— history_search 用
+/// history_search 也只读取脱敏后的事件，包含摘要之前的记录。
 pub fn session_raw(app: &AppHandle, id: &str) -> String {
-    session_jsonl(app, id)
-        .ok()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .unwrap_or_default()
+    session_read(app, id)
+        .into_iter()
+        .filter_map(|event| serde_json::to_string(&event).ok())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub fn session_read(app: &AppHandle, id: &str) -> Vec<Event> {
-    let path = match session_jsonl(app, id) { Ok(p) => p, Err(_) => return Vec::new() };
-    let text = match std::fs::read_to_string(&path) { Ok(t) => t, Err(_) => return Vec::new() };
-    text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .filter_map(|l| serde_json::from_str::<Event>(l).ok())
-        .collect()
+    let Ok(path) = session_jsonl(app, id) else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let mut events: Vec<Event> = text
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
+    super::redact::history(&mut events);
+    events
 }
 
 pub(super) fn session_snapshot(app: &AppHandle, id: &str) -> Result<serde_json::Value, String> {
@@ -1180,12 +1238,18 @@ fn migrate_legacy_default_workspace(app: &AppHandle, list: &mut [Workspace]) {
         if !hit {
             continue;
         }
-        let mut m2 = m;
-        m2.workspace = news.clone();
-        if m2.ws.is_empty() {
-            m2.ws = list.first().map(|w| w.id.clone()).unwrap_or_else(|| "default".into());
-        }
-        let _ = session_update_meta(app, &m2);
+        let _ = session_edit(app, &m.id, |live| {
+            if live.workspace == m.workspace {
+                live.workspace = news.clone();
+                if live.ws.is_empty() {
+                    live.ws = list
+                        .first()
+                        .map(|w| w.id.clone())
+                        .unwrap_or_else(|| "default".into());
+                }
+            }
+            Ok(())
+        });
     }
 }
 
@@ -1213,26 +1277,24 @@ pub fn ensure_workspaces(app: &AppHandle) -> Vec<Workspace> {
         list.push(default_workspace_entry(app));
     }
     migrate_legacy_default_workspace(app, &mut list);
-    let mut dirty = false;
     for m in sessions_list(app) {
         if !m.ws.is_empty() {
             continue;
         }
-        let target = list
-            .iter()
-            .find(|w| !m.workspace.is_empty() && w.path == m.workspace)
-            .cloned()
-            .unwrap_or_else(|| list[0].clone());
-        let mut m2 = m;
-        m2.ws = target.id.clone();
-        if m2.workspace.trim().is_empty() {
-            m2.workspace = target.path.clone();
-        }
-        if session_update_meta(app, &m2).is_ok() {
-            dirty = true;
-        }
+        let _ = session_edit(app, &m.id, |live| {
+            if live.ws.is_empty() {
+                let target = list
+                    .iter()
+                    .find(|w| !live.workspace.is_empty() && w.path == live.workspace)
+                    .unwrap_or(&list[0]);
+                live.ws = target.id.clone();
+                if live.workspace.trim().is_empty() {
+                    live.workspace = target.path.clone();
+                }
+            }
+            Ok(())
+        });
     }
-    let _ = dirty;
     if save_workspaces(app, &list).is_err() {
         return list;
     }
@@ -1267,56 +1329,31 @@ pub struct SkillInfo {
     pub description: String,
     pub path: String,
     pub size: u64,
-    /// 开关：关掉的技能会挪到 `skills-off/`，不进口令索引，也不会被系统主动提及。
     pub enabled: bool,
-    /// 哪一层的技能：global（用户级，agent/skills/） / workspace（项目级，<工作区>/.kdock_skill/）
-    /// —— 界面按这个分三段显示，索引也分两段注入
+    /// scope 来自实际目录，声明的 scope 不参与权限或优先级判断。
     #[serde(default)]
     pub scope: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default, rename = "declaredScope")]
+    pub declared_scope: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub triggers: Vec<String>,
 }
 
-/// 工作区里的项目技能目录（跟 Codex 的工程约定一个思路：项目自己的东西放项目里）
-pub const WORKSPACE_SKILL_DIR: &str = ".kdock_skill";
-
-/// 工作区技能目录"按需创建"：**代码保证**它存在（不依赖 agent 记得去看）。
-/// 顺手放一个内容为 `*` 的 .gitignore —— 否则用户的仓库 git status 会被这个目录污染。
-pub fn ensure_workspace_skill_dir(ws: &std::path::Path) -> std::path::PathBuf {
-    let d = ws.join(WORKSPACE_SKILL_DIR);
-    let _ = std::fs::create_dir_all(&d);
-    let gi = d.join(".gitignore");
-    if !gi.exists() {
-        let _ = std::fs::write(&gi, "*\n");
-    }
-    d
-}
-
-/// 工作区技能（项目级）：全都在用，没有启用/停用一说的那种 —— 存在即生效
-pub fn workspace_skills(ws: &std::path::Path) -> Vec<SkillInfo> {
-    let dir = ensure_workspace_skill_dir(ws);
-    let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(&dir) else { return out };
-    for entry in rd.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let md = path.join("SKILL.md");
-        let Ok(text) = std::fs::read_to_string(&md) else { continue };
-        let (fm, _body) = parse_frontmatter(&text);
-        let dir_name = entry.file_name().to_string_lossy().to_string();
-        out.push(SkillInfo {
-            slug: dir_name.clone(),
-            name: fm.get("name").cloned().unwrap_or_else(|| dir_name.clone()),
-            description: fm.get("description").cloned().unwrap_or_default(),
-            path: md.to_string_lossy().to_string(),
-            size: std::fs::metadata(&md).map(|m| m.len()).unwrap_or(0),
-            enabled: true,
-            scope: "workspace".into(),
-        });
-    }
-    out.sort_by(|a, b| a.slug.cmp(&b.slug));
-    out
-}
+mod frontmatter;
+mod skills;
+pub(crate) use frontmatter::parse_frontmatter;
+pub use skills::{
+    effective as skills_effective, read_scoped as skill_read_scoped, skill_create, skill_delete_in,
+    skill_read_in, skill_set_enabled, skill_update, skill_write_in, skills_index, skills_index_for,
+    skills_list, workspace_skills,
+};
+use skills::{ensure_workspace_skill_dir, skill_dir_of};
+#[cfg(test)]
+use skills::{resolve_skill_dir, skill_read_error_text};
 
 pub fn skills_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(agent_dir(app)?.join("skills"))
@@ -1338,114 +1375,9 @@ pub fn slugify(name: &str) -> String {
     if out.is_empty() { "skill".into() } else { out }
 }
 
-/// 极简 frontmatter 解析：只认开头 `---` 里的 `key: value`
-pub(crate) fn parse_frontmatter(text: &str) -> (std::collections::BTreeMap<String, String>, String) {
-    let mut map = std::collections::BTreeMap::new();
-    let t = text.strip_prefix('\u{feff}').unwrap_or(text);
-    if let Some(rest) = t.strip_prefix("---") {
-        if let Some(end) = rest.find("\n---") {
-            let head = &rest[..end];
-            for line in head.lines() {
-                if let Some((k, v)) = line.split_once(':') {
-                    map.insert(k.trim().to_lowercase(), v.trim().trim_matches('"').to_string());
-                }
-            }
-            let body = rest[end + 4..].trim_start_matches(['\n', '\r']).to_string();
-            return (map, body);
-        }
-    }
-    (map, t.to_string())
-}
-
-pub fn skills_list(app: &AppHandle) -> Vec<SkillInfo> {
-    let dir = match skills_dir(app) { Ok(d) => d, Err(_) => return Vec::new() };
-    let off = skills_off_dir(app).unwrap_or_else(|_| dir.clone());
-    // 系统提示每轮都要用这份索引，而它要读每个 SKILL.md —— 会话/技能多了就贵。
-    // 用目录指纹缓存。
-    // 注意：技能目录里装的是"一个技能一个子目录"，不是文件 —— 签名要把所有条目都算上
-    // （按 SKILL.md 后缀过滤会得到空签名，缓存就永远不失效了，实测踩过）。
-    let sig = format!("{}||{}", dir_signature_all(&dir), dir_signature_all(&off));
-    if let Some((s, v)) = SKILLS_CACHE.lock().ok().and_then(|g| g.clone()) {
-        if s == sig {
-            return v;
-        }
-    }
-    let mut out = Vec::new();
-    for (base, enabled) in [(&dir, true), (&off, false)] {
-        if let Ok(rd) = std::fs::read_dir(base) {
-            for entry in rd.flatten() {
-                let path = entry.path();
-                if !path.is_dir() { continue; }
-                let md = path.join("SKILL.md");
-                let Ok(text) = std::fs::read_to_string(&md) else { continue };
-                let (fm, _body) = parse_frontmatter(&text);
-                let dir_name = entry.file_name().to_string_lossy().to_string();
-                out.push(SkillInfo {
-                    slug: dir_name.clone(),
-                    name: fm.get("name").cloned().unwrap_or_else(|| dir_name.clone()),
-                    description: fm.get("description").cloned().unwrap_or_default(),
-                    path: md.to_string_lossy().to_string(),
-                    size: std::fs::metadata(&md).map(|m| m.len()).unwrap_or(0),
-                    enabled,
-                    scope: "global".into(),
-                });
-            }
-        }
-    }
-    // 启用的排前面，再按名字
-    out.sort_by(|a, b| b.enabled.cmp(&a.enabled).then(a.slug.cmp(&b.slug)));
-    if let Ok(mut g) = SKILLS_CACHE.lock() {
-        *g = Some((sig, out.clone()));
-    }
-    out
-}
-
 /// 技能列表缓存：(目录指纹, 列表)
 static SKILLS_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<(String, Vec<SkillInfo>)>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
-
-/// 技能在哪个目录（启用的优先）；读/删/改都用它
-fn skill_dir_of(app: &AppHandle, slug: &str) -> Result<PathBuf, String> {
-    let dir = skills_dir(app)?.join(slugify(slug));
-    if dir.is_dir() {
-        return Ok(dir);
-    }
-    let off = skills_off_dir(app)?.join(slugify(slug));
-    if off.is_dir() {
-        return Ok(off);
-    }
-    Ok(dir) // 不存在时返回"启用目录"下的路径，交给调用方报错
-}
-
-/// 开关一个技能：在两个目录之间搬（这就是"能不能用"的唯一事实）
-pub fn skill_set_enabled(app: &AppHandle, slug: &str, on: bool) -> Result<String, String> {
-    let s = slugify(slug);
-    let (from, to) = if on {
-        (skills_off_dir(app)?.join(&s), skills_dir(app)?.join(&s))
-    } else {
-        (skills_dir(app)?.join(&s), skills_off_dir(app)?.join(&s))
-    };
-    if !from.is_dir() {
-        // 已经在目标状态里了
-        if to.is_dir() {
-            return Ok(to.to_string_lossy().to_string());
-        }
-        return Err(format!("找不到技能 {slug}"));
-    }
-    if to.exists() {
-        let _ = std::fs::remove_dir_all(&to);
-    }
-    if let Some(parent) = to.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::rename(&from, &to).map_err(|e| format!("切换失败: {e}"))?;
-    if !on {
-        // 老版本把「常驻技能」正文搬进了 AGENTS.md；技能后来被关掉时，
-        // 正文必须同步移除，否则 agent 每轮仍会在系统提示里看到它。
-        let _ = prune_disabled_migrated_guidance(app);
-    }
-    Ok(to.to_string_lossy().to_string())
-}
 
 // ── 常驻技能（每轮把正文注入系统提示的技能）──────────────────────────
 // 技能正文平时是"按需读"：系统提示里只有一行索引（见 skills_index），正文要模型自己 skill_read。
@@ -1513,50 +1445,24 @@ pub fn skill_import(app: &AppHandle, src: &str) -> Result<String, String> {
             .unwrap_or_else(|| p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "skill".into()));
         (p.clone(), name)
     };
-    let text = std::fs::read_to_string(&md).map_err(|e| format!("读 {} 失败: {e}", md.display()))?;
-    if !text.contains("---") {
+    let text = skills::read_text(&md)?;
+    if frontmatter::parse(&text).0.fields.is_empty() {
         return Err("这个文件不像 SKILL.md（缺少 frontmatter）".into());
     }
     let (fm, _) = parse_frontmatter(&text);
     let slug = slugify(fm.get("name").cloned().unwrap_or(folder).as_str());
-    let target = skills_dir(app)?.join(&slug);
-    std::fs::create_dir_all(&target).map_err(|e| e.to_string())?;
-    std::fs::write(target.join("SKILL.md"), text).map_err(|e| format!("写失败: {e}"))?;
-    Ok(target.join("SKILL.md").to_string_lossy().to_string())
-}
-
-pub fn skill_read(app: &AppHandle, slug: &str) -> Result<String, String> {
-    let path = skill_dir_of(app, slug)?.join("SKILL.md");
-    std::fs::read_to_string(&path).map_err(|e| format!("读技能失败: {e}"))
-}
-
-pub fn skill_write(app: &AppHandle, slug: &str, content: &str) -> Result<String, String> {
-    let dir = skills_dir(app)?.join(slugify(slug));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir.join("SKILL.md");
-    std::fs::write(&path, content).map_err(|e| format!("写技能失败: {e}"))?;
-    Ok(path.to_string_lossy().to_string())
-}
-
-pub fn skill_delete(app: &AppHandle, slug: &str) -> Result<(), String> {
-    let dir = skill_dir_of(app, slug)?;
-    std::fs::remove_dir_all(&dir).map_err(|e| format!("删技能失败: {e}"))
-}
-
-/// 给系统提示用的技能索引（只有名字 + 描述，正文按需读）
-pub fn skills_index(app: &AppHandle) -> String {
-    // 只有**启用**的技能进口令索引（关掉的挪在 skills-off/ 里）
-    let list: Vec<SkillInfo> = skills_list(app).into_iter().filter(|s| s.enabled).collect();
-    if list.is_empty() {
-        return "（还没有技能）".to_string();
+    let target = skill_dir_of(app, &slug)?;
+    if p.is_dir() {
+        let refs = skills::child(&p, "references")?;
+        if refs.is_dir() {
+            let dest = skills::child(&target, "references")?;
+            if dest.exists() {
+                return Err("已存在参考目录，未覆盖原技能".into());
+            }
+            copy_dir(&refs, &dest)?;
+        }
     }
-    list.iter()
-        .map(|s| {
-            let d = if s.description.is_empty() { "（无描述）".to_string() } else { s.description.clone() };
-            format!("- {} — {}", s.slug, d)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    skills::save(&target, &text)
 }
 
 /* ── 指导文件（AGENTS.md）："一直在场"的规则/人格走这里，而不是靠技能常驻 ─────────
@@ -1575,6 +1481,8 @@ pub fn global_guidance_path(app: &AppHandle) -> Result<PathBuf, String> {
    output_read 读那段文件。好处是"上下文里永远是小的"（Δ 小 → 缓存命中率高），
    信息又没丢。文件 7 天后自动清理（跟 opencode 的 RETENTION 一致）。 */
 
+mod output;
+pub use output::tool_output_read;
 pub const TOOL_OUTPUT_KEEP_DAYS: u64 = 7;
 
 pub fn tool_output_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -1587,15 +1495,35 @@ pub fn tool_output_dir(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 /// 把全文写进去，返回路径。顺手清掉过期文件（只在写的时候清，够用了，不用后台任务）。
-pub fn tool_output_write(app: &AppHandle, tool: &str, text: &str) -> Result<String, String> {
+pub fn tool_output_write(
+    app: &AppHandle,
+    sid: &str,
+    tool: &str,
+    text: &str,
+) -> Result<String, String> {
     let dir = tool_output_dir(app)?;
-    let name = format!("tool_{}_{}.txt", now_ms(), slugify(tool));
-    let path = dir.join(&name);
-    std::fs::write(&path, text).map_err(|e| format!("写 {} 失败: {e}", path.display()))?;
+    let prefix = format!(
+        "{}{}_{}_",
+        output::prefix(sid)?,
+        now_ms(),
+        slugify(tool).chars().take(24).collect::<String>()
+    );
+    let mut file = tempfile::Builder::new()
+        .prefix(&prefix)
+        .suffix(".txt")
+        .tempfile_in(&dir)
+        .map_err(|e| e.to_string())?;
+    file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    let (_, path) = file.keep().map_err(|e| e.to_string())?;
     let cutoff = now_ms() - (TOOL_OUTPUT_KEEP_DAYS as i64) * 86_400_000;
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
             let p = e.path();
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("tool_") || !name.ends_with(".txt") {
+                continue;
+            }
             let old = std::fs::metadata(&p)
                 .and_then(|m| m.modified())
                 .ok()
@@ -1608,29 +1536,6 @@ pub fn tool_output_write(app: &AppHandle, tool: &str, text: &str) -> Result<Stri
         }
     }
     Ok(path.to_string_lossy().to_string())
-}
-
-/// 读回落盘的工具输出。**只允许读 tool-output 目录里的文件**（别的路径一律拒），
-/// 免得这条路变成"绕过工作区限制读任意文件"的后门。
-pub fn tool_output_read(app: &AppHandle, path: &str, offset: usize, limit: usize) -> Result<String, String> {
-    let dir = tool_output_dir(app)?;
-    let want = PathBuf::from(path.trim());
-    // 允许传文件名，也允许传完整路径；但解析后必须在 tool-output 目录里
-    let resolved = if want.is_absolute() { want } else { dir.join(want) };
-    let canon_dir = std::fs::canonicalize(&dir).map_err(|e| e.to_string())?;
-    let canon = std::fs::canonicalize(&resolved).map_err(|e| format!("读不到 {}: {e}", resolved.display()))?;
-    if !canon.starts_with(&canon_dir) {
-        return Err("只能读 tool-output 目录里的文件".into());
-    }
-    let text = std::fs::read_to_string(&canon).map_err(|e| format!("读 {} 失败: {e}", canon.display()))?;
-    let total = text.chars().count();
-    let off = offset.min(total);
-    let take = if limit == 0 { 8000 } else { limit.min(40000) };
-    let body: String = text.chars().skip(off).take(take).collect();
-    Ok(format!(
-        "（{}/{} 字起，共 {} 字）\n{}",
-        off, take, total, body
-    ))
 }
 
 /* ── 工具清单开关：`agent/tools-off.json`（一串工具名）────────────────────────
@@ -1705,128 +1610,54 @@ pub fn skill_archive_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(agent_dir(app)?.join("skill-archive"))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ArchiveInfo {
-    pub slug: String,
-    pub workspace: String,
-    pub from: String,      // 从哪儿来的：global / workspace
-    pub ts: i64,
-    pub path: String,
-    pub size: u64,
-}
+mod archive;
+pub use archive::{archive_delete, archive_list, archive_restore, archive_skill, ArchiveInfo};
 
-/// 把一份技能目录拷进归档（同名先删旧的），并写 meta.json 记来源
-pub fn archive_skill(app: &AppHandle, src_dir: &std::path::Path, workspace: &str, from: &str) -> Result<String, String> {
-    let slug = src_dir
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .ok_or("目录名拿不到")?;
-    let dst = skill_archive_dir(app)?.join(&slug);
-    if dst.exists() {
-        std::fs::remove_dir_all(&dst).map_err(|e| format!("清旧归档失败: {e}"))?;
-    }
-    copy_dir(src_dir, &dst)?;
-    let meta = ArchiveInfo {
-        slug: slug.clone(),
-        workspace: workspace.to_string(),
-        from: from.to_string(),
-        ts: now_ms(),
-        path: dst.to_string_lossy().to_string(),
-        size: std::fs::metadata(dst.join("SKILL.md")).map(|m| m.len()).unwrap_or(0),
-    };
-    std::fs::write(dst.join("meta.json"), serde_json::to_string_pretty(&meta).unwrap_or_default())
-        .map_err(|e| format!("写 meta.json 失败: {e}"))?;
-    Ok(dst.to_string_lossy().to_string())
-}
-
-fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
-    std::fs::create_dir_all(dst).map_err(|e| format!("建 {} 失败: {e}", dst.display()))?;
-    for e in std::fs::read_dir(src).map_err(|e| format!("读 {} 失败: {e}", src.display()))?.flatten() {
-        let p = e.path();
-        let to = dst.join(e.file_name());
-        if p.is_dir() {
-            copy_dir(&p, &to)?;
-        } else {
-            std::fs::copy(&p, &to).map_err(|e| format!("拷 {} 失败: {e}", p.display()))?;
+fn copy_dir(src: &Path, dst: &Path) -> Result<(), String> {
+    fn copy(src: &Path, dst: &Path, depth: u32, budget: &mut (usize, u64)) -> Result<(), String> {
+        if depth > 32 {
+            return Err("技能目录嵌套过深".into());
         }
-    }
-    Ok(())
-}
-
-pub fn archive_list(app: &AppHandle) -> Vec<ArchiveInfo> {
-    let mut out = Vec::new();
-    let Ok(dir) = skill_archive_dir(app) else { return out };
-    let Ok(rd) = std::fs::read_dir(&dir) else { return out };
-    for e in rd.flatten() {
-        let p = e.path();
-        if !p.is_dir() {
-            continue;
-        }
-        let slug = e.file_name().to_string_lossy().to_string();
-        if slug.starts_with('.') {
-            continue;
-        }
-        let meta: Option<ArchiveInfo> = std::fs::read_to_string(p.join("meta.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok());
-        out.push(match meta {
-            Some(mut m) => {
-                m.path = p.to_string_lossy().to_string();
-                if m.size == 0 {
-                    m.size = std::fs::metadata(p.join("SKILL.md")).map(|x| x.len()).unwrap_or(0);
-                }
-                m
+        skills::no_link(src)?;
+        std::fs::create_dir_all(dst).map_err(|e| e.to_string())?;
+        for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let p = entry.path();
+            skills::no_link(&p)?;
+            budget.0 = budget.0.checked_sub(1).ok_or("技能目录超过 4096 项")?;
+            let to = dst.join(entry.file_name());
+            if p.is_dir() {
+                copy(&p, &to, depth + 1, budget)?;
+            } else {
+                let size = p.metadata().map_err(|e| e.to_string())?.len();
+                budget.1 = budget.1.checked_sub(size).ok_or("技能目录超过 128 MiB")?;
+                std::fs::copy(&p, &to).map_err(|e| format!("拷 {} 失败: {e}", p.display()))?;
             }
-            None => ArchiveInfo {
-                slug: slug.clone(),
-                workspace: String::new(),
-                from: String::new(),
-                ts: 0,
-                path: p.to_string_lossy().to_string(),
-                size: std::fs::metadata(p.join("SKILL.md")).map(|x| x.len()).unwrap_or(0),
-            },
-        });
-    }
-    out.sort_by(|a, b| b.ts.cmp(&a.ts));
-    out
-}
-
-/// 从归档还原：scope = global（放回全局 skills/）或 workspace（放回指定工作区）
-pub fn archive_restore(app: &AppHandle, slug: &str, scope: &str, workspace: &str) -> Result<String, String> {
-    let src = skill_archive_dir(app)?.join(slugify(slug));
-    if !src.is_dir() {
-        return Err(format!("归档里没有这个技能：{slug}"));
-    }
-    if scope == "workspace" {
-        if workspace.trim().is_empty() {
-            return Err("还原到工作区要指定工作区".into());
         }
-        let ws = PathBuf::from(workspace);
-        std::fs::create_dir_all(&ws).map_err(|e| e.to_string())?;
-        let dst = ensure_workspace_skill_dir(&ws).join(slugify(slug));
-        if dst.exists() {
-            std::fs::remove_dir_all(&dst).map_err(|e| e.to_string())?;
-        }
-        copy_dir(&src, &dst)?;
-        return Ok(dst.to_string_lossy().to_string());
+        Ok(())
     }
-    let dst = skills_dir(app)?.join(slugify(slug));
+    let parent = dst.parent().ok_or("缺少目标目录")?;
+    skills::no_link(parent)?;
+    skills::no_link(dst)?;
     if dst.exists() {
-        std::fs::remove_dir_all(&dst).map_err(|e| e.to_string())?;
+        return Err("已存在同名目录，未覆盖".into());
     }
-    copy_dir(&src, &dst)?;
-    Ok(dst.to_string_lossy().to_string())
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let tmp = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let stage = tmp.path().join("copy");
+    if tmp
+        .path()
+        .canonicalize()
+        .map_err(|e| e.to_string())?
+        .starts_with(src.canonicalize().map_err(|e| e.to_string())?)
+    {
+        return Err("不能复制到技能自身目录".into());
+    }
+    copy(src, &stage, 0, &mut (4096, 128 * 1024 * 1024))?;
+    std::fs::rename(stage, dst).map_err(|e| e.to_string())
 }
 
-pub fn archive_delete(app: &AppHandle, slug: &str) -> Result<(), String> {
-    let p = skill_archive_dir(app)?.join(slugify(slug));
-    if p.is_dir() {
-        std::fs::remove_dir_all(&p).map_err(|e| format!("删归档失败: {e}"))?;
-    }
-    Ok(())
-}
-
-/// 把全局技能"转为工作区专属"：复制到 <工作区>/.kdock_skill/ + 归档一份备份 + 从全局移除。
+/// 把全局技能"转为工作区专属"：复制到 <工作区>/.kdock/skills/ + 归档一份备份 + 从全局移除。
 /// 反向的"提升为全局"用 archive_restore(scope="global") 就够了。
 pub fn skill_convert_to_workspace(app: &AppHandle, slug: &str, workspace: &str) -> Result<String, String> {
     if workspace.trim().is_empty() {
@@ -1835,111 +1666,20 @@ pub fn skill_convert_to_workspace(app: &AppHandle, slug: &str, workspace: &str) 
     let ws = PathBuf::from(workspace);
     std::fs::create_dir_all(&ws).map_err(|e| format!("建工作区失败: {e}"))?;
     let src = skill_dir_of(app, slug)?;
-    if !src.is_dir() {
+    if !skills::child(&src, "SKILL.md")?.is_file() {
         return Err(format!("没有这个技能：{slug}"));
     }
-    // ① 先备份
+    if skills::project_dir(&ws, slug)?.is_some() {
+        return Err("工作区已有同名技能".into());
+    }
+    let dst = skills::child(&ensure_workspace_skill_dir(&ws)?, slug)?;
     let backup = archive_skill(app, &src, workspace, "global")?;
-    // ② 再复制到工作区
-    let dst = ensure_workspace_skill_dir(&ws).join(slugify(slug));
-    if dst.exists() {
-        return Err(format!("工作区里已经有同名技能了：{}", dst.display()));
-    }
     copy_dir(&src, &dst)?;
-    // ③ 从全局移除（启用目录 / 停用目录都清）
-    let _ = std::fs::remove_dir_all(skills_dir(app)?.join(slugify(slug)));
-    let _ = std::fs::remove_dir_all(skills_off_dir(app)?.join(slugify(slug)));
+    if src.starts_with(skills_off_dir(app)?) {
+        skills::skill_set_enabled(app, slug, false, "workspace", Some(&ws))?;
+    }
+    std::fs::remove_dir_all(&src).map_err(|e| format!("移除原技能失败: {e}"))?;
     Ok(format!("{}（备份在 {}）", dst.to_string_lossy(), backup))
-}
-
-/// 三段一起的索引：内置之外的两段技能（全局 + 本项目），正文按需读。
-/// 顺序**按 slug 排序**、文本里不含大小/时间 —— 系统提示要拿前缀缓存，稳字第一。
-pub fn skills_index_for(app: &AppHandle, ws: &std::path::Path) -> String {
-    let mut out = String::new();
-    out.push_str(&skills_index_global(app));
-    out.push_str(&skills_index_workspace(ws));
-    out
-}
-
-/// 全局技能的索引段（**跟项目无关**：换个工作区这段也一模一样 ——
-/// 系统提示里"先稳后变"的排序就是为了这个，跨工作区也能吃到同一段前缀缓存）
-pub fn skills_index_global(app: &AppHandle) -> String {
-    let global: Vec<SkillInfo> = skills_list(app).into_iter().filter(|s| s.enabled).collect();
-    let mut out = String::new();
-    out.push_str("全局技能（用户级：任务匹配到某个技能的描述时，先用 skill_read 读全文再照它做）：\n");
-    if global.is_empty() {
-        out.push_str("（还没有全局技能）\n");
-    } else {
-        for s in &global {
-            let d = if s.description.is_empty() { "（无描述）".to_string() } else { s.description.clone() };
-            out.push_str(&format!("- {} — {}\n", s.slug, d));
-        }
-    }
-    out
-}
-
-/// 本项目技能的索引段（跟着工作区变，所以排在全局后面）
-pub fn skills_index_workspace(ws: &std::path::Path) -> String {
-    let local = workspace_skills(ws);
-    let mut out = String::new();
-    out.push_str("本项目技能（工作区里的 .kdock_skill；涉及本项目文件/流程时**必须先读**它）：\n");
-    if local.is_empty() {
-        out.push_str("（本项目还没有专属技能）\n");
-    } else {
-        for s in &local {
-            let d = if s.description.is_empty() { "（无描述）".to_string() } else { s.description.clone() };
-            out.push_str(&format!("- {} — {}\n", s.slug, d));
-        }
-    }
-    out
-}
-
-/// 技能路径解析的纯函数版：工作区 > 全局启用 > 全局停用。
-fn resolve_skill_dir(
-    ws: &std::path::Path,
-    enabled_dir: &std::path::Path,
-    disabled_dir: &std::path::Path,
-    slug: &str,
-) -> PathBuf {
-    let s = slugify(slug);
-    let local = ws.join(WORKSPACE_SKILL_DIR).join(&s);
-    if local.is_dir() {
-        return local;
-    }
-    let enabled = enabled_dir.join(&s);
-    if enabled.is_dir() {
-        return enabled;
-    }
-    // 停用技能不进索引，也不会被系统提示提到；但用户明确点名时可以按名字读到。
-    let disabled = disabled_dir.join(&s);
-    if disabled.is_dir() {
-        return disabled;
-    }
-    enabled
-}
-
-/// 技能在哪儿（**agent 读正文走这条**）：先工作区、再全局启用、最后全局停用。
-/// 停用技能不会出现在索引里；只有用户明确说出名字、模型调用 `skill_read` 时才可能读到。
-///
-/// 注意别跟 `skill_dir_of()` 搞混：那个是**给界面编辑器用的**（设置 → 技能里点一行读进编辑框），
-/// 它必须能读到停用的技能，否则用户关掉之后就再也打不开、改不回来了。
-pub fn skill_dir_of_in(app: &AppHandle, ws: &std::path::Path, slug: &str) -> PathBuf {
-    let enabled = skills_dir(app).unwrap_or_default();
-    let disabled = skills_off_dir(app).unwrap_or_default();
-    resolve_skill_dir(ws, &enabled, &disabled, slug)
-}
-
-fn skill_read_error_text(slug: &str) -> String {
-    format!("没有名为「{slug}」的技能。名字可能写错了 —— 先用 skill_list 看看有哪些可用技能。")
-}
-
-/// 读技能正文（工作区优先）。停用技能不进口令索引，但用户明确点名时仍可按名读取。
-pub fn skill_read_in(app: &AppHandle, ws: &std::path::Path, slug: &str) -> Result<String, String> {
-    let p = skill_dir_of_in(app, ws, slug).join("SKILL.md");
-    if p.is_file() {
-        return std::fs::read_to_string(&p).map_err(|e| format!("读 {} 失败: {e}", p.display()));
-    }
-    Err(skill_read_error_text(slug))
 }
 
 fn migrated_always_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -2003,7 +1743,7 @@ pub fn prune_disabled_migrated_guidance(app: &AppHandle) -> Result<usize, String
             continue;
         }
         let md = skills_off_dir(app)?.join(slugify(&slug)).join("SKILL.md");
-        let Ok(source) = std::fs::read_to_string(md) else {
+        let Ok(source) = skills::read_text(&md) else {
             continue;
         };
         let (_, body) = parse_frontmatter(&source);
@@ -2017,31 +1757,6 @@ pub fn prune_disabled_migrated_guidance(app: &AppHandle) -> Result<usize, String
         write_global_guidance(app, &text)?;
     }
     Ok(removed)
-}
-
-/// 写技能：scope = global（默认）或 workspace
-pub fn skill_write_in(app: &AppHandle, ws: &std::path::Path, scope: &str, slug: &str, content: &str) -> Result<String, String> {
-    if scope == "workspace" {
-        let dir = ensure_workspace_skill_dir(ws).join(slugify(slug));
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let p = dir.join("SKILL.md");
-        std::fs::write(&p, content).map_err(|e| format!("写 {} 失败: {e}", p.display()))?;
-        return Ok(p.to_string_lossy().to_string());
-    }
-    skill_write(app, slug, content)
-}
-
-/// 删技能：工作区技能删之前先归档一份（回收站语义）
-pub fn skill_delete_in(app: &AppHandle, ws: &std::path::Path, scope: &str, slug: &str) -> Result<(), String> {
-    if scope == "workspace" {
-        let dir = ws.join(WORKSPACE_SKILL_DIR).join(slugify(slug));
-        if !dir.is_dir() {
-            return Err(format!("工作区里没有这个技能：{slug}"));
-        }
-        let _ = archive_skill(app, &dir, &ws.to_string_lossy(), "workspace");
-        return std::fs::remove_dir_all(&dir).map_err(|e| format!("删技能失败: {e}"));
-    }
-    skill_delete(app, slug)
 }
 
 // ── 工作区 ──────────────────────────────────────────────────────────
@@ -2398,7 +2113,7 @@ mod tests {
     #[test]
     fn workspace_skill_dir_is_created_with_gitignore() {
         let d = tmp_dir("wsskill");
-        let dir = ensure_workspace_skill_dir(&d);
+        let dir = ensure_workspace_skill_dir(&d).unwrap();
         assert!(dir.is_dir(), "目录要由代码建出来");
         assert!(dir.join(".gitignore").exists(), "自带 .gitignore，别污染用户的仓库");
         // 放一个项目技能进去，能读出来、能按名字找到
@@ -2428,21 +2143,21 @@ mod tests {
         std::fs::write(disabled.join("secret").join("SKILL.md"), "停用的内容").unwrap();
 
         // 1) 按名读取会回退到停用目录
-        let got = resolve_skill_dir(&ws, &enabled, &disabled, "secret");
+        let got = resolve_skill_dir(&ws, &enabled, &disabled, "secret").unwrap();
         assert_eq!(got, disabled.join("secret"), "按名读取应回退到 skills-off");
         assert_eq!(std::fs::read_to_string(got.join("SKILL.md")).unwrap(), "停用的内容");
 
         // 2) 启用的能正常解析
         std::fs::create_dir_all(enabled.join("active")).unwrap();
         std::fs::write(enabled.join("active").join("SKILL.md"), "启用的内容").unwrap();
-        let got = resolve_skill_dir(&ws, &enabled, &disabled, "active");
+        let got = resolve_skill_dir(&ws, &enabled, &disabled, "active").unwrap();
         assert_eq!(got, enabled.join("active"));
 
         // 3) 工作区技能优先于全局同名的
-        let wsdir = ensure_workspace_skill_dir(&ws).join("active");
+        let wsdir = ensure_workspace_skill_dir(&ws).unwrap().join("active");
         std::fs::create_dir_all(&wsdir).unwrap();
         std::fs::write(wsdir.join("SKILL.md"), "项目里的同名技能").unwrap();
-        let got = resolve_skill_dir(&ws, &enabled, &disabled, "active");
+        let got = resolve_skill_dir(&ws, &enabled, &disabled, "active").unwrap();
         assert_eq!(got, wsdir, "工作区技能要盖过全局的");
 
         let _ = std::fs::remove_dir_all(&base);

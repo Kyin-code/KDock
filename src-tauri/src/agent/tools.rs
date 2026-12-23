@@ -15,6 +15,9 @@ use crate::upgrade;
 
 use super::store;
 
+mod contract;
+
+#[derive(Clone)]
 pub struct ToolDef {
     pub name: &'static str,
     pub description: &'static str,
@@ -31,7 +34,13 @@ pub struct Link {
 }
 
 /// 工具清单（同时也是给模型看的 schema）
+static CATALOG: std::sync::LazyLock<Vec<ToolDef>> = std::sync::LazyLock::new(build_catalog);
+
 pub fn catalog() -> Vec<ToolDef> {
+    CATALOG.clone()
+}
+
+fn build_catalog() -> Vec<ToolDef> {
     let mut t: Vec<ToolDef> = Vec::new();
     let mut push = |name: &'static str, description: &'static str, schema: Value, host: bool| {
         t.push(ToolDef {
@@ -413,9 +422,7 @@ pub fn catalog() -> Vec<ToolDef> {
     );
     push(
         "output_read",
-        "读被截断的工具输出全文（大输出会落到 tool-output 目录，工具结果里会给出路径）。\
-offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接着往后读，别整段贴回对话。\
-每次只读真正需要的那一段（日志先看 tail/头尾），这是控制缓存命中率的关键。",
+        "读取本会话保存的工具输出。返回 JSON，text 为原文件连续片段。offset 与 nextOffset 按 Unicode 字符计数。eof 为 false 时用 nextOffset 继续读原文件。",
         json!({"type":"object","properties":{
             "path":{"type":"string","description":"工具结果里给出的那个路径（也可以只给文件名）"},
             "offset":{"type":"integer","description":"从第几个字符开始（默认 0）"},
@@ -429,8 +436,15 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
         json!({"type":"object","properties":{}}),
         false,
     );
-    push("skill_read", "按名字读一个技能的完整 SKILL.md。停用技能不会出现在 skill_list 或系统提示里；只有用户明确点名某个技能时才按名字读取，不要自行猜测停用技能的存在。",
-        json!({"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}), false);
+    push(
+        "skill_read",
+        "按名字读完整 SKILL.md。可用 resource 读取同一技能目录内的 UTF-8 参考文件。停用技能仅在用户明确点名时读取。",
+        json!({"type":"object","properties":{
+            "name":{"type":"string"},
+            "resource":{"type":"string","description":"技能内的相对路径，例如 references/guide.md"}
+        },"required":["name"]}),
+        false,
+    );
     push(
         "skill_create",
         "新建一个技能（一份带 frontmatter 的 SKILL.md）。",
@@ -438,7 +452,7 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
             "name":{"type":"string","description":"技能名，会做 slug 化"},
             "description":{"type":"string","description":"一句话说明什么时候用它"},
             "body":{"type":"string","description":"正文（Markdown）"},
-            "scope":{"type":"string","enum":["global","workspace"],"description":"存哪一层：global=用户级（默认），workspace=只在本项目生效（<工作区>/.kdock_skill）"}
+            "scope":{"type":"string","enum":["global","workspace"],"description":"存哪一层：global=用户级（默认），workspace=只在本项目生效（<工作区>/.kdock/skills）"}
         },"required":["name","description"]}),
         false,
     );
@@ -500,7 +514,7 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
     );
     push(
         "parallel_read",
-        "并行执行多个**只读**工具（workspace_read / workspace_list / workspace_search / output_read / port_list / port_state / port_read / net_local_ips / adb_devices / adb_mdns / screen_list / skill_list / history_search），一次返回全部结果。用来减少多文件读取的模型往返。",
+        "兼容旧会话的 tool_batch 别名。并行执行多个只读工具（workspace_read / workspace_list / workspace_search / output_read / port_list / port_state / port_read / net_local_ips / adb_devices / adb_mdns / screen_list / skill_list / history_search），一次返回全部结果。用来减少多文件读取的模型往返。",
         json!({"type":"object","properties":{
             "ops":{"type":"array","items":{"type":"object","properties":{
                 "tool":{"type":"string"},
@@ -1003,6 +1017,9 @@ offset/limit 按**字符**算，默认从 0 读 1200 字；一次读不完就接
         false,
     );
 
+    for def in &mut t {
+        contract::limits(def);
+    }
     t
 }
 
@@ -1018,10 +1035,10 @@ pub fn schema_json(defs: &[ToolDef], allow_host: bool) -> Vec<Value> {
 }
 
 pub fn is_known(name: &str) -> bool {
-    catalog().iter().any(|d| d.name == name)
+    CATALOG.iter().any(|d| d.name == name)
 }
 pub fn is_host(name: &str) -> bool {
-    catalog().iter().any(|d| d.name == name && d.host)
+    CATALOG.iter().any(|d| d.name == name && d.host)
 }
 
 /// 工具执行的环境
@@ -1033,6 +1050,7 @@ pub struct ToolCtx<'a> {
     pub session: &'a str,
     /// 权限：read / ask / auto
     pub perm: &'a str,
+    pub(super) secrets: &'a super::redact::Secrets,
     /// perm=ask 时问用户（返回 true 才执行）
     pub approve: &'a dyn Fn(&str, &Value) -> Result<bool, String>,
     /// 用户在这次会话里点过「本会话都允许」的工具：这些直接放行，不再弹审批
@@ -1426,7 +1444,7 @@ fn cached_read(
     Ok(out)
 }
 
-fn plan_write(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
+fn public_plan(args: &Value, secrets: &super::redact::Secrets) -> Result<Vec<Value>, String> {
     let items = args
         .get("items")
         .and_then(|v| v.as_array())
@@ -1441,10 +1459,21 @@ fn plan_write(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             return Err(format!("第 {} 项 status 必须是 pending / in_progress / completed", i + 1));
         }
     }
-    let mut meta = store::session_meta_of(ctx.app, ctx.session).ok_or("找不到会话")?;
-    meta.plan = items.clone();
-    meta.updated = crate::now_ms();
-    store::session_update_meta(ctx.app, &meta)?;
+    // The entire tool batch has been scanned before dispatch. Only this
+    // copy may reach metadata, the plan event and the tool's public reply.
+    Ok(items
+        .iter()
+        .map(|item| secrets.args("plan_write", item))
+        .collect())
+}
+
+fn plan_write(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
+    let items = public_plan(args, ctx.secrets)?;
+    store::session_edit(ctx.app, ctx.session, |meta| {
+        meta.plan = items.clone();
+        meta.updated = crate::now_ms();
+        Ok(())
+    })?;
     let _ = ctx.app.emit(
         "agent://plan",
         json!({ "session": ctx.session, "items": items }),
@@ -1452,7 +1481,7 @@ fn plan_write(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     Ok(format!(
         "计划已更新（{} 项）：\n{}",
         items.len(),
-        format_plan(items)
+        format_plan(&items)
     ))
 }
 
@@ -1514,19 +1543,6 @@ fn subagent_spawn(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             Some(parent.provider_id.clone())
         }
     });
-    let sub = crate::agent::agent_session_new(
-        ctx.app.clone(),
-        Some(title),
-        provider,
-        Some(parent.ws.clone()),
-    )?;
-    let mut sub_meta = match store::session_meta_of(ctx.app, &sub.id) {
-        Some(meta) => meta,
-        None => {
-            let _ = store::session_delete(ctx.app, &sub.id);
-            return Err("子会话已创建，但读不到它的元数据；已取消启动".into());
-        }
-    };
     // 限制子会话嵌套深度，防止 auto 权限下无限递归派生子会话。
     let mut depth = 0usize;
     let mut cur_parent = parent.parent_session.clone();
@@ -1542,27 +1558,21 @@ fn subagent_spawn(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     if crate::agent::stop_requested() {
         return Err("父会话已停止，取消启动子会话".into());
     }
-    // 子会话继承父会话权限、沙箱边界、思考强度和已批准白名单，避免后台任务静默失败或卡在审批上。
-    // parent_session 必须落盘成功，否则父会话无法 wait/result，停止时也会漏掉这个孤儿会话。
-    sub_meta.perm = parent.perm.clone();
-    sub_meta.sandbox_mode = parent.sandbox_mode.clone();
-    sub_meta.sandbox_network = parent.sandbox_network;
-    sub_meta.reasoning_effort = parent.reasoning_effort.clone();
-    sub_meta.allow = parent.allow.clone();
-    sub_meta.allow_cmd = parent.allow_cmd.clone();
-    if !parent.workspace.trim().is_empty() {
-        sub_meta.workspace = parent.workspace.clone();
-    }
-    sub_meta.parent_session = ctx.session.to_string();
-    sub_meta.agent_role = arg_str(args, "role")
+    let role = arg_str(args, "role")
         .map(|s| s.trim().chars().take(40).collect::<String>())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "subagent".to_string());
-    sub_meta.task_summary = task.chars().take(600).collect();
-    if let Err(e) = store::session_update_meta(ctx.app, &sub_meta) {
-        let _ = store::session_delete(ctx.app, &sub.id);
-        return Err(format!("子会话元数据写入失败，已取消启动：{e}"));
-    }
+    let sub = super::new_session(
+        ctx.app,
+        Some(title),
+        provider,
+        Some(parent.ws),
+        Some(store::ChildSession {
+            parent: ctx.session,
+            role,
+            summary: task.chars().take(600).collect(),
+        }),
+    )?;
     if let Err(e) = crate::agent::agent_send(ctx.app.clone(), sub.id.clone(), task, None, None) {
         let _ = store::session_delete(ctx.app, &sub.id);
         return Err(format!("启动子会话失败：{e}"));
@@ -1686,11 +1696,12 @@ fn parallel_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             let app = ctx.app.clone();
             let ws = ctx.workspace.clone();
             let sid = ctx.session.to_string();
+            let secrets = ctx.secrets;
             let worker_stop = parent_stop.clone();
             handles.push(scope.spawn(move || {
                 super::CURRENT_STOP.with(|slot| *slot.borrow_mut() = worker_stop);
                 let approve = |_: &str, _: &Value| Err("parallel_read 不执行危险工具".to_string());
-                let allowed = |_: &str, _: &Value| true;
+                let allowed = |_: &str, _: &Value| false;
                 let host = |tool: &str, args: &Value, ms: u64| {
                     if tool != "document_read" {return Err("parallel_read 不执行 host 工具".to_string());}
                     let state=app.state::<std::sync::Arc<super::AgentState>>();
@@ -1704,12 +1715,21 @@ fn parallel_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                     workspace: ws,
                     session: &sid,
                     perm: "read",
+                    secrets,
                     approve: &approve,
                     allowed: &allowed,
                     host: &host,
                     log: &log,
                 };
-                let res = execute(&tctx, &name, &op_args);
+                let cap = |text: String| {
+                    let text = if name == "output_read" {
+                        text
+                    } else {
+                        secrets.text(&text)
+                    };
+                    super::cap_tool_result(&app, &sid, &name, &text, 32_000)
+                };
+                let res = execute(&tctx, &name, &op_args).map(cap).map_err(cap);
                 super::CURRENT_STOP.with(|slot| *slot.borrow_mut() = None);
                 res
             }));
@@ -1804,6 +1824,27 @@ fn tool_search(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     Ok(serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?)
 }
 
+pub(super) fn extend_tools(meta: &mut store::SessionMeta, names: &[String]) {
+    for name in names {
+        if !meta.tools.contains(name) {
+            meta.tools.push(name.clone());
+        }
+    }
+    meta.tool_epoch = meta.tool_epoch.saturating_add(1);
+}
+
+fn load_tool_names(ctx: &ToolCtx, names: &[String]) -> Result<u64, String> {
+    // Discover the initial catalog outside the metadata lock; append only
+    // this request's additions to the latest list inside it.
+    let _ = super::tools_frozen(ctx.app, ctx.session);
+    let meta = store::session_edit(ctx.app, ctx.session, |meta| {
+        extend_tools(meta, names);
+        Ok(())
+    })?;
+    store::session_tool_schemas_clear(ctx.app, ctx.session)?;
+    Ok(meta.tool_epoch)
+}
+
 fn tool_load(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let names: Vec<String> = args
         .get("names")
@@ -1824,47 +1865,25 @@ fn tool_load(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     if let Some(unknown) = names.iter().find(|name| !known.contains(*name)) {
         return Err(format!("未知工具：{unknown}；可先 tool_search"));
     }
-    let mut meta = store::session_meta_of(ctx.app, ctx.session).ok_or("找不到当前会话")?;
-    let mut merged = super::tools_frozen(ctx.app, ctx.session);
-    for name in &names {
-        if !merged.iter().any(|existing| existing == name) {
-            merged.push(name.clone());
-        }
-    }
-    meta.tools = merged.clone();
-    meta.tool_epoch = meta.tool_epoch.saturating_add(1);
-    store::session_update_meta(ctx.app, &meta)?;
-    store::session_tool_schemas_clear(ctx.app, ctx.session)?;
+    let epoch = load_tool_names(ctx, &names)?;
     Ok(format!(
         "工具 epoch 已切到 {}；下一轮可用：{}",
-        meta.tool_epoch,
+        epoch,
         names.join(", ")
     ))
 }
 
 fn tool_refresh(ctx: &ToolCtx, _args: &Value) -> Result<String, String> {
     let entries = known_tool_entries(ctx, true)?;
-    let mut meta = store::session_meta_of(ctx.app, ctx.session).ok_or("找不到当前会话")?;
-    let mut names = super::tools_frozen(ctx.app, ctx.session);
-    for entry in entries {
-        if entry.get("error").and_then(|v| v.as_bool()).unwrap_or(false) {
-            continue;
-        }
-        let Some(name) = entry["name"].as_str() else {
-            continue;
-        };
-        let is_mcp = entry["source"].as_str() == Some("mcp");
-        if is_mcp && !names.iter().any(|existing| existing == name) {
-            names.push(name.to_string());
-        }
-    }
-    meta.tools = names;
-    meta.tool_epoch = meta.tool_epoch.saturating_add(1);
-    store::session_update_meta(ctx.app, &meta)?;
-    store::session_tool_schemas_clear(ctx.app, ctx.session)?;
+    let names: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry["source"] == "mcp" && entry["error"] != true)
+        .filter_map(|entry| entry["name"].as_str().map(str::to_owned))
+        .collect();
+    let epoch = load_tool_names(ctx, &names)?;
     Ok(format!(
         "MCP 工具已重新探测；工具 epoch={}，下一轮生效",
-        meta.tool_epoch
+        epoch
     ))
 }
 
@@ -1872,6 +1891,23 @@ fn tool_refresh(ctx: &ToolCtx, _args: &Value) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plan_uses_public_copy_even_when_credential_is_in_later_call() {
+        let raw = json!({"items":[{"title":"检查 节点-42", "id":"节点-42", "status":"pending"}]});
+        let login = json!({"password":"节点-42"});
+        let mut secrets = super::super::redact::Secrets::default();
+        for (name, args) in [("plan_write", &raw), ("ssh_run", &login)] {
+            secrets.learn(name, args);
+        }
+        let items = public_plan(&raw, &secrets).unwrap();
+        assert_eq!(items[0]["title"], "检查 [已隐藏]");
+        assert_eq!(items[0]["status"], "pending");
+        assert!(!json!({"items":items}).to_string().contains("节点-42"));
+        assert!(!format_plan(&items).contains("节点-42"));
+        assert_eq!(raw["items"][0]["id"], "节点-42");
+        assert_eq!(login["password"], "节点-42");
+    }
 
     #[test]
     fn inspector_capabilities_follow_permissions() {
@@ -2276,20 +2312,20 @@ mod tests {
         for n in [
             "adb_devices",
             "adb_mdns",
-            "adb_connect",
-            "adb_pair",
             "adb_screenshot",
             "adb_pull",
-            "screen_open",
             "screen_list",
             "screen_shot",
-            "screen_close",
         ] {
             assert!(!is_dangerous(n), "{n} 不该要审批");
         }
         // 会改设备 / 会操作对方机器的：必须审批
         for n in [
             "adb_shell",
+            "adb_connect",
+            "adb_pair",
+            "screen_open",
+            "screen_close",
             "adb_push",
             "adb_install",
             "screen_pointer",
@@ -2576,7 +2612,9 @@ pub fn is_dangerous(name: &str) -> bool {
             | "skill_delete" | "flow_run" | "capture_save"
             | "la_config" | "la_capture" | "la_save"
             | "env_install"
-            // 安卓：会改设备状态的动作。截图/取文件只是往工作区写，不拦。
+            | "scope_connect" | "scope" | "scope_control" | "flow_stop"
+            | "adb_connect" | "adb_pair" | "screen_open" | "screen_close"
+            // 截图与文件取回仍须通过只读和路径检查。
             | "adb_shell" | "adb_push" | "adb_install"
             // 屏幕：**会真的操作对方机器**的输入注入
             | "screen_pointer" | "screen_key" | "screen_type"
@@ -2621,12 +2659,27 @@ fn is_mutating_for_readonly(name: &str) -> bool {
             | "workspace_mkdir"
             | "device_pull"
             | "scope_screenshot"
+            | "adb_screenshot"
+            | "adb_pull"
+            | "screen_shot"
+            | "screen_ocr"
             | "scope_control"
             | "scope"
             | "link_open"
             | "link_close"
             | "plan_write"
     )
+}
+
+pub(super) fn can_dispatch(
+    live: &store::SessionMeta,
+    name: &str,
+    args: &Value,
+    approved: bool,
+) -> bool {
+    contract::access(name, &live.perm, || {
+        approved || super::approval::allowed(live, name, args)
+    }) == contract::Access::Allow
 }
 
 pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String> {
@@ -2638,28 +2691,44 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             "网络工具 {name} 当前被沙箱禁止。把执行边界切到「工作区+网络」或「完全访问」后再试。"
         ));
     }
-    if ctx.perm == "read" && is_mutating_for_readonly(name) {
-        return Err(format!(
-            "当前权限是「只读」，{name} 不会修改文件或设备状态。要用的话，在输入框下面把权限切成「需要批准」或「自动」。"
-        ));
+    if let Some(def) = CATALOG.iter().find(|d| d.name == name) {
+        contract::validate(def, args)?;
+    } else if !name.starts_with("mcp__") {
+        return Err(format!("不认识工具 {name}"));
     }
-    // 权限闸门：只读直接拒；需要批准就先问人
-    if is_dangerous(name) || name.starts_with("mcp__") {
-        if !(ctx.allowed)(name, args) {
-            match ctx.perm {
-                "read" => {
-                    return Err(format!(
-                        "当前权限是「只读」，{name} 不执行。要用的话，在输入框下面那行把权限切成「需要批准」或「自动」。"
-                    ))
-                }
-                "ask" => {
-                    if !(ctx.approve)(name, args)? {
-                        return Err(format!("用户拒绝了 {name}（可以问问他为什么，或者换个做法）"));
-                    }
-                }
-                _ => {}
-            }
+    let access = contract::access(name, ctx.perm, || (ctx.allowed)(name, args));
+    if access == contract::Access::Deny {
+        return Err(format!("当前权限是只读，无法执行 {name}"));
+    }
+    let confirmed = crate::agent_port::Target::for_tool(ctx.app, name, args)?;
+    let approved = access == contract::Access::Ask;
+    if approved {
+        let display = confirmed.as_ref().map(|port| port.display(args));
+        if !(ctx.approve)(name, display.as_ref().unwrap_or(args))? {
+            return Err(format!("用户已拒绝或撤销 {name}"));
         }
+    }
+    let recheck = || {
+        let live = store::session_meta_of(ctx.app, ctx.session).ok_or("会话已不存在")?;
+        if !can_dispatch(&live, name, args, approved)
+            || super::stop_requested()
+            || store::tools_off(ctx.app).iter().any(|off| off == name)
+            || (is_network_tool(name) && !network_allowed(ctx))
+        {
+            return Err("已停止或执行权限、工具开关发生变化，请重新确认".to_string());
+        }
+        Ok(())
+    };
+    recheck()?;
+    let port = || confirmed.as_ref().ok_or("缺少已确认的槽位");
+    // Host-side saves must pass the same boundary before dispatch as native saves.
+    let output = match name {
+        "capture_save" => arg_str(args, "save_as"),
+        "la_save" => arg_str(args, "path"),
+        _ => None,
+    };
+    if let Some(path) = output {
+        tool_mutation_path(ctx, &path)?;
     }
     // tool_call announces the entire batch before approval. Only announce a
     // terminal operation when this command has actually reached dispatch.
@@ -2769,23 +2838,13 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                 .port_gate
                 .lock()
                 .map_err(|_| "port gate mutex".to_string())?;
-            let slot_id = args
-                .get("slot_id")
-                .and_then(|v| v.as_u64())
-                .filter(|&v| v > 0)
-                .map(|v| v as u32);
-            let target_id = slot_id.unwrap_or_else(|| crate::active_main_slot_id(ctx.app));
+            recheck()?;
+            let target = port()?;
+            let target_id = target.id();
             let data = arg_str_raw(args, "data").ok_or("缺少 data")?;
             let is_hex = args.get("hex").and_then(|v| v.as_bool()).unwrap_or(false);
             let le = arg_str(args, "line_ending").unwrap_or_else(|| "cr".to_string());
-            let ack = crate::write_main_slot(
-                ctx.app,
-                Some(target_id),
-                &data,
-                if is_hex { "hex" } else { "text" },
-                &le,
-                false,
-            )?;
+            let ack = target.write(&data, if is_hex { "hex" } else { "text" }, &le)?;
             // 让用户在传输页里实时看到 agent 发出去的东西（补一条 TX 行到对应标签槽位）
             let _ = ctx.app.emit(
                 "log://tx",
@@ -2806,7 +2865,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                 .and_then(|v| v.as_u64())
                 .unwrap_or(40)
                 .clamp(1, 400) as usize;
-            Ok(crate::main_log_text_slot(ctx.app, slot_id, tail))
+            crate::main_log_text_slot(ctx.app, slot_id, tail)
         }
         "port_open" => {
             let _gate = ctx
@@ -2814,11 +2873,8 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                 .port_gate
                 .lock()
                 .map_err(|_| "port gate mutex".to_string())?;
-            let slot_id = args
-                .get("slot_id")
-                .and_then(|v| v.as_u64())
-                .filter(|&v| v > 0)
-                .map(|v| v as u32);
+            recheck()?;
+            let target = port()?;
             let mode = arg_str(args, "mode").ok_or("缺少 mode")?;
             let mut ep = json!({ "mode": mode });
             let sarg = |k: &str| arg_str(args, k);
@@ -2867,7 +2923,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             }
             let endpoint: crate::transport::Endpoint =
                 serde_json::from_value(ep).map_err(|e| format!("参数不对: {e}"))?;
-            crate::open_main_slot(ctx.app, slot_id, endpoint, "agent")
+            target.open(ctx.app, endpoint)
         }
         "port_close" => {
             let _gate = ctx
@@ -2875,12 +2931,9 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
                 .port_gate
                 .lock()
                 .map_err(|_| "port gate mutex".to_string())?;
-            let slot_id = args
-                .get("slot_id")
-                .and_then(|v| v.as_u64())
-                .filter(|&v| v > 0)
-                .map(|v| v as u32);
-            crate::close_main_slot(ctx.app, slot_id)
+            recheck()?;
+            let target = port()?;
+            target.close(ctx.app)
         }
         "net_local_ips" => {
             let ips = crate::local_ips();
@@ -2914,12 +2967,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
         "link_read" => link_read(ctx, args),
         "runtime_graph_analyze" => {
             let raw = arg_str(args, "path").ok_or("缺少 path")?;
-            let raw_path = std::path::PathBuf::from(&raw);
-            let path = if raw_path.is_absolute() {
-                raw_path
-            } else {
-                ctx.workspace.join(raw_path)
-            };
+            let path = tool_read_path(ctx, &raw)?;
             let scope = arg_str(args, "scope").unwrap_or_else(|| "all".into());
             if scope != "all" && scope != "runtime" {
                 return Err("scope 只能是 all 或 runtime".into());
@@ -2941,7 +2989,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
         "device_list" => device_list(ctx, args),
         "device_pull" => device_pull(ctx, args),
         "device_push" => device_push(ctx, args),
-        "firmware_info" => firmware_info(args),
+        "firmware_info" => firmware_info(ctx, args),
         "firmware_upgrade" => firmware_upgrade(ctx, args),
         "local_run" => with_workspace_write_gate(ctx, || local_run(ctx, args)),
         "flash" => flash(ctx, args),
@@ -3004,7 +3052,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             // 路由经过工作区边界守门人，避免跳出工作区任意写盘
             let p = match arg_str(args, "path") {
                 Some(raw) => tool_mutation_path(ctx, &raw)?,
-                None => ctx.workspace.join(format!("scope_{}.png", crate::now_ms())),
+                None => tool_write_path(ctx, &format!("scope_{}.png", crate::now_ms()))?,
             };
             if let Some(parent) = p.parent() {
                 let _ = std::fs::create_dir_all(parent);
@@ -3060,37 +3108,14 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             let path = arg_str(args, "path").ok_or("缺少 path")?;
             let off = arg_u64(args, "offset", 0) as usize;
             let lim = arg_u64(args, "limit", 1200) as usize;
-            store::tool_output_read(ctx.app, &path, off, lim)
+            store::tool_output_read(ctx.app, ctx.session, &path, off, lim)
         }
-        "skill_list" => {
-            // 只报**启用**的：skills_list() 会把 skills-off/ 里的也扫出来（enabled=false），
-            // 那是给界面画开关用的。技能关闭 = 用户明确表示"别用它"，这里再报出来等于把开关架空。
-            let list: Vec<_> = store::skills_list(ctx.app)
-                .into_iter()
-                .filter(|s| s.enabled)
-                .collect();
-            let local = store::workspace_skills(&ctx.workspace);
-            let mut out = String::new();
-            out.push_str("全局技能（用户级）：\n");
-            if list.is_empty() {
-                out.push_str("（没有）\n");
-            }
-            for s in list.iter() {
-                out.push_str(&format!("- {} — {}\n", s.slug, s.description));
-            }
-            out.push_str("本项目技能（工作区 .kdock_skill，存在即生效）：\n");
-            if local.is_empty() {
-                out.push_str("（没有）\n");
-            }
-            for s in local.iter() {
-                out.push_str(&format!("- {} — {}\n", s.slug, s.description));
-            }
-            Ok(out)
-        }
+        "skill_list" => Ok(store::skills_index_for(ctx.app, &ctx.workspace)),
         "skill_read" => store::skill_read_in(
             ctx.app,
             &ctx.workspace,
             &arg_str(args, "name").ok_or("缺少 name")?,
+            arg_str(args, "resource").as_deref(),
         ),
         "skill_create" => {
             let name = arg_str(args, "name").ok_or("缺少 name")?;
@@ -3098,8 +3123,12 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             let body = arg_str(args, "body").unwrap_or_default();
             let scope = arg_str(args, "scope").unwrap_or_else(|| "global".into());
             let slug = store::slugify(&name);
-            let content = format!("---\nname: {name}\ndescription: {desc}\n---\n\n{body}\n");
-            let path = store::skill_write_in(ctx.app, &ctx.workspace, &scope, &slug, &content)?;
+            let content = format!(
+                "---\nname: {}\ndescription: {}\n---\n\n{body}\n",
+                json!(name),
+                json!(desc)
+            );
+            let path = store::skill_create(ctx.app, &ctx.workspace, &scope, &name, &content)?;
             Ok(format!(
                 "技能已建：{slug}（{}，{path}）",
                 if scope == "workspace" {
@@ -3113,7 +3142,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             let name = arg_str(args, "name").ok_or("缺少 name")?;
             let content = arg_str(args, "content").ok_or("缺少 content")?;
             let scope = arg_str(args, "scope").unwrap_or_else(|| "global".into());
-            let path = store::skill_write_in(ctx.app, &ctx.workspace, &scope, &name, &content)?;
+            let path = store::skill_update(ctx.app, &ctx.workspace, &scope, &name, &content)?;
             Ok(format!("技能已更新：{path}"))
         }
         "skill_delete" => {
@@ -3134,8 +3163,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
         "subagent_spawn" => subagent_spawn(ctx, args),
         "subagent_wait" => subagent_wait(ctx, args),
         "subagent_result" => subagent_result(ctx, args),
-        "parallel_read" => parallel_read(ctx, args),
-        "tool_batch" => parallel_read(ctx, args),
+        "parallel_read" | "tool_batch" => parallel_read(ctx, args),
         "tool_search" => tool_search(ctx, args),
         "tool_load" => tool_load(ctx, args),
         "tool_refresh" => tool_refresh(ctx, args),
@@ -3294,10 +3322,23 @@ fn link_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             if crate::agent::stop_requested() {
                 return Err("用户停止了这次等待（link_read）".into());
             }
-            match conn.read(&mut buf) {
+            // Windows UDP requires a full datagram buffer even for a short preview.
+            let remaining = max_bytes - out.len();
+            let available = if matches!(conn, Conn::Udp(_)) {
+                buf.len()
+            } else {
+                buf.len().min(remaining)
+            };
+            match conn.read(&mut buf[..available]) {
                 Ok(0) => break,
                 Ok(n) => {
-                    out.extend_from_slice(&buf[..n]);
+                    out.extend_from_slice(&buf[..n.min(remaining)]);
+                    if n > remaining {
+                        return Ok(format!(
+                            "{}\n（已截断 UDP 数据报，保留前 {max_bytes} 字节）",
+                            text_and_hex(&out)
+                        ));
+                    }
                     last = Instant::now();
                     if let Some(k) = &until {
                         if String::from_utf8_lossy(&out).contains(k.as_str()) {
@@ -3386,7 +3427,8 @@ fn device_pull(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
 
 fn device_push(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let local = arg_str(args, "local").ok_or("缺少 local")?;
-    let data = std::fs::read(&local).map_err(|e| format!("读不了 {local}: {e}"))?;
+    let data =
+        std::fs::read(tool_read_path(ctx, &local)?).map_err(|e| format!("读不了 {local}: {e}"))?;
     let remote = arg_str(args, "remote").unwrap_or_else(|| {
         format!(
             "/{}",
@@ -3414,9 +3456,10 @@ fn device_push(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     ))
 }
 
-fn firmware_info(args: &Value) -> Result<String, String> {
+fn firmware_info(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let local = arg_str(args, "local").ok_or("缺少 local")?;
-    let data = std::fs::read(&local).map_err(|e| format!("读不了 {local}: {e}"))?;
+    let data =
+        std::fs::read(tool_read_path(ctx, &local)?).map_err(|e| format!("读不了 {local}: {e}"))?;
     let name = std::path::Path::new(&local)
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -3436,7 +3479,8 @@ fn firmware_info(args: &Value) -> Result<String, String> {
 
 fn firmware_upgrade(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let local = arg_str(args, "local").ok_or("缺少 local")?;
-    let data = std::fs::read(&local).map_err(|e| format!("读不了 {local}: {e}"))?;
+    let data =
+        std::fs::read(tool_read_path(ctx, &local)?).map_err(|e| format!("读不了 {local}: {e}"))?;
     let name = std::path::Path::new(&local)
         .file_name()
         .map(|s| s.to_string_lossy().to_string())
@@ -4157,14 +4201,48 @@ fn which(exe: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn flash_input(file: &str, device: &str, addr: &str) -> Result<(), String> {
+    if file
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '{' | '}' | '"'))
+        || device.is_empty()
+        || device
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ';' | '"'))
+    {
+        return Err("固件路径或目标型号含脚本保留字符".into());
+    }
+    let valid = match addr.strip_prefix("0x").or_else(|| addr.strip_prefix("0X")) {
+        Some(hex) => {
+            !hex.is_empty()
+                && hex.chars().all(|c| c.is_ascii_hexdigit())
+                && u32::from_str_radix(hex, 16).is_ok()
+        }
+        None => addr.bytes().all(|c| c.is_ascii_digit()) && addr.parse::<u32>().is_ok(),
+    };
+    if !valid {
+        return Err("烧录地址必须为 32 位十六进制或十进制整数".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn flash_script_fields_are_single_values() {
+    assert!(flash_input("D:/firmware v1/test.bin", "STM32F407VG", "0x08000000").is_ok());
+    for addr in ["0x100000000", "-1", "0;reset", "0\nreset", "0x"] {
+        assert!(flash_input("f.bin", "STM32", addr).is_err());
+    }
+    assert!(flash_input("f.bin", "board\r\nreset", "0").is_err());
+    assert!(flash_input("bad}.bin", "board", "0").is_err());
+}
+
 fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let tool = arg_str(args, "tool").ok_or("缺少 tool")?;
     let file_arg = arg_str(args, "file").ok_or("缺少 file")?;
-    let file_path = store::resolve_read_path(&ctx.workspace, &file_arg)
-        .unwrap_or_else(|_| std::path::PathBuf::from(&file_arg));
+    let file_path = tool_read_path(ctx, &file_arg)?;
     let file = file_path.to_string_lossy().to_string();
-    if !file_path.exists() {
-        return Err(format!("找不到固件文件 {file}"));
+    if !file_path.is_file() || file_path.metadata().map_err(|e| e.to_string())?.len() == 0 {
+        return Err(format!("固件文件不存在或为空 {file}"));
     }
     let exe = match arg_str(args, "exe") {
         Some(p) => p,
@@ -4192,7 +4270,8 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     });
     let device = arg_str(args, "device").unwrap_or_else(|| "STM32F407VG".into());
     let is_bin = file.to_ascii_lowercase().ends_with(".bin");
-    let mut jlink_tmp: Option<std::path::PathBuf> = None;
+    flash_input(&file, &device, &addr)?;
+    let _jlink_script: tempfile::TempPath;
     let mut argv: Vec<String>;
     match tool.as_str() {
         "jlink" => {
@@ -4204,11 +4283,13 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
             let script = format!(
                 "device {device}\nsi SWD\nspeed 4000\nconnect\nh\n{load_cmd}\nr\ng\nexit\n"
             );
-            let tmp = std::env::temp_dir().join(format!(
-                "kdock_agent_flash_{}_{}.jlink",
-                std::process::id(),
-                crate::now_ms()
-            ));
+            _jlink_script = tempfile::Builder::new()
+                .prefix("kdock-flash-")
+                .suffix(".jlink")
+                .tempfile()
+                .map_err(|e| e.to_string())?
+                .into_temp_path();
+            let tmp = &_jlink_script;
             std::fs::write(&tmp, script).map_err(|e| format!("写 J-Link 脚本失败: {e}"))?;
             argv = vec![
                 "-ExitOnError".into(),
@@ -4216,16 +4297,15 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                 "-CommanderScript".into(),
                 tmp.to_string_lossy().to_string(),
             ];
-            jlink_tmp = Some(tmp);
         }
         "openocd" => {
             let cfg = arg_str(args, "config").unwrap_or_else(|| "interface/cmsis-dap.cfg".into());
             let target = arg_str(args, "target").unwrap_or_else(|| "target/stm32f4x.cfg".into());
             let tcl_file = file.replace('\\', "/");
             let prog_cmd = if is_bin {
-                format!("program \"{tcl_file}\" {addr} verify reset exit")
+                format!("program {{{tcl_file}}} verify reset exit {addr}")
             } else {
-                format!("program \"{tcl_file}\" verify reset exit")
+                format!("program {{{tcl_file}}} verify reset exit")
             };
             argv = vec![
                 "-f".into(),
@@ -4290,74 +4370,21 @@ fn flash(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         format!("\n[agent] $ {} {}\n", exe, argv.join(" ")),
     );
     let mut cmd = std::process::Command::new(&exe);
-    cmd.args(&argv)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = crate::process_guard::spawn(&mut cmd)
-        .map_err(|e| format!("起 {exe} 失败: {e}"))?;
-    // 后台并发排空 stdout/stderr，避免烧录器输出 >4KB 时卡死在管道写缓冲区。
-    let out_reader = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut s, &mut buf);
-            buf
-        })
-    });
-    let err_reader = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = std::io::Read::read_to_end(&mut s, &mut buf);
-            buf
-        })
-    });
-    let start = Instant::now();
-    let timeout = Duration::from_millis(180_000);
-    let res = loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => {
-                let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-                let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-                let text = format!(
-                    "exit={}\n{}\n{}",
-                    status.code().unwrap_or(-1),
-                    crate::shell::decode(&stdout),
-                    crate::shell::decode(&stderr)
-                );
-                let _ = app.emit("flash://log", text.clone());
-                let tail: Vec<&str> = text.lines().rev().take(40).collect();
-                let mut tail: Vec<&str> = tail.into_iter().collect();
-                tail.reverse();
-                let ok = status.success();
-                break Ok(format!(
-                    "烧录退出码 {}（{}）\n--- 末尾输出 ---\n{}",
-                    status.code().unwrap_or(-1),
-                    if ok { "成功" } else { "失败" },
-                    tail.join("\n")
-                ));
-            }
-            None => {
-                if crate::agent::stop_requested() {
-                    crate::process_guard::terminate_tree(&mut child);
-                    break Err("用户停止了这次烧录（烧录器进程已杀掉）".into());
-                }
-                if start.elapsed() > timeout {
-                    crate::process_guard::terminate_tree(&mut child);
-                    break Err("烧录超过 180s，已中断".into());
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-        }
-    };
-    if let Some(tmp) = jlink_tmp {
-        let _ = std::fs::remove_file(tmp);
-    }
-    res
+    cmd.args(&argv);
+    let result = crate::device_command::run(
+        &mut cmd,
+        "烧录",
+        Duration::from_secs(180),
+        4 * 1024 * 1024,
+        None,
+        crate::agent::stop_requested,
+    );
+    let output = result.inspect_err(|error| {
+        let _ = app.emit("flash://log", error);
+    })?;
+    let text = format!("exit=0\n{}\n{}", output.stdout, output.stderr);
+    let _ = app.emit("flash://log", &text);
+    Ok(format!("烧录工具已正常退出\n{text}"))
 }
 
 /// codex/magic-context 那套"原始记录永不丢，细节按需回查"的出口
@@ -4802,13 +4829,24 @@ fn workspace_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                 let rel = p.as_str().ok_or("paths 里必须是字符串")?;
                 let path = store::resolve_read_path(&ctx.workspace, rel)?;
                 if super::materials::document_path(&path) {
-                    let mut one=args.clone(); one["path"]=json!(rel); one["max_bytes"]=json!(max);
-                    if let Some(obj)=one.as_object_mut(){obj.remove("paths");}
-                    out.push((ctx.host)("document_read",&one,90000)?);
+                    let mut one = args.clone();
+                    one["path"] = json!(rel);
+                    one["max_bytes"] = json!(max);
+                    if let Some(obj) = one.as_object_mut() {
+                        obj.remove("paths");
+                    }
+                    let text = (ctx.host)("document_read", &one, 90_000)?;
+                    out.push(super::cap_tool_result(
+                        ctx.app,
+                        ctx.session,
+                        "document_read",
+                        &ctx.secrets.text(&text),
+                        32_000,
+                    ));
                     continue;
                 }
-                let (cut, total) = read_file_capped(&path, max)
-                    .map_err(|e| format!("读不了 {rel}: {e}"))?;
+                let (cut, total) =
+                    read_file_capped(&path, max).map_err(|e| format!("读不了 {rel}: {e}"))?;
                 let suffix = if total > cut.len() as u64 {
                     format!("\n…(已截断：显示 {} / {} 字节)", cut.len(), total)
                 } else {
@@ -4825,7 +4863,9 @@ fn workspace_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         let max = arg_u64(args, "max_bytes", 65_536).clamp(16,262144) as usize;
         let path = store::resolve_read_path(&ctx.workspace, &rel)?;
         if super::materials::document_path(&path) {
-            return (ctx.host)("document_read",args,90000);
+            let mut request = args.clone();
+            request["max_bytes"] = json!(max);
+            return (ctx.host)("document_read", &request, 90_000);
         }
         if args.get("start_line").is_some() || args.get("end_line").is_some() {
             let from=arg_u64(args,"start_line",1).max(1);
@@ -5144,7 +5184,8 @@ fn search_dir(
         let p = e.path();
         let name = e.file_name().to_string_lossy().to_string();
         if p.is_dir() {
-            if !skip.iter().any(|s| *s == name) {
+            let skill_dir = name == "skills" && dir.ends_with(".kdock");
+            if !skill_dir && !skip.iter().any(|s| *s == name) {
                 search_dir(&p, root, needle, ext, case, max, depth + 1, out);
             }
             continue;

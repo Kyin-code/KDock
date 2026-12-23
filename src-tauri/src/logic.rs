@@ -6,17 +6,17 @@
 //! 代价是机器上得有 sigrok-cli（「环境配置」页可以一键装）。
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+mod operation;
+use operation::Operation;
+use std::process::Command;
 use std::sync::{LazyLock, Mutex};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::env_setup;
-
-static DSVIEW_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// sigrok-cli 可能在的地方（PATH 之外）
 const EXE_EXTRA: &str =
@@ -25,15 +25,24 @@ const EXE_EXTRA: &str =
 /// 前端一次最多拿多少点（8 通道 × 2000 万点 = 160MB 的 bits，已经够狠了）
 const MAX_SAMPLES: u64 = 20_000_000;
 
-/// 设备 id → 总通道数。libsigrok 的 unitsize 按驱动/设备定：
-/// fx2lafw 8ch = 1 字节，16ch = 2 字节；DSLogic / saleae-logic16 恒为 2 字节。
-static DEV_CHANS: LazyLock<Mutex<HashMap<String, usize>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// 只复用成功发现该设备的引擎，避免另一套 CLI 已安装但驱动缺失时选错。
+#[derive(Clone)]
+struct Device {
+    cli: PathBuf,
+    channels: Option<usize>,
+}
+static DEVICES: LazyLock<Mutex<HashMap<String, Device>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// 从 `--show` / `--scan` 的 "… with N channels:" 里拿总通道数
 fn parse_total_channels(text: &str) -> Option<usize> {
     for line in text.lines() {
-        let Some((_, tail)) = line.split_once(" with ") else { continue };
-        let Some((num, _)) = tail.split_once(" channels") else { continue };
+        let Some((_, tail)) = line.split_once(" with ") else {
+            continue;
+        };
+        let Some((num, _)) = tail.split_once(" channels") else {
+            continue;
+        };
         if let Ok(n) = num.trim().parse::<usize>() {
             return Some(n);
         }
@@ -41,18 +50,17 @@ fn parse_total_channels(text: &str) -> Option<usize> {
     None
 }
 
-fn total_channels(cli: &Path, id: &str) -> usize {
-    if let Ok(g) = DEV_CHANS.lock() {
-        if let Some(&n) = g.get(id) {
-            return n;
-        }
+fn total_channels(cli: &Path, id: &str, op: &Operation) -> Result<usize, String> {
+    if let Some(n) = DEVICES
+        .lock()
+        .ok()
+        .and_then(|m| m.get(id).filter(|d| d.cli == cli).and_then(|d| d.channels))
+    {
+        return Ok(n);
     }
-    let (show, _) = run_both(cli, &["-d", id, "--show"]).unwrap_or_default();
-    let n = parse_total_channels(&show).unwrap_or(8);
-    if let Ok(mut g) = DEV_CHANS.lock() {
-        g.insert(id.to_string(), n);
-    }
-    n
+    let (show, _) = run_both(cli, &["-d", id, "--show"], op)?;
+    let n = parse_total_channels(&show).unwrap_or(0);
+    Ok(n)
 }
 
 fn find_cli() -> Option<PathBuf> {
@@ -70,6 +78,15 @@ fn find_dsview_cli() -> Option<PathBuf> {
 }
 
 fn cli_for(device: &str) -> Option<PathBuf> {
+    if let Some(cli) = DEVICES
+        .lock()
+        .ok()
+        .and_then(|m| m.get(device).map(|d| d.cli.clone()))
+    {
+        if cli.is_file() {
+            return Some(cli);
+        }
+    }
     if device.starts_with("dreamsourcelab-dslogic") {
         if let Some(p) = find_dsview_cli() {
             return Some(p);
@@ -78,27 +95,31 @@ fn cli_for(device: &str) -> Option<PathBuf> {
     find_cli().or_else(find_dsview_cli)
 }
 
-fn no_window(c: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：别闪黑框
-    }
+fn run_both(cli: &Path, args: &[&str], op: &Operation) -> Result<(String, String), String> {
+    let output = crate::device_command::run(
+        Command::new(cli).args(args),
+        "sigrok-cli 探测",
+        Duration::from_secs(12),
+        1024 * 1024,
+        None,
+        || op.cancelled(),
+    )?;
+    Ok((output.stdout, output.stderr))
 }
 
-/// 跑一次 sigrok-cli，拿 (stdout, stderr)。stderr 里会有 "sr: …" 这类设备层警告
-/// （典型：LIBUSB_ERROR_ACCESS = 设备被占用 / 需要重新插拔），要原样带回界面。
-fn run_both(cli: &Path, args: &[&str]) -> Result<(String, String), String> {
-    let mut c = Command::new(cli);
-    c.args(args);
-    no_window(&mut c);
-    let out = c.output().map_err(|e| format!("启动 sigrok-cli 失败：{e}"))?;
-    let so = String::from_utf8_lossy(&out.stdout).to_string();
-    let se = String::from_utf8_lossy(&out.stderr).to_string();
-    if !out.status.success() && so.trim().is_empty() && se.trim().is_empty() {
-        return Err(format!("sigrok-cli 退出码 {}", out.status.code().unwrap_or(-1)));
+#[tauri::command]
+pub fn logic_cancel(kind: String, request_id: Option<String>) -> Result<bool, String> {
+    if !matches!(kind.as_str(), "scan" | "capture" | "decode") {
+        return Err("未知逻辑分析任务".into());
     }
-    Ok((so, se))
+    Ok(operation::cancel(
+        &kind,
+        request_id.as_deref().unwrap_or_default(),
+    ))
+}
+
+pub(crate) fn shutdown() {
+    operation::shutdown();
 }
 
 fn parse_hz(num: &str, unit: &str) -> Option<u64> {
@@ -111,7 +132,11 @@ fn parse_hz(num: &str, unit: &str) -> Option<u64> {
         _ => return None,
     };
     let hz = v * m;
-    if hz > 0.0 && hz < 1e12 { Some(hz as u64) } else { None }
+    if hz > 0.0 && hz < 1e12 {
+        Some(hz as u64)
+    } else {
+        None
+    }
 }
 
 /// 解析 `--scan` 的输出：
@@ -123,7 +148,12 @@ fn parse_devices(text: &str) -> Vec<Value> {
         if l.is_empty() || l.starts_with("The following") || l.starts_with("demo -") {
             continue;
         }
-        let Some((id, rest)) = l.split_once(" - ") else { continue };
+        let Some((id, rest)) = l.split_once(" - ") else {
+            continue;
+        };
+        if !device_id(id) {
+            continue;
+        }
         let (name, chans) = match rest.rsplit_once(" with ") {
             Some((nm, tail)) => {
                 let ch: Vec<String> = tail
@@ -157,7 +187,9 @@ fn parse_rates(text: &str) -> Vec<u64> {
             continue;
         }
         let mut it = l.split_whitespace();
-        let (Some(num), Some(unit)) = (it.next(), it.next()) else { break };
+        let (Some(num), Some(unit)) = (it.next(), it.next()) else {
+            break;
+        };
         match parse_hz(num, unit) {
             Some(v) => out.push(v),
             None => break,
@@ -166,163 +198,248 @@ fn parse_rates(text: &str) -> Vec<u64> {
     out
 }
 
-/// 根据设备总通道数、本次启用通道数、请求点数和实际字节数推断每采样字节数（unitsize）。
-/// 关键：16 通道设备只勾 <=8 路时，部分驱动/版本仍按 1 字节/采样输出；此时偶数点数的总字节数
-/// 既能被 1 也能被 2 整除，必须先比对 requested*1 / requested*2，不能只靠取模。
-fn infer_bps(total_chans: usize, enabled_chans: usize, requested: u64, byte_len: usize) -> Result<usize, String> {
-    let default_bps = if total_chans > 8 { 2 } else { 1 };
-    if requested > 0 {
-        let req = requested as usize;
-        if enabled_chans <= 8 && byte_len == req {
-            return Ok(1);
-        }
-        if byte_len == req.saturating_mul(2) {
-            return Ok(2);
-        }
-        if enabled_chans > 8 && byte_len % 2 == 0 {
-            return Ok(2);
-        }
+/// Short reads may be exactly half of a wide capture. Length alone must
+/// never turn such a capture into a full set of single-byte samples.
+fn infer_bps(
+    device: &str,
+    total: usize,
+    channels: &[String],
+    requested: u64,
+    bytes: usize,
+) -> Result<usize, String> {
+    if !(1..=MAX_SAMPLES).contains(&requested)
+        || !(1..=16).contains(&channels.len())
+        || bytes == 0
+        || (total > 0 && channels.len() > total)
+    {
+        return Err("采样长度或通道数异常".into());
     }
-    if byte_len % default_bps == 0 {
-        return Ok(default_bps);
+    let driver = device.split(':').next().unwrap_or("");
+    let width = match driver {
+        "dreamsourcelab-dslogic" | "saleae-logic16" => 2,
+        _ if channels.len() > 8 => 2,
+        "fx2lafw" => {
+            let mut wide = false;
+            for name in channels {
+                let index = name
+                    .trim_start_matches(['D', 'd'])
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&i| i < 16 && (total == 0 || i < total))
+                    .ok_or("FX2 通道序号无效，无法确认采样位宽")?;
+                wide |= index >= 8;
+            }
+            if wide {
+                2
+            } else {
+                1
+            }
+        }
+        _ if (1..=8).contains(&total) => 1,
+        _ if bytes as u64 > requested => 2,
+        _ => return Err("当前驱动的采样位宽不明确，拒绝猜测短采数据".into()),
+    };
+    if bytes % width != 0 || bytes / width > requested as usize {
+        return Err("采样数据不完整或超过请求点数".into());
     }
-    let alt = if default_bps == 1 { 2 } else { 1 };
-    if byte_len % alt == 0 {
-        return Ok(alt);
-    }
-    Err(format!(
-        "返回的数据长度不是 {} 字节/采样的整数倍（{} 字节）",
-        default_bps, byte_len
-    ))
+    Ok(width)
 }
 
-fn devices_blocking() -> Result<Value, String> {
-    let cli = find_cli().or_else(find_dsview_cli).ok_or_else(|| {
-        "没找到 sigrok-cli.exe —— 去「环境配置」页装 sigrok-cli，或者把它的目录加进 PATH。".to_string()
-    })?;
-    let (scan, scan_err) = run_both(&cli, &["--scan"])?;
-    let mut devs = parse_devices(&scan);
-    // DSLogic 只在夜间版 sigrok 里；用独立的 DSView 引擎再扫一遍，老设备列表不受影响。
-    if let Some(dcli) = find_dsview_cli() {
-        if dcli != cli {
-            if let Ok((scan2, _)) = run_both(&dcli, &["--scan"]) {
-                for d in parse_devices(&scan2) {
-                    if !devs.iter().any(|x| x["id"] == d["id"]) {
-                        devs.push(d);
+fn devices_blocking(op: &Operation) -> Result<Value, String> {
+    let mut programs = Vec::new();
+    for cli in [find_cli(), find_dsview_cli()].into_iter().flatten() {
+        if !programs.contains(&cli) {
+            programs.push(cli);
+        }
+    }
+    if programs.is_empty() {
+        return Err("未找到 sigrok-cli，请在环境配置中安装或检查 PATH".into());
+    }
+    let mut devices = Vec::new();
+    let mut warnings = Vec::new();
+    let mut raw = Vec::new();
+    let mut successful = None;
+    let mut available = HashMap::new();
+    let dsview = find_dsview_cli();
+    for cli in programs {
+        op.check()?;
+        match run_both(&cli, &["--scan"], op) {
+            Ok((out, err)) => {
+                successful.get_or_insert_with(|| cli.clone());
+                raw.extend(
+                    out.lines()
+                        .take(8)
+                        .map(|l| l.chars().take(400).collect::<String>()),
+                );
+                if !err.trim().is_empty() {
+                    warnings.push(err.trim().chars().take(1000).collect::<String>());
+                }
+                for d in parse_devices(&out) {
+                    if devices.len() >= 64 {
+                        warnings.push("仅显示前 64 台设备".into());
+                        break;
+                    }
+                    let Some(id) = d["id"].as_str() else { continue };
+                    let prefer =
+                        id.starts_with("dreamsourcelab-dslogic") && dsview.as_ref() == Some(&cli);
+                    if available.contains_key(id) && !prefer {
+                        continue;
+                    }
+                    available.insert(
+                        id.to_owned(),
+                        Device {
+                            cli: cli.clone(),
+                            channels: d["channels"].as_array().map(Vec::len).filter(|n| *n > 0),
+                        },
+                    );
+                    if let Some(old) = devices.iter_mut().find(|x: &&mut Value| x["id"] == d["id"])
+                    {
+                        *old = d;
+                    } else {
+                        devices.push(d);
                     }
                 }
             }
+            Err(e) => warnings.push(e),
         }
     }
-    let mut warnings: Vec<String> = scan_err
-        .lines()
-        .filter(|l| l.trim().starts_with("sr:"))
-        .map(|l| l.trim().to_string())
-        .collect();
-    for d in devs.iter_mut() {
-        let id = d["id"].as_str().unwrap_or("").to_string();
-        if id.is_empty() {
-            continue;
-        }
-        let c = cli_for(&id).unwrap_or_else(|| cli.clone());
-        let mut show = run_both(&c, &["-d", &id, "--show"]).map(|(o, _)| o).unwrap_or_default();
-        let mut rates = parse_rates(&show);
-        if rates.is_empty() {
-            // 刚插上 / 刚启动时设备可能还没稳定，等一下再问一次
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            show = run_both(&c, &["-d", &id, "--show"]).map(|(o, _)| o).unwrap_or_default();
-            rates = parse_rates(&show);
-        }
-        if let Some(n) = parse_total_channels(&show) {
-            if let Ok(mut g) = DEV_CHANS.lock() {
-                g.insert(id.clone(), n);
+    op.check()?;
+    let cli = successful.ok_or_else(|| warnings.join("\n"))?;
+    for d in &mut devices {
+        op.check()?;
+        let id = d["id"].as_str().unwrap_or_default().to_owned();
+        let info = available.get_mut(&id).ok_or("设备未被扫描引擎识别")?;
+        let engine = &info.cli;
+        let mut rates = Vec::new();
+        for attempt in 0..2 {
+            match run_both(engine, &["-d", &id, "--show"], op) {
+                Ok((show, err)) => {
+                    if !err.trim().is_empty() {
+                        warnings.push(err.trim().chars().take(600).collect::<String>());
+                    }
+                    if let Some(n) = parse_total_channels(&show) {
+                        info.channels = Some(n);
+                    }
+                    rates = parse_rates(&show);
+                    if !rates.is_empty() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    warnings.push(format!("{id} {e}"));
+                    break;
+                }
+            }
+            if attempt == 0 {
+                for _ in 0..8 {
+                    op.check()?;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
             }
         }
         d["rates"] = json!(rates);
     }
+    op.check()?;
+    if let Ok(mut old) = DEVICES.lock() {
+        *old = available;
+    }
     warnings.truncate(6);
-    Ok(json!({
-        "cli": cli.to_string_lossy(),
-        "devices": devs,
-        "warnings": warnings,
-        "raw": scan.lines().take(8).collect::<Vec<_>>().join("\n"),
-    }))
+    Ok(
+        json!({"cli":cli.to_string_lossy(),"devices":devices,"warnings":warnings,"raw":raw.join("\n")}),
+    )
+}
+
+fn device_id(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 256
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.:=/+".contains(c))
+}
+
+fn validate_capture(device: &str, rate: u64, n: u64, channels: &[String]) -> Result<(), String> {
+    if !device_id(device) {
+        return Err("设备标识无效，请重新扫描".into());
+    }
+    if rate == 0 || rate > 1_000_000_000_000 {
+        return Err("采样率无效".into());
+    }
+    if !(1..=MAX_SAMPLES).contains(&n) || n.div_ceil(rate) > 600 {
+        return Err("采集需 1 到 20000000 点且不超过 600 秒".into());
+    }
+    if !(1..=16).contains(&channels.len()) {
+        return Err("请选 1 到 16 个通道".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    if channels.iter().any(|name| {
+        name.is_empty()
+            || name.len() > 64
+            || name.starts_with('-')
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+            || !seen.insert(name)
+    }) {
+        return Err("采样通道名称无效或重复".into());
+    }
+    Ok(())
 }
 
 fn capture_blocking(
     app: &tauri::AppHandle,
     device: &str,
     rate: u64,
-    samples: u64,
+    n: u64,
     channels: &[String],
+    op: &Operation,
 ) -> Result<Value, String> {
-    let cli = cli_for(device).ok_or_else(|| {
-        "没找到 sigrok-cli.exe —— 去「环境配置」页装 sigrok-cli，或者把它的目录加进 PATH。".to_string()
-    })?;
-    if device.trim().is_empty() {
-        return Err("没有选设备".into());
-    }
-    if rate == 0 {
-        return Err("采样率不能为 0".into());
-    }
-    if channels.is_empty() {
-        return Err("至少要选一个通道".into());
-    }
-    if channels.len() > 16 {
-        return Err("这一版最多支持 16 个通道".into());
-    }
-    let n = samples.clamp(1, MAX_SAMPLES);
-    let ch = channels.join(",");
-    // libsigrok 的 binary 输出是驱动给的 unitsize：
-    //   fx2lafw 8ch = 1 字节 / 16ch = 2 字节；DSLogic、saleae-logic16 恒为 2 字节。
-    // 先按设备总通道数定，再用实际文件长度兜底（两次采集之间设备换了也不至于解错）。
-    let total = total_channels(&cli, device);
-    let dir = crate::configured_output_subdir(app, "logic")
-        .unwrap_or_else(|| std::env::temp_dir().join("kdock-la"));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("建临时目录失败：{e}"))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let bin = dir.join(format!("cap-{stamp}.bin"));
-    let log = dir.join(format!("cap-{stamp}.log"));
-
-    let mut c = Command::new(&cli);
-    c.args([
-        "-d", device,
-        "-C", &ch,
-        "--config", &format!("samplerate={rate}"),
-        "--samples", &n.to_string(),
-        "-O", "binary",
-        "-o", bin.to_string_lossy().as_ref(),
-    ]);
-    no_window(&mut c);
-    let lf = std::fs::File::create(&log).map_err(|e| format!("建日志失败：{e}"))?;
-    c.stdout(Stdio::from(lf.try_clone().map_err(|e| e.to_string())?));
-    c.stderr(Stdio::from(lf));
-
-    let mut child = crate::process_guard::spawn(&mut c)
-        .map_err(|e| format!("启动采集失败：{e}"))?;
-    let timeout = Duration::from_secs(((n as f64 / rate as f64) + 30.0).min(600.0) as u64 + 1);
-    let t0 = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {}
-            Err(e) => return Err(format!("等待采集进程失败：{e}")),
+    validate_capture(device, rate, n, channels)?;
+    op.check()?;
+    let cli = cli_for(device).ok_or("未找到 sigrok-cli，请检查环境配置")?;
+    let total = total_channels(&cli, device, op)?;
+    let dir = crate::configured_output_subdir(app, "logic").unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let scratch = tempfile::Builder::new()
+        .prefix("kdock-capture-")
+        .tempdir_in(dir)
+        .map_err(|e| e.to_string())?;
+    let bin = scratch.path().join("samples.bin");
+    let mut cmd = Command::new(&cli);
+    cmd.args([
+        "-d",
+        device,
+        "-C",
+        &channels.join(","),
+        "--config",
+        &format!("samplerate={rate}"),
+        "--samples",
+        &n.to_string(),
+        "-O",
+        "binary",
+        "-o",
+    ])
+    .arg(&bin);
+    let out = crate::device_command::run(
+        &mut cmd,
+        "sigrok 采集",
+        Duration::from_secs(n.div_ceil(rate) + 30),
+        512 * 1024,
+        Some((&bin, n * 2)),
+        || op.cancelled(),
+    )?;
+    let logtxt = format!("{}\n{}", out.stderr, out.stdout);
+    let bytes = match std::fs::File::open(&bin) {
+        Ok(file) => {
+            let mut bytes = Vec::new();
+            file.take(n * 2 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| e.to_string())?;
+            bytes
         }
-        if t0.elapsed() > timeout {
-            crate::process_guard::terminate_tree(&mut child);
-            let _ = std::fs::remove_file(&bin);
-            return Err(format!("采集超时（{} 秒）", timeout.as_secs()));
-        }
-        std::thread::sleep(Duration::from_millis(40));
-    }
-
-    let bytes = std::fs::read(&bin).unwrap_or_default();
-    let logtxt = std::fs::read_to_string(&log).unwrap_or_default();
-    let _ = std::fs::remove_file(&bin);
-    let _ = std::fs::remove_file(&log);
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("读取采样失败，{e}")),
+    };
+    op.check()?;
     if bytes.is_empty() {
         let msg = logtxt
             .lines()
@@ -346,7 +463,7 @@ fn capture_blocking(
             format!("没采到数据：{hint}｜{msg}")
         });
     }
-    let bps = infer_bps(total, channels.len(), n, bytes.len())?;
+    let bps = infer_bps(device, total, channels, n, bytes.len())?;
     let got = (bytes.len() / bps) as u64;
     let warning = if got < n {
         Some(format!("设备只采到 {} / {} 点", got, n))
@@ -367,8 +484,9 @@ fn capture_blocking(
 
 /// 列出 sigrok 能看到的设备（含各自通道与支持的采样率）
 #[tauri::command]
-pub async fn logic_devices() -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(devices_blocking)
+pub async fn logic_devices(request_id: Option<String>) -> Result<Value, String> {
+    let op = Operation::begin("scan", request_id)?;
+    tauri::async_runtime::spawn_blocking(move || devices_blocking(&op))
         .await
         .map_err(|e| format!("后台任务失败：{e}"))?
 }
@@ -381,12 +499,14 @@ pub async fn logic_capture(
     rate: u64,
     samples: u64,
     channels: Vec<String>,
+    request_id: Option<String>,
 ) -> Result<Value, String> {
+    let op = Operation::begin("capture", request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        capture_blocking(&app, &device, rate, samples, &channels)
+        capture_blocking(&app, &device, rate, samples, &channels, &op)
     })
-        .await
-        .map_err(|e| format!("后台任务失败：{e}"))?
+    .await
+    .map_err(|e| format!("后台任务失败：{e}"))?
 }
 
 // ── DSView 解码：直接跑 DSView 自带的 Python 解码器 ───────────────────────
@@ -401,21 +521,32 @@ fn dsview_decoders_blocking() -> Vec<Value> {
         .join("libsigrokdecode")
         .join("decoders");
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(&root) else { return out };
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return out;
+    };
     for e in rd.flatten() {
         let pd = e.path().join("pd.py");
-        let Ok(text) = std::fs::read_to_string(&pd) else { continue };
-        let grab = |key: &str| {
-            text.lines()
-                .find_map(|l| {
-                    let l = l.trim();
-                    let rest = l.strip_prefix(key)?.trim_start();
-                    let rest = rest.strip_prefix('=')?.trim();
-                    let v = rest.trim_matches(|c| c == '\'' || c == '"');
-                    (!v.is_empty()).then(|| v.to_string())
-                })
+        if !pd
+            .symlink_metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= 2 * 1024 * 1024)
+        {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&pd) else {
+            continue;
         };
-        let (Some(id), Some(name)) = (grab("id"), grab("name")) else { continue };
+        let grab = |key: &str| {
+            text.lines().find_map(|l| {
+                let l = l.trim();
+                let rest = l.strip_prefix(key)?.trim_start();
+                let rest = rest.strip_prefix('=')?.trim();
+                let v = rest.trim_matches(|c| c == '\'' || c == '"');
+                (!v.is_empty()).then(|| v.to_string())
+            })
+        };
+        let (Some(id), Some(name)) = (grab("id"), grab("name")) else {
+            continue;
+        };
         out.push(json!({
             "id": id,
             "name": name,
@@ -462,77 +593,197 @@ fn vcd_code(idx: usize) -> String {
     }
 }
 
-fn vcd_from_samples(path: &Path, rate: u64, channels: &[String], samples: &[u8], bps: usize) -> Result<(), String> {
-    use std::fmt::Write as _;
-    if rate == 0 || bps == 0 || channels.is_empty() {
-        return Err("采样率 / 通道 / 位宽不合法".into());
+#[cfg(test)]
+fn vcd_from_samples(
+    path: &Path,
+    rate: u64,
+    channels: &[String],
+    samples: &[u8],
+    bps: usize,
+) -> Result<(), String> {
+    write_vcd(path, rate, channels, samples, bps, || false)
+}
+
+fn write_vcd(
+    path: &Path,
+    rate: u64,
+    channels: &[String],
+    samples: &[u8],
+    bps: usize,
+    cancelled: impl Fn() -> bool,
+) -> Result<(), String> {
+    use std::io::{BufWriter, Write};
+    if !(1..=1_000_000_000).contains(&rate)
+        || !matches!(bps, 1 | 2)
+        || channels.is_empty()
+        || channels.len() > bps * 8
+        || samples.is_empty()
+        || samples.len() % bps != 0
+    {
+        return Err("VCD 需要完整采样、1 或 2 字节位宽和 1 Hz 到 1 GHz 的采样率".into());
     }
-    if channels.len() > bps * 8 {
-        return Err(format!(
-            "通道数（{}）超过每采样位宽上限（{}）",
-            channels.len(),
-            bps * 8
-        ));
+    let n = samples.len() / bps;
+    if n > 2_000_000 {
+        return Err("DSView 单次最多解码 2000000 点，请缩小范围".into());
     }
-    let n = (samples.len() / bps).min(2_000_000);
-    if n == 0 {
-        return Err("没有可解码的采样数据".into());
-    }
-    let codes: Vec<String> = (0..channels.len()).map(vcd_code).collect();
-    let mut s = String::with_capacity(n / 4 + 4096);
-    s.push_str("$timescale 1ns $end\n$scope module logic $end\n");
+    let mut names = std::collections::HashSet::new();
+    let mut signals = Vec::new();
     for (i, ch) in channels.iter().enumerate() {
-        let _ = writeln!(s, "$var wire 1 {} {} $end", codes[i], vcd_ident_name(ch, i));
+        if ch.len() > 256 {
+            return Err("通道名过长".into());
+        }
+        let name = vcd_ident_name(ch, i);
+        if !names.insert(name.clone()) {
+            return Err("清洗后的 VCD 通道名重复".into());
+        }
+        signals.push((vcd_code(i), name));
     }
-    s.push_str("$upscope $end\n$enddefinitions $end\n#0\n$dumpvars\n");
-    let bit = |i: usize, c: usize| -> u8 {
-        let byte = samples[i * bps + c / 8];
-        (byte >> (c % 8)) & 1
+    if cancelled() {
+        return Err("解码已取消".into());
+    }
+    let file = std::fs::File::create_new(path).map_err(|e| format!("创建 VCD 失败，{e}"))?;
+    let mut sink = BufWriter::new(file);
+    let mut emit = || -> std::io::Result<()> {
+        writeln!(sink, "$timescale 1ns $end\n$scope module logic $end")?;
+        for (code, name) in &signals {
+            writeln!(sink, "$var wire 1 {code} {name} $end")?;
+        }
+        writeln!(sink, "$upscope $end\n$enddefinitions $end\n#0\n$dumpvars")?;
+        let value =
+            |chunk: &[u8]| u16::from_le_bytes([chunk[0], chunk.get(1).copied().unwrap_or(0)]);
+        let mask = ((1u32 << signals.len()) - 1) as u16;
+        let mut previous = value(&samples[..bps]) & mask;
+        for (i, (code, _)) in signals.iter().enumerate() {
+            writeln!(sink, "{}{code}", (previous >> i) & 1)?;
+        }
+        writeln!(sink, "$end")?;
+        for (i, chunk) in samples.chunks_exact(bps).enumerate().skip(1) {
+            if i % 4096 == 0 && cancelled() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "VCD 转换已取消",
+                ));
+            }
+            let bits = value(chunk) & mask;
+            let mut changed = previous ^ bits;
+            if changed == 0 {
+                continue;
+            }
+            writeln!(sink, "#{}", i as u64 * 1_000_000_000 / rate)?;
+            while changed != 0 {
+                let c = changed.trailing_zeros() as usize;
+                writeln!(sink, "{}{}", (bits >> c) & 1, signals[c].0)?;
+                changed &= changed - 1;
+            }
+            previous = bits;
+        }
+        writeln!(sink, "#{}", n as u64 * 1_000_000_000 / rate)?;
+        sink.flush()
     };
-    for c in 0..channels.len() {
-        let _ = writeln!(s, "{}{}", bit(0, c), codes[c]);
-    }
-    s.push_str("$end\n");
-    let mut prev: Vec<u8> = (0..channels.len()).map(|c| bit(0, c)).collect();
-    let mut last_t: u64 = 0;
-    for i in 1..n {
-        let mut changed: Vec<(usize, u8)> = Vec::new();
-        for c in 0..channels.len() {
-            let v = bit(i, c);
-            if v != prev[c] {
-                prev[c] = v;
-                changed.push((c, v));
-            }
-        }
-        if !changed.is_empty() {
-            let t = (i as u128 * 1_000_000_000u128 / rate as u128) as u64;
-            if t > last_t {
-                let _ = writeln!(s, "#{t}");
-                last_t = t;
-            }
-            for (c, v) in changed {
-                let _ = writeln!(s, "{v}{}", codes[c]);
-            }
-        }
-    }
-    let end_t = (n as u128 * 1_000_000_000u128 / rate as u128) as u64;
-    if end_t > last_t {
-        let _ = writeln!(s, "#{end_t}");
-    }
-    std::fs::write(path, s).map_err(|e| e.to_string())
+    emit().map_err(|e| e.to_string())
 }
 
-struct TempCleanup(Vec<PathBuf>);
-impl Drop for TempCleanup {
-    fn drop(&mut self) {
-        for p in &self.0 {
-            let _ = std::fs::remove_file(p);
+fn decoder_spec(decoder: &str, params: &str) -> Result<String, String> {
+    let valid = |id: &str| {
+        !id.is_empty()
+            && id.len() <= 128
+            && !id.starts_with('-')
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+    };
+    if !valid(decoder) || params.len() > 4096 {
+        return Err("解码器标识或参数长度无效".into());
+    }
+    let mut spec = decoder.to_owned();
+    if params.trim().is_empty() {
+        return Ok(spec);
+    }
+    let mut keys = std::collections::HashSet::new();
+    for item in params.split([',', ':']) {
+        let (key, value) = item.trim().split_once('=').ok_or("解码参数应为 键=值")?;
+        let (key, value) = (key.trim(), value.trim());
+        if !valid(key)
+            || !keys.insert(key)
+            || value.is_empty()
+            || value.chars().any(char::is_control)
+        {
+            return Err("解码参数无效或重复".into());
         }
+        spec.push_str(&format!(":{key}={value}"));
+    }
+    Ok(spec)
+}
+
+// VCD is emitted in 1 ns ticks. The decoder reports input ticks after
+// downsampling, not indices in KDock's original sample array.
+struct SampleAxis {
+    rate: u64,
+    stride: u64,
+    ticks: u64,
+    samples: u64,
+}
+impl SampleAxis {
+    fn new(rate: u64, n: usize) -> Self {
+        // Called only after write_vcd has validated the rate, width and length.
+        let stride = if 1_000_000_000 % rate == 0 {
+            1_000_000_000 / rate
+        } else {
+            (1_000_000_000 / (8 * rate)).max(1)
+        };
+        let samples = n as u64;
+        let ticks = samples * 1_000_000_000 / rate / stride;
+        Self {
+            rate,
+            stride,
+            ticks,
+            samples,
+        }
+    }
+    fn index(&self, tick: u64) -> Result<u64, String> {
+        if tick >= self.ticks {
+            return Err("解码标注超过实际采样区间".into());
+        }
+        let value = ((tick + 1) * self.stride * self.rate - 1) / 1_000_000_000;
+        if value >= self.samples {
+            return Err("解码标注超过实际采样点数".into());
+        }
+        Ok(value)
     }
 }
 
-/// 用 DSView 解码器解一段原始采样（最多 2M 点）。params 是 CLI 形式的
-/// `rxtx=D0,baudrate=115200`，原样交给 DSView 解码器。
+fn annotations(out: &str, axis: &SampleAxis) -> Result<Vec<Value>, String> {
+    let mut items = Vec::new();
+    for line in out.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((range, rest)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Some((a, b)) = range.trim_end_matches(':').split_once('-') else {
+            continue;
+        };
+        let (Ok(start), Ok(end)) = (a.parse::<u64>(), b.parse::<u64>()) else {
+            continue;
+        };
+        if start > end {
+            return Err("解码输出的采样区间倒置".into());
+        }
+        let (start, end) = (axis.index(start)?, axis.index(end)?);
+        let text = rest.split_once(": ").map(|(_, t)| t).unwrap_or(rest).trim();
+        if items.len() >= 100_000 || text.len() > 8192 {
+            return Err("解码标注过多或过长，请缩小采样范围".into());
+        }
+        items.push(json!({"start":start,"end":end,"text":text}));
+    }
+    if items.is_empty() && !out.trim().is_empty() {
+        return Err("无法识别解码器的采样编号输出".into());
+    }
+    Ok(items)
+}
+
 #[tauri::command]
 pub async fn dsview_decode(
     rate: u64,
@@ -541,64 +792,42 @@ pub async fn dsview_decode(
     bps: usize,
     decoder: String,
     params: String,
+    request_id: Option<String>,
 ) -> Result<Value, String> {
+    let op = Operation::begin("decode", request_id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        let cli = find_dsview_cli().ok_or_else(|| "先装「DSView 解码引擎」".to_string())?;
-        let seq = DSVIEW_SEQ.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
-        let tmp = std::env::temp_dir().join(format!("kdock_dsview_{pid}_{seq}.vcd"));
-        let tmp_out = std::env::temp_dir().join(format!("kdock_dsview_{pid}_{seq}.out"));
-        let tmp_err = std::env::temp_dir().join(format!("kdock_dsview_{pid}_{seq}.err"));
-        let _cleanup = TempCleanup(vec![tmp.clone(), tmp_out.clone(), tmp_err.clone()]);
-        vcd_from_samples(&tmp, rate, &channels, &samples, bps)?;
-        let mut spec = decoder.clone();
-        if !params.trim().is_empty() {
-            spec.push(':');
-            spec.push_str(params.trim());
-        }
-        let mut c = Command::new(&cli);
-        c.args([
-            "-i", &tmp.to_string_lossy(), "-I", "vcd",
-            "-P", &spec, "-A", &decoder, "--protocol-decoder-samplenum",
+        let spec = decoder_spec(&decoder, &params)?;
+        let cli = find_dsview_cli().ok_or("先装「DSView 解码引擎」")?;
+        let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let path = scratch.path().join("samples.vcd");
+        write_vcd(&path, rate, &channels, &samples, bps, || op.cancelled())?;
+        let axis = SampleAxis::new(rate, samples.len() / bps);
+        let format = format!("vcd:skip=0:downsample={}", axis.stride);
+        let mut cmd = Command::new(cli);
+        cmd.arg("-i").arg(&path).args([
+            "-I",
+            &format,
+            "-P",
+            &spec,
+            "-A",
+            &decoder,
+            "--protocol-decoder-samplenum",
         ]);
-        no_window(&mut c);
-        let of = std::fs::File::create(&tmp_out).map_err(|e| format!("建临时输出失败：{e}"))?;
-        let ef = std::fs::File::create(&tmp_err).map_err(|e| format!("建临时日志失败：{e}"))?;
-        c.stdout(Stdio::from(of));
-        c.stderr(Stdio::from(ef));
-        let mut child = crate::process_guard::spawn(&mut c)
-            .map_err(|e| format!("启动 DSView 解码失败：{e}"))?;
-        let timeout = Duration::from_secs(60);
-        let t0 = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(st)) => break st,
-                Ok(None) => {}
-                Err(e) => return Err(format!("等待 DSView 解码进程失败：{e}")),
-            }
-            if t0.elapsed() > timeout {
-                crate::process_guard::terminate_tree(&mut child);
-                return Err("DSView 解码超时（60 秒）".into());
-            }
-            std::thread::sleep(Duration::from_millis(30));
-        };
-        let out = std::fs::read_to_string(&tmp_out).unwrap_or_default();
-        let err = std::fs::read_to_string(&tmp_err).unwrap_or_default();
-        if !status.success() && out.trim().is_empty() && err.trim().is_empty() {
-            return Err(format!("sigrok-cli 退出码 {}", status.code().unwrap_or(-1)));
-        }
-        let mut items = Vec::new();
-        for line in out.lines() {
-            let Some((range, rest)) = line.split_once(' ') else { continue };
-            let Some((a, b)) = range.split_once('-') else { continue };
-            let (Ok(start), Ok(end)) = (a.trim().parse::<u64>(), b.trim().parse::<u64>()) else { continue };
-            let text = rest.split_once(": ").map(|(_, t)| t).unwrap_or(rest).trim();
-            items.push(json!({ "start": start, "end": end, "text": text }));
-        }
-        Ok(json!({ "decoder": decoder, "items": items, "log": err.lines().take(6).collect::<Vec<_>>().join("\n") }))
+        let output = crate::device_command::run(
+            &mut cmd,
+            "DSView 解码",
+            Duration::from_secs(60),
+            8 * 1024 * 1024,
+            None,
+            || op.cancelled(),
+        )?;
+        let items = annotations(&output.stdout, &axis)?;
+        op.check()?;
+        let log = output.stderr.lines().take(6).collect::<Vec<_>>().join("\n");
+        Ok(json!({"decoder":decoder,"items":items,"log":log}))
     })
     .await
-    .map_err(|e| format!("后台任务失败：{e}"))?
+    .map_err(|e| format!("后台任务失败，{e}"))?
 }
 
 #[cfg(test)]
@@ -636,33 +865,40 @@ Supported configuration options across all channel groups:
     captureratio: 0 (current)
 ";
         assert_eq!(parse_total_channels(show), Some(16));
-        assert_eq!(parse_rates(show), vec![20_000, 100_000, 1_000_000, 24_000_000]);
+        assert_eq!(
+            parse_rates(show),
+            vec![20_000, 100_000, 1_000_000, 24_000_000]
+        );
     }
 
     #[test]
-    fn infer_bps_detects_1byte_pack_on_16ch_device_with_subset_channels() {
-        // 16ch device, only 4 channels enabled, 200_000 samples requested, driver emitted 1 byte/sample:
-        // 200_000 is divisible by both 1 and 2, so naive modulo-2 fails; infer_bps must pick 1!
-        assert_eq!(infer_bps(16, 4, 200_000, 200_000).unwrap(), 1);
-        // Same device emitting full 2 bytes/sample:
-        assert_eq!(infer_bps(16, 4, 200_000, 400_000).unwrap(), 2);
-        // 16ch device with 12 enabled channels:
-        assert_eq!(infer_bps(16, 12, 200_000, 400_000).unwrap(), 2);
-        // 8ch device with partial capture (short read):
-        assert_eq!(infer_bps(8, 8, 200_000, 123_455).unwrap(), 1);
-        // Invalid odd length on 16ch capture when 12 channels enabled:
-        assert_eq!(infer_bps(16, 12, 100, 199).unwrap(), 1);
+    fn infer_bps_uses_the_driver_even_for_short_captures() {
+        let low = vec!["D0".into(), "D1".into()];
+        let high = vec!["D9".into()];
+        let wide = (0..12).map(|i| format!("D{i}")).collect::<Vec<_>>();
+        assert_eq!(infer_bps("fx2lafw", 16, &low, 200000, 200000).unwrap(), 1);
+        assert_eq!(infer_bps("fx2lafw", 16, &high, 200000, 200000).unwrap(), 2);
+        assert_eq!(infer_bps("fx2lafw", 16, &wide, 200000, 400000).unwrap(), 2);
+        assert_eq!(infer_bps("fx2lafw", 8, &low, 200000, 123455).unwrap(), 1);
+        assert!(infer_bps("fx2lafw", 16, &wide, 100, 199).is_err());
+        assert_eq!(
+            infer_bps("dreamsourcelab-dslogic:conn=1.8", 16, &low, 100, 100).unwrap(),
+            2
+        );
+        assert_eq!(infer_bps("saleae-logic16", 16, &low, 100, 40).unwrap(), 2);
+        assert!(infer_bps("unknown", 16, &low, 100, 100).is_err());
+        assert!(infer_bps("unknown", 0, &low, 100, 50).is_err());
     }
 
     #[test]
     fn vcd_from_samples_sanitizes_names_and_groups_simultaneous_edges() {
-        let tmp = std::env::temp_dir().join(format!(
-            "kdock_logic_test_{}_{}.vcd",
-            std::process::id(),
-            DSVIEW_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _cleanup = TempCleanup(vec![tmp.clone()]);
-        let channels = vec!["CH0 UART".to_string(), "CH1 PWM".to_string(), "  ".to_string()];
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("changes.vcd");
+        let channels = vec![
+            "CH0 UART".to_string(),
+            "CH1 PWM".to_string(),
+            "  ".to_string(),
+        ];
         // 4 samples at 1 MHz (1000ns per sample):
         // sample 0: 0b001 (CH0=1, CH1=0, CH2=0)
         // sample 1: 0b001 (no change)
@@ -671,13 +907,32 @@ Supported configuration options across all channel groups:
         let samples = vec![0b001u8, 0b001, 0b110, 0b110];
         vcd_from_samples(&tmp, 1_000_000, &channels, &samples, 1).unwrap();
         let text = std::fs::read_to_string(&tmp).unwrap();
-        assert!(text.contains("$var wire 1 ! CH0_UART $end"), "spaces must be sanitized: {text}");
-        assert!(text.contains("$var wire 1 \" CH1_PWM $end"), "spaces must be sanitized: {text}");
-        assert!(text.contains("$var wire 1 # CH2 $end"), "blank name must fallback: {text}");
-        assert!(text.contains("#0\n$dumpvars\n1!\n0\"\n0#\n$end\n"), "initial dumpvars missing: {text}");
+        assert!(
+            text.contains("$var wire 1 ! CH0_UART $end"),
+            "spaces must be sanitized: {text}"
+        );
+        assert!(
+            text.contains("$var wire 1 \" CH1_PWM $end"),
+            "spaces must be sanitized: {text}"
+        );
+        assert!(
+            text.contains("$var wire 1 # CH2 $end"),
+            "blank name must fallback: {text}"
+        );
+        assert!(
+            text.contains("#0\n$dumpvars\n1!\n0\"\n0#\n$end\n"),
+            "initial dumpvars missing: {text}"
+        );
         // Simultaneous changes at t=2000ns must share ONE #2000 timestamp!
-        assert_eq!(text.matches("#2000\n").count(), 1, "duplicate #2000 timestamp: {text}");
-        assert!(text.contains("#2000\n0!\n1\"\n1#\n"), "simultaneous transitions not grouped: {text}");
+        assert_eq!(
+            text.matches("#2000\n").count(),
+            1,
+            "duplicate #2000 timestamp: {text}"
+        );
+        assert!(
+            text.contains("#2000\n0!\n1\"\n1#\n"),
+            "simultaneous transitions not grouped: {text}"
+        );
         assert!(text.ends_with("#4000\n"), "end timestamp missing: {text}");
     }
 
@@ -689,5 +944,67 @@ Supported configuration options across all channel groups:
         assert!(vcd_from_samples(&tmp, 1_000_000, &["D0".into()], &[], 1).is_err());
         let nine: Vec<String> = (0..9).map(|i| format!("D{i}")).collect();
         assert!(vcd_from_samples(&tmp, 1_000_000, &nine, &[0, 0], 1).is_err());
+    }
+
+    #[test]
+    fn capture_rejects_flag_injection_duplicates_zero_and_truncated_samples() {
+        let channels = vec!["D0".into(), "D1".into()];
+        assert!(validate_capture("fx2lafw:conn=1.2", 24_000_000, 500, &channels).is_ok());
+        for id in ["--scan", "", "x\n-y"] {
+            assert!(validate_capture(id, 100, 10, &channels).is_err());
+        }
+        for n in [0, MAX_SAMPLES + 1] {
+            assert!(validate_capture("fx2lafw", 100, n, &channels).is_err());
+        }
+        for invalid in [vec!["D0".into(), "D0".into()], vec!["D1,D2".into()]] {
+            assert!(validate_capture("fx2lafw", 100, 50, &invalid).is_err());
+        }
+        assert!(infer_bps("saleae-logic16", 16, &channels, 10, 19).is_err());
+        assert!(infer_bps("fx2lafw", 8, &channels, 10, 22).is_err());
+    }
+
+    #[test]
+    fn vcd_rejects_partial_words_duplicate_signals_and_excess_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("test.vcd");
+        let ch = vec!["D0".into()];
+        assert!(vcd_from_samples(&p, 1, &ch, &[1, 0, 0], 2).is_err());
+        assert!(vcd_from_samples(&p, 1, &ch, &[1], usize::MAX).is_err());
+        assert!(vcd_from_samples(&p, 1, &["a b".into(), "a$b".into()], &[1], 1).is_err());
+        assert!(vcd_from_samples(&p, 1, &ch, &vec![0; 2_000_001], 1).is_err());
+        assert!(write_vcd(&p, 1, &ch, &[0], 1, || true).is_err());
+        assert!(!p.exists());
+    }
+
+    #[test]
+    fn protocol_decoder_has_one_decoder_and_valid_sample_ranges() {
+        assert_eq!(
+            decoder_spec("uart", "rx=D0, baudrate=115200").unwrap(),
+            "uart:rx=D0:baudrate=115200"
+        );
+        assert!(decoder_spec("uart,spi", "").is_err());
+        assert!(decoder_spec("uart", "rx=D0:rx=D3").is_err());
+        let axis = SampleAxis::new(1_000_000, 13);
+        assert_eq!(
+            annotations("0-12: uart-1: A\n", &axis).unwrap()[0]["text"],
+            "A"
+        );
+        assert!(annotations("12-0 uart: invalid", &axis).is_err());
+        assert!(annotations("0-13 uart: invalid", &axis).is_err());
+        assert!(annotations("0-18446744073709551615 uart: invalid", &axis).is_err());
+        assert!(annotations("unexpected diagnostic", &axis).is_err());
+        assert!(annotations("", &axis).unwrap().is_empty());
+    }
+
+    #[test]
+    fn vcd_decoder_ticks_map_back_to_sample_indices() {
+        for rate in [1, 100_000, 24_000_000, 800_000_000, 1_000_000_000] {
+            let axis = SampleAxis::new(rate, 100);
+            for i in 0..100 {
+                let t = i * 1_000_000_000 / rate / axis.stride;
+                assert_eq!(axis.index(t).unwrap(), i);
+            }
+            assert!(axis.index(axis.ticks).is_err());
+        }
     }
 }

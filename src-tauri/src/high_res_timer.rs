@@ -321,7 +321,7 @@ impl Drop for Timers {
     }
 }
 
-fn require_bounded_write(conn: &super::Conn) -> Result<(), String> {
+pub(super) fn require_bounded_write(conn: &super::Conn) -> Result<(), String> {
     use super::Conn;
     let limit = Duration::from_secs(5);
     match conn {
@@ -438,7 +438,9 @@ impl Sequence {
         if let Some(bytes) = received {
             s.rx_bytes = bytes;
         }
-        s.status = if self.clock.cancelled() {
+        // Weak::upgrade already fails when the last Arc enters Drop, before
+        // Timers::drop can publish cancellation to this thread.
+        s.status = if self.clock.cancelled() || self.pool.strong_count() == 0 {
             "stopped"
         } else if let Err(e) = result {
             s.error = Some(e);
@@ -515,10 +517,6 @@ fn start_with_writer(
         {
             return Err("定时发送目标已断开或已变化，请重新确认".into());
         }
-        {
-            let link = state.link.lock().map_err(|_| "连接不可用")?;
-            require_bounded_write(link.as_ref().ok_or("定时发送目标已断开")?)?;
-        }
         let rx_start = state.counters.lock().map_err(|_| "连接计数不可用")?.1;
         let slots = pool.slots.lock().map_err(|_| "槽位不可用")?;
         if pool.active_id() != slot_id
@@ -529,6 +527,12 @@ fn start_with_writer(
         let mut guard = state.timed_send.0.lock().map_err(|_| "定时器状态不可用")?;
         if guard.as_ref().is_some_and(|c| c.clock.is_some()) {
             return Err("本槽位已有定时任务运行中".into());
+        }
+        // Socket timeout options are shared with every cloned writer. Only
+        // change them once the slot and run have passed admission checks.
+        {
+            let link = state.link.lock().map_err(|_| "连接不可用")?;
+            require_bounded_write(link.as_ref().ok_or("定时发送目标已断开")?)?;
         }
         *guard = Some(Current {
             snapshot: initial.clone(),
@@ -547,6 +551,9 @@ fn start_with_writer(
         .name(format!("timed-send-{slot_id}"))
         .spawn(move || {
             let report = |s| {
+                let Some(_owner) = sequence.pool.upgrade() else {
+                    return;
+                };
                 if !exiting.load(Ordering::Acquire) {
                     emit(s);
                 }
@@ -924,5 +931,60 @@ mod tests {
         assert!(rx.recv_timeout(Duration::from_secs(1)).is_err());
         assert!(weak.upgrade().is_none());
         assert_eq!(slot.timed_send.snapshot().unwrap().status, "stopped");
+    }
+
+    #[test]
+    fn rejected_requests_do_not_change_shared_write_timeout() {
+        let (pool, slot, _peer) = connection();
+        let timeout = |clear| {
+            let link = slot.link.lock().unwrap();
+            let Some(Conn::Tcp(socket)) = link.as_ref() else {
+                unreachable!()
+            };
+            if clear {
+                socket.set_write_timeout(None).unwrap();
+            }
+            socket.write_timeout().unwrap()
+        };
+        assert_eq!(timeout(true), None);
+        pool.activate(2);
+        assert!(start(
+            pool.clone(),
+            1,
+            slot.connection_id(),
+            vec![step("41", 1000)],
+            1,
+            |_| {}
+        )
+        .is_err());
+        assert_eq!(timeout(false), None);
+        pool.activate(1);
+        let (tx, rx) = channel();
+        let run = start(
+            pool.clone(),
+            1,
+            slot.connection_id(),
+            vec![step("41", 60_000)],
+            0,
+            move |s| {
+                let _ = tx.send(s);
+            },
+        )
+        .unwrap();
+        assert_eq!(rx.recv_timeout(LIMIT).unwrap().sent, 1);
+        assert_eq!(timeout(false), Some(Duration::from_secs(5)));
+        assert_eq!(timeout(true), None);
+        assert!(start(
+            pool.clone(),
+            1,
+            slot.connection_id(),
+            vec![step("42", 1)],
+            1,
+            |_| {}
+        )
+        .is_err());
+        assert_eq!(timeout(false), None);
+        slot.timed_send.stop(&run.run_id).unwrap();
+        assert_eq!(rx.recv_timeout(LIMIT).unwrap().status, "stopped");
     }
 }
