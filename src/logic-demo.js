@@ -165,9 +165,28 @@ export const SCENARIOS = {
 export function scenarioList() {
   return Object.keys(SCENARIOS).map((k) => ({ id: k, label: SCENARIOS[k].label }));
 }
-export function buildScenario(id) {
-  const s = SCENARIOS[id] || SCENARIOS[Object.keys(SCENARIOS)[0]];
-  return s ? s.build() : null;
+export function buildScenario(id, { glitchEvery = 0, jitter = 0, trimEnd = 0 } = {}) {
+  const scenario = (Object.hasOwn(SCENARIOS, id) ? SCENARIOS[id] : SCENARIOS.bus).build();
+  if (!glitchEvery && !jitter && !trimEnd) return scenario;
+  const every = Math.max(0, Math.floor(Number(glitchEvery) || 0));
+  const shift = Math.max(0, Math.min(8, Math.floor(Number(jitter) || 0)));
+  const trim = Math.max(0, Math.floor(Number(trimEnd) || 0));
+  // Repeatable fault injection, with the original sample clock and channel alignment.
+  scenario.chans.forEach((channel, k) => {
+    const raw = channel.bits;
+    const bits = raw.slice(0, Math.max(0, raw.length - trim));
+    if (shift) {
+      for (let i = 1; i < bits.length; i++) {
+        if (raw[i] === raw[i - 1]) continue;
+        const delta = (i + k) % (2 * shift + 1) - shift;
+        if (delta < 0) bits.fill(raw[i], Math.max(0, i + delta), i);
+        if (delta > 0) bits.fill(raw[i - 1], i, Math.min(i + delta, bits.length));
+      }
+    }
+    if (every > 1) for (let i = every - 1; i < bits.length; i += every) bits[i] ^= 1;
+    channel.bits = bits;
+  });
+  return scenario;
 }
 /* ---------- 场景 2 要用的编码：CAN / JTAG / I2S / PS/2 ---------- */
 

@@ -92,6 +92,14 @@ test("first-load cancellation, slow gap crossing, card hover and Escape", async 
     open() {}, hideTooltip() {}, shortcut: () => "F1", scale: () => 1, english: () => true,
   });
   const card = children[0];
+  handlers.pointerover({ target: label, pointerType: "touch" });
+  handlers.pointerover({ target: label, buttons: 1 });
+  handlers.pointerover({ target: label, isPrimary: false });
+  assert.equal(timers.size, 0);
+  const error = new FakeNode();
+  error.closest = selector => selector.includes(".kdn-error") ? error : null;
+  handlers.pointerover({ target: error });
+  assert.equal(error.style.userSelect, "text");
   handlers.pointerover({ target: label });
   const first = fire(600);
   handlers.pointerout({ target: label });
@@ -101,6 +109,9 @@ test("first-load cancellation, slow gap crossing, card hover and Escape", async 
   await fire(600);
   assert.equal(card.hidden, false);
   assert.equal(context.topic(), "help-transfer-start");
+  handlers.pointerdown({ target: card, preventDefault() { assert.fail("Selection should be possible"); } });
+  handlers.keydown({ key: "Escape", isComposing: true });
+  assert.equal(card.hidden, false);
   handlers.pointerout({ target: label });
   const previous = sequence;
   const gap = card.getBoundingClientRect().right + 5;

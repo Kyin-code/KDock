@@ -1,3 +1,49 @@
+const queryTerms = query => [...new Set(String(query ?? "").trim().toLowerCase().split(/\s+/).filter(Boolean))];
+
+export function helpMatches(text, query) {
+  const haystack = String(text).toLowerCase();
+  return queryTerms(query).every(word => haystack.includes(word));
+}
+
+export function highlightHelp(root, query) {
+  if (!root) return;
+  const doc = root.ownerDocument;
+  for (const hit of root.querySelectorAll("mark[data-help-hit]")) {
+    const parent = hit.parentNode;
+    hit.replaceWith(doc.createTextNode(hit.textContent));
+    parent.normalize();
+  }
+  const terms = queryTerms(query).filter(word => word.length <= 128).slice(0, 12);
+  if (!terms.length) return;
+  const escaped = terms.sort((a, b) => b.length - a.length).map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp(escaped.join("|"), "giu");
+  const walker = doc.createTreeWalker(root, 4); // SHOW_TEXT
+  const nodes = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  let remaining = 500;
+  for (const node of nodes) {
+    const text = node.nodeValue;
+    const content = doc.createDocumentFragment();
+    let end = 0;
+    for (const hit of text.matchAll(pattern)) {
+      content.append(text.slice(end, hit.index));
+      const mark = doc.createElement("mark");
+      mark.dataset.helpHit = "";
+      mark.textContent = hit[0];
+      mark.style.background = "hsl(var(--warning) / 0.32)";
+      mark.style.color = "inherit";
+      content.append(mark);
+      end = hit.index + hit[0].length;
+      if (--remaining === 0) break;
+    }
+    if (end) {
+      content.append(text.slice(end));
+      node.replaceWith(content);
+    }
+    if (!remaining) break;
+  }
+}
+
 /** Page-oriented help renderer. Loaded with the help content, not in the
  *  initial app bundle. */
 export function createHelpRenderer({
@@ -44,7 +90,7 @@ export function createHelpRenderer({
     const wanted = normalize(query);
     let visible = 0;
     for (const button of nav.querySelectorAll(".helppagebtn")) {
-      const match = !wanted || (button.dataset.search || "").includes(wanted);
+      const match = !wanted || helpMatches(button.dataset.search || "", wanted);
       button.hidden = !match;
       if (match) visible += 1;
     }
@@ -54,6 +100,8 @@ export function createHelpRenderer({
     }
     const empty = $("help-nav-empty");
     if (empty) empty.hidden = visible !== 0;
+    highlightHelp(nav, wanted);
+    highlightHelp($("help-body"), wanted);
   };
 
   const renderNav = (nav, activeGroup = "") => {
@@ -263,9 +311,11 @@ export function createHelpRenderer({
       setTimeout(() => target.classList.remove("target"), 900);
     };
 
-    if (group.items.length >= 4) {
+    if (group.items.length >= 2) {
       const toc = doc.createElement("div");
       toc.className = "helptoc";
+      toc.setAttribute("role", "navigation");
+      toc.setAttribute("aria-label", lang() === "en" ? "On this page" : "页内目录");
       group.items.forEach((item, itemIndex) => {
         const chip = doc.createElement("button");
         chip.type = "button";
@@ -293,10 +343,16 @@ export function createHelpRenderer({
       const content = doc.createElement("div");
       content.className = "helpitem-body";
       renderText(item, content);
+      for (const block of content.querySelectorAll(".helpsub")) {
+        if (!/^(排障速查|Troubleshooting)$/.test(block.querySelector("h4")?.textContent || "")) continue;
+        block.style.borderInlineStart = "3px solid hsl(var(--warning))";
+        block.style.paddingInlineStart = "12px";
+      }
       section.append(head, content);
       body.appendChild(section);
     });
     updatePager(safeIndex);
+    highlightHelp(body, $("help-search")?.value || "");
 
     if (scrollHost) scrollHost.scrollTop = 0;
     let resolvedAnchor = anchorId;
@@ -305,7 +361,7 @@ export function createHelpRenderer({
       const q = normalize($("help-search")?.value || "");
       if (q) {
         const matched = group.items.find((item) =>
-          [item.title, titleOf(item), item.zh, item.en].join(" ").toLocaleLowerCase().includes(q),
+          helpMatches([item.title, titleOf(item), item.zh, item.en].join(" "), q),
         );
         if (matched && matched.id !== group.items[0]?.id) {
           resolvedAnchor = matched.id;

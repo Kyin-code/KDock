@@ -2,6 +2,31 @@
  * 内嵌调试（GDB/MI + GDB Server）懒加载模块。
  * 事件监听就绪前禁用启动按钮，并在单路注册失败时支持幂等重试。
  */
+export function debugArguments(value) {
+  const text = String(value ?? "");
+  if (/[\r\n\0]/.test(text) || (text.match(/"/g) || []).length % 2) throw new Error("GDB · invalid argument quoting");
+  return (text.match(/(?:[^"\s]+|"[^"]*")+/g) || []).map(arg => arg.replaceAll('"', ""));
+}
+
+export function firmwareCommands(value) {
+  const path = String(value ?? "").trim().replaceAll("\\", "/");
+  if (!/\.(elf|axf|out)$/i.test(path) || /[\r\n\0"]/.test(path) || path.startsWith("-")) {
+    throw new Error("ELF / AXF / OUT");
+  }
+  // Never fall back to the previously loaded executable when switching files.
+  return [`-file-exec-and-symbols "${path}"`, `load "${path}"`];
+}
+
+export function orderDebugSections(pane) {
+  const title = id => pane?.querySelector(`[data-help-topic="help-debug-${id}"]`);
+  const gdb = title("gdb"), server = title("server"), elf = title("firmware");
+  if (!server || !gdb || !elf || server.parentElement !== pane || gdb.parentElement !== pane) return;
+  const nodes = Array.from(pane.children);
+  if (nodes.indexOf(gdb) < nodes.indexOf(server) && nodes.indexOf(server) < nodes.indexOf(elf)) {
+    for (const node of nodes.slice(nodes.indexOf(server), nodes.indexOf(elf))) pane.insertBefore(node, gdb);
+  }
+}
+
 export function createDebugPage({
   $,
   invoke,
@@ -67,10 +92,14 @@ export function createDebugPage({
     o.scrollTop = o.scrollHeight;
   }
 
+  const starting = new Set();
+  let dbgStarted = false, loading = false, runningNow = false, session = 0, stopping = false;
+  const ready = () => dbgStarted && !stopping && !starting.has("dbg-gdb-start");
   const syncStartAvailability = () => {
     for (const id of ["dbg-gdb-start", "dbg-server-start"]) {
       const btn = $(id);
-      if (btn) btn.disabled = !listenersReady;
+      if (btn) btn.disabled = !listenersReady || starting.has(id)
+        || (id === "dbg-gdb-start" && (dbgStarted || stopping));
     }
   };
 
@@ -107,6 +136,7 @@ export function createDebugPage({
 
   function bindDebug() {
     if (!$("dbg-out")) return;
+    orderDebugSections($("dbg-gdb-path")?.closest?.('[data-param="debug"]'));
     const saved = (k, d) => localStorage.getItem("kdock_dbg_" + k) || d || "";
     const wire = (id, key) => {
       const el = $(id);
@@ -116,18 +146,26 @@ export function createDebugPage({
     };
     [["dbg-gdb-path", "gdb-path"], ["dbg-gdb-args", "gdb-args"], ["dbg-server-prog", "server-prog"],
      ["dbg-server-args", "server-args"], ["dbg-elf", "elf"]].forEach(([id, k]) => wire(id, k));
-    const send = (line) => invoke("debug_gdb_cmd", { line }).catch((e) => dbgPrint(`\n[kdock] ${e}\n`));
-    const args = (v) => (v || "").match(/"[^"]*"|\S+/g)?.map((x) => x.replace(/^"|"$/g, "")) || [];
-    let dbgStarted = false;
+    const send = line => {
+      if (!ready() || loading) return;
+      return invoke("debug_gdb_cmd", { line }).catch(e => dbgPrint(`\n[kdock] ${e}\n`));
+    };
+    const args = debugArguments;
+    let startupRunning = false;
     const DBG_CTRL_IDS = ["dbg-cont", "dbg-halt", "dbg-step", "dbg-next", "dbg-finish", "dbg-reset",
       "dbg-load", "dbg-refresh", "dbg-send", "dbg-bkpt-add", "dbg-gdb-stop"];
     const paintState = (running) => {
+      runningNow = running;
       const el = $("dbg-state");
       if (el) {
         el.textContent = !dbgStarted ? en("未启动") : (running ? en("运行中…") : en("已停下"));
         el.className = "dot" + (dbgStarted && running ? " ok" : "");
       }
-      for (const id of DBG_CTRL_IDS) if ($(id)) $(id).disabled = !dbgStarted;
+      syncStartAvailability();
+      for (const id of DBG_CTRL_IDS) {
+        if ($(id)) $(id).disabled = !ready() || (loading && id !== "dbg-gdb-stop");
+      }
+      if ($("dbg-load")) $("dbg-load").disabled = !ready() || loading || running;
     };
     const refreshAll = () => {
       if (!dbgRegNames.length) send("-data-list-register-names");
@@ -135,17 +173,32 @@ export function createDebugPage({
         .forEach((mi) => send(mi));
     };
     const onGdb = (raw) => {
+      const booting = starting.has("dbg-gdb-start");
+      if (raw.startsWith("^exit")) {
+        if (!stopping && (dbgStarted || booting)) {
+          session++;
+          dbgStarted = false;
+          loading = false;
+          paintState(false);
+        }
+        return;
+      }
+      if (!ready() && /^(?:\^done|\*running|\*stopped)/.test(raw)) {
+        if (booting && raw.startsWith("*")) startupRunning = raw.startsWith("*running");
+        return;
+      }
       const m = /^([~@&])"(.*)"$/.exec(raw);
       if (m) { dbgPrint(m[2].replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\"/g, '"').replace(/\\\\/g, "\\")); return; }
-      if (raw.startsWith("*running")) { dbgStarted = true; paintState(true); return; }
+      if (raw.startsWith("*running")) { paintState(true); return; }
       if (raw.startsWith("*stopped")) {
-        dbgStarted = true;
         paintState(false);
-        if ($("dbg-auto") && $("dbg-auto").checked) setTimeout(refreshAll, 120);
+        const current = session;
+        if ($("dbg-auto")?.checked) setTimeout(() => {
+          if (ready() && current === session && !runningNow) refreshAll();
+        }, 120);
         return;
       }
       if (raw.startsWith("^done")) {
-        if (!dbgStarted) { dbgStarted = true; paintState(false); }
         if (raw.includes("stack=[")) {
           const rows = miPairs(raw, "frame");
           dbgRows("dbg-stack", rows, (r) => `<span class="k">#${escapeHtml(r.level || "?")}</span><span class="v">${escapeHtml(r.func || "?")} ${escapeHtml(r.addr || "")} ${r.file ? escapeHtml(r.file + ":" + (r.line || "")) : ""}</span>`);
@@ -177,29 +230,63 @@ export function createDebugPage({
     paintState(false);
     syncStartAvailability();
 
-    if ($("dbg-gdb-start")) $("dbg-gdb-start").onclick = async () => {
-      if (!await ensureListeners()) return;
+    const start = async (id, launch) => {
+      if (starting.has(id) || (id === "dbg-gdb-start" && (dbgStarted || stopping))) return;
+      starting.add(id);
+      $(id).disabled = true;
       try {
-        await invoke("debug_gdb_start", { path: $("dbg-gdb-path").value.trim(), args: args($("dbg-gdb-args").value), cwd: "" });
+        if (await ensureListeners()) await launch();
+      } catch (error) {
+        dbgPrint(`\n[kdock] ${error}\n`);
+        toast(String(error), true);
+      } finally {
+        starting.delete(id);
+        paintState(runningNow);
+      }
+    };
+    if ($("dbg-gdb-start")) $("dbg-gdb-start").onclick = () =>
+      start("dbg-gdb-start", async () => {
+        const path = $("dbg-gdb-path").value.trim();
+        const extra = args($("dbg-gdb-args").value);
+        const request = ++session;
+        dbgRegNames = [];
+        startupRunning = false;
+        await invoke("debug_gdb_start", { path, args: extra, cwd: "" });
+        if (request !== session) return;
         dbgStarted = true;
-        paintState(false);
-      } catch (e) { dbgPrint(`\n[kdock] ${e}\n`); }
-    };
+        paintState(startupRunning);
+      });
     if ($("dbg-gdb-stop")) $("dbg-gdb-stop").onclick = async () => {
-      await invoke("debug_gdb_stop").catch(() => {});
-      dbgStarted = false;
-      paintState(false);
+      if (!ready()) return;
+      stopping = true;
+      session++;
+      loading = false;
+      paintState(runningNow);
+      try {
+        await invoke("debug_gdb_stop");
+        dbgStarted = false;
+        runningNow = false;
+      } catch (error) {
+        toast(String(error), true);
+      } finally {
+        stopping = false;
+        paintState(runningNow);
+      }
     };
-    if ($("dbg-server-start")) $("dbg-server-start").onclick = async () => {
-      if (!await ensureListeners()) return;
-      try { await invoke("debug_server_start", { program: $("dbg-server-prog").value.trim(), args: args($("dbg-server-args").value), cwd: "" }); }
-      catch (e) { dbgPrint(`\n[kdock] ${e}\n`); }
-    };
+    if ($("dbg-server-start")) $("dbg-server-start").onclick = () =>
+      start("dbg-server-start", async () => {
+        const program = $("dbg-server-prog").value.trim();
+        if (!program || /[\r\n\0]/.test(program)) {
+          $("dbg-server-prog").focus();
+          throw new Error("GDB Server · openocd / JLinkGDBServerCL / pyocd");
+        }
+        await invoke("debug_server_start", { program, args: args($("dbg-server-args").value), cwd: "" });
+      });
     if ($("dbg-server-stop")) $("dbg-server-stop").onclick = () => invoke("debug_server_stop").catch(() => {});
     if ($("dbg-elf-pick")) $("dbg-elf-pick").onclick = async () => {
       try {
         const p = await dlgOpen({ title: "选择 ELF / axf", multiple: false, directory: false,
-          filters: [{ name: "固件", extensions: ["elf", "axf", "out", "bin"] }, { name: "全部", extensions: ["*"] }] });
+          filters: [{ name: "固件", extensions: ["elf", "axf", "out"] }, { name: "全部", extensions: ["*"] }] });
         if (!p) return;
         const path0 = typeof p === "string" ? p : p.path;
         $("dbg-elf").value = path0;
@@ -207,15 +294,32 @@ export function createDebugPage({
       } catch (e) { toast(String(e)); }
     };
     if ($("dbg-load")) $("dbg-load").onclick = async () => {
-      const f = $("dbg-elf").value.trim();
-      if (!f) return toast("先选一个 ELF");
-      await send(`file ${f}`);
-      await send("load");
+      if (!ready() || runningNow || loading || $("dbg-load").disabled) return;
+      const file = $("dbg-elf").value.trim(), current = session;
+      loading = true;
+      paintState(runningNow);
+      try {
+        for (const line of firmwareCommands(file)) {
+          if (!ready() || runningNow || current !== session || file !== $("dbg-elf").value.trim()) return;
+          await invoke("debug_gdb_cmd", { line });
+        }
+      } catch (error) {
+        if (current === session) {
+          toast(String(error), true);
+          $("dbg-elf").focus();
+        }
+      } finally {
+        if (current === session) {
+          loading = false;
+          paintState(runningNow);
+        }
+      }
     };
     [["dbg-cont", "-exec-continue"], ["dbg-halt", "-exec-interrupt"], ["dbg-step", "-exec-step"],
      ["dbg-next", "-exec-next"], ["dbg-finish", "-exec-finish"], ["dbg-reset", "monitor reset halt"]]
       .forEach(([id, mi]) => { if ($(id)) $(id).onclick = () => send(mi); });
     if ($("dbg-send")) $("dbg-send").onclick = async () => {
+      if (!ready() || loading) return;
       const v = $("dbg-in").value.trim();
       if (!v) return;
       $("dbg-in").value = "";
@@ -228,10 +332,12 @@ export function createDebugPage({
     if ($("dbg-clear")) $("dbg-clear").onclick = () => { $("dbg-out").textContent = ""; };
     if ($("dbg-refresh")) $("dbg-refresh").onclick = () => refreshAll();
     if ($("dbg-bkpt-add")) $("dbg-bkpt-add").onclick = async () => {
+      const current = session;
+      if (!ready()) return;
       const v = await kdForm({ title: en("加断点"), fields: [{ id: "at", label: en("位置"), ph: "main / 文件:行号 / 地址" }] });
-      if (!v || !v.at.trim()) return;
+      if (!v || !v.at.trim() || current !== session) return;
       await send(`break ${v.at.trim()}`);
-      await send("-break-list");
+      if (current === session) await send("-break-list");
     };
   }
 

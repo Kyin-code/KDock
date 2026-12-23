@@ -14,6 +14,7 @@ import { scenarioList, buildScenario } from "../src/logic-demo.js";
 import {
   sanitizeVcdName,
   vcdCode,
+  parseBinBytes, formatBinBytes,
   parseVcdText,
   parseCsvText,
   formatVcdText,
@@ -284,6 +285,95 @@ run("logic-io CSV parsing handles header, headerless time, bits-only, non-unifor
   assert.equal(Math.round(r4.rate), 500_000);
   assert.deepEqual([...r4.chans[0].bits], [1, 0, 1, 1, 0]);
   assert.deepEqual([...r4.chans[1].bits], [0, 0, 1, 0, 1]);
+});
+
+run("BIN, CSV and VCD reject ambiguous samples and preserve timing", () => {
+  const raw = new Uint8Array([0, 0x80, 0x01, 0xff, 0]).subarray(1, 4);
+  const { chans } = parseBinBytes(raw, 12e6);
+  assert.deepEqual([...chans[7].bits], [1, 0, 1]);
+  assert.deepEqual(formatBinBytes(chans, 12e6).bytes, raw);
+  for (const bad of [[], [256], [-1], [1.4]]) assert.throws(() => parseBinBytes(bad, 1e6));
+  assert.throws(() => formatBinBytes([...chans, chans[0]], 1e6));
+  const csv = parseCsvText('Time [us],"A,1","B""2"\n0,1,0\n1,0,0\n3,0,1');
+  assert.equal(csv.n, 4);
+  assert.equal(csv.rate, 1e6);
+  assert.deepEqual(parseCsvText(formatCsvText(csv.chans, csv.rate).text).chans.map(c => c.name), ["A,1", 'B"2']);
+  for (const text of ["time,A\n0,1\n0,0", "time,A\n3,1\n2,0", "A,B\n0,1\n1", "A,B\n0,2", "A,B\n1,", 'time,"X\n0,1']) {
+    assert.throws(() => parseCsvText(text), text);
+  }
+  for (const format of [formatBinBytes, formatCsvText, formatVcdText]) {
+    assert.throws(() => format(chans, Infinity));
+    assert.throws(() => format(chans, 1e6, -1));
+    assert.throws(() => format([chans[0], { bits: [0] }], 1e6));
+  }
+  const vcd = formatVcdText(chans, 12e6);
+  const decoded = parseVcdText(vcd.text);
+  assert.equal(decoded.n, 3);
+  assert.deepEqual(formatBinBytes(decoded.chans, decoded.rate).bytes, raw);
+  assert.throws(() => parseVcdText("$var wire 8 ! vector $end\n#0\nb0000 !"));
+  assert.throws(() => parseVcdText("$var wire 1 ! a $end\n#2\n0!\n#1"));
+  assert.throws(() => parseVcdText(vcd.text.replace("1ps", "0ps")));
+});
+
+run("19 decoders keep event intervals valid under noise, jitter and truncation", () => {
+  assert.ok(normalizeDec({ kind: "uart", ch: 0.5 }, 2).err);
+  assert.ok(normalizeDec({ kind: "constructor" }, 2).err);
+  for (const { id } of scenarioList()) {
+    const sc = buildScenario(id, { glitchEvery: 613, jitter: 1, trimEnd: 97 });
+    const short = sc.chans.map(c => ({ ...c, bits: c.bits.slice(0, 3072) }));
+    const ctx = mkCtx(sc.rate, short);
+    const saved = short.map(c => c.bits.slice());
+    for (const { kind } of decList()) {
+      const items = decodeItems(ctx, { ...decDefaults(kind, 0, short.length), glitchSamples: 1 });
+      for (const item of items) {
+        assert.ok(item.i0 >= 0 && item.i0 <= item.i1 && item.i1 < ctx.n, kind);
+        assert.ok(item.text && !item.text.includes("NaN"), kind);
+      }
+    }
+    assert.deepEqual(short.map(c => c.bits), saved);
+  }
+  const line = new Uint8Array(160).fill(1);
+  line[3] = 0;
+  assert.equal(decodeItems(mkCtx(1e6, [{ bits: line }]), { kind: "uart", ch: 0, baud: 100000 }).length, 0);
+  line.fill(0, 130);
+  const items = decodeItems(mkCtx(1e6, [{ bits: line }]), { kind: "uart", ch: 0, baud: 100000 });
+  assert.ok(items.some(i => i.cls === "err" && i.aux.truncated));
+});
+
+run("LIN and DMX512 exercise the actual 15 ms CH4 and 30 ms CH6 demo frames", () => {
+  const { rate, chans } = buildScenario("enc");
+  const lin = { kind: "lin", ch: 4, baud: 19200 };
+  const dmx = { kind: "dmx512", ch: 6, slots: 6 };
+  const decode = (decoder, limit) => decodeItems(mkCtx(rate,
+    chans.map(c => ({ ...c, bits: c.bits.slice(0, limit) }))), decoder);
+  const valid = decode(lin);
+  assert.equal(valid[0].i0, 15000);
+  assert.equal(valid.at(-1).cls, "data");
+  assert.equal(valid.at(-1).aux.data.length, 4);
+  const header = decode(lin, 17292);
+  assert.equal(header.at(-1).cls, "err");
+  assert.equal(header.at(-1).aux.bytes, 3, "sync + PID + one byte cannot hold payload and checksum");
+  const frame = decode(dmx);
+  assert.equal(frame[0].i0, 30000);
+  assert.deepEqual(frame.filter(i => i.cls === "data").map(i => i.aux.value), [128, 64, 255, 0, 127, 32]);
+  const cut = decode(dmx, 30230).at(-1);
+  assert.ok(cut.cls === "err" && cut.aux.slot === 2 && cut.aux.truncated);
+  chans[6].bits.fill(0, 30256, 30260); // First stop bit of slot 2.
+  const damaged = decode(dmx);
+  assert.ok(damaged.some(i => i.cls === "err" && i.aux.slot === 2));
+  assert.ok(damaged.some(i => i.aux.slot === 3 && i.aux.value === 255));
+  assert.ok(!damaged.some(i => i.cls === "data" && i.aux.slot === 2));
+  chans[6].bits.fill(0, 30260, 30264); // No trusted idle boundary: stop decoding this frame.
+  assert.equal(decode(dmx).at(-1).aux.slot, 2);
+});
+
+run("VCD skips complete multiline comments in headers and samples", () => {
+  const comment = "$comment\n#99999\n0!\n$var wire 1 ? ghost\n$timescale 0ps\n$end\n";
+  const text = "$var wire 1 ! DATA $end\n#0\n1!\n#2\n0!\n";
+  const actual = parseVcdText(comment + text.replace("#2", comment + "#2"));
+  assert.equal(actual.chans.length, 1);
+  assert.deepEqual([...actual.chans[0].bits], [1, 1, 0]);
+  assert.throws(() => parseVcdText(text + "$comment\n0!"));
 });
 
 console.log("ALL LOGIC ANALYZER UNIT TESTS PASSED");

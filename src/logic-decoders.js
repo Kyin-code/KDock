@@ -28,7 +28,7 @@ export const CLS_COLOR = {
 
 /** 采样上下文：把"读某个通道第 i 个采样"包装好，解码器里就只管算法 */
 export function mkCtx(rate, chans) {
-  const n = chans.length ? chans[0].bits.length : 0;
+  const n = chans.length ? chans.reduce((n, c) => Math.min(n, c?.bits?.length || 0), Infinity) : 0;
   return {
     rate, n, chans,
     at(ch, i) { const c = chans[ch]; return c && i >= 0 && i < n && c.bits[i] ? 1 : 0; },
@@ -98,7 +98,7 @@ function crc16_modbus(data) {
 }
 
 /** UART 字节流抽取（modbus / lin 这些"跑在串口上"的协议复用） */
-function uartBytes(ctx, p, from) {
+function uartBytes(ctx, p, from, until = ctx.n) {
   const ch = p.ch, baud = p.baud || 115200;
   const idle = p.polarity === "idle low" ? 0 : 1;
   const bit = (x) => (idle ? x : 1 - x);
@@ -107,16 +107,19 @@ function uartBytes(ctx, p, from) {
   const stop = p.stop === 0.5 ? 1.5 : (p.stop || 1);
   const out = [];
   let i = Math.max(1, Math.round(from || 0));
-  while (i < ctx.n) {
+  if (ctx.rate < 2 * baud) return [];
+  while (i < until) {
     if (bit(ctx.at(ch, i - 1)) === 1 && bit(ctx.at(ch, i)) === 0) {
       const t0 = i / ctx.rate;
+      if (bit(ctx.at(ch, ctx.t2i(t0 + 0.5 / baud)))) { i++; continue; }
       const iEnd = ctx.t2i(t0 + (db + (parity === "none" ? 0 : 1) + stop + 1) / baud);
       let v = 0;
       for (let k = 0; k < db; k++) v |= bit(ctx.at(ch, ctx.t2i(t0 + (k + 1.5) / baud))) << k;
       const pIdx = parity === "none" ? null : ctx.t2i(t0 + (db + 1.5) / baud);
       const pBit = pIdx == null ? null : bit(ctx.at(ch, pIdx));
       const stopIdx = ctx.t2i(t0 + (db + (parity === "none" ? 0 : 1) + 1.5) / baud);
-      const stopOk = bit(ctx.at(ch, stopIdx)) === 1;
+      const stopOk = bit(ctx.at(ch, stopIdx)) === 1 &&
+        (stop < 2 || bit(ctx.at(ch, stopIdx + Math.round(ctx.rate / baud))) === 1);
       let parityOk = true;
       if (pBit != null) {
         let ones = 0, x = v;
@@ -124,7 +127,15 @@ function uartBytes(ctx, p, from) {
         ones += pBit;
         parityOk = parity === "even" ? ones % 2 === 0 : ones % 2 === 1;
       }
-      if (stopOk && iEnd <= ctx.n) {
+      if (p.reportFramingErrors && (!stopOk || iEnd > until)) {
+        // Keep a damaged DMX slot in sequence. A missing idle level at
+        // the slot boundary makes subsequent start edges ambiguous.
+        out.push({ i0: i, i1: Math.min(iEnd, until) - 1, framingError: true, truncated: iEnd > until });
+        if (iEnd >= until || !bit(ctx.at(ch, iEnd - 1))) break;
+        i = iEnd;
+        continue;
+      }
+      if (stopOk && iEnd <= until) {
         out.push({ i0: i, i1: iEnd - 1, value: v, parityOk, t0: i / ctx.rate });
         i = Math.max(i + 1, iEnd - 1);
         continue;
@@ -163,7 +174,12 @@ const uartDec = {
     while (i < ctx.n) {
       if (bit(ctx.at(p.ch, i - 1)) === 1 && bit(ctx.at(p.ch, i)) === 0) {   // 起始位下降沿
         const t0 = i / ctx.rate;
+        if (bit(ctx.at(p.ch, ctx.t2i(t0 + 0.5 / baud)))) { i++; continue; }
         const iEnd = ctx.t2i(t0 + frameBits / baud);
+        if (iEnd > ctx.n) {
+          out.push(it(i, ctx.n - 1, "err", LT("残帧") + " · UART", { truncated: true }));
+          break;
+        }
         let v = 0;
         for (let k = 0; k < db; k++) v |= bit(ctx.at(p.ch, ctx.t2i(t0 + (k + 1.5) / baud))) << k;
         const pIdx = parity === "none" ? null : ctx.t2i(t0 + (db + 1.5) / baud);
@@ -180,7 +196,7 @@ const uartDec = {
         }
         if (stopOk && iEnd <= ctx.n) {
           const txt = (chOf(v) ? "'" + chOf(v) + "' " : "") + hx(v);
-          out.push(it(i, iEnd - 1, "data", parityOk ? txt : txt + " 校验错",
+          out.push(it(i, iEnd - 1, parityOk ? "data" : "err", parityOk ? txt : txt + " 校验错",
             { hex: hx(v), ascii: chOf(v), baud, parityOk, t0_us: +(t0 * 1e6).toFixed(3) }));
           i = Math.max(i + 1, iEnd - 1);
           continue;
@@ -1021,19 +1037,20 @@ const linDec = {
   decode(ctx, p) {
     const baud = p.baud || 19200;
     const bt = 1 / baud;
-    const rs = runs(ctx, p.ch, 0, ctx.n - 1);
+    const breaks = runs(ctx, p.ch, 0, ctx.n - 1).filter(r => !r.v && (r.i1 - r.i0 + 1) / ctx.rate >= 11 * bt);
     const out = [];
-    for (let i = 0; i < rs.length; i++) {
-      const r = rs[i];
-      if (r.v !== 0) continue;
+    for (let i = 0; i < breaks.length; i++) {
+      const r = breaks[i];
       const dur = (r.i1 - r.i0 + 1) / ctx.rate;
-      if (dur < 11 * bt) continue;                                   // 断帧
-      out.push(it(r.i0, r.i1, "start", "断帧 " + (dur * 1e6 / 1e6 * 1000).toFixed(2) + " ms", {}));
-      const bytes = uartBytes(ctx, { ch: p.ch, baud, dataBits: 8, parity: "none", stop: 1, polarity: "idle high" }, r.i1 + Math.round(bt * 2) * 0);
-      const seg = bytes.filter((b) => b.i0 > r.i1);
-      if (seg.length < 3) continue;
+      const end = breaks[i + 1]?.i0 ?? ctx.n;
+      out.push(it(r.i0, r.i1, "start", LT("断帧") + " " + (dur * 1000).toFixed(2) + " ms", {}));
+      const seg = uartBytes(ctx, { ch: p.ch, baud }, r.i1 + 1, end);
+      if (seg.length < 4 || seg.length > 11) {
+        out.push(it(r.i1, end - 1, "err", "LIN · " + LT("帧长度异常"), { bytes: seg.length }));
+        continue;
+      }
       const sync = seg[0].value, pid = seg[1].value;
-      if (sync !== 0x55) { out.push(it(seg[0].i0, seg[1].i1, "err", "同步字不是 0x55（" + hx(sync) + "）", {})); i++; continue; }
+      if (sync !== 0x55) { out.push(it(seg[0].i0, seg[1].i1, "err", "同步字不是 0x55（" + hx(sync) + "）", {})); continue; }
       const id = pid & 0x3f;
       const p0 = (id & 1) ^ ((id >> 1) & 1) ^ ((id >> 2) & 1) ^ ((id >> 4) & 1);
       const p1 = !(((id >> 1) & 1) ^ ((id >> 3) & 1) ^ ((id >> 4) & 1) ^ ((id >> 5) & 1));
@@ -1047,7 +1064,6 @@ const linDec = {
       out.push(it(seg[1].i0, body[body.length - 1].i1, ckOk && pidOk ? "data" : "err",
         "ID " + hx(id, 2) + " 数据 " + (data.length ? hexBytes(data) : "—") + (pidOk ? "" : " PID 校验错") + (ckOk ? "" : " 校验错"),
         { id: "0x" + id.toString(16).toUpperCase(), data: data.map((b) => hx(b)), pidOk, checksumOk: ckOk, checksum: id < 60 ? "classic" : "enhanced" }));
-      i++;
     }
     return out;
   },
@@ -1065,24 +1081,32 @@ const dmxDec = {
   // 250kbaud 8N2：断帧（>=88µs 低） + 起始码 + 最多 512 个槽，每槽 44µs
   decode(ctx, p) {
     const baud = 250000;
-    const rs = runs(ctx, p.ch, 0, ctx.n - 1);
+    const breaks = runs(ctx, p.ch, 0, ctx.n - 1).filter(r => !r.v && (r.i1 - r.i0 + 1) / ctx.rate >= 88e-6);
     const out = [];
-    for (let i = 0; i < rs.length; i++) {
-      const r = rs[i];
-      if (r.v !== 0 || (r.i1 - r.i0 + 1) / ctx.rate < 88e-6) continue;
-      out.push(it(r.i0, r.i1, "start", "断帧", {}));
-      const bytes = uartBytes(ctx, { ch: p.ch, baud, dataBits: 8, parity: "none", stop: 2, polarity: "idle high" }).filter((b) => b.i0 > r.i1);
-      if (!bytes.length) continue;
+    for (let i = 0; i < breaks.length; i++) {
+      const r = breaks[i];
+      const end = breaks[i + 1]?.i0 ?? ctx.n;
+      out.push(it(r.i0, r.i1, "start", LT("断帧"), {}));
+      const bytes = uartBytes(ctx, { ch: p.ch, baud, stop: 2, reportFramingErrors: true }, r.i1 + 1, end);
+      if (!bytes.length || bytes[0].framingError) {
+        out.push(it(r.i1, end - 1, "err", "DMX512 · " + LT("残帧"), { truncated: true }));
+        continue;
+      }
       const show = Math.max(1, Math.min(64, p.slots || 8));
       out.push(it(bytes[0].i0, bytes[0].i1, "ctrl", "起始码 " + hx(bytes[0].value), { startCode: hx(bytes[0].value) }));
       for (let k = 1; k < bytes.length && k <= show; k++) {
-        out.push(it(bytes[k].i0, bytes[k].i1, "data", "CH" + k + "=" + bytes[k].value, { slot: k, value: bytes[k].value }));
+        const slot = bytes[k];
+        if (slot.framingError) {
+          out.push(it(slot.i0, slot.i1, "err", "CH" + k + " · " + LT(slot.truncated ? "残帧" : "停止位错误"),
+            { slot: k, framingError: true, truncated: slot.truncated }));
+        } else {
+          out.push(it(slot.i0, slot.i1, "data", "CH" + k + "=" + slot.value, { slot: k, value: slot.value }));
+        }
       }
       if (bytes.length > show + 1) {
         const last = bytes[bytes.length - 1];
         out.push(it(bytes[show].i1, last.i1, "ctrl", "… 共 " + (bytes.length - 1) + " 个槽", { slots: bytes.length - 1 }));
       }
-      i++;
     }
     return out;
   },
@@ -1111,6 +1135,31 @@ export const DECODERS = {
   dmx512: dmxDec,
 };
 
+// Opt-in filtering in sample units keeps genuine short pulses by default.
+for (const spec of Object.values(DECODERS)) {
+  spec.params.push({ k: "glitchSamples", t: "num", l: "Glitch ≤ (samples)", d: 0, min: 0, max: 32 });
+}
+
+function filteredContext(ctx, dec, spec) {
+  const limit = Math.floor(dec.glitchSamples);
+  if (!limit) return ctx;
+  const selected = new Set(spec.params.filter(p => p.t === "ch" || p.t === "ch0").map(p => dec[p.k]));
+  const channels = ctx.chans.map((c, k) => {
+    if (!selected.has(k)) return c;
+    const bits = Uint8Array.from(c.bits);
+    // Only bridge an enclosed run, never invent samples beyond a capture boundary.
+    for (let i = 1; i < ctx.n; i++) {
+      if (bits[i] === bits[i - 1]) continue;
+      let j = i + 1;
+      while (j < ctx.n && bits[j] === bits[i]) j++;
+      if (j < ctx.n && j - i <= limit && bits[i - 1] === bits[j]) bits.fill(bits[j], i, j);
+      i = j - 1;
+    }
+    return { ...c, bits };
+  });
+  return mkCtx(ctx.rate, channels);
+}
+
 /** 下拉里的分组顺序 */
 export const DEC_CATS = ["串行", "总线", "编码", "调试", "现场总线", "传感", "音频", "红外", "测量"];
 
@@ -1124,7 +1173,7 @@ export function decList() {
 
 /** 新建一个解码器时的默认参数（sel = 当前选中的通道，拿来当默认通道） */
 export function decDefaults(kind, sel, nch) {
-  const spec = DECODERS[kind];
+  const spec = Object.hasOwn(DECODERS, kind) && DECODERS[kind];
   if (!spec) return null;
   const n = nch || 1;
   const d = { kind };
@@ -1140,7 +1189,7 @@ export function decDefaults(kind, sel, nch) {
 
 /** 校验 + 补齐一份解码器配置（agent 传进来的东西不可信） */
 export function normalizeDec(d, nch) {
-  const spec = DECODERS[d && d.kind];
+  const spec = Object.hasOwn(DECODERS, d?.kind) && DECODERS[d.kind];
   if (!spec) return { err: "不认识的解码器：" + (d && d.kind) + "（用 la_decoders 看支持哪些）" };
   const out = { kind: d.kind };
   for (const p of spec.params) {
@@ -1148,14 +1197,14 @@ export function normalizeDec(d, nch) {
     if (p.t === "ch" || p.t === "ch0") {
       const n = Number(v);
       if (p.t === "ch0" && (v == null || v === "" || !(n >= 0))) { out[p.k] = -1; continue; }
-      if (!(n >= 0 && n < nch)) return { err: p.l + " 通道越界：" + JSON.stringify(v) + "（有 " + nch + " 路，0~" + (nch - 1) + "）" };
+      if (!(Number.isInteger(n) && n >= 0 && n < nch)) return { err: p.l + " 通道越界：" + JSON.stringify(v) + "（有 " + nch + " 路，0~" + (nch - 1) + "）" };
       out[p.k] = n;
     } else if (p.t === "num") {
       let n = Number(v);
       if (!isFinite(n)) n = p.d != null ? p.d : 0;
       if (p.min != null && n < p.min) n = p.min;
       if (p.max != null && n > p.max) n = p.max;
-      out[p.k] = n;
+      out[p.k] = ["wordSize", "slots", "glitchSamples"].includes(p.k) ? Math.trunc(n) : n;
     } else {
       const vals = p.vals || [];
       out[p.k] = vals.indexOf(v) >= 0 ? v : (p.d != null ? p.d : vals[0]);
@@ -1166,10 +1215,11 @@ export function normalizeDec(d, nch) {
 
 /** 一行话描述一个解码器的配置（界面 + agent 都显示） */
 export function decBrief(d) {
-  const spec = DECODERS[d.kind];
-  if (!spec) return String(d.kind);
+  const spec = Object.hasOwn(DECODERS, d?.kind) && DECODERS[d.kind];
+  if (!spec) return String(d?.kind);
   const parts = spec.params.map((p) => {
     const v = d[p.k];
+    if (p.k === "glitchSamples" && !v) return null;
     if (p.t === "ch0") return v == null || v < 0 ? null : p.l + "=CH" + v;
     if (p.t === "ch") return p.l + "=CH" + v;
     return p.l + "=" + v;
@@ -1179,18 +1229,30 @@ export function decBrief(d) {
 
 /** 跑一个解码器；出错不让它把整页带崩 */
 export function decodeItems(ctx, d) {
+  if (!ctx?.n || !Number.isFinite(ctx.rate) || ctx.rate <= 0 || !Object.hasOwn(DECODERS, d?.kind)) return [];
   const spec = DECODERS[d.kind];
-  if (!spec) return [];
-  let items;
-  try { items = spec.decode(ctx, d) || []; } catch (e) {
-    return [it(0, ctx.n - 1, "err", "解码出错：" + (e && e.message ? e.message : e), {})];
+  try {
+    const { dec, err } = normalizeDec(d, ctx.chans.length);
+    if (err) return [it(0, ctx.n - 1, "err", err, {})];
+    const speed = dec.baud || dec.bitrate || (d.kind === "dmx512" ? 250000 : 0);
+    if (speed > ctx.rate / 2) return [it(0, ctx.n - 1, "err", spec.name + " · " + LT("采样率太低"), {})];
+    const items = spec.decode(filteredContext(ctx, dec, spec), dec) || [];
+    return items.filter(x => Number.isFinite(x.i0) && Number.isFinite(x.i1) && x.i0 < ctx.n && x.i1 >= 0)
+      .map(x => {
+        const i0 = Math.max(0, Math.round(x.i0));
+        const i1 = Math.max(i0, Math.min(ctx.n - 1, Math.round(x.i1)));
+        if (x.i1 >= ctx.n) return it(i0, i1, "err", spec.name + " · " + LT("残帧"), { truncated: true });
+        return { ...x, i0, i1 };
+      }).sort((a, b) => a.i0 - b.i0);
+  } catch (e) {
+    return [it(0, ctx.n - 1, "err", LT("解码出错") + " · " + (e?.message || e), {})];
   }
-  return items.sort((a, b) => a.i0 - b.i0);
 }
 
 /** 给 agent 的 JSON 形式（带 aux 里的细节） */
 export function fmtItems(items, rate, tail) {
-  const n = tail || items.length;
+  if (!Number.isFinite(rate) || rate <= 0) return [];
+  const n = Number.isSafeInteger(tail) && tail > 0 ? tail : items.length;
   return items.slice(-n).map((x) => Object.assign({
     t0_us: +((x.i0 / rate) * 1e6).toFixed(3),
     t1_us: +((x.i1 / rate) * 1e6).toFixed(3),

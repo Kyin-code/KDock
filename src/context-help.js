@@ -37,6 +37,7 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
   const root = document.getElementById("ui-root");
   const card = document.createElement("aside");
   card.className = "context-help";
+  card.style.userSelect = "text";
   card.hidden = true;
   card.setAttribute("aria-labelledby", "context-help-name");
   card.innerHTML = '<strong id="context-help-name"></strong><p></p><button type="button"><span></span><kbd></kbd></button>';
@@ -55,6 +56,7 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
   };
   function dismiss() {
     clearTimeout(timer);
+    timer = null;
     clearTimeout(leaveTimer);
     leaveTimer = null;
     owner?.classList.remove("help-active");
@@ -123,7 +125,16 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
   document.addEventListener("pointerover", e => {
     if (card.contains(e.target)) return keepOpen();
     const label = e.target.closest(".help-label");
-    if (!label || e.buttons || e.pointerType === "touch") return;
+    if (!label) {
+      const message = e.target.closest(".kdn-error .kdn-msg, .kdn-warn .kdn-msg, .kdn-detail, #toast.err, [role=alert]");
+      if (message) {
+        message.style.userSelect = "text";
+        message.style.cursor = "text";
+      }
+      return;
+    }
+    if (e.buttons || e.pointerType === "touch" || e.isPrimary === false ||
+      document.querySelector(modal) || !label.getClientRects().length) return;
     if (label === owner) return keepOpen();
     dismiss();
     owner = label;
@@ -144,8 +155,10 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
         e.clientY >= r.top - pad && e.clientY <= r.bottom + pad) deferDismiss();
   });
   document.addEventListener("pointerdown", e => {
-    if (card.contains(e.target)) e.preventDefault();
-    else dismiss();
+    if (!card.contains(e.target)) return dismiss();
+    keepOpen();
+    // Keep the trigger focused only for the navigation button. Let text selection work.
+    if (button.contains(e.target)) e.preventDefault();
   }, true);
   button.onclick = () => {
     const id = topic();
@@ -154,8 +167,9 @@ export function bindContextHelp({ open, shortcut, english, scale, hideTooltip })
     target?.focus({ preventScroll: true });
     open(id);
   };
+  document.addEventListener("pointercancel", dismiss);
   document.addEventListener("keydown", e => {
-    if (e.key !== "Escape" || !owner) return;
+    if (e.key !== "Escape" || !owner || e.isComposing || e.defaultPrevented) return;
     if (!card.hidden) {
       e.preventDefault();
       e.stopImmediatePropagation();

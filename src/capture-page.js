@@ -6,6 +6,16 @@
 const CAP_SRC_LABEL = { desktop: "本机桌面", vnc: "VNC", rtsp: "RTSP", rtmp: "RTMP", h264: "H.264" };
 const CAP_SRC_BACKEND = { desktop: "desktop", vnc: "rs", rtsp: "rs", rtmp: "rs", h264: "rs" };
 
+export function vncEndpoint(host, port, allowControl = false) {
+  const name = String(host ?? "").trim();
+  const raw = String(port ?? "").trim();
+  if (!name || /[\s/@?#]/.test(name) || !/^\d{1,5}$/.test(raw) || +raw < 1 || +raw > 65535) {
+    throw new Error(globalThis.document?.documentElement?.dataset?.lang === "en"
+      ? "Enter a VNC host and a port from 1 to 65535" : "请填写 VNC 主机和 1 至 65535 的端口");
+  }
+  return { host: name, port: Number(raw), viewOnly: allowControl !== true };
+}
+
 export function createCapturePage({
   $,
   invoke,
@@ -28,22 +38,30 @@ export function createCapturePage({
   let capBackend = "desktop";
   let capWH = { w: 0, h: 0 };
   let capFs = false;
-  let capWanted = false;
+  let capStopping = false;
+  let saving = false;
+  let temporary = null;
+  let opening = null;
+  let activeSource = "";
   let capBtnMask = 0;
+  let capStarting = false, controlGranted = false, monitorCount = 0, refreshId = 0;
+  const tr = (zh, eng) => document.documentElement.dataset.lang === "en" ? eng : zh;
   let listenersReady = false;
   let listenerPromise = null;
 
-  function capEventMine(p) {
-    if (!capWanted) return false;
-    const sid = Number(p && p.session) || 0;
-    if (!sid) return true;
-    return !capSession || sid === capSession;
-  }
+  function capSrcName() { return activeSource || $("cap-src").value; }
 
-  function capSrcName() { return $("cap-src").value; }
+  function busy() { return capStarting || capStopping || saving || !!temporary; }
 
   function capSetSrc(src) {
+    if (busy() || capRunning) {
+      if (activeSource) $("cap-src").value = activeSource;
+      return;
+    }
+    controlGranted = false;
+    $("cap-ctl").checked = false;
     capBackend = CAP_SRC_BACKEND[src] || "desktop";
+    capSyncButtons();
     document.querySelectorAll("[data-caps]").forEach((el) => {
       el.hidden = !String(el.dataset.caps || "").split(/\s+/).includes(src);
     });
@@ -66,10 +84,8 @@ export function createCapturePage({
     if (src === "vnc") {
       return {
         ...base,
-        host: $("cap-vnc-host").value.trim(),
-        port: Number($("cap-vnc-port").value) || 5900,
+        ...vncEndpoint($("cap-vnc-host").value, $("cap-vnc-port").value, $("cap-ctl").checked),
         password: $("cap-vnc-pass").value,
-        viewOnly: !($("cap-ctl") && $("cap-ctl").checked),
       };
     }
     const url = src === "rtsp" ? $("cap-rtsp-url").value.trim()
@@ -85,7 +101,9 @@ export function createCapturePage({
   }
 
   function capState(t, cls) {
-    $("cap-state").textContent = t;
+    const mode = capSrcName() === "vnc" && capRunning
+      ? (controlGranted ? tr("允许控制", "Control enabled") : tr("仅查看", "View only")) : "";
+    $("cap-state").textContent = [capSrcName() === "desktop" ? en("本机桌面") : CAP_SRC_LABEL[capSrcName()], mode, t].filter(Boolean).join(" · ");
     $("cap-state").className = "dot" + (cls ? " " + cls : "");
   }
 
@@ -105,16 +123,6 @@ export function createCapturePage({
     const fpsTxt = capFps >= 0.1 ? `${capFps.toFixed(1)} fps` : "统计中…";
     if (capRunning) capState(`${f.w}x${f.h} · ${fpsTxt} · ${Math.round(f.bytes / 1024)} KB/帧`, "ok");
     requestAnimationFrame(() => { capApplying = false; if (capLatest) { capApplying = true; capApplyLatest(); } });
-  }
-
-  function capEnsureImg() {
-    const view = $("cap-view");
-    if (!view) return null;
-    if (capImg && capImg.isConnected) return capImg;
-    view.innerHTML = "";
-    capImg = document.createElement("img");
-    view.appendChild(capImg);
-    return capImg;
   }
 
   function capPushFrame(f) {
@@ -183,7 +191,7 @@ export function createCapturePage({
     return 0;
   }
 
-  function capCtlOn() { return $("cap-ctl") && $("cap-ctl").checked; }
+  function capCtlOn() { return !capStopping && controlGranted && capRunning && capSession > 0 && $("cap-ctl").checked; }
 
   function capSendPointer(ev, mask) {
     if (!capRunning || capSrcName() !== "vnc" || !capCtlOn()) return;
@@ -193,76 +201,94 @@ export function createCapturePage({
   }
 
   function capSyncButtons() {
-    if ($("cap-shot")) $("cap-shot").disabled = !capRunning;
-    if ($("cap-stop")) $("cap-stop").disabled = !capRunning;
+    const fixed = busy() || capRunning;
+    $("cap-start").disabled = fixed || (capBackend === "desktop" && !monitorCount);
+    for (const id of ["cap-src", "cap-mon", "cap-reload", "cap-fps", "cap-q", "cap-vnc-host", "cap-vnc-port", "cap-vnc-pass"]) {
+      if ($(id)) $(id).disabled = fixed;
+    }
+    $("cap-ctl").disabled = busy() || (capRunning && !controlGranted);
+    if (!fixed) {
+      controlGranted = false;
+      capBtnMask = 0;
+      $("cap-ctl").checked = false;
+    }
+    if ($("cap-shot")) $("cap-shot").disabled = !capRunning || busy();
+    if ($("cap-stop")) $("cap-stop").disabled = capStopping || capStarting || saving || (!capRunning && !temporary);
   }
 
-  async function capStopShared(quiet) {
+  function clearSession() {
     capRunning = false;
-    capWanted = false;
-    capSyncButtons();
-    const sid = capSession;
     capSession = 0;
-    if (capBackend === "desktop") await invoke("capture_stop").catch(() => {});
-    else if (sid) await invoke("rs_stop", { id: sid }).catch(() => {});
-    if (!quiet) {
+    capLatest = null;
+    capWH = { w: 0, h: 0 };
+    controlGranted = false;
+    if (activeSource) $("cap-src").value = activeSource;
+    activeSource = "";
+    capSyncButtons();
+  }
+
+  async function capStopShared() {
+    if (capStopping || capStarting || saving || (!capRunning && !temporary)) return;
+    capStopping = true;
+    controlGranted = false;
+    $("cap-ctl").checked = false;
+    capSyncButtons();
+    try {
+      if (temporary || capBackend === "desktop") await invoke("capture_stop");
+      else await invoke("rs_stop", { id: capSession });
+      temporary = null;
+      clearSession();
       capState(en("已停止"));
       void notify({ level: "info", title: en("屏幕共享"), message: en("已停止"), duration: 2400, dedupeKey: "cap-state" });
+    } catch (error) {
+      capState(String(error), "err");
+      toast(String(error), true);
+    } finally {
+      capStopping = false;
+      capSyncButtons();
+    }
+  }
+
+  // Desktop and remote sessions use independent counters. A fast failure may
+  // arrive before the start reply, so retain terminal events until its ID is known.
+  function handleCapture(backend, kind, p) {
+    const id = Number(p?.session);
+    if (!Number.isSafeInteger(id) || id < 1) return;
+    if (opening?.backend === backend && (kind === "error" || kind === "stopped")) {
+      if (kind === "error" || !opening.ended.has(id)) opening.ended.set(id, p.msg || en("已停止"));
+      return;
+    }
+    if (temporary && backend === "desktop") {
+      if (id !== temporary.id) return;
+      if (kind === "frame") temporary.frame = p;
+      if (kind === "stopped" || kind === "error") {
+        temporary.ended = true;
+        if (!saving) { temporary = null; capSyncButtons(); }
+      }
+      return;
+    }
+    if (!capRunning || capStopping || capBackend !== backend || id !== capSession) return;
+    if (kind === "frame") capPushFrame(p);
+    else if (kind === "info") {
+      if (p.w) capWH = { w: Number(p.w) || 0, h: Number(p.h) || 0 };
+      if (p.name) capState(`${p.name} · ${p.w}x${p.h}`, "ok");
+    } else if (kind === "clipboard" && p.text) {
+      void notify({ level: "info", title: "VNC", message: String(p.text).slice(0, 160), duration: 3000, dedupeKey: "vnc-clip" });
+    } else if (kind === "error" || kind === "stopped") {
+      clearSession();
+      if (kind === "error") {
+        capState(String(p.msg), "err");
+        void notify({ level: "error", title: en("屏幕共享"), message: String(p.msg), dedupeKey: "cap-err" });
+      } else capState(en("已停止"));
     }
   }
 
   const listenerUnlistens = new Map();
-  const listenerSpecs = [
-    ["capture://frame", (ev) => { capPushFrame(ev.payload); }],
-    ["capture://error", (ev) => {
-      const p = ev.payload || {};
-      if (!capEventMine(p)) return;
-      capRunning = false;
-      capSyncButtons();
-      capState("出错: " + (p.msg != null ? p.msg : p), "err");
-      void notify({ level: "error", title: en("屏幕共享"), message: String(p.msg != null ? p.msg : p), dedupeKey: "cap-err" });
-    }],
-    ["capture://stopped", (ev) => {
-      const p = ev.payload || {};
-      if (!capEventMine(p)) return;
-      capRunning = false;
-      capSyncButtons();
-      capState("已停止");
-    }],
-    ["rs://frame", (ev) => {
-      const p = ev.payload || {};
-      if (!capEventMine(p)) return;
-      capPushFrame(p);
-    }],
-    ["rs://info", (ev) => {
-      const p = ev.payload || {};
-      if (!capEventMine(p)) return;
-      if (p.w) capWH = { w: Number(p.w) || 0, h: Number(p.h) || 0 };
-      if (p.name) capState(`${p.name} · ${p.w}x${p.h}`, "ok");
-    }],
-    ["rs://clipboard", (ev) => {
-      const p = ev.payload || {};
-      if (!capEventMine(p) || !p.text) return;
-      void notify({ level: "info", title: "VNC", message: String(p.text).slice(0, 160), duration: 3000, dedupeKey: "vnc-clip" });
-    }],
-    ["rs://error", (ev) => {
-      const p = ev.payload || {};
-      if (!capEventMine(p)) return;
-      capRunning = false;
-      capWanted = false;
-      capSyncButtons();
-      capState("出错: " + (p.msg != null ? p.msg : p), "err");
-      void notify({ level: "error", title: en("屏幕共享"), message: String(p.msg != null ? p.msg : p), dedupeKey: "cap-err" });
-    }],
-    ["rs://stopped", (ev) => {
-      const p = ev.payload || {};
-      if (!capEventMine(p)) return;
-      capRunning = false;
-      capWanted = false;
-      capSyncButtons();
-      capState("已停止");
-    }],
-  ];
+  const listenerSpecs = ["capture://frame", "capture://error", "capture://stopped",
+    "rs://frame", "rs://info", "rs://clipboard", "rs://error", "rs://stopped"].map(name => {
+    const [prefix, kind] = name.split("://");
+    return [name, ev => handleCapture(prefix === "rs" ? "rs" : "desktop", kind, ev.payload)];
+  });
 
   async function ensureListeners() {
     if (listenersReady) return true;
@@ -297,8 +323,12 @@ export function createCapturePage({
   view.innerHTML = '<div class="placeholder">点右边【开始】后这里显示屏幕画面</div>';
 
   const refresh = async () => {
+    if (busy() || capRunning) return;
+    const request = ++refreshId;
     try {
       const list = await invoke("capture_list");
+      if (request !== refreshId) return;
+      monitorCount = Array.isArray(list) ? list.length : 0;
       const sel = $("cap-mon");
       sel.innerHTML = "";
       list.forEach((m) => {
@@ -307,58 +337,85 @@ export function createCapturePage({
         o.textContent = en("显示器 ") + (m.id + 1) + " · " + m.width + "x" + m.height;
         sel.appendChild(o);
       });
-      if (!list.length) sel.innerHTML = '<option value="0">' + en("（没找到显示器）") + "</option>";
+      if (!list.length) sel.innerHTML = '<option disabled value="">' + en("（没找到显示器）") + "</option>";
+      return monitorCount;
     } catch (e) {
-      $("cap-mon").innerHTML = `<option value="0">${escapeHtml(String(e))}</option>`;
+      if (request !== refreshId) return;
+      monitorCount = 0;
+      $("cap-mon").innerHTML = `<option disabled value="">${escapeHtml(String(e))}</option>`;
+      toast(String(e), true);
+    } finally {
+      capSyncButtons();
     }
   };
 
   $("cap-start").onclick = async () => {
+    if (busy() || capRunning) return;
+    if (capBackend === "desktop" && !monitorCount) return toast(en("（没找到显示器）"), true);
+    ++refreshId;
+    activeSource = capSrcName();
+    const desktop = {
+      monitor: Number($("cap-mon").value) || 0,
+      fps: Number($("cap-fps").value) || 8,
+      quality: Number($("cap-q").value) || 70,
+    };
+    capStarting = true;
+    capSyncButtons();
     try {
+      const remote = capBackend === "rs" ? capRsArgs() : null;
       await ensureListeners();
-      await capStopShared(true);
-      await new Promise((r) => setTimeout(r, 150));
+      opening = { backend: capBackend, ended: new Map() };
       view.classList.toggle("fit", $("cap-mode").value === "fit");
       view.innerHTML = "";
       capImg = document.createElement("img");
       view.appendChild(capImg);
-      capRunning = true;
-      capWanted = true;
-      capSyncButtons();
       capFrames = 0; capFpsT0 = Date.now();
-      capSession = 0;
-      const sid = capBackend === "desktop"
-        ? await invoke("capture_start", {
-            monitor: Number($("cap-mon").value) || 0,
-            fps: Number($("cap-fps").value) || 8,
-            quality: Number($("cap-q").value) || 70,
-          })
-        : (await invoke("rs_open", capRsArgs())).id;
-      capSession = Number(sid) || 0;
+      const sid = Number(remote ? (await invoke("rs_open", remote)).id : await invoke("capture_start", desktop));
+      if (!Number.isSafeInteger(sid) || sid < 1) throw new Error("Invalid capture session");
+      if (opening.ended.has(sid)) throw new Error(opening.ended.get(sid));
+      controlGranted = remote?.kind === "vnc" && remote.viewOnly === false;
+      capSession = sid;
+      capRunning = true;
       capState(capBackend === "desktop" ? "采集中…" : "连接中…", "ok");
       void notify({
         level: "success",
         title: en("屏幕共享"),
         message: capBackend === "desktop"
-          ? `${en("显示器 ")}${$("cap-mon").value} · ${$("cap-fps").value}fps`
-          : `${CAP_SRC_LABEL[capSrcName()]} · ${capRsArgs().url || $("cap-vnc-host").value}`,
+          ? `${en("显示器 ")}${desktop.monitor} · ${desktop.fps}fps`
+          : [CAP_SRC_LABEL[capSrcName()], remote.host].filter(Boolean).join(" · "),
         duration: 2800,
         dedupeKey: "cap-state",
       });
     } catch (e) {
-      capRunning = false;
-      capWanted = false;
-      capSyncButtons();
+      clearSession();
       capState(en("启动失败: ") + e, "err");
       toast(String(e));
+    } finally {
+      opening = null;
+      capStarting = false;
+      capSyncButtons();
     }
   };
 
   $("cap-stop").onclick = () => capStopShared();
   $("cap-mode").onchange = () => view.classList.toggle("fit", $("cap-mode").value === "fit");
-  $("cap-reload").onclick = async () => { await refresh(); toast(`显示器列表已刷新（${$("cap-mon").options.length} 个）`); };
+  $("cap-reload").onclick = async () => {
+    const count = await refresh();
+    if (count != null) toast(tr(`显示器列表已刷新（${count} 个）`, `Displays found · ${count}`));
+  };
   $("cap-src").onchange = () => capSetSrc($("cap-src").value);
-  $("cap-ctl").onchange = () => { if (!capCtlOn()) capSetFullscreen(capFs); };
+  for (const id of ["cap-vnc-host", "cap-vnc-port"]) {
+    $(id)?.addEventListener("input", () => { $("cap-ctl").checked = false; });
+  }
+  $("cap-ctl").onchange = () => {
+    if (capRunning && !$("cap-ctl").checked) {
+      controlGranted = false;
+      capBtnMask = 0;
+      capSyncButtons();
+      capSetFullscreen(capFs);
+      capState(tr("重新连接后可启用控制", "Reconnect to enable control"));
+    }
+  };
   $("cap-fs").onclick = () => capSetFullscreen(!capFs);
   $("cap-shot").onclick = capSaveShot;
   capSyncButtons();
@@ -392,7 +449,12 @@ export function createCapturePage({
     const p = capRemoteXY(e);
     if (!p) return;
     invoke("rs_pointer", { id: capSession, x: p.x, y: p.y, mask: capBtnMask | bit }).catch(() => {});
-    setTimeout(() => invoke("rs_pointer", { id: capSession, x: p.x, y: p.y, mask: capBtnMask }).catch(() => {}), 30);
+    const session = capSession;
+    setTimeout(() => {
+      if (capCtlOn() && session === capSession) {
+        invoke("rs_pointer", { id: session, x: p.x, y: p.y, mask: capBtnMask }).catch(() => {});
+      }
+    }, 30);
     e.preventDefault();
   }, { passive: false });
   view.addEventListener("keydown", (e) => {
@@ -416,39 +478,48 @@ export function createCapturePage({
   capSetSrc($("cap-src").value);
 
   async function captureSave(a, sid) {
-    await ensureListeners();
+    if (busy()) throw new Error(tr("抓屏忙，请稍后重试", "Capture is busy"));
+    saving = true;
+    capSyncButtons();
+    try {
+      await ensureListeners();
+      return await saveSnapshot(a, sid);
+    } finally {
+      saving = false;
+      capSyncButtons();
+    }
+  }
+
+  async function saveSnapshot(a, sid) {
     const monitor = Number(a && a.monitor) || 0;
     const rel = String((a && a.save_as) || "shot.png").replace(/[\\/]+/g, "/").replace(/^\/+/, "");
-    const img = capEnsureImg();
-    if (!img) return "屏幕视图未初始化";
-    const alreadyRunning = !!capRunning;
-    let startedByAgent = false;
-    let src = alreadyRunning && img.src && img.src.startsWith("data:") ? img.src : "";
-    try {
-      if (!alreadyRunning) {
-        capBackend = "desktop";
-        capWanted = true;
-        img.src = "";
-        const capId = await invoke("capture_start", { monitor, fps: 6, quality: 80 });
-        capSession = Number(capId) || 0;
-        startedByAgent = true;
+    let src = capRunning ? capImg?.src || "" : "";
+    if (!capRunning) {
+      // A temporary desktop capture has its own frame buffer and never changes
+      // the selected source, the remote session, or the shared preview image.
+      const shot = { id: 0, frame: null, ended: false };
+      temporary = shot;
+      try {
+        shot.id = Number(await invoke("capture_start", { monitor, fps: 6, quality: 80 }));
         const deadline = Date.now() + 2400;
-        while (Date.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 120));
-          if (img.src && img.src.startsWith("data:")) { src = img.src; break; }
+        while (!shot.frame && !shot.ended && Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 80));
         }
-      }
-    } finally {
-      if (startedByAgent) {
-        capWanted = false;
-        capSession = 0;
-        await invoke("capture_stop").catch(() => {});
+        if (shot.frame) src = "data:image/jpeg;base64," + shot.frame.data;
+      } finally {
+        if (shot.id && !shot.ended) {
+          // Keep the stop button available for retry if shutdown fails.
+          await invoke("capture_stop");
+        }
+        temporary = null;
       }
     }
     if (!src.startsWith("data:")) return "抓屏没拿到帧";
     let finalDataUrl = src;
     if (/\.png$/i.test(rel) && !src.startsWith("data:image/png")) {
       try {
+        const img = document.createElement("img");
+        img.src = src;
         if (!img.complete) await new Promise((r) => { img.onload = r; img.onerror = r; setTimeout(r, 600); });
         const w = img.naturalWidth || capWH.w || 0;
         const h = img.naturalHeight || capWH.h || 0;
