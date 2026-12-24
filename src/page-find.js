@@ -1,5 +1,7 @@
 ﻿import { findMatches } from "./page-find-matches.js";
 
+import { excerptBounds } from "./search-modes.js";
+
 // Collect rendered text in reading order. A hit can span inline markup (ANSI
 // colors, Markdown), but never two log rows, paragraphs or table cells.
 function textBlocks(root) {
@@ -212,7 +214,7 @@ export function bindPageFind(english) {
     if (scroll) show(hit);
     const start = Math.floor(index/60)*60;
     const rows = hits.slice(start,start+60).map(({block,from,to},i)=>{
-      const left = Math.max(0,from-38), right = Math.min(block.text.length,from+142);
+      const [left,right] = excerptBounds(block.text,from-38,from+142);
       const label = (left ? "…" : "") + block.text.slice(left,right) + (right < block.text.length ? "…" : "");
       const offset = from-left+Number(left>0);
       const item = block.item;
@@ -228,7 +230,7 @@ export function bindPageFind(english) {
     clear();
     failed = false;
     query = event.query.slice(0,240);
-    options = {exact:!!event.exact,word:!!event.word,regex:!!event.regex};
+    options = {exact:!!event.exact,word:!!event.word,regex:!!event.regex,fuzzy:!!event.fuzzy && !event.regex};
     index = 0;
     if (!query) return message(pick("输入关键词，在当前页面中查找","Type to find text on this page"));
     message("…");

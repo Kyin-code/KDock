@@ -1,0 +1,113 @@
+/* Loaded only by the tools module. Keep scene and plain surfaces independent. */
+:is([data-work],[data-param]):is([data-work="batch"],[data-work="calc"],[data-work="datacalc"],
+    [data-param="batch"],[data-param="calc"],[data-param="datacalc"]) {
+  --tool-ink: hsl(var(--foreground));
+  --tool-alert: color-mix(in srgb,hsl(var(--destructive)) 30%,var(--tool-ink));
+  --tool-accent: color-mix(in srgb,hsl(var(--primary)) 25%,var(--tool-ink));
+  --tool-tint: color-mix(in srgb,hsl(var(--primary)) 12%,var(--surface-1));
+}
+:root:is([data-glass="1"],[data-scene]:not([data-scene="off"])) :is(
+  [data-work="batch"],[data-work="calc"],[data-work="datacalc"],
+  [data-param="batch"],[data-param="calc"],[data-param="datacalc"]
+) {
+  --tool-card: var(--glass-surface-card,color-mix(in srgb,var(--surface-2) var(--glass-card,64%),transparent));
+  --tool-content: var(--glass-surface-content,color-mix(in srgb,var(--surface-0) var(--glass-content,58%),transparent));
+  --tool-input: var(--glass-surface-input,color-mix(in srgb,var(--surface-0) var(--glass-input,66%),transparent));
+  --tool-tint: color-mix(in srgb,hsl(var(--primary)) 14%,var(--tool-content));
+}
+:is(.workpane,.parampane) :is(.batchhero,.btcol,.btsendbar,.btdiff,.btdiffbar,.calcpadcard,.calcprog,
+    .calchist,.calccard,.dcsection,.vbgroup) {
+  background: var(--tool-card,var(--surface-1));
+}
+:is(.workpane,.parampane) :is(.bted,.btln,.btstatus,.btdiffbody,.btdiffhead,.calcview,#calc-view,
+    .bitboard,.dcpane,.dcchips,.vbnum,.dcpem) {
+  background: var(--tool-content,var(--surface-1));
+}
+:is(.dcsection,.calcprog,.calccard) :is(.dirinput,textarea,.num,.aginfo,.dcinfo,select) {
+  background: var(--tool-input,var(--surface-0));
+}
+:is(.dcsection,.workpane[data-work="batch"],.parampane[data-param="batch"]) :is(.dclb,.btln,.btstatus,.btsendtitle span,.btstate,.dcchips button,.dchint) {
+  color: var(--tool-ink);
+}
+:is(.parampane,.workpane) .dcchips button,
+#calc-pad button:not(.eq) {
+  background: var(--tool-content,var(--surface-2));
+  color: var(--tool-ink);
+}
+#calc-pad button.op:not(.eq) { color: var(--tool-accent); }
+#calc-pad button.danger { color: var(--tool-alert); }
+#calc-pad button:not(:disabled):hover, .dcsection .dcchips button:hover {
+  border-color: hsl(var(--primary));
+  background: var(--tool-tint);
+  color: var(--tool-ink);
+}
+#calc-pad button.base.on, #calc-pad button[aria-pressed="true"],
+:is(.parampane,.workpane) .dcchips button.on, .workpane .calcbasebtn.on {
+  color: var(--tool-ink);
+  background: var(--tool-tint);
+  border-color: hsl(var(--primary));
+  box-shadow: inset 0 -2px hsl(var(--primary));
+  font-weight: 700;
+}
+.workpane[data-work="batch"] .batchsub, .workpane[data-work="batch"] > .hint,
+:is([data-param="batch"],[data-work="datacalc"]) :is(.dchint,.dclb:empty),
+[data-param="batch"] .hint:not([id]), [data-dcsec="float"] .dcctl > .hint,
+[data-work="datacalc"] #vb-preset + .hint,
+:is([data-param="batch"],[data-work="datacalc"]) .dcrow:has(> .dclb:empty):not(:has(.dcctl > :not(.hint))) { display: none; }
+:is(.parampane[data-param="batch"],.workpane[data-work="datacalc"]) .dcsection .dcbody {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 7px;
+  padding: 4px 10px 10px;
+}
+:is(.parampane[data-param="batch"],.workpane[data-work="datacalc"]) .dcsection .dcrow {
+  grid-template-columns: minmax(0,5em) minmax(0,1fr);
+  gap: 6px;
+  align-items: center;
+}
+:is(.parampane[data-param="batch"],.workpane[data-work="datacalc"]) .dcrow > .dclb {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 0;
+  text-align: start;
+}
+:is(.parampane[data-param="batch"],.workpane[data-work="datacalc"]) .dcrow:has(> .dclb:empty) > .dcctl {
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+}
+.dcsection .dcrow > .dcctl { gap: 5px; }
+.dcsection .dcrow > .dcctl > :is(.dirinput.grow,textarea) { flex: 1 1 9rem; }
+.workpane[data-work="batch"] :is(.btbadge,.batchcount,.btdiffrow .ln,.btdiffrow .arrows button) { color:var(--tool-ink); }
+.workpane[data-work="batch"] :is(.btdiffrow:not(.add,.del,.mod) .ln,.btdiffrow .arrows),
+.workpane[data-work="calc"] .bitboard .bit:not(.on), .dcsection .vbgroup-head,
+[data-param="calc"] .calchist .r:not(.marked), [data-param="datacalc"] #calc-baud {
+  background: var(--tool-content,var(--surface-2));
+}
+[data-param="datacalc"] .cardtitle[data-help-topic="help-datacalc-main"] { margin-block:0; }
+[data-param="datacalc"] #calc-baud ~ .cardtitle, [data-param="datacalc"] #calc-baud ~ .cardtitle + .hint { display:none; }
+[data-param="batch"] .dcsection > .dcsum .grow, [data-work="datacalc"] .dcsection > .dcsum .grow { display:none; }
+#bt-in-col .bted, #bt-in-col .btarea { min-width: 0; }
+#bt-in-col .btln { opacity: 1; }
+.dcsection .dcrow .dcctl > :is(input,textarea,select,.dcchips,.btn) { min-width: 0; max-width: 100%; }
+.dcsection > summary.dcsum { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.dcsection > .dcsum .dcttl { flex: 1 1 auto; }
+.dcsection > .dcsum .btn { flex: 0 0 auto; }
+.dcsection .dcctl:has(#bt-find-next:disabled) :is(#bt-find-next,#bt-find-prev) { display:none; }
+.dcsection .dcrow:has(#bt-replace-all:disabled) { display:none; }
+#bt-msg:empty { display:none; }
+#bt-msg { overflow-wrap:anywhere; }
+#bt-in-col .bted { position:relative; }
+#bt-in-col #bt-in { grid-area:1 / 2; z-index:1; }
+#bt-in-col .bt-overlay { position:absolute; grid-area:1 / 2; inset:0; overflow:hidden; pointer-events:none; }
+#bt-in-col .bt-marks { position:relative; }
+.bt-marks > i { position:absolute; left:0; right:0; }
+.bt-issue-error { background:hsl(var(--destructive) / .15); }
+.bt-issue-warning { background:hsl(var(--warning, var(--primary)) / .16); }
+.btln :is(.bt-issue-error,.bt-issue-warning) { font-weight:700; box-shadow: inset 3px 0 hsl(var(--primary)); }
+.btln .bt-issue-error { box-shadow: inset 3px 0 hsl(var(--destructive)); }
+#bt-issues { color:var(--tool-ink); border-color:hsl(var(--primary)); }
+#bt-issues[data-level="error"] { color:var(--tool-alert); border-color:hsl(var(--destructive)); }
+#bt-issues[hidden], .dcsection .dcrow[hidden], .dcsection button[hidden], .dctools button[hidden] { display:none; }
+@container (width < 300px) {
+  .parampane[data-param="batch"] .dcsection .dcrow { grid-template-columns: minmax(0,1fr); gap: 3px; }
+}

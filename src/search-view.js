@@ -93,12 +93,12 @@ export function bindSearchView(prefix, dispatch) {
           const mark = document.createElement("mark");
           mark.textContent = row.label.slice(start,end);
           label.append(row.label.slice(0,start),mark,row.label.slice(end));
-        } else markText(label,row.label,terms);
+        } else markText(label,row.label,terms,row.ranges);
         copy.append(label);
         if (!row.more) {
           const source = document.createElement("small");
           if (row.match) source.textContent = row.path;
-          else markText(source,row.path,terms);
+          else markText(source,row.path,terms,row.sourceRanges);
           copy.append(source);
           option.title = row.label + "\n" + row.path;
         }

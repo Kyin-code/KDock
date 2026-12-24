@@ -1,5 +1,6 @@
 import { detectModifiedSettings, settingsIndex, extraSettings } from "./settings-index.js";
 import { bindSearchView } from "./search-view.js";
+import { historyQuery, searchOptions, matchCatalog } from "./search-modes.js";
 import { splitQuery, score, logMatches, agentTargets, conversationTitles, conversationRows, reveal, jumpContent } from "./search-content.js";
 
 const $ = id => document.getElementById(id);
@@ -73,6 +74,8 @@ async function jumpSetting(api, row) {
 
 function makeFinder(api, tabs, publish, leave, { modifiedOnlyRef } = {}) {
   let query = "", nextId = 0;
+  let options = searchOptions(), invalid = false, cancelMatch;
+  const filtered = () => Object.values(options).some(Boolean);
   // Keep log nodes, history pointers, provider details and navigation in main.
   const ids = new WeakMap();
   function idFor(row) {
@@ -87,6 +90,7 @@ function makeFinder(api, tabs, publish, leave, { modifiedOnlyRef } = {}) {
   const close = () => {
     active = false;
     generation++;
+    cancelMatch?.();
     clearTimeout(timer);
     rows = groups = settings = extras = null;
     query = "";
@@ -120,31 +124,116 @@ function makeFinder(api, tabs, publish, leave, { modifiedOnlyRef } = {}) {
       const id = idFor(row);
       if (!terms.length && !isModifiedOnly) return {id, label, kind, section:row.section, path:row.detail,
         icon:tab.querySelector("use").getAttribute("href")};
-      const path = more ? "" : kind === "settings"
-        ? [tab.querySelector("b").textContent, row.category ? row.detail : row.hint].filter(Boolean).join(" › ")
-        : row.source;
-      return {id, label, kind, more, section:row.category ? row.section : undefined, category:row.project ? pick("工作区","Project") : kind === "agent" ? pick("对话","Chat") : name(kind), path};
+      const path = pathFor(row);
+      return {id, label, kind, more, ranges:row.ranges, sourceRanges:row.sourceRanges, section:row.category ? row.section : undefined, category:row.project ? pick("工作区","Project") : kind === "agent" ? pick("对话","Chat") : name(kind), path};
     });
-    publish({terms: isModifiedOnly && !terms.length ? [" "] : terms, filters, scope, rows:results, keep, select, status});
+    publish({error:invalid, count:invalid ? warning : "", terms: isModifiedOnly && !terms.length ? [" "] : terms, filters, scope, rows:results, keep, select, status});
+  }
+
+  function pathFor(row) {
+    const tab = tabs.get(row.section);
+    return row.more ? "" : row.kind === "settings"
+      ? [tab.querySelector("b").textContent, row.category ? row.detail : row.hint].filter(Boolean).join(" › ")
+      : row.source || "";
+  }
+
+  // Reuse page find's interruptible regex engine. Only plain strings cross this boundary.
+  async function filterCatalog(candidates, seq) {
+    const entries = candidates.map(row => ({
+      text:String(row.text || row.label || ""), label:String(row.label || ""),
+      summary:row.summary || "", source:pathFor(row),
+    }));
+    const request = {entries,terms,options};
+    const data = !options.regex ? matchCatalog(request) : await new Promise(resolve => {
+      const task = new Worker(new URL("./page-find.worker.js",import.meta.url),{type:"module"});
+      const finish = value => {
+        clearTimeout(timeout);
+        task.terminate();
+        cancelMatch = null;
+        resolve(value);
+      };
+      const timeout = setTimeout(()=>finish({error:"timeout"}),1800);
+      cancelMatch = () => finish(null);
+      task.onerror = () => finish({error:"failed"});
+      task.onmessage = event => finish(event.data);
+      task.postMessage(request);
+    });
+    if (seq !== generation || !data) return [];
+    if (data.error) throw Error(data.error);
+    return data.results.map(({i,...match}) => ({...candidates[i],...match}));
+  }
+
+  async function advanced(seq) {
+    try {
+      const candidates = [];
+      if (scope === "all" || scope === "settings") {
+        extras ??= extraSettings(api);
+        const extra = await extras.catch(()=>[]);
+        if (seq !== generation) return;
+        for (const row of settings.concat(extra)) candidates.push(row);
+      }
+      if (scope === "all" || scope === "agent") {
+        for (const row of agentTargets(api)) candidates.push(row);
+        const {session,stream} = api.sources();
+        if (session && stream) candidates.push({kind:"agent",id:session.id,label:stream,
+          source:(session.title || session.id)+" · Agent",stream:true});
+      }
+      if (scope === "all" || scope === "logs") {
+        for (const row of logMatches(api,null)) candidates.push(row);
+      }
+      const matched = await filterCatalog(candidates,seq);
+      if (seq !== generation) return;
+      for (const row of matched) groups[row.kind].push(row);
+      groups.settings.sort((a,b)=>a.rank-b.rank);
+      groups.agent.sort((a,b)=>Number(!!b.project)-Number(!!a.project) || a.rank-b.rank);
+      paint(true);
+      if (scope === "all" || scope === "agent") await history(seq);
+    } catch (e) {
+      if (seq !== generation) return;
+      invalid = true;
+      warning = e.message === "invalid" ? pick("正则无效","Invalid regex")
+        : e.message === "timeout" ? pick("查找超时","Timed out") : pick("查找失败","Search failed");
+    } finally {
+      if (seq === generation) { pending = false; paint(true); }
+    }
   }
 
   async function history(seq) {
     try {
-      const page = await api.invoke("agent_search_messages",{terms,offset}) || {rows:[]};
+      const args = historyQuery(query,terms,offset,options);
+      const page = await api.invoke("agent_search_messages",args) || {rows:[]};
       if (seq !== generation) return;
-      groups.agent.push(...conversationRows(api,page));
+      if (page.cancelled) return;
+      let found = conversationRows(api,page);
+      if (filtered()) {
+        // Older hosts may ignore options. Validate their snippets before displaying them.
+        const legacy = found.filter(row => !Array.isArray(row.ranges));
+        const fallback = legacy.length ? await filterCatalog(legacy,seq) : [];
+        if (seq !== generation) return;
+        found = found.filter(row=>Array.isArray(row.ranges)).map(row=>({
+          ...row,sourceRanges:[],literals:row.ranges.map(([a,b])=>row.label.slice(a,b)).filter(Boolean),
+        })).concat(fallback);
+      }
+      groups.agent.push(...found);
       more = page.more;
       offset += page.rows.length;
+      if (page.rows.some(row=>row.truncated)) warning = pick("部分命中已截断","Some matches were truncated");
       if (page.skipped) warning = pick("部分会话无法读取","Some conversations could not be read");
-    } catch {
-      if (seq === generation) warning = pick("无法读取会话历史","Could not read chat history");
+    } catch (error) {
+      if (seq === generation) {
+        invalid = options.regex;
+        warning = options.regex ? pick("正则无效或会话搜索不支持该表达式","Invalid or unsupported chat regex")
+          : pick("无法读取会话历史","Could not read chat history");
+      }
     }
   }
   function render() {
     if (!active) return;
     clearTimeout(timer);
     const seq = ++generation;
-    terms = splitQuery(query);
+    cancelMatch?.();
+    invalid = false;
+    terms = splitQuery(query,options);
     groups = {settings:[], logs:[], agent:[]};
     offset = 0; more = false; pending = false; warning = "";
     limit = { settings:scope === "all" ? 12 : 60, logs:scope === "all" ? 8 : 60, agent:60 };
@@ -163,6 +252,12 @@ function makeFinder(api, tabs, publish, leave, { modifiedOnlyRef } = {}) {
       return;
     }
     if (terms.length > 32) { warning = pick("最多输入 32 个关键词","Use up to 32 terms"); paint(); return; }
+    if (filtered()) {
+      pending = true;
+      paint();
+      timer = setTimeout(()=>void advanced(seq),120);
+      return;
+    }
     if (scope === "settings" || scope === "all") groups.settings = rank(settings);
     if (scope === "agent" || scope === "all") groups.agent = conversationTitles(api,terms);
     pending = true;
@@ -213,12 +308,13 @@ function makeFinder(api, tabs, publish, leave, { modifiedOnlyRef } = {}) {
       paint(true, index);
       return;
     }
-    const selectedTerms = terms;
+    const selectedTerms = row.literals || terms;
+    const destination = {...row,wholeWord:options.word,fuzzy:options.fuzzy};
     close();
     try {
       await leave();
       if (row.kind !== "settings" && !$("settings-modal").hidden) api.closeSettings();
-      const ok = row.kind === "settings" ? await jumpSetting(api,row) : await jumpContent(api,row,selectedTerms);
+      const ok = row.kind === "settings" ? await jumpSetting(api,row) : await jumpContent(api,destination,selectedTerms);
       if (!ok) api.toast(row.kind === "settings"
         ? pick("此项需先启用相应功能或选择配置","Enable this feature or select a configuration first")
         : pick("原文已变化或被当前显示模式隐藏","Content changed or is hidden by the display mode"));
@@ -227,11 +323,13 @@ function makeFinder(api, tabs, publish, leave, { modifiedOnlyRef } = {}) {
 
   return event => {
     if (event.type === "begin") {
+      options = searchOptions(event);
       query = event.query || "";
       begin();
     } else if (!active) return;
     else if (event.type === "close") close();
     else if (event.type === "query") {
+      options = searchOptions(event);
       query = event.query.slice(0,240);
       render();
     } else if (event.type === "scope" && Object.hasOwn(kinds,event.kind)) {

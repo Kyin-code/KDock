@@ -87,6 +87,15 @@ try {
         if (cmd === "agent_session_load") return {meta:(await b.invoke("agent_sessions")).find(s=>s.id===args.id),events:args.id==="two"?events:[]};
         if (cmd === "agent_tools_list") return [{name:"workspace_test", description:"Run tests",category:"Workspace",enabled:true}];
         if (cmd === "agent_search_messages") {
+          // A legacy response omits ranges. Recheck its snippets with the active mode.
+          if (args.regex || args.fuzzy) {
+            window.lastAdvancedQuery = structuredClone(args);
+            if (args.query === "old.+") {
+              await new Promise(resolve=>setTimeout(resolve,800));
+              return {rows:[{...sessions[1],snippet:"old response",index:0,ranges:[[0,12]]}],more:false};
+            }
+            return {rows:[{...sessions[1],snippet:"UART   OK",index:1},{...sessions[1],snippet:"wrong case uart   ok",index:0}],more:false};
+          }
           if (args.terms[0] === "stale") await new Promise(resolve=>setTimeout(resolve,750));
           return {rows:events.map((e,index)=>({...sessions[1],snippet:e.text,index,ts:e.ts,role:e.type}))
             .filter(hit=>args.terms[0]==="stale" || args.terms.every(t=>hit.snippet.toLowerCase().includes(t))),more:false};
@@ -96,6 +105,19 @@ try {
     });
     await page.goto("http://127.0.0.1:"+server.httpServer.address().port+"/");
     await page.waitForFunction(()=>window.__xferTabs && window.receive && window.__agMeta?.length);
+    // #26: jumping cannot restart indexOf at zero for each matched character.
+    const destinations = await page.evaluate(async()=>{
+      const {destinationRanges} = await import("/src/search-content.js");
+      const positions = (label,terms,ranges,flags) => {
+        const node = document.createElement("div");
+        node.textContent = label;
+        return destinationRanges(node,terms,{label,ranges,...flags})
+          .map(r=>[r.startOffset,r.endOffset,r.toString()]);
+      };
+      return [positions("scatter cat",["cat"],[[8,11]],{wholeWord:true}),
+        positions("a-b-a",["a","a"],[[0,1],[4,5]],{fuzzy:true})];
+    });
+    assert.deepEqual(destinations,[[[8,11,"cat"]],[[0,1,"a"],[4,5,"a"]]]);
     await page.evaluate(()=>window.receive({payload:{text:"UART #7 日志 [a+b] 测试",ts_ms:Date.now()}}));
     await page.waitForSelector("#rx .rxline");
     // Issue #15: test actual pointer hit targets, not just computed z-index.
@@ -181,6 +203,22 @@ try {
     await openSearch();
     assert.ok(await results.locator("[role=option]").count() > 5);
     await search.setViewportSize({width:420,height:280});
+    // #26: changing the accent on an already-open standalone window used to
+    // leave its logo's contrasting foreground and glass tokens behind.
+    const prior = await page.evaluate(()=>{
+      const root = document.documentElement;
+      const saved = ["--primary","--primary-foreground","--glass-input"].map(k=>[k,root.style.getPropertyValue(k)]);
+      root.style.setProperty("--primary","120 100% 40%");
+      root.style.setProperty("--primary-foreground","240 100% 20%");
+      root.style.setProperty("--glass-input","51%");
+      return saved;
+    });
+    await search.waitForFunction(()=>{
+      const logo = getComputedStyle(document.querySelector(".tb-logo"));
+      return logo.backgroundColor === "rgb(0, 204, 0)" && logo.color === "rgb(0, 0, 102)" &&
+        getComputedStyle(document.documentElement).getPropertyValue("--glass-input").trim() === "51%";
+    });
+    await page.evaluate(saved=>saved.forEach(([k,v])=>document.documentElement.style.setProperty(k,v)),prior);
     const typography = () => {
       const ui = document.querySelector("#ui-root");
       return [getComputedStyle(ui).fontFamily,getComputedStyle(ui).fontSize,getComputedStyle(ui).zoom];
@@ -194,7 +232,13 @@ try {
     await search.waitForFunction(()=>getComputedStyle(document.getElementById("ui-root")).zoom === "2");
     assert.ok(await search.evaluate(()=>{
       const el = id => document.getElementById(id).getBoundingClientRect();
-      return el("global-search").width > 70 && el("global-results").height > 40 && el("win-close").right <= innerWidth+1;
+      const usable = ["pf-case","pf-word","pf-fuzzy","pf-regex","win-close","pf-prev","pf-next"].every(id=>{
+        const box = el(id);
+        return box.left >= 0 && box.right <= innerWidth+1 && box.width > 0 && box.bottom <= innerHeight+1 &&
+          document.getElementById(id).contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+      });
+      return usable && el("global-search").width > 70 && el("global-results").height > 40 &&
+        document.body.scrollWidth <= innerWidth+1 && document.body.scrollHeight <= innerHeight+1;
     }));
     if (process.env.KDOCK_SEARCH_SHOT) await search.screenshot({path:process.env.KDOCK_SEARCH_SHOT+"-small-"+lang+".png"});
     await page.evaluate(()=>document.documentElement.style.setProperty("--ui-scale","1"));
@@ -202,6 +246,29 @@ try {
     await search.waitForSelector('[data-mode="global"][aria-pressed="true"]');
     assert.equal(await input.inputValue(),"UART");
     assert.ok(await search.evaluate(() => document.body.scrollWidth <= innerWidth && document.body.scrollHeight <= innerHeight));
+    await search.click('[data-scope="agent"]');
+    await search.click("#pf-fuzzy");
+    // "URT O" also matches all Orbit workspaces and pushes this hit off page 1.
+    await input.fill("URT   K");
+    // The English workspace name can match too. Select the message before
+    // checking its exact whitespace, independently of workspace ranking.
+    const firstMark = results.locator('[data-kind="agent"] mark').filter({hasText:"UART OK"}).first();
+    await firstMark.waitFor();
+    assert.equal(await firstMark.textContent(),"UART   OK");
+    await search.click("#pf-case");
+    await search.click("#pf-regex");
+    assert.equal(await search.locator("#pf-fuzzy").getAttribute("aria-pressed"),"false");
+    await input.fill("old.+");
+    await page.waitForFunction(()=>window.lastAdvancedQuery?.query === "old.+");
+    await input.fill("UART\\s+OK");
+    await results.locator('[data-kind="agent"] mark').filter({hasText:"UART OK"}).first().waitFor();
+    const args = await page.evaluate(()=>window.lastAdvancedQuery);
+    assert.equal(args.query,"UART\\s+OK");
+    assert.deepEqual(args.terms,[args.query]);
+    assert.ok(args.regex && args.caseSensitive && !args.fuzzy);
+    await page.waitForTimeout(850);
+    assert.equal(await results.locator('[data-kind="agent"]').count(),1);
+    assert.ok(!(await results.innerText()).includes("old response"));
     await page.locator("#tx").fill("still interactive");
     assert.equal(await page.locator("#tx").inputValue(),"still interactive");
     await Promise.all([search.waitForEvent("close"), search.keyboard.press("Escape")]);
@@ -316,6 +383,89 @@ try {
     await page.click("#settings-close");
     await page.evaluate(() => document.querySelector('[data-tab="batch"]').click());
     await page.waitForFunction(() => document.getElementById("bt-in").__bound);
+    // #33–35: exercise the actual handlers, including collapsed parameter cards.
+    // The old transform path reassigned the left textarea and normalized JSON numbers.
+    const source = page.locator("#bt-in"), result = page.locator("#bt-out");
+    const run = selector => page.locator(selector).evaluate(button=>button.click());
+    const transform = async (sample,button,expected) => {
+      await source.fill(sample);
+      await run(button);
+      assert.equal(await source.inputValue(),sample,button+" rewrote input");
+      assert.equal(await result.inputValue(),expected,button+" output");
+    };
+    const sample = ' \t{"z":-0,"a":[-0.0,1e10,null,"",true,{},[]]}  ';
+    await transform(sample,"#bt-json-min",sample.trim());
+    await transform(sample,"#bt-json-fmt",'{\n  "z": -0,\n  "a": [\n    -0.0,\n    1e10,\n    null,\n    "",\n    true,\n    {},\n    []\n  ]\n}');
+    await transform('{"a":}',"#bt-json-fmt","");
+    assert.equal(await page.locator("#bt-out-to-in").isDisabled(),true);
+    await run("#bt-out-to-in");
+    assert.equal(await source.inputValue(),'{"a":}');
+    await transform(" aB \nZ ",'.bt-case-btn[data-case="lower"]'," ab \nz ");
+    await transform(" aB \nZ ",'.bt-case-btn[data-case="upper"]'," AB \nZ ");
+    await run('#bt-indent button[data-val="tabs2"]');
+    await transform("\t x\n\t Y","#bt-indent-run","   x\n   Y");
+    await source.fill('{\n"a":1,\n"a":2,\n"":3,\n"source":"{x}",\n"target":"{y}"\n}');
+    await page.waitForSelector("#bt-in-ln .bt-issue-error");
+    assert.equal(await page.locator("#bt-marks .bt-issue-error").count(),2);
+    assert.equal(await page.locator("#bt-in-ln .bt-issue-warning").count(),1);
+    assert.ok(await page.locator("#bt-download").isDisabled());
+    await page.click("#bt-issues");
+    const selection = () => source.evaluate(t=>t.value.slice(t.selectionStart,t.selectionEnd));
+    assert.equal(await selection(),'"a":2,');
+    await page.click("#bt-issues");
+    assert.equal(await selection(),'"":3,');
+    await source.fill("one\none");
+    await run("#bt-diff-open");
+    assert.ok(await page.locator("#bt-diff-prev").isDisabled() && await page.locator("#bt-diff-next").isDisabled());
+    await run("#bt-diff-close");
+    const field = (id,value) => page.locator(id).evaluate((t,v)=>{
+      t.value = v;
+      t.dispatchEvent(new Event("input",{bubbles:true}));
+    },value);
+    await field("#bt-find","one");
+    await field("#bt-replace","two");
+    await source.evaluate(t=>t.setSelectionRange(0,0));
+    await run('#bt-scope button[data-val="sel"]');
+    assert.ok(await page.locator("#bt-replace-all").isDisabled());
+    await run("#bt-replace-all");
+    assert.equal(await result.inputValue(),"one\none");
+    await source.evaluate(t=>{ t.setSelectionRange(4,7); t.dispatchEvent(new Event("select")); });
+    await run("#bt-replace-all");
+    assert.equal(await result.inputValue(),"one\ntwo");
+    assert.equal(await source.inputValue(),"one\none");
+    await run('#bt-scope button[data-val="line"]');
+    await field("#bt-find","^");
+    await run("#bt-find-re");
+    await source.evaluate(t=>{ t.focus(); t.setSelectionRange(0,0); });
+    await page.waitForFunction(()=>!document.getElementById("bt-find-next").disabled);
+    for (const pos of [0,4]) {
+      await page.keyboard.press("F3");
+      await page.waitForFunction(i=>document.getElementById("bt-find-count").textContent===i+" / 2",pos ? 2 : 1);
+      assert.equal(await source.evaluate(t=>t.selectionStart),pos);
+    }
+    // #35: start the replace and the newer case transform in the same task.
+    // A delayed regex response must not overwrite the more recent result.
+    await page.evaluate(()=>{
+      document.getElementById("bt-replace-all").click();
+      document.querySelector('.bt-case-btn[data-case="upper"]').click();
+    });
+    await page.waitForFunction(()=>!document.getElementById("bt-replace-all").disabled);
+    assert.equal(await result.inputValue(),"ONE\nONE");
+    assert.equal(await source.inputValue(),"one\none");
+    await run("#bt-find-re");
+    await field("#bt-find","");
+    await run('#bt-scope button[data-val="all"]');
+    const unfinished = '{"draft":' + " ".repeat(5000);
+    await source.fill(unfinished);
+    assert.ok(await page.locator("#bt-out-to-in").isDisabled());
+    await page.waitForFunction(()=>document.getElementById("bt-in").getAttribute("aria-invalid")==="true");
+    assert.equal(await result.getAttribute("data-stale"),"true");
+    await run("#bt-out-to-in");
+    assert.equal(await source.inputValue(),unfinished);
+    for (const log of ["[0.042] UART ready","[1] OK","const fn = x => {\nreturn x;\n};"]) {
+      await source.fill(log);
+      assert.ok(await page.locator("#bt-download").isEnabled());
+    }
     await page.fill("#bt-in", "Hello world");
     await page.locator("#bt-in").evaluate(el => el.setSelectionRange(0, 5));
     await openPage();
@@ -331,6 +481,22 @@ try {
     await Promise.all([search.waitForEvent("close"),search.click("#win-close")]);
     await openSearch();
     await Promise.all([search.waitForEvent("close"), search.keyboard.press("Escape")]);
+    // #36: rebuilding the keypad used to drop the independent Float toggle.
+    await page.evaluate(()=>document.querySelector('[data-tab="calc"]').click());
+    await page.waitForSelector('#calc-pad [data-act="float"]');
+    await run('#calc-pad [data-act="float"]');
+    for (const base of ["hex","dec","bin","dec"]) {
+      await run('#calc-pad [data-act="base:'+base+'"]');
+      assert.equal(await page.locator('#calc-pad [data-act^="base:"].on[aria-pressed="true"]').count(),1);
+      assert.ok(await page.locator('#calc-pad [data-act="base:'+base+'"].on').count());
+      assert.ok(await page.locator('#calc-pad [data-act="float"].on[aria-pressed="true"]').count());
+    }
+    await page.evaluate(()=>document.querySelector('[data-tab="datacalc"]').click());
+    await field("#dc-json-in","bad json");
+    await run("#dc-json-fmt");
+    assert.ok(await page.locator("#dc-json-toin").isDisabled());
+    await run("#dc-json-toin");
+    assert.equal(await page.locator("#dc-json-in").inputValue(),"bad json");
     assert.deepEqual(errors,[]);
     console.log(lang, "page find, terminal, batch, menu hit tests, all sources, literal matching, stale requests, navigation passed");
     await page.close();
