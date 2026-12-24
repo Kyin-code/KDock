@@ -2,11 +2,15 @@ import { emitTo, listen } from "@tauri-apps/api/event";
 
 function appearance() {
   const root = document.documentElement;
-  const {theme, resolvedTheme, preset, scene, uiScale} = root.dataset;
-  const keys = ["--primary", "--ring", "--ui-scale", "--ui-font", "--tint-h", "--scheme-h"];
+  const {theme, resolvedTheme, preset, scene, glass, uiScale} = root.dataset;
+  const computed = getComputedStyle(root);
+  const keys = ["--primary", "--primary-foreground", "--ring", "--background", "--foreground",
+    "--muted-foreground", "--destructive", "--destructive-foreground", "--border",
+    "--surface-0", "--surface-1", "--surface-2", "--surface-3", "--surface-line", "--surface-line-soft", "--ui-scale", "--ui-font", "--tint-h", "--scheme-h",
+    "--glass-blur", "--glass-sat", "--glass-surf", "--glass-input", "--glass-chrome", "--glass-modal", "--glass-content", "--glass-card"];
   return {
-    attributes: {theme:theme || "",resolvedTheme:resolvedTheme || "",preset:preset || "",scene:scene || "",uiScale:uiScale || ""},
-    styles: Object.fromEntries(keys.map(key => [key, root.style.getPropertyValue(key)])),
+    attributes: {theme:theme || "",resolvedTheme:resolvedTheme || "",preset:preset || "",scene:scene || "",glass:glass || "",uiScale:uiScale || ""},
+    styles: Object.fromEntries(keys.map(key => [key, computed.getPropertyValue(key).trim()])),
   };
 }
 
@@ -46,7 +50,7 @@ export async function createSearchHost(api, createFinder) {
       revision = 0;
       initial = {query,english:api.english(),...appearance()};
       begin({query,mode});
-      changes.observe(document.documentElement,{attributes:true,attributeFilter:["style","data-theme","data-resolved-theme","data-scene","data-preset","data-ui-scale"]});
+      changes.observe(document.documentElement,{attributes:true,attributeFilter:["style","data-theme","data-resolved-theme","data-scene","data-glass","data-preset","data-ui-scale"]});
     } else if (session && payload.session === session) {
       if (type === "close") {
         reset();

@@ -7,6 +7,9 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { VB_FORMATS, VB_DEPTHS, VB_TIMINGS, VB_PRESETS, VB_IFACES, vbCompute, vbVerdict, vbState } from "./video-bandwidth.js";
 
+import { batchSearch, nextBatchHit } from "./search-modes.js";
+if (typeof document !== "undefined" && document.head) void import("./styles/tools-batch-calc.css");
+
 const $id = (id) => document.getElementById(id);
 /** 翻译：main.js 把 en() 挂在 window 上（这个文件是独立模块，拿不到它的作用域） */
 const T = (s) => (window.kdockT ? window.kdockT(s) : s);
@@ -17,7 +20,6 @@ const el = (tag, cls, text) => {
   if (text != null) n.textContent = text;
   return n;
 };
-const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** 操作类提示（JSON 报错、正则报错、替换结果）单独一行显示 —— 不要塞进"找到 N 处"那个计数器，
  *  否则下一次重绘就把它冲掉了（踩过）。 */
@@ -25,6 +27,8 @@ function btMsg(text, bad) {
   const n = $id("bt-msg");
   if (!n) return;
   n.textContent = text || "";
+  if (bad && !btSending && $id("bt-state")) $id("bt-state").textContent = text;
+  else if (!btSending && $id("bt-state")) $id("bt-state").textContent = "";
   n.style.color = bad ? "hsl(var(--destructive))" : "";
 }
 
@@ -35,8 +39,7 @@ let btPushTx = () => {};
 
 let btSending = null;
 let btWords = [];
-let btRawLines = [];
-let btFindCursor = 0;
+
 
 const btUnescape = (s) =>
   String(s).replace(/\\r/g, "\r").replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\\\/g, "\\");
@@ -74,7 +77,7 @@ function btFormat(lines, kind) {
   if (kind === "hexarr") return lines.map((l) => btBytes(l).map((b) => "0x" + btHex2(b)).join(",")).join("\n");
   if (kind === "carray") {
     const all = [];
-    for (const l of lines) all.push(...btBytes(l));
+    for (const l of lines) for (const byte of btBytes(l)) all.push(byte);
     const rows = [];
     for (let i = 0; i < all.length; i += 12) rows.push(all.slice(i, i + 12).map((b) => "0x" + btHex2(b)).join(","));
     return "{" + rows.join(",\n ") + "}";
@@ -85,17 +88,197 @@ function btFormat(lines, kind) {
 }
 
 const batchPreviews = new Map();
-function btRender() {
-  for (const view of batchPreviews.values()) view.close();
-  btLineNumbersSoon();
-  const lines = btLines();
-  btWords = lines;
+// Classify structured input without treating ordinary command lists as JSON.
+export function batchDiagnostics(text) {
+  text = text.replace(/\r\n?/g,"\n");
+  const issues = [];
+  const rows = text.split("\n");
+  const add = (line, kind, level = "error") => issues.push({line,kind,level});
+  const seen = new Map();
+  function fields(value, line) {
+    const names = [];
+    for (const m of value.matchAll(/\{([^{}]*)\}|[{}]/gu)) {
+      if (m[1] === undefined || !m[1].trim()) add(line,"placeholder");
+      else names.push(m[1]);
+    }
+    return names.sort().join("\0");
+  }
+  function entry(keys, key, value, line) {
+    if (!key.trim() || /[\u0000-\u001f\ufffd]/u.test(key)) add(line,"key");
+    else if (keys.has(key)) add(line,"duplicate","warning");
+    keys.set(key,{value,line});
+  }
+  function json(src, first) {
+    try { JSON.parse(src); }
+    catch (e) {
+      const pos = /position (\d+)/.exec(e.message)?.[1];
+      const at = /line (\d+)/.exec(e.message)?.[1];
+      const line = at ? Number(at) - 1 : src.slice(0,Number(pos ?? src.length)).split("\n").length - 1;
+      add(first + line,"syntax");
+      return;
+    }
+    // Parse keys from the original tokens. JSON.parse alone loses duplicates.
+    const stack = [];
+    let line = first, pending;
+    for (const m of src.matchAll(/\n|[{}\[]|"(?:\\.|[^"\\])*"(\s*:)?/g)) {
+      const token = m[0];
+      if (token === "\n") { line++; continue; }
+      if (token === "[") { pending = null; continue; }
+      if (token === "{") { stack.push(new Map()); pending = null; continue; }
+      if (token === "}") {
+        const keys = stack.pop();
+        for (const [a,b] of [["source","target"],["original","translation"],["en","zh"]]) {
+          const left = keys.get(a), right = keys.get(b);
+          if (left?.value != null && right?.value != null && left.value !== right.value) add(right.line,"mismatch");
+        }
+        pending = null;
+      } else if (m[1]) {
+        const key = JSON.parse(token.slice(0,-m[1].length));
+        entry(stack.at(-1),key,null,line);
+        pending = stack.at(-1).get(key);
+        line += m[1].split("\n").length - 1;
+      } else {
+        const value = JSON.parse(token);
+        // Escaped JSON and source snippets may have braces unrelated to placeholders.
+        if (!/^\s*(?:\{\s*["}]|\[\s*["{\[])/.test(value)) {
+          const names = fields(value,line);
+          if (pending) pending.value = names;
+        }
+        pending = null;
+      }
+    }
+  }
+  const first = text.trimStart();
+  const structured = /^(?:\{\s*(?:["}]|$|[\w.-]+\s*:)|\[\s*(?:["\d{\[\]-]|true|false|null|$))/.test(first);
+  // A bracketed timestamp or record number followed by a message is a
+  // log prefix, even though its first token looks like the start of an array.
+  const log = /^\[\d{1,4}[:/-]\d{1,2}/.test(first) || /^\[\d+(?:\.\d+)?\][ \t]+\S/.test(first);
+  if (structured && !log) {
+    const nonempty = rows.filter(row => row.trim());
+    if (nonempty.length > 1 && nonempty.every(row => /^\s*[\[{]/.test(row)) && /[}\]]\s*$/.test(nonempty[0])) {
+      rows.forEach((row,i) => { if (row.trim()) json(row,i + 1); });
+    } else json(text,1);
+  } else {
+    rows.forEach((row,i) => {
+      const line = i + 1;
+      if (!row.trim() || /^\s*(?:#|\/\/)/.test(row)) return;
+      // A translated sentence can also contain "=> {name};". Only skip
+      // declarations or arrow bodies with recognizable JavaScript syntax.
+      const declaration = /^\s*(?:const|let|var)\s+[\w$]+\s*=/.test(row);
+      const arrow = /^\s*(?:async\s+)?(?:\([^)]*\)|[\w$]+)\s*=>\s*\{\s*(?:$|(?:return|throw|const|let|var)\b|[^{}]*;\s*\})/.test(row);
+      if (declaration || arrow) return;
+      const pair = row.trim().match(/^(.*?)(?:=>|\t+)(.*)$/);
+      const prop = row.match(/^([^=]*)=(?![=])(.*)$/);
+      if (pair) {
+        if (fields(pair[1],line) !== fields(pair[2],line)) add(line,"mismatch");
+      } else if (prop && !/[();]/.test(prop[1]) && !/^\s*(?:const|let|var|auto|int|function|class)\s/.test(row)) {
+        const key = prop[1].trim();
+        if (/[\s{}]/.test(key)) add(line,"key","warning");
+        entry(seen,key,fields(prop[2],line),line);
+      } else {
+        if (/^[^{};]*\{[\w.:-]+|^[\w.:-]+\}/u.test(row) && !/[();=]/.test(row)) fields(row,line);
+        if (seen.has(row)) add(line,"duplicate","warning");
+        seen.set(row,true);
+      }
+    });
+  }
+  return issues;
+}
+
+const issueNames = {
+  syntax:["JSON 语法错误","Invalid JSON"], key:["键名异常","Invalid key"],
+  duplicate:["重复键或条目","Duplicate key or entry"], placeholder:["占位符不完整","Malformed placeholder"],
+  mismatch:["占位符不一致","Placeholder mismatch"],
+};
+let btIssues = [], btIssueRows = new Map(), btIssueIndex = 0, btBlocked = false;
+let btRevision = 0, btPendingRender;
+const btStats = new Map();
+
+function btQueueRender() {
+  // Coalesce bursts of large pastes or composition events. Invalidate the
+  // previous result immediately, before an asynchronous replace can return.
+  if ($id("bt-in").value.length < 4096) return btRender();
+  btRevision++;
+  clearTimeout(btPendingRender);
+  clearTimeout(btLnTimer);
+  btBlocked = true;
+  $id("bt-issues").hidden = true;
+  $id("bt-out").dataset.stale = "true";
+  for (const id of ["bt-copy","bt-download","bt-out-to-in"]) $id(id).disabled = true;
   btRenderSend();
-  btRawLines = $id("bt-in").value.split(/\r?\n/);
-  $id("bt-out").value = btFormat(lines, $id("bt-format").value);
-  $id("bt-count").textContent = lines.length + T(" 行") + " · " + lines.reduce((a, l) => a + l.length, 0) + T(" 字");
-  btUpdateCount();
+  btPendingRender = setTimeout(btRender,85);
+}
+
+function btValidate() {
+  btIssues = batchDiagnostics($id("bt-in").value);
+  btIssueRows = new Map();
+  btIssueIndex = 0;
+  for (const issue of btIssues) {
+    if (btIssueRows.get(issue.line)?.level !== "error") btIssueRows.set(issue.line,issue);
+  }
+  const errors = btIssues.filter(x=>x.level === "error").length;
+  const warnings = btIssues.length - errors;
+  btBlocked = errors > 0;
+  const badge = $id("bt-issues");
+  badge.hidden = !btIssues.length;
+  badge.dataset.level = errors ? "error" : "warning";
+  badge.textContent = uiText(errors + " 错误 · " + warnings + " 警告",errors + " errors · " + warnings + " warnings");
+  badge.title = btIssues.slice(0,10).map(x => x.line + " · " + uiText(...issueNames[x.kind])).join("\n");
+  $id("bt-in").setAttribute("aria-invalid",String(btBlocked));
+}
+
+function btJumpIssue() {
+  if (!btIssues.length) return;
+  const issue = btIssues[btIssueIndex++ % btIssues.length];
+  if (btLnTimer) { clearTimeout(btLnTimer); btLineNumbers(); }
+  const ta = $id("bt-in"), lines = ta.value.split("\n");
+  const pos = lines.slice(0,issue.line - 1).reduce((n,s)=>n+s.length+1,0);
+  ta.focus();
+  ta.setSelectionRange(pos,pos + lines[issue.line - 1].length);
+  btScrollTo(ta,issue.line);
+  btMsg(issue.line + " · " + uiText(...issueNames[issue.kind]),issue.level === "error");
+}
+
+function btScrollTo(ta,line) {
+  const gutter = $id("bt-in-ln");
+  const row = gutter.children[line - 1];
+  if (row) ta.scrollTop = Math.max(0,row.offsetTop - gutter.children[0].offsetTop - ta.clientHeight / 2);
+}
+
+function btOutput(text) {
+  btRevision++;
+  $id("bt-out").dataset.stale = String(btBlocked);
+  for (const view of batchPreviews.values()) view.close();
+  $id("bt-out").value = text;
+  const result = $id("bt-out").value;
+  btWords = result ? result.split("\n") : [];
+  $id("bt-count").textContent = btWords.length + T(" 行") + " · " + result.length + T(" 字");
+  for (const id of ["bt-copy","bt-out-to-in","bt-download"]) {
+    const button = $id(id);
+    button.disabled = !result || (btBlocked && id !== "bt-copy");
+    button.title = !result ? T("结果还是空的") : button.disabled ? uiText("请先修复输入错误","Fix input errors first") : button.dataset.tip || "";
+  }
+  btRenderSend();
+  btLineNumbersSoon();
   btStatusRender();
+}
+
+function btReady() {
+  if (btPendingRender) return false;
+  if (btBlocked) { btJumpIssue(); return false; }
+  if (!$id("bt-out").value) { btMsg(T("结果还是空的"),true); return false; }
+  return true;
+}
+
+function btRender() {
+  clearTimeout(btPendingRender);
+  btPendingRender = null;
+  btCurrent = -1;
+  btLastHit = btRange = null;
+  btMsg("");
+  btValidate();
+  btOutput(btFormat(btLines(),$id("bt-format").value));
+  btUpdateCount();
 }
 
 /* ============ 批量文本：行号栏 + 底部状态栏（跟 IDE 一样） ============ */
@@ -107,6 +290,7 @@ let btMeasure = null;
 /** 行号栏：软换行的那一行要占多个视觉行的高度，不然行号会越跑越偏。
     高度用 canvas 按同一个字体量宽度算出来（中文这种双宽字符量得准）。 */
 function btLineNumbers() {
+  btLnTimer = null;
   const cv = btMeasure || (btMeasure = document.createElement("canvas"));
   const ctx = cv.getContext("2d");
   for (const taId of BT_ED) {
@@ -117,11 +301,22 @@ function btLineNumbers() {
     const inner = ta.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
     const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.55;
     const lines = ta.value.split("\n");
-    let html = "";
+    let html = "", marks = "", total = 8;
     for (let i = 0; i < lines.length; i++) {
       const w = inner > 8 ? ctx.measureText(lines[i].replace(/\t/g, "    ")).width : 0;
       const rows = Math.max(1, Math.ceil(w / inner));
-      html += `<div style="height:${(rows * lh).toFixed(3)}px">${i + 1}</div>`;
+      const issue = taId === "bt-in" && btIssueRows.get(i + 1);
+      const cls = issue ? "bt-issue-" + issue.level : "";
+      const height = (rows * lh).toFixed(3) + "px";
+      html += '<div class="' + cls + '" style="height:' + height + '">' + (i + 1) + '</div>';
+      if (issue) marks += '<i class="' + cls + '" style="top:' + total + 'px;height:' + height + '"></i>';
+      total += rows * lh;
+    }
+    if (taId === "bt-in") {
+      const layer = $id("bt-marks");
+      layer.innerHTML = marks;
+      layer.style.height = Math.max(total + 16,ta.clientHeight) + "px";
+      layer.style.transform = "translateY(" + (-ta.scrollTop) + "px)";
     }
     ln.innerHTML = html;
     ln.scrollTop = ta.scrollTop;
@@ -131,17 +326,31 @@ function btLineNumbers() {
 function btLineNumbersSoon() { clearTimeout(btLnTimer); btLnTimer = setTimeout(btLineNumbers, 90); }
 
 /** 底部状态栏：行/列 · 选中 · 字符 · 字节 · 行数 · 编码 · 行尾（跟 IDE 底部那条一个意思） */
-function btStatusRender() {
+function btStatusRender(event) {
+  if (btPendingRender) return;
   for (const taId of BT_ED) {
+    if (event && event.currentTarget?.id !== taId) continue;
     const ta = $id(taId), st = $id(taId + "-status");
     if (!ta || !st) continue;
     const v = ta.value;
     const pos = ta.selectionStart || 0, end = ta.selectionEnd || 0;
-    const row = v.slice(0, pos).split("\n").length;
-    const col = pos - v.lastIndexOf("\n", Math.max(0, pos - 1));
+    let stats = btStats.get(taId);
+    if (stats?.value !== v) {
+      const starts = [0];
+      for (let at = v.indexOf("\n"); at >= 0; at = v.indexOf("\n",at + 1)) starts.push(at + 1);
+      stats = {value:v,starts,bytes:new TextEncoder().encode(v).length};
+      btStats.set(taId,stats);
+    }
+    const {starts,bytes} = stats;
+    const lineCount = starts.length;
+    let row = 1, hi = lineCount;
+    while (row < hi) {
+      const mid = (row + hi) >>> 1;
+      if (starts[mid] <= pos) row = mid + 1;
+      else hi = mid;
+    }
+    const col = pos - starts[row-1] + 1;
     const sel = Math.abs(end - pos);
-    const lineCount = v.length ? v.split("\n").length : 1;
-    const bytes = new TextEncoder().encode(v).length;
     const eol = taId === "bt-in" ? (btEol || "LF") : "";   // 行尾只有左边那个（输入）才有意义
     const bits = [
       T("行 {r}, 列 {c}").replace("{r}", row).replace("{c}", col),
@@ -184,210 +393,122 @@ async function btImportFile(path0) {
   }
 }
 
-/* ================== 批量文本：对输入框"选区优先"地改 ================== */
-
-/** 作用范围（查找/替换 与 大小写/缩进 共用一处）：sel = 选中部分，line = 每一行，all = 整篇 */
+// An explicit selection remains the search extent while F3 moves the caret.
 const btScope = () => dcChipVal("bt-scope") || "all";
+let btRange, btCurrent = -1, btLastHit, btWorker, btTimer, btQueryKey = "";
 
-function btSelRange() {
+function btSelection() {
   const ta = $id("bt-in");
-  const s = ta.selectionStart || 0;
-  const e = ta.selectionEnd || 0;
-  return { ta, s, e, has: e > s };
-}
-
-/** transform 只吃一段文本、还一段文本；范围选"选中部分"（且有选区）就只改那段 */
-function btApply(fn, forceSelection) {
-  const { ta, s, e, has } = btSelRange();
-  const only = forceSelection || btScope() === "sel";
-  if (has && (only || forceSelection)) {
-    const out = fn(ta.value.slice(s, e));
-    ta.value = ta.value.slice(0, s) + out + ta.value.slice(e);
-    ta.setSelectionRange(s, s + out.length);
-  } else {
-    const all = ta.value;
-    const caret = ta.selectionStart;
-    ta.value = fn(all);
-    const keep = Math.min(caret, ta.value.length);
-    try { ta.setSelectionRange(keep, keep); } catch (_) { /* 忽略 */ }
+  const start = ta.selectionStart, end = ta.selectionEnd;
+  if (btScope() !== "sel") btRange = null;
+  else if (!btRange || btRange.text !== ta.value || btLastHit?.start !== start || btLastHit?.end !== end) {
+    btRange = {text:ta.value,start,end};
   }
-  btRender();
+  return btRange || {text:ta.value,start,end};
 }
 
-/* ======================= 批量文本：搜索 / 替换 ======================= */
-
-function btPattern() {
-  const raw = $id("bt-find").value;
-  if (!raw) return null;
-  const word = $id("bt-find-word").checked;
-  const fuzzy = $id("bt-find-fuzzy").checked;
-  const isRe = $id("bt-find-re").checked;
-  let src = isRe ? raw : esc(raw);
-  if (!isRe && fuzzy) src = src.replace(/\s+/g, "\\s+");   // 模糊：空格能匹配换行/多空格
-  if (word) src = `\\b(?:${src})\\b`;
-  const flags = "g" + (fuzzy && !isRe ? "i" : "");
+function btApply(fn) {
+  if (btPendingRender) btRender();
+  const {text,start,end} = btSelection(), selected = btScope() === "sel";
+  if (selected && start === end) return btMsg(uiText("请先选中输入文本","Select input text first"),true);
+  btMsg("");
   try {
-    return { re: new RegExp(src, flags), isRe };
-  } catch (e) {
-    btMsg(T("正则写错了：") + String(e.message || e).slice(0, 80), true);
-    return null;
+    btOutput(selected ? text.slice(0,start) + fn(text.slice(start,end)) + text.slice(end) : fn(text));
+    return true;
+  } catch (error) {
+    btOutput("");
+    btMsg(T("JSON 解析失败：") + String(error.message || error).slice(0,100),true);
+    return false;
   }
 }
 
-function btMatches(text) {
-  const p = btPattern();
-  if (!p) return [];
-  const out = [];
-  p.re.lastIndex = 0;
-  let m;
-  while ((m = p.re.exec(text)) !== null) {
-    out.push({ start: m.index, end: m.index + m[0].length, text: m[0] });
-    if (m[0].length === 0) p.re.lastIndex++;   // 空匹配防死循环
-    if (out.length > 5000) break;
+const batchError = {
+  invalid:["正则表达式无效","Invalid regular expression"], selection:["请先选中输入文本","Select input text first"],
+  timeout:["匹配超时，请简化表达式","Search timed out. Simplify the pattern."],
+  limit:["匹配过多，请缩小范围","Too many matches. Narrow the scope."],
+};
+
+function btSearch(action = "count", direction = 1) {
+  if (btPendingRender) {
+    if (action === "count") return;
+    btRender();
   }
-  return out;
-}
-
-function btUpdateCount() {
-  const info = $id("bt-find-count");
-  if (!info) return;
-  if (!$id("bt-find").value) { info.textContent = T("没在找"); return; }
-  const n = btMatches($id("bt-in").value).length;
-  info.textContent = n ? T("找到 ") + n + T(" 处") : T("没找到");
-}
-
-function btFindStep(dir) {
-  const ta = $id("bt-in");
-  const ms = btMatches(ta.value);
-  if (!ms.length) { $id("bt-find-count").textContent = T("没找到"); return; }
-  const from = dir > 0 ? (ta.selectionEnd || 0) : (ta.selectionStart || 0);
-  let hit = null;
-  if (dir > 0) hit = ms.find((m) => m.start >= from) || ms[0];
-  else {
-    const before = ms.filter((m) => m.end <= from);
-    hit = before.length ? before[before.length - 1] : ms[ms.length - 1];
-  }
-  ta.focus();
-  ta.setSelectionRange(hit.start, hit.end);
-  // 滚动到可见处
-  const before = ta.value.slice(0, hit.start).split("\n").length;
-  const lines = ta.value.split("\n").length || 1;
-  ta.scrollTop = Math.max(0, (before / lines) * ta.scrollHeight - ta.clientHeight / 2);
-  const idx = ms.indexOf(hit) + 1;
-  $id("bt-find-count").textContent = `第 ${idx} / ${ms.length} 处`;
-}
-
-function btReplaceOne() {
-  const ta = $id("bt-in");
-  const { s, e, has } = btSelRange();
-  if (!has) { btFindStep(1); return; }
-  const p = btPattern();
-  if (!p) return;
-  const sel = ta.value.slice(s, e);
-  const rep = $id("bt-replace").value;
-  let out = null;
-  p.re.lastIndex = 0;
-  const m = p.re.exec(sel);
-  if (m && m.index === 0 && m[0].length === sel.length) {
-    out = p.isRe ? sel.replace(p.re, rep) : rep;
-  }
-  if (out === null) { btFindStep(1); return; }
-  ta.value = ta.value.slice(0, s) + out + ta.value.slice(e);
-  ta.setSelectionRange(s, s + out.length);
-  btRender();
-  btFindStep(1);
-}
-
-/** 全部替换：按"范围"走 —— 选中部分 / 每一行 / 整篇（每行与整篇对 ^ $ 这类锚点的含义不同） */
-function btReplaceAll() {
-  const p = btPattern();
-  if (!p) return;
-  const repText = $id("bt-replace").value;
-  const replacer = p.isRe ? repText : () => repText;
-  const ta = $id("bt-in");
-  const { s, e, has } = btSelRange();
-  const scope = btScope();
-  let hits = 0;
-  const run = (text) => {
-    if (scope === "line") {
-      return text.split("\n").map((l) => {
-        p.re.lastIndex = 0;
-        hits += (l.match(p.re) || []).length;
-        p.re.lastIndex = 0;
-        return l.replace(p.re, replacer);
-      }).join("\n");
-    }
-    p.re.lastIndex = 0;
-    hits = (text.match(p.re) || []).length;
-    p.re.lastIndex = 0;
-    return text.replace(p.re, replacer);
+  const revision = btRevision;
+  clearTimeout(btTimer);
+  btWorker?.terminate();
+  btWorker = null;
+  const ta = $id("bt-in"), info = $id("bt-find-count");
+  const {text,start,end} = btSelection();
+  const s = ta.selectionStart, e = ta.selectionEnd, scope = btScope();
+  const batch = {text,query:$id("bt-find").value,scope,start,end,word:$id("bt-find-word").checked,
+    fuzzy:$id("bt-find-fuzzy").checked,regex:$id("bt-find-re").checked};
+  const key = JSON.stringify([batch.query,scope,batch.word,batch.fuzzy,batch.regex]);
+  if (btQueryKey !== key) { btQueryKey = key; btCurrent = -1; }
+  if (action === "all" || action === "one") batch.replacement = $id("bt-replace").value;
+  if (action === "one") batch.only = s;
+  const enable = (on) => {
+    for (const id of ["bt-find-next","bt-find-prev","bt-replace-one","bt-replace-all"]) $id(id).disabled = !on;
   };
-  if (scope === "sel" && has) {
-    const out = run(ta.value.slice(s, e));
-    ta.value = ta.value.slice(0, s) + out + ta.value.slice(e);
-    ta.setSelectionRange(s, s + out.length);
-  } else {
-    ta.value = run(ta.value);
+  function finish({hits = [],error,output,changed}) {
+    if (ta.value !== text || btPendingRender) return;
+    enable(!!hits.length && !error);
+    if (action !== "count" && revision !== btRevision) return;
+    info.textContent = error ? uiText(...batchError[error]) : !batch.query ? T("没在找")
+      : hits.length ? T("找到 ") + hits.length + T(" 处") : T("没找到");
+    if (error || !hits.length || action === "count") return;
+    const match = hits.findIndex(h=>h.start === s && h.end === e);
+    if (changed && (action === "all" || match >= 0)) {
+      btOutput(output);
+      btMsg(T("已替换 ") + changed + T(" 处"));
+      if (action === "all") return;
+      btCurrent = match;
+    }
+    btCurrent = nextBatchHit(hits,s,e,direction,btCurrent);
+    const hit = btLastHit = hits[btCurrent];
+    ta.focus();
+    ta.setSelectionRange(hit.start,hit.end);
+    btScrollTo(ta,text.slice(0,hit.start).split("\n").length);
+    info.textContent = (btCurrent + 1) + " / " + hits.length;
   }
-  btRender();
-  btMsg(hits ? T("已替换 ") + hits + T(" 处") : T("没找到要替换的"));
+  if (!batch.query || !(batch.regex || batch.fuzzy)) return finish(batchSearch(batch));
+  // Use the existing page-search worker entry so a pathological pattern can be stopped.
+  enable(false);
+  const worker = btWorker = new Worker(new URL("./page-find.worker.js",import.meta.url),{type:"module"});
+  const settle = result => {
+    if (btWorker !== worker) return;
+    clearTimeout(btTimer);
+    worker.terminate();
+    btWorker = null;
+    finish(result);
+  };
+  btTimer = setTimeout(()=>settle({error:"timeout"}),1800);
+  worker.onmessage = e => settle(e.data);
+  worker.onerror = () => settle({error:"invalid"});
+  worker.postMessage({batch});
 }
+function btUpdateCount() { btSearch(); }
+function btFindStep(dir) { btSearch("find",dir); }
+function btReplaceOne() { btSearch("one"); }
+function btReplaceAll() { btSearch("all"); }
 
-/* ==================== 批量文本：JSON / 正则 / 缩进 ==================== */
+export function formatBatchJson(text,indent) {
+  try { return formatToolJson(text,{indent}); }
+  catch (error) {
+    const rows = text.split(/\r?\n/).filter(s => s.trim());
+    if (rows.length < 2) throw error;
+    const parts = rows.map(row=>formatToolJson(row,{indent}));
+    return {text:parts.map(p=>p.text).join("\n"),duplicate:parts.find(p=>p.duplicate !== null)?.duplicate ?? null};
+  }
+}
 
 function btJsonFormat(min) {
-  let produced = "";
-  let linesDone = 0;
-  let failed = false;
-  let duplicate = null;
-  function format(src, indent) {
-    const result = formatToolJson(src, { indent: min ? 0 : indent });
-    duplicate ??= result.duplicate;
+  let result;
+  if (btApply(text => {
+    result = formatBatchJson(text,min ? 0 : Number(dcChipVal("bt-json-indent")) || 2);
     return result.text;
-  }
-  btApply((text) => {
-    const trimmed = text.trim();
-    if (!trimmed) return text;
-    const indent0 = Number(dcChipVal("bt-json-indent")) || 2;
-    try {
-      produced = format(trimmed, indent0);
-      return produced;
-    } catch (e) {
-      // 整段不是一份 JSON：可能是"每行一份 JSON"（日志/多文档），一行一行试
-      const rows = trimmed.split(/\r?\n/).filter((l) => l.trim());
-      if (rows.length > 1) {
-        const ok = [];
-        let allOk = true;
-        for (const row of rows) {
-          try {
-            ok.push(format(row.trim(), indent0));
-          } catch (_) { allOk = false; break; }
-        }
-        if (allOk && ok.length) {
-          linesDone = ok.length;
-          produced = ok.join("\n");
-          return produced;
-        }
-      }
-      // 真不是合法 JSON：退一步按花括号重排，好歹能看（并且明说"只是排版，没校验通过"）
-      const m = /position (\d+)/.exec(String(e.message || ""));
-      failed = true;
-      if (m) btMsg(T("JSON 解析失败（第 ") + (Number(m[1]) + 1) + T(" 个字符）：") + e.message, true);
-      else btMsg(T("JSON 解析失败：") + String(e.message || e).slice(0, 80), true);
-      produced = min ? text.replace(/\s*\n\s*/g, "") : btFormatBrace(text);
-      return produced;
-    }
-  });
-  // 结果栏直接给排版结果：那一栏是按"行流水线"重算的（默认会去掉首尾空格），
-  // 走一遍就会把 JSON 的缩进全吃掉 —— 这里绕开它。
-  if (produced) {
-    const out = $id("bt-out");
-    if (out) out.value = produced;
-    if (!failed) {
-      if (duplicate !== null) btMsg(jsonWarning(duplicate), true);
-      else if (linesDone) btMsg(T("按行整理了 ") + linesDone + T(" 份 JSON（结果栏直接给的排版结果）"));
-      else btMsg(T("JSON 已排版（结果栏直接给的是排版后的内容，不过行处理那条流水线）"));
-    }
+  })) {
+    if (result.duplicate !== null) btMsg(jsonWarning(result.duplicate),true);
+    else btMsg(uiText("结果已更新","Result updated"));
   }
 }
 
@@ -578,6 +699,8 @@ function btSnapshot() {
 
 function btRenderSend() {
   const button = $id("bt-send");
+  const title = document.querySelector(".btsendtitle b");
+  if (title) title.textContent = uiText("发送右栏结果","Send right-hand result");
   const target = btSending?.target || btSnapshot();
   const canSend = target.connected && !target.reconnecting && Number.isSafeInteger(target.slotId) && target.slotId > 0;
   const details = "#" + target.slotId + " · " + target.mode.toUpperCase() + " · " + target.lineEnding.toUpperCase();
@@ -590,8 +713,8 @@ function btRenderSend() {
     subtitle.textContent = label;
     subtitle.title = [label, target.label].filter(Boolean).join(" · ");
   }
-  button.disabled = btSending ? btSending.controller.signal.aborted : !canSend || !btWords.length;
-  button.textContent = btSending ? uiText("停止发送", "Stop sending") : uiText("逐行发送", "Send lines");
+  button.disabled = btSending ? btSending.controller.signal.aborted : !canSend || !btWords.length || btBlocked;
+  button.textContent = btSending ? uiText("停止发送", "Stop sending") : uiText("逐行发送结果", "Send result lines");
   button.title = btSending ? uiText("发完当前行后停止", "Stop after the current line") : label;
   button.classList.toggle("danger", !!btSending);
   button.classList.toggle("primary", !btSending);
@@ -643,8 +766,9 @@ async function btSendAll() {
     btRenderSend();
     return;
   }
+  if (!btReady()) return;
   const target = btSnapshot();
-  const lines = btLines();
+  const lines = btWords.slice();
   if (!target.connected || target.reconnecting || !lines.length) return btRenderSend();
   const input = $id("bt-gap");
   let gap;
@@ -815,6 +939,7 @@ function btDiffPushRight(block) {
 
 /** 把这一处从右边搬回左边输入（<）：写进输入框，再按原来的流水线重算 */
 function btDiffPushLeft(block) {
+  if (btDiffRight.mode === "out" && btDiffRight.pinned == null && !btReady()) return;
   const { A, B, aIdx, bIdx } = btDiffBlockLines(block);
   const lines = bIdx.map((i) => B[i]);
   const at = aIdx.length ? aIdx[0] : btDiffInsertAt(block, "a", A);
@@ -953,6 +1078,7 @@ function btDiffRender() {
   box.textContent = "";
   box.appendChild(frag);
   btDiffState = { rows, blocks, cur: blocks.length ? 0 : -1 };
+  for (const id of ["bt-diff-prev","bt-diff-next"]) $id(id).disabled = !blocks.length;
   btDiffSyncFollowBtn();
   btDiffMark();
 }
@@ -1045,6 +1171,19 @@ export function initBatch(opts) {
       finally { trigger.disabled = false; }
     };
   }
+  const badge = el("button","btn small");
+  badge.id = "bt-issues";
+  badge.type = "button";
+  badge.setAttribute("aria-live","polite");
+  badge.onclick = btJumpIssue;
+  $id("bt-count").before(badge);
+  const marks = el("div","bt-marks");
+  marks.id = "bt-marks";
+  marks.setAttribute("aria-hidden","true");
+  const overlay = el("div","bt-overlay");
+  overlay.appendChild(marks);
+  box.before(overlay);
+  for (const id of ["bt-copy","bt-out-to-in","bt-download"]) $id(id).dataset.tip = $id(id).title;
   batchLabels();
   $id("bt-msg")?.setAttribute("role", "status");
   $id("bt-gap").setAttribute("aria-describedby", "bt-msg");
@@ -1057,16 +1196,25 @@ export function initBatch(opts) {
   $id("bt-diff-open").setAttribute("aria-expanded", String(!$id("bt-diff").hidden));
 
   for (const id of ["bt-trim", "bt-skip-empty", "bt-dedupe", "bt-sort", "bt-number", "bt-num-start",
-                    "bt-prefix", "bt-suffix", "bt-case", "bt-format", "bt-find", "bt-find-word",
-                    "bt-find-fuzzy", "bt-find-re"]) {
+                    "bt-prefix", "bt-suffix", "bt-case", "bt-format"]) {
     const n = $id(id);
     if (!n) continue;
     n.oninput = btRender;
     n.onchange = btRender;
   }
-  box.oninput = btRender;
-  box.onclick = btUpdateCount;
-  box.onkeyup = btUpdateCount;
+  box.oninput = btQueueRender;
+  for (const id of ["bt-find", "bt-find-word", "bt-find-fuzzy", "bt-find-re", "bt-replace"]) {
+    $id(id).oninput = () => {
+      if (id === "bt-find-re" && $id(id).checked) $id("bt-find-fuzzy").checked = false;
+      if (id === "bt-find-fuzzy" && $id(id).checked) $id("bt-find-re").checked = false;
+      btUpdateCount();
+    };
+  }
+  box.onclick = () => { btLastHit = null; btCurrent = -1; btUpdateCount(); };
+  box.onkeyup = e => { if (e.key !== "F3" && btScope() === "sel") btUpdateCount(); };
+  box.addEventListener("select", () => {
+    if (btScope() === "sel" && (box.selectionStart !== btLastHit?.start || box.selectionEnd !== btLastHit?.end)) btUpdateCount();
+  });
   $id("bt-find").addEventListener("input", () => btMsg(""));   // 重新输关键词就把旧提示清掉
 
   // 搜索 / 替换
@@ -1098,6 +1246,7 @@ export function initBatch(opts) {
   document.querySelectorAll(".bt-case-btn").forEach((b) => { b.onclick = () => btApply(btCase(b.dataset.case)); });
   $id("bt-indent-run").onclick = btIndentRun;
   $id("bt-out-to-in").onclick = () => {
+    if (!btReady()) return;
     box.value = $id("bt-out").value;
     btRender();
     $id("bt-state").textContent = T("结果已搬回输入");
@@ -1106,14 +1255,17 @@ export function initBatch(opts) {
   // 清空 / 复制 / 另存为 / 发送
   $id("bt-clear").onclick = () => { delete box.dataset.filename; box.value = ""; $id("bt-out").value = ""; btEol = ""; btRender(); };
   $id("bt-copy").onclick = async () => {
+    if (!$id("bt-out").value) return;
     try { await navigator.clipboard.writeText($id("bt-out").value); $id("bt-state").textContent = T("已复制"); }
     catch (e) { $id("bt-state").textContent = T("复制失败：") + String(e).slice(0, 40); }
   };
   $id("bt-download").onclick = async () => {
+    if (!btReady()) return;
+    const result = $id("bt-out").value;
     try {
       const p = await dlgSave({ title: T("保存批量文本结果"), defaultPath: "batch.txt" });
       if (!p) return;
-      await writeTextFile(p, $id("bt-out").value);
+      await writeTextFile(p, result);
       $id("bt-state").textContent = T("已保存");
     } catch (e) { $id("bt-state").textContent = T("保存失败：") + String(e).slice(0, 40); }
   };
@@ -1154,8 +1306,11 @@ export function initBatch(opts) {
   for (const taId of BT_ED) {
     const ta = $id(taId), ln = $id(taId + "-ln");
     if (!ta || !ln) continue;
-    ta.addEventListener("scroll", () => { ln.scrollTop = ta.scrollTop; });
-    for (const ev of ["input", "click", "keyup", "mouseup", "select"]) ta.addEventListener(ev, btStatusRender);
+    ta.addEventListener("scroll", () => {
+      ln.scrollTop = ta.scrollTop;
+      if (ta === box) marks.style.transform = "translateY(" + (-ta.scrollTop) + "px)";
+    });
+    for (const ev of ["click", "keyup", "mouseup", "select"]) ta.addEventListener(ev, btStatusRender);
   }
   window.addEventListener("resize", btLineNumbersSoon);
   getCurrentWebview().onDragDropEvent((ev) => {
@@ -1175,7 +1330,10 @@ export function initBatch(opts) {
   onLang(() => {
     batchLabels();
     btInitChips();
-    btRender();
+    if (btPendingRender) btRender();
+    btValidate();
+    btOutput($id("bt-out").value);
+    btUpdateCount();
     btMsg("");
     if (!btSending) $id("bt-state").textContent = "";
     if ($id("bt-diff") && !$id("bt-diff").hidden) btDiffRender();
@@ -1225,9 +1383,9 @@ function calcHistTrim() {
 // 7 列 × 8 行 = 56 个键。左边这坨 = 传统计算器该有的算式符号 + 程序员要的 A-F / 位运算 / 位板操作，
 // 下面两行是"进制显示 + 浮点"这几个大键（2 格宽）。
 const PAD_KEYS = [
-  // 最上面两行（单独高亮）：进制显示 + 浮点 + ☆ 标记 —— 英文标签也放得下
-  [["以 16 进制显示", "base:hex", "base hi", 2], ["以 10 进制显示", "base:dec", "base hi", 2], ["以 2 进制显示", "base:bin", "base hi", 2], ["→ 浮点", "float", "base hi"]],
-  [["☆ 标记这个数据", "mark", "base hi", 7]],
+  // Only pressed mode buttons receive the selection style.
+  [["以 16 进制显示", "base:hex", "base", 2], ["以 10 进制显示", "base:dec", "base", 2], ["以 2 进制显示", "base:bin", "base", 2], ["→ 浮点", "float", "base"]],
+  [["☆ 标记这个数据", "mark", "", 7]],
   [["A", "d:A", "hexd"], ["B", "d:B", "hexd"], ["C", "d:C", "hexd"], ["D", "d:D", "hexd"], ["E", "d:E", "hexd"], ["F", "d:F", "hexd"], ["AC", "clear", "danger"]],
   [["<<", "op:<<", "op"], [">>", "op:>>", "op"], ["AND", "op:&", "op"], ["OR", "op:|", "op"], ["XOR", "op:^", "op"], ["NOT", "op:~", "op"], ["←", "back", "", 1, "退格（删一个字符）"]],
   [["7", "d:7", ""], ["8", "d:8", ""], ["9", "d:9", ""], ["÷", "op:/", "op"], ["×", "op:*", "op"], ["%", "pct", ""], ["±", "neg", ""]],
@@ -1378,7 +1536,7 @@ function calcSetBase(base, silent) {
   const pad = $id("calc-pad");
   if (pad) pad.classList.toggle("hexmode", calcHexPad);
   calcRenderPad();
-  document.querySelectorAll('[data-act^="base:"]').forEach((b) => b.classList.toggle("on", b.dataset.act === "base:" + calcBase));
+  document.querySelectorAll(".calcbasebtn").forEach(b => calcPressed(b,b.dataset.base === calcBase));
   calcEntry = calcEntryFromValue(calcValue);
   calcFresh = true;
   if (!silent) {
@@ -1435,6 +1593,11 @@ function calcError(msg) {
   calcShowStale(true);
 }
 
+function calcPressed(button, on) {
+  button.classList.toggle("on",on);
+  button.setAttribute("aria-pressed",String(on));
+}
+
 function calcRenderPad() {
   const box = $id("calc-pad");
   if (!box) return;
@@ -1444,6 +1607,8 @@ function calcRenderPad() {
       const b = el("button", cls || "", label);
       b.type = "button";
       b.dataset.act = act;
+      if (act.startsWith("base:")) calcPressed(b,act === "base:" + calcBase);
+      if (act === "float") calcPressed(b,calcFloatShow);
       if (tip) b.title = T(tip);
       if (span) b.style.gridColumn = "span " + span;
       b.onclick = () => calcPadKey(act);
@@ -1477,8 +1642,10 @@ function applyCalcKey(act) {
   if (kind === "base") { calcSetBase(arg); return; }
   if (kind === "float") {
     calcFloatShow = !calcFloatShow;
-    const fb = $id("calc-to-float");
-    if (fb) fb.classList.toggle("on", calcFloatShow);
+    for (const button of $id("calc-pad").querySelectorAll("button")) {
+      if (button.dataset.act === "float") calcPressed(button,calcFloatShow);
+    }
+    if ($id("calc-to-float")) calcPressed($id("calc-to-float"),calcFloatShow);
     calcRenderBig();
     $id("calc-pad-hint").textContent = T(calcFloatShow ? "显示：IEEE-754 单精度解释" : "显示：整数");
     return;
@@ -2153,6 +2320,10 @@ function dcFileRender(r, mark) {
   const line = el("div", "trow");
   const copyAll = el("button", "btn small", T("复制全部"));
   const toCalc = el("button", "btn small", T("→ 计算器"));
+  const key = dcNumericKey(picked,r);
+  toCalc.hidden = !key;
+  const verify = $id("dc-verify")?.closest(".dcrow");
+  if (verify) verify.hidden = false;
   line.append(copyAll, toCalc);
   box.appendChild(line);
   copyAll.onclick = async () => {
@@ -2160,8 +2331,7 @@ function dcFileRender(r, mark) {
     try { await navigator.clipboard.writeText(text); toastMini(T("已复制")); } catch (_) { toastMini(T("复制失败")); }
   };
   toCalc.onclick = () => {
-    // 能当数看的（CRC32 / CRC16）才能进计算器
-    const key = (picked.length ? picked : ["crc32"]).find((k) => k === "crc32" || k.startsWith("crc16")) || "crc32";
+    if (!key) return;
     const raw = String(r[key] == null ? "" : r[key]).replace(/[^0-9a-fA-Fx]/g, "");
     if (!raw) { toastMini(T("这一项没法当数算")); return; }
     calcExprSet(/^0x/i.test(raw) ? raw : "0x" + raw);
@@ -2173,13 +2343,28 @@ function dcFileRender(r, mark) {
 /** 归一化：小写、去掉 0x / 空格 / 冒号 / 横线，方便"粘一个值来核对" */
 const normHash = (s) => String(s || "").toLowerCase().replace(/0x/g, "").replace(/[\s:\-]/g, "");
 
+function dcNumericKey(picked,r) {
+  return (picked.length ? picked : ["crc32"]).find(k =>
+    (k === "crc32" || k.startsWith("crc16")) && /^(?:0x)?[\da-f]+$/i.test(String(r[k] ?? "").trim()));
+}
+let dcFileVersion = 0;
+function dcFileClear() {
+  dcFileVersion++;
+  dcFileRes = null;
+  const verify = $id("dc-verify")?.closest(".dcrow");
+  if (verify) verify.hidden = true;
+  if ($id("calc-file-out")) $id("calc-file-out").innerHTML = "";
+  if ($id("calc-file-hint")) $id("calc-file-hint").textContent = "";
+}
 async function calcFileGo() {
+  dcFileClear();
+  const version = dcFileVersion;
   const box = $id("calc-file-out");
   const hint = $id("calc-file-hint");
   if (!box) return;
   // 路径可以直接粘（也可以点「选文件…」）
   const typed = ($id("calc-file-path") || {}).value;
-  if (typed != null && String(typed).trim()) calcFile = String(typed).trim();
+  if (typed != null) calcFile = String(typed).trim();
   if (!calcFile) { box.innerHTML = ""; return; }
   box.innerHTML = "";
   box.appendChild(el("div", "sub", T("计算中…")));
@@ -2189,17 +2374,19 @@ async function calcFileGo() {
       offset: Number($id("calc-file-off").value) || 0,
       length: Number($id("calc-file-len").value) || 0,
     });
+    if (version !== dcFileVersion) return;
     dcFileRes = r;
     if (!box) return;
     dcFileRender(r, dcVerifyMark());
     if (hint) hint.textContent = T("算完了") + " · " + new Date().toLocaleTimeString();
     if ($id("calc-file-into").checked) {
-      const picked = dcChipVal("dc-algs", true);
-      const key = (picked.length ? picked : ["crc32"]).find((k) => k === "crc32" || k.startsWith("crc16")) || "crc32";
+      const key = dcNumericKey(dcChipVal("dc-algs",true),r);
+      if (!key) return;
       const raw = String(r[key] == null ? "" : r[key]).replace(/[^0-9a-fA-Fx]/g, "");
       if (raw) { const x = /^0x/i.test(raw) ? raw : "0x" + raw; calcExprSet(x); calcRun(x); }
     }
   } catch (e) {
+    if (version !== dcFileVersion) return;
     if (box) { box.innerHTML = ""; box.appendChild(el("div", "sub", String(e))); }
     if (hint) hint.textContent = "";
   }
@@ -2290,34 +2477,23 @@ function dcJsonErrMsg(e, src) {
 function dcJson(mode) {
   const inp = $id("dc-json-in"), out = $id("dc-json-out"), hint = $id("dc-json-hint");
   if (!inp || !out) return;
-  let src = String(inp.value || "");
-  if (!src.trim()) { out.value = ""; if (hint) hint.textContent = T("先粘点 JSON"); return; }
+  const src = String(inp.value || "");
   try {
+    if (!src && mode !== "esc") { out.value = ""; if (hint) hint.textContent = T("先粘点 JSON"); return; }
     if (mode === "un") {                       // 反转义：把 \n \" \uXXXX 还原
-      let t = src.trim();
-      if (!/^["']/.test(t)) t = '"' + t.replace(/"/g, '\\"') + '"';
-      out.value = JSON.parse(t);
+      const literal = src;
+      const wrapped = literal.startsWith('"') && literal.endsWith('"');
+      out.value = JSON.parse(wrapped ? literal : '"' + src.replace(/(\\.)|"/g,(ch,esc) => esc || '\\"') + '"');
       if (hint) hint.textContent = T("反转义完成");
       return;
     }
     if (mode === "esc") {                      // 转义：整段变成一个字符串字面量
-      out.value = JSON.stringify(src.trim());
+      out.value = JSON.stringify(src);
       if (hint) hint.textContent = T("已转义（可直接塞进代码）");
       return;
     }
-    // 从代码里粘出来的往往整段是"字符串形式的 JSON"，先试着剥一层
-    let text = src.trim();
-    if (/^["']/.test(text) && text.includes("\\")) {
-      try {
-        const unwrapped = JSON.parse(text);
-        if (typeof unwrapped === "string" && /^(?:\{|\[)/.test(unwrapped.trim())) {
-          JSON.parse(unwrapped); // 仅剥离完整的对象或数组，普通字符串保留原始转义。
-          text = unwrapped;
-        }
-      } catch (_) { /* 保持原文，由格式化入口统一校验。 */ }
-    }
     const indent = Number($id("dc-json-indent")?.dataset.val ?? 2);
-    const result = formatToolJson(text, {
+    const result = formatToolJson(src, {
       indent: mode === "fmt" ? indent : 0,
       sort: !!$id("dc-json-sort")?.checked,
     });
@@ -2337,6 +2513,13 @@ function dcJson(mode) {
   } catch (e) {
     out.value = "";
     if (hint) hint.textContent = dcJsonErrMsg(e, src);
+  } finally { dcJsonActions(); }
+}
+
+function dcJsonActions() {
+  for (const id of ["dc-json-toin","dc-json-copy"]) {
+    const button = $id(id);
+    if (button) button.disabled = !$id("dc-json-out")?.value;
   }
 }
 
@@ -3004,7 +3187,7 @@ function initDataCalc() {
   for (const id of ["dc-out", "calc-file-out", "fl-out", "aes-out", "hm-out", "rsa-out", "vb-out"]) dcBindRowCopy(id);
 
   // 小选择器
-  dcChips("dc-algs", DC_ALGS.map(([k, l]) => [k, l]), { multi: true });
+  dcChips("dc-algs", DC_ALGS.map(([k, l]) => [k, l]), { multi: true, onChange:() => { if (dcFileRes) dcFileRender(dcFileRes,dcVerifyMark()); } });
   dcChips("dc-json-indent", [["0", T("不缩进")], ["2", "2 " + T("空格")], ["4", "4 " + T("空格")]]);
   dcChips("fl-width", [["32", "float32"], ["64", "float64"]], { onChange: () => flFromFloat() });
   dcChips("dc-bits", [["8", "8 位"], ["16", "16 位"], ["32", "32 位"], ["64", "64 位"]], { onChange: dcGo });
@@ -3018,6 +3201,8 @@ function initDataCalc() {
   // 文件校验
   if ($id("dc-go")) $id("dc-go").onclick = dcGo;
   if ($id("dc-num")) $id("dc-num").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") { e.preventDefault(); dcGo(); } };
+  dcFileClear();
+  for (const id of ["calc-file-path","calc-file-off","calc-file-len"]) $id(id)?.addEventListener("input",dcFileClear);
   if ($id("calc-file-go")) $id("calc-file-go").onclick = calcFileGo;
   if ($id("calc-file-pick")) {
     $id("calc-file-pick").onclick = async () => {
@@ -3042,6 +3227,12 @@ function initDataCalc() {
   if ($id("dc-verify")) $id("dc-verify").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); dcVerifyGo(); } };
 
   // JSON
+  dcJsonActions();
+  $id("dc-json-in")?.addEventListener("input",() => {
+    $id("dc-json-out").value = "";
+    $id("dc-json-hint").textContent = "";
+    dcJsonActions();
+  });
   if ($id("dc-json-fmt")) $id("dc-json-fmt").onclick = () => dcJson("fmt");
   if ($id("dc-json-min")) $id("dc-json-min").onclick = () => dcJson("min");
   if ($id("dc-json-check")) $id("dc-json-check").onclick = () => dcJson("check");
@@ -3057,7 +3248,8 @@ function initDataCalc() {
   if ($id("dc-json-toin")) {
     $id("dc-json-toin").onclick = () => {
       const v = String(($id("dc-json-out") || {}).value || "");
-      if (v) $id("dc-json-in").value = v;
+      if (!v) { $id("dc-json-hint").textContent = T("结果还是空的"); return; }
+      $id("dc-json-in").value = v;
     };
   }
 
@@ -3155,11 +3347,27 @@ function bindSections(secs, key, expandId, collapseId) {
   const first = !localStorage.getItem(key);
   const list = Array.isArray(open) ? open.map(String) : [];
   secs.forEach((s, i) => { s.open = first ? i === 0 : list.includes(name(s)); });
-  const save = () => { localStorage.setItem(key, JSON.stringify(secs.filter((s) => s.open).map(name))); };
+  const expand = $id(expandId), collapse = $id(collapseId);
+  const paint = () => {
+    const allOpen = secs.every(s=>s.open);
+    if (expand) expand.hidden = allOpen;
+    if (collapse) collapse.hidden = !allOpen;
+  };
+  paint();
+  const save = () => {
+    paint();
+    localStorage.setItem(key, JSON.stringify(secs.filter((s) => s.open).map(name)));
+  };
   for (const s of secs) {
     s.addEventListener("toggle", save);
     const sum = s.querySelector("summary");
     if (sum) {
+      const actions = s.dataset.btsec ? {json:["bt-json-fmt","bt-json-min"],out:["bt-out-to-in"]}
+        : {hash:["calc-file-go"],json:["dc-json-fmt","dc-json-min","dc-json-check"],radix:["dc-go"]};
+      for (const id of actions[name(s)] || []) {
+        const button = $id(id);
+        if (button && s.contains(button)) sum.appendChild(button);
+      }
       sum.addEventListener("click", (e) => {
         // 点在按钮/下拉/输入框上：这一下别触发折叠
         if (e.target.closest("button, select, input, textarea, a")) e.preventDefault();
@@ -3204,14 +3412,7 @@ export function initCalc() {
   document.querySelectorAll(".calcbasebtn").forEach((b) => { b.onclick = () => calcSetBase(b.dataset.base); });
   // → 浮点数：把当前结果按 IEEE-754 单精度解释一次（再点回到整数显示）
   const floatBtn = $id("calc-to-float");            // 老位置（已搬进键盘），有就还绑上
-  if (floatBtn) {
-    floatBtn.onclick = () => {
-      calcFloatShow = !calcFloatShow;
-      floatBtn.classList.toggle("on", calcFloatShow);
-      calcRenderBig();
-      $id("calc-pad-hint").textContent = T(calcFloatShow ? "显示：IEEE-754 单精度解释" : "显示：整数");
-    };
-  }
+  if (floatBtn) floatBtn.onclick = () => calcPadKey("float");
   // ☆ 标记这个数据：右侧历史高亮 + 写进本机（没标记的不写盘）
   const markBtn = $id("calc-mark");                 // 老位置（已搬进键盘），有就还绑
   if (markBtn) markBtn.onclick = () => { $id("calc-pad-hint").textContent = calcMarkCurrent(); };

@@ -9,7 +9,7 @@ let revision = 0, serial = 0, rendered = 0, mode, english;
 let shortcuts = createShortcutManager();
 const pick = (zh,en) => english ? en : zh;
 const modes = [...document.querySelectorAll(".finder-modes > button[data-mode]")];
-const flags = {exact:$("pf-case"),word:$("pf-word"),regex:$("pf-regex")};
+const flags = {exact:$("pf-case"),word:$("pf-word"),fuzzy:$("pf-fuzzy"),regex:$("pf-regex")};
 const {input,paint,syncClear} = bindSearchView("global",send);
 
 function send(event) {
@@ -24,7 +24,7 @@ function setMode(next,notify = true) {
   const changed = next !== mode;
   mode = next;
   for (const btn of modes) btn.setAttribute("aria-pressed",String(btn.dataset.mode === mode));
-  $("page-options").hidden = $("page-nav").hidden = !page;
+  $("page-nav").hidden = !page;
   if (changed) $("pf-count").textContent = "";
   input.placeholder = page ? pick("在当前页面中查找","Find on this page")
     : pick("搜索设置、日志、工作区和对话","Search settings, logs, workspaces and chats");
@@ -72,6 +72,8 @@ function initialize(initial,initialMode) {
   updateShortcuts();
   label("pf-case",pick("区分大小写","Match case"));
   label("pf-word",pick("全词匹配","Whole words"));
+  label("pf-fuzzy",pick("模糊匹配（按顺序匹配字符）","Fuzzy match (characters in order)"));
+  $("page-options").setAttribute("aria-label",pick("匹配选项","Match options"));
   label("pf-regex",pick("正则表达式","Regular expression"));
   label("pf-prev",pick("上一处","Previous")+" (Shift+F3)");
   label("pf-next",pick("下一处","Next")+" (F3)");
@@ -97,7 +99,10 @@ $("win-min").onclick = () => getCurrentWindow().minimize();
 $("win-max").onclick = () => getCurrentWindow().toggleMaximize();
 $("win-close").onclick = () => send({type:"close"});
 for (const btn of Object.values(flags)) btn.onclick = () => {
-  btn.setAttribute("aria-pressed",String(btn.getAttribute("aria-pressed")!=="true"));
+  const enable = btn.getAttribute("aria-pressed") !== "true";
+  if (enable && btn === flags.fuzzy) flags.regex.setAttribute("aria-pressed","false");
+  if (enable && btn === flags.regex) flags.fuzzy.setAttribute("aria-pressed","false");
+  btn.setAttribute("aria-pressed",String(enable));
   input.focus();
   void send({type:"query",query:input.value});
 };

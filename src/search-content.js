@@ -1,9 +1,8 @@
-// All query strings are literal. Quoted phrases stay together. Unquoted
+import { compileTerm, excerptBounds, mergeRanges, searchTerms } from "./search-modes.js";
+
+// Plain search keeps quoted phrases together. Unquoted
 // terms can occur in any order; rank exact names and compact spans first.
-export function splitQuery(query) {
-  return [...query.matchAll(/"([^"]+)"|[^\s"]+/gu)]
-    .map(match => (match[1] || match[0]).trim().toLowerCase()).filter(Boolean);
-}
+export const splitQuery = searchTerms;
 
 export function score(row, terms) {
   const text = String(row.text || row.label).toLowerCase();
@@ -21,7 +20,18 @@ export function score(row, terms) {
   return rank * 1000 - Math.min(900, end - start + start / 8) + (row.category ? 5 : 0);
 }
 
-export function markText(parent, text, terms) {
+export function markText(parent, text, terms, ranges) {
+  if (Array.isArray(ranges)) {
+    let offset = 0;
+    for (const [start,end] of mergeRanges(ranges,text.length)) {
+      const mark = document.createElement("mark");
+      mark.textContent = text.slice(start,end);
+      parent.append(text.slice(offset,start),mark);
+      offset = end;
+    }
+    parent.append(text.slice(offset));
+    return;
+  }
   // Escape query punctuation before building a literal highlighter.
   if (!terms.length) { parent.textContent = text; return; }
   const pattern = terms.map(s => s.replace(/[.*+?^\${}()|[\]\\]/g, "\\$&")).join("|");
@@ -59,12 +69,14 @@ function lines(box) {
 function clip(text, terms) {
   const lower = text.toLowerCase();
   const pos = Math.max(0, Math.min(...terms.map(t=>lower.indexOf(t)).filter(n=>n>=0), text.length) - 42);
-  return (pos ? "…" : "") + text.slice(pos, pos + 240) + (pos + 240 < text.length ? "…" : "");
+  const [start,end] = excerptBounds(text,pos,pos + 240);
+  return (start ? "…" : "") + text.slice(start,end) + (end < text.length ? "…" : "");
 }
 
 export function logMatches(api, terms) {
   const rows = [];
   const accept = (row, text) => {
+    if (!terms) { rows.push({...row,kind:"logs",label:text}); return; }
     const lower = text.toLowerCase();
     if (terms.every(t=>lower.includes(t))) rows.push({...row, kind:"logs", label:clip(text, terms)});
   };
@@ -139,13 +151,66 @@ export function conversationRows(api, page) {
     const {id,title,ws,index,role,ts,snippet} = message;
     const speaker = role === "user" ? (api.english() ? "You" : "用户") : "Agent";
     const stamp = ts ? new Date(ts).toLocaleString([], {hour12:false}) : "";
-    rows.push({kind:"agent",id,index,label:snippet,source:[source(id,ws,title),speaker,stamp].filter(Boolean).join(" · ")});
+    rows.push({kind:"agent",id,index,label:snippet,ranges:message.ranges,source:[source(id,ws,title),speaker,stamp].filter(Boolean).join(" · ")});
   }
   return rows;
 }
 
 const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-export async function reveal(node, terms = []) {
+// The same word can occur inside another word, or multiple times within a
+// fuzzy match. Relocate the original snippet before constructing DOM ranges.
+export function destinationRanges(target, terms, match) {
+  const walker = document.createTreeWalker(target,NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  let text = "";
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (!node.length) continue;
+    nodes.push({node,at:text.length});
+    text += node.data;
+  }
+  let offset = 0;
+  if (match?.line != null) {
+    const lines = text.split("\n");
+    offset = lines.slice(0,match.line - 1).reduce((n,row)=>n + row.length + 1,0);
+    text = lines[match.line - 1] || "";
+  }
+  let spans = [];
+  if (match?.ranges?.length) {
+    const {label,ranges} = match;
+    const left = Number(label.startsWith("…"));
+    const snippet = label.slice(left,label.length - Number(label.endsWith("…")));
+    const at = snippet ? text.indexOf(snippet) : -1;
+    if (at >= 0) spans = ranges.map(([a,b])=>[a+at-left,b+at-left]);
+  }
+  if (!spans.length) {
+    // Rendered Markdown or timestamps may differ from the snippet. Only
+    // re-run escaped literals on the UI thread, with the same word boundary.
+    let cursor = 0;
+    for (const term of terms) {
+      const find = compileTerm(term,{exact:!!match,word:!!match?.wholeWord});
+      for (const pair of find(text)) {
+        if (pair[0] < cursor) continue;
+        spans.push(pair);
+        cursor = match?.fuzzy ? pair[1] : 0;
+        break;
+      }
+    }
+  }
+  const result = [];
+  for (const [a,b] of mergeRanges(spans,text.length).slice(0,80)) {
+    const first = nodes.findLast(part=>part.at <= offset + a);
+    const last = nodes.findLast(part=>part.at < offset + b);
+    if (!first || !last) continue;
+    const range = new Range();
+    range.setStart(first.node,offset + a - first.at);
+    range.setEnd(last.node,offset + b - last.at);
+    result.push(range);
+  }
+  return result;
+}
+
+export async function reveal(node, terms = [], match) {
   if (!node) return false;
   for (let p = node.parentElement; p; p = p.parentElement) {
     if (p.tagName === "DETAILS") p.open = true;
@@ -161,19 +226,7 @@ export async function reveal(node, terms = []) {
   target.classList.add("found-setting");
   setTimeout(()=>target.classList.remove("found-setting"), 2400);
   if (terms.length && CSS.highlights) {
-    const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
-    const ranges = [];
-    while (walker.nextNode() && ranges.length < 80) {
-      const text = walker.currentNode;
-      for (const term of terms) {
-        let pos = text.data.toLowerCase().indexOf(term);
-        if (pos < 0 || pos + term.length > text.length) continue;
-        const range = new Range();
-        range.setStart(text, pos);
-        range.setEnd(text, pos + term.length);
-        ranges.push(range);
-      }
-    }
+    const ranges = destinationRanges(target,terms,match);
     const highlight = new Highlight(...ranges);
     CSS.highlights.set("kdock-match", highlight);
     const first = ranges.find(range => range.getBoundingClientRect().height);
@@ -191,14 +244,19 @@ export async function reveal(node, terms = []) {
 }
 
 export async function jumpContent(api, match, terms) {
+  // Regex/fuzzy hits carry their original matched text. Never search the
+  // destination for the expression syntax or fold case a second time.
+  const literal = Array.isArray(match.literals);
+  const show = (node,line) => reveal(node,terms,literal ? {...match,line} : undefined);
+  const body = text => literal ? text : text.toLowerCase();
   if (match.kind === "agent") {
-    if (match.project) return reveal(await api.showWorkspace(match.project),terms);
+    if (match.project) return show(await api.showWorkspace(match.project));
     if (!await api.showMessage(match.id)) return false;
     if (match.index == null && !match.stream) return true;
     await frame();
     await frame();
     const selector = match.stream ? ".streaming" : '[data-event-index="' + match.index + '"]';
-    return reveal(document.querySelector("#ag-chat " + selector), terms);
+    return show(document.querySelector("#ag-chat " + selector));
   }
   if (match.box === "rx") {
     if (!api.logs().some(s=>s.key === match.key && s.entries.includes(match.entry))) return false;
@@ -210,10 +268,10 @@ export async function jumpContent(api, match, terms) {
     if (node) {
       for (let i = first; i < rows.length; i++) {
         if (i > first && rows[i].querySelector(".nox")?.textContent) break;
-        if (terms.some(t=>rows[i].textContent.toLowerCase().includes(t))) { node = rows[i]; break; }
+        if (terms.some(t=>body(rows[i].textContent).includes(t))) { node = rows[i]; break; }
       }
     }
-    return reveal(node, terms);
+    return show(node);
   }
   api.showPane(match.tab);
   if (match.tab === "adb") document.querySelector('[data-adbp="' + (match.box === "adb-log" ? "logs" : "connect") + '"]')?.click();
@@ -222,10 +280,10 @@ export async function jumpContent(api, match, terms) {
   if (!box || !match.node?.isConnected) return false;
   if (match.node === box) {
     const text = box.textContent.split(/\r?\n/)[match.no - 1];
-    if (!text || !terms.every(t=>text.toLowerCase().includes(t))) return false;
-    const ok = await reveal(box, terms);
+    if (!text || !terms.every(t=>body(text).includes(t))) return false;
+    const ok = await show(box,match.no);
     box.scrollTop = Math.max(0, (match.no-1) * (parseFloat(getComputedStyle(box).lineHeight)||18) - box.clientHeight/2);
     return ok;
   }
-  return reveal(match.node, terms);
+  return show(match.node);
 }

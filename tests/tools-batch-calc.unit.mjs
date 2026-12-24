@@ -24,7 +24,8 @@ test("invalid video inputs and derived timing never yield a supported interface"
     assert.equal(vbVerdict(hdmi, { ...signal, maximum }).ok, false);
   }
 });
-import { calcEval, createBatchLinkMonitor, dcParse, formatToolJson, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
+import { batchSearch, nextBatchHit } from "../src/search-modes.js";
+import { batchDiagnostics, formatBatchJson, calcEval, createBatchLinkMonitor, dcParse, formatToolJson, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
 
 function fixture() {
   const target = { slotId: 7, connected: true, epoch: 10, mode: "text", lineEnding: "crlf" };
@@ -243,7 +244,7 @@ test("calculator and JSON events mark old values, recover and update history lan
   function element() {
     return {
       value: "", style: {}, children: [], textContent: "", attrs: {},
-      classList: { add() {}, toggle() {} }, handlers: {}, dataset: {},
+      classList: { add() {}, toggle(key,on) { this[key] = on; } }, handlers: {}, dataset: {},
       addEventListener(key, handler) { this.handlers[key] = handler; },
       querySelectorAll(key) { return key === "button" ? this.children : []; },
       setAttribute(name, value) { this.attrs[name] = value; },
@@ -262,9 +263,10 @@ test("calculator and JSON events mark old values, recover and update history lan
     "calc-pad", "calc-expr", "calc-go", "calc-out", "calc-expr-line", "calc-sub", "calc-radix2", "calc-pad-hint",
     "calc-hist", "calc-hist-count", "calc-hist-clear", "calc-hist-clear-all", "calc-view", "calc-split", "dc-bits", "dc-num", "dc-out",
     "dc-json-in", "dc-json-out", "dc-json-fmt", "dc-json-check", "dc-json-hint",
+    "dc-json-esc","dc-json-un","dc-json-toin","dc-json-min","dc-json-copy",
   ];
   const nodes = new Map(ids.map((id) => [id, element()]));
-  const bases = ["dec", "hex", "oct", "bin"].map(base => ({ dataset: { base } }));
+  const bases = ["dec", "hex", "oct", "bin"].map(base => Object.assign(element(),{ dataset: { base } }));
   const get = (id) => nodes.get(id);
   globalThis.document = {
     getElementById: get, createElement: element, documentElement: { dataset: { lang: "zh" } },
@@ -282,6 +284,42 @@ test("calculator and JSON events mark old values, recover and update history lan
     else delete globalThis.localStorage;
   });
   initCalc();
+  const pad = () => get("calc-pad").children;
+  const pressMode = act => pad().find(b=>b.dataset.act === act).onclick();
+  for (const base of ["hex","bin","dec"]) {
+    pressMode("base:" + base);
+    const active = pad().filter(b=>b.dataset.act.startsWith("base:") && b.classList.on);
+    assert.deepEqual(active.map(b=>b.dataset.act),["base:" + base]);
+    assert.equal(active[0].attrs["aria-pressed"],"true");
+    assert.ok(!pad().some(b=>/\bhi\b/.test(b.className)));
+    if (base === "hex") pressMode("float");
+    const float = pad().find(b=>b.dataset.act === "float");
+    assert.equal(float.classList.on,true);
+    assert.equal(float.attrs["aria-pressed"],"true");
+  }
+  pressMode("float");
+  assert.equal(pad().find(b=>b.dataset.act === "float").attrs["aria-pressed"],"false");
+  const inputJson = get("dc-json-in"), resultJson = get("dc-json-out");
+  for (const src of [" \t hi \n ", " \t ", '""', '{"v":-0,"n":1e10}', ""]) {
+    inputJson.value = src;
+    get("dc-json-esc").onclick();
+    assert.equal(resultJson.value,JSON.stringify(src));
+    assert.equal(inputJson.value,src);
+    get("dc-json-toin").onclick();
+    get("dc-json-un").onclick();
+    assert.equal(resultJson.value,src);
+    assert.equal(get("dc-json-toin").disabled,!src);
+  }
+  inputJson.value = JSON.stringify('{"n":-0.0,"v":1e10}');
+  get("dc-json-fmt").onclick();
+  assert.equal(resultJson.value,inputJson.value);
+  inputJson.value = "broken";
+  inputJson.handlers.input();
+  get("dc-json-min").onclick();
+  assert.equal(resultJson.value,"");
+  assert.equal(get("dc-json-toin").disabled,true);
+  get("dc-json-toin").onclick();
+  assert.equal(inputJson.value,"broken");
   const expr = get("calc-expr");
   assert.equal(expr.attrs["aria-label"], "计算表达式");
   assert.equal(get("dc-json-hint").attrs.role, "status");
@@ -420,4 +458,63 @@ test("calculator and JSON events mark old values, recover and update history lan
   press("clear", "d:2", "op:**", ...digits(63), "eq");
   assert.equal(value(), 1n << 63n);
   assert.equal(expr.attrs["aria-invalid"], "false");
+});
+
+test("batch JSON preserves number spellings, object order and string literals", () => {
+  for (const input of ['{"a":[-0,-0.0,1e10,null,"",{},[],true,{"z":1,"a":2}]}',
+    '-0', '-0.0', '1e10', 'null', '""', '"  ok  "', JSON.stringify('{"foo":1}')]) {
+    const formatted = formatBatchJson(" \t" + input + "\n",2);
+    assert.equal(formatBatchJson(formatted.text,0).text,input);
+  }
+  assert.equal(formatBatchJson('{"k":0,"k":1}',0).duplicate,'"k"');
+  assert.equal(formatBatchJson('{"k": 0}\n{"v":-0}',0).text,'{"k":0}\n{"v":-0}');
+  assert.throws(()=>formatBatchJson('{"wrong":}',2));
+});
+
+test("diagnostics preserve source lines and separate errors from warnings",()=>{
+  const report = batchDiagnostics('{\n "a":1,\n "\\u0061":2,\n "":3,\n "source":"{x} {x}",\n "target":"{x}"\n}');
+  assert.deepEqual(report.map(x=>[x.line,x.kind,x.level]),[[3,"duplicate","warning"],[4,"key","error"],[6,"mismatch","error"]]);
+  assert.deepEqual(batchDiagnostics('{"ok":1}\n{"oops":}').map(x=>x.line),[2]);
+  assert.deepEqual(batchDiagnostics('AT\nAT+BAUD=9600\nAT+SAVE'),[]);
+  assert.deepEqual(batchDiagnostics('[12:34:56] Connected\n[12:35:01] Done'),[]);
+  assert.deepEqual(batchDiagnostics('const example = {\n  ok: true\n};'),[]);
+  // #33: bracketed log prefixes and JS arrows look like arrays and translation pairs.
+  for (const sample of ["[0.042] UART ready","[1] OK","const fn = x => {\nreturn x;\n};","source => target"]) {
+    assert.deepEqual(batchDiagnostics(sample),[],sample);
+  }
+  for (const [source,invalid] of [
+    ["你好 {name} => {other}; 结束",true], ["Hello => {name}!",true],
+    ["你好 {x} => {x}; 结束",false], ["const fn = x => {\nreturn x;\n};",false],
+  ]) {
+    const errors = batchDiagnostics(source).filter(issue=>issue.level === "error");
+    assert.deepEqual(errors.map(issue=>issue.kind),invalid ? ["mismatch"] : [],source);
+  }
+  assert.deepEqual(batchDiagnostics("AT\r\nAT").map(i=>[i.line,i.level]),[[2,"warning"]]);
+  assert.deepEqual(batchDiagnostics("AT\rAT").map(i=>i.line),[2]);
+  for (const sample of ['[1,2,]', '{"x":}', '{"\\ufffd":"value"}', "old {x} => new {y}"]) {
+    assert.ok(batchDiagnostics(sample).some(i=>i.level === "error"),sample);
+  }
+  assert.deepEqual(batchDiagnostics('{"k":"{}","s":"{\\"v\\":-0}"}'),[]);
+  assert.deepEqual(batchDiagnostics('{"bad\\ufffdkey":false}').map(x=>x.kind),["key"]);
+  assert.deepEqual(batchDiagnostics('=empty\nfoo={unclosed\nbar {a} => ok {b}\nAT\nAT').map(x=>x.kind),
+    ["key","placeholder","mismatch","duplicate"]);
+  assert.deepEqual(batchDiagnostics('{"a":{"ok":"{x}"},"b":{"ok":"{y}"}}'),[]);
+});
+
+test("batch matches, replacements and F3 use the same Unicode offsets and scope",()=>{
+  const zero = {text:"甲\n🙂",query:"^",regex:true,scope:"line"};
+  const {hits} = batchSearch(zero);
+  assert.deepEqual(hits,[{start:0,end:0},{start:2,end:2}]);
+  assert.equal(nextBatchHit(hits,0,0,1),0);
+  assert.equal(nextBatchHit(hits,0,0,1,0),1);
+  assert.equal(nextBatchHit(hits,2,2,-1,1),0);
+  assert.equal(batchSearch({...zero,replacement:">"}).output,">甲\n>🙂");
+  assert.equal(batchSearch({...zero,replacement:">",only:2}).output,"甲\n>🙂");
+  assert.equal(batchSearch({...zero,scope:"all",replacement:">"}).output,">甲\n🙂");
+  assert.equal(batchSearch({...zero,scope:"sel",start:1,end:1,replacement:"x"}).error,"selection");
+  assert.equal(batchSearch({...zero,query:"["}).error,"invalid");
+  assert.equal(batchSearch({text:"甲乙 甲 甲_",query:"甲",word:true,replacement:"$&"}).output,"甲乙 $& 甲_");
+  assert.equal(batchSearch({text:"FOO\n  bar",query:"foo bar",fuzzy:true,replacement:"x"}).output,"x");
+  assert.equal(batchSearch({text:"a123b",query:"(\\d)",scope:"sel",start:2,end:4,regex:true,replacement:"[$1]"}).output,"a1[2][3]b");
+  assert.equal(batchSearch({text:"a".repeat(10010),query:"a",replacement:"b"}).error,"limit");
 });

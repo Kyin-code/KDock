@@ -33,9 +33,10 @@
         <input id="global-search" disabled type="search" autocomplete="off" spellcheck="false"
           aria-label="搜索" role="combobox" aria-controls="global-results" aria-expanded="false" aria-autocomplete="list" />
         <button type="button" id="global-search-clear" class="search-clear" aria-label="清空搜索" hidden>×</button>
-        <div id="page-options" hidden>
+        <div id="page-options" role="group" aria-label="匹配选项">
           <button id="pf-case" aria-pressed="false">Aa</button>
           <button id="pf-word" aria-pressed="false"><u>W</u></button>
+          <button id="pf-fuzzy" aria-pressed="false">≈</button>
           <button id="pf-regex" aria-pressed="false">.*</button>
         </div>
       </div>
