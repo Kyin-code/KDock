@@ -2045,14 +2045,56 @@ fn set_close_to_tray(v: bool) {
     CLOSE_TO_TRAY.store(v, Ordering::Relaxed);
 }
 
+// Subclass the HWND on the UI thread and before its first visible frame.
+// Reapply DWM attributes after restoring a minimized finder, without adding
+// a background watcher for this short-lived secondary window.
+async fn show_search_window(search: tauri::WebviewWindow, restore: bool) -> Result<(), String> {
+    let (tx, mut rx) = tauri::async_runtime::channel(1);
+    let window = search.clone();
+    search
+        .run_on_main_thread(move || {
+            let result = (|| -> tauri::Result<()> {
+                if restore {
+                    window.unminimize()?;
+                }
+                #[cfg(windows)]
+                {
+                    install_frame_proc(&window);
+                    strip_native_frame(&window);
+                    if window.is_maximized().unwrap_or(false) {
+                        fit_work_area(&window);
+                    }
+                }
+                window.show()?;
+                window.set_focus()
+            })();
+            let _ = tx.try_send(result.map_err(|e| e.to_string()));
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv().await.ok_or("搜索窗口已关闭")?
+}
+
+fn restored_window_flags() -> tauri_plugin_window_state::StateFlags {
+    use tauri_plugin_window_state::StateFlags;
+    // Never replay legacy native title bars or override the startup show order.
+    StateFlags::all() & !StateFlags::VISIBLE & !StateFlags::DECORATIONS
+}
+
+#[test]
+fn search_window_restores_geometry_but_not_a_native_title_bar() {
+    use tauri_plugin_window_state::StateFlags;
+    let flags = restored_window_flags();
+    assert!(!flags.intersects(StateFlags::VISIBLE | StateFlags::DECORATIONS));
+    assert!(flags.contains(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED));
+}
+
 // Build off the Windows event loop. A stable label lets the existing
 // window-state plugin restore the last monitor, position and dimensions.
 #[tauri::command]
 async fn toggle_global_search(app: AppHandle, english: bool, focus_only: bool) -> Result<(), String> {
     if let Some(search) = app.get_webview_window("search") {
         if focus_only {
-            let _ = search.unminimize();
-            return search.set_focus().map_err(|e| e.to_string());
+            return show_search_window(search, true).await;
         }
         return search.close().map_err(|e| e.to_string());
     }
@@ -2076,8 +2118,7 @@ async fn toggle_global_search(app: AppHandle, english: bool, focus_only: bool) -
     .visible(false)
     .build()
     .map_err(|e| e.to_string())?;
-    search.show().map_err(|e| e.to_string())?;
-    search.set_focus().map_err(|e| e.to_string())
+    show_search_window(search, false).await
 }
 
 #[tauri::command]
@@ -6592,10 +6633,7 @@ pub fn run() {
         // 插件一恢复 visible=true 就直接把主窗口顶上来了（实测：主窗口比启动画面还先出现）
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(
-                    tauri_plugin_window_state::StateFlags::all()
-                        & !tauri_plugin_window_state::StateFlags::VISIBLE,
-                )
+                .with_state_flags(restored_window_flags())
                 // 启动画面**不进**这套记录：它尺寸是定死的（380x260），"恢复"它没有任何意义，
                 // 反而会出事 —— 插件会在它显示出来之后把尺寸改成上一轮存下的值，而 tao 改尺寸时
                 // 会顺手把 WS_CAPTION/WS_THICKFRAME 写回样式，于是右边/底边就闪出一条原生边框
@@ -6614,6 +6652,7 @@ pub fn run() {
     builder = builder
         .on_window_event(|window, event| {
             if window.label() == "search" && matches!(event, tauri::WindowEvent::Destroyed) {
+                agent::search::cancel();
                 let _ = window.app_handle().emit_to("main", "finder:closed", ());
             }
             if window.label() != "main" {
