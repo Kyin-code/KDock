@@ -19,9 +19,13 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::RootElement
+$winCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::Window
+)
 $all = $root.FindAll(
   [System.Windows.Automation.TreeScope]::Children,
-  [System.Windows.Automation.Condition]::TrueCondition
+  $winCond
 )
 $rows = New-Object System.Collections.ArrayList
 foreach ($el in $all) {
@@ -103,9 +107,13 @@ public static class KDockDesktopTreeNative {
 }
 '@
 $root = [System.Windows.Automation.AutomationElement]::RootElement
+$winCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::Window
+)
 $windows = $root.FindAll(
   [System.Windows.Automation.TreeScope]::Children,
-  [System.Windows.Automation.Condition]::TrueCondition
+  $winCond
 )
 $window = $null
 foreach ($w in $windows) {
@@ -297,9 +305,13 @@ public static class KDockDesktopNative {
 '@
 
 $root = [System.Windows.Automation.AutomationElement]::RootElement
+$winCond = New-Object System.Windows.Automation.PropertyCondition(
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.ControlType]::Window
+)
 $windows = $root.FindAll(
   [System.Windows.Automation.TreeScope]::Children,
-  [System.Windows.Automation.Condition]::TrueCondition
+  $winCond
 )
 $window = $null
 foreach ($w in $windows) {
@@ -431,11 +443,21 @@ fn script_path(name: &str, body: &'static str) -> Result<&'static Path, String> 
 }
 
 #[cfg(windows)]
+const PS_TIMEOUT_SECS: u64 = 45;
+
+#[cfg(windows)]
 fn run_ps(name: &str, body: &'static str, args: &[String]) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     let path = script_path(name, body)?;
     let mut cmd = std::process::Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+    ])
         .arg(path)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -460,9 +482,9 @@ fn run_ps(name: &str, body: &'static str, args: &[String]) -> Result<String, Str
     let status = loop {
         match child.try_wait().map_err(|e| e.to_string())? {
             Some(status) => break status,
-            None if started.elapsed() > std::time::Duration::from_secs(20) => {
+            None if started.elapsed() > std::time::Duration::from_secs(PS_TIMEOUT_SECS) => {
                 crate::process_guard::terminate_tree(&mut child);
-                return Err("Windows UI 自动化超过 20 秒未返回".into());
+                return Err(format!("Windows UI 自动化超过 {PS_TIMEOUT_SECS} 秒未返回"));
             }
             None => std::thread::sleep(std::time::Duration::from_millis(40)),
         }
