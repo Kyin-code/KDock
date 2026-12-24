@@ -570,7 +570,6 @@ function initControls() {
   // 默认 CRLF：默认"无"的话，第一次点发送只会看到设备回显、不执行，像坏了一样
   const le0 = localStorage.getItem("kdock_le") || "crlf";
   fillSelect($("line-ending"), LINE_ENDINGS, le0);
-  if ($("tx-eol")) $("tx-eol").value = le0;
   $("line-ending").onchange = () => syncEolControls($("line-ending").value);
 }
 
@@ -1513,7 +1512,6 @@ function txMode() {
 function syncEolControls(nextVal) {
   const val = ["none", "cr", "lf", "crlf"].includes(nextVal) ? nextVal : "crlf";
   if ($("line-ending") && $("line-ending").value !== val) $("line-ending").value = val;
-  if ($("tx-eol") && $("tx-eol").value !== val) $("tx-eol").value = val;
   try { localStorage.setItem("kdock_le", val); } catch (_) {}
   refreshTxMeta();
   notifyLoopDraftChanged();
@@ -1529,7 +1527,6 @@ function syncTxModeUi(nextMode) {
       : en("输入文本");
   }
   if ($("line-ending")) $("line-ending").disabled = txModeVal === "hex";
-  if ($("tx-eol")) $("tx-eol").disabled = txModeVal === "hex";
   refreshTxMeta();
   notifyLoopDraftChanged();
   refreshTransferPills();
@@ -1540,6 +1537,12 @@ function refreshTxMeta() {
   const payload = $("tx")?.value || "";
   const txm = txMode();
   const le = txm === "hex" ? "none" : ($("line-ending")?.value || "crlf");
+  if (!payload) {
+    el.textContent = "";
+    el.hidden = true;
+    return el.classList.remove("is-err");
+  }
+  el.hidden = false;
   if (!xferUx) {
     el.textContent = `${payload.length} B`;
     el.classList.remove("is-err");
@@ -2385,6 +2388,7 @@ function openTalk() {
 }
 
 function showPane(tab, markRead = true) {
+  if (tab === "agent-talk") tab = "talk";
   const prevTab = document.documentElement.dataset.tab || "";
   if (prevTab === "files" || tab === "files") {
     filesVisitGen += 1;
@@ -7629,14 +7633,8 @@ function bindAsciiMode() {
     curSt.history.reset();
     persistHistory(snap.slotId);
   };
-  // 输出区顶栏小标与终端底栏按钮：点一下切回调试发送模式
+  // 输出区顶栏小标：点一下切回调试发送模式
   $("rx-hint").onclick = () => {
-    const cb = $("ascii-mode");
-    if (!cb?.checked) return;
-    cb.checked = false;
-    cb.dispatchEvent(new Event("change"));
-  };
-  if ($("term-back-debug")) $("term-back-debug").onclick = () => {
     const cb = $("ascii-mode");
     if (!cb?.checked) return;
     cb.checked = false;
@@ -7930,7 +7928,7 @@ window.kdockSyncDataLang = syncDataLang;
 
 // ---------------- 上下文帮助（分区 / 标题栏 / 设置） ----------------
 const HELP_PAGE_LABEL = {
-  link: "传输", cmds: "命令表", agent: "Agent", talk: "Agent Talk", kb: "浏览器",
+  link: "传输", cmds: "命令表", agent: "Agent", talk: "讨论室", kb: "浏览器",
   upgrade: "固件升级", runtime: "运行结构", flash: "烧录", files: "文件管理", adb: "安卓 ADB",
   env: "环境配置", chart: "实时图表", seq: "中控编排", scope: "示波器",
   capture: "屏幕共享", logic: "逻辑分析仪", usb: "监听", batch: "批量文本",
@@ -9798,12 +9796,16 @@ function agRefreshApprovals() {
   const count = agPendingApprovals().length;
   const button = agEl("ag-approval-open");
   if (button) {
-    const changed = button.dataset.count !== String(count);
-    button.dataset.count = String(count);
-    button.textContent = (LANG === "en" ? "Approvals" : "审批") + (count ? " · " + count : "");
-    button.classList.toggle("primary", !!count);
-    button.dataset.tip = LANG === "en" ? "Pending approvals across Agent sessions" : "查看所有 Agent 会话的待审批操作";
-    if (changed) window.dispatchEvent(new CustomEvent("kdock:approval-count", { detail: { count } }));
+    const n = count | 0, changed = button.dataset.count !== String(n);
+    const tip = `${LANG === "en" ? "Pending approvals" : "待审批"} (${n})`;
+    button.dataset.count = String(n);
+    button.hidden = !n;
+    button.title = button.dataset.tip = tip;
+    button.setAttribute("aria-label", tip);
+    button.classList.toggle("primary", !!n);
+    button.innerHTML = `<span>${LANG === "en" ? "Approvals" : "审批"}</span>`
+      + (n ? `<span class="ag-approval-badge">${n}</span>` : "");
+    if (changed) window.dispatchEvent(new CustomEvent("kdock:approval-count", { detail: { count: n } }));
   }
   agApprovalCenter?.refresh();
 }
@@ -11548,9 +11550,13 @@ async function bindAgent() {
 
   // 技能 / MCP 的"管理"按需懒加载自 skills-mcp-studio.js（Agent 信息页只留开关）
   if (agEl("set-tool-filter")) agEl("set-tool-filter").oninput = () => renderToolsPage();
-  if (agEl("ag-skill-refresh")) agEl("ag-skill-refresh").onclick = () => agLoadSkills();
-  if (agEl("ag-mcp-refresh")) agEl("ag-mcp-refresh").onclick = () => agLoadMcps();
-  // 「＋」：技能 / MCP 的导入与新增都在设置页，直接跳过去（这一页只管开关）
+  document.addEventListener("click", (e) => {
+    if (!e.target?.closest?.("summary.aginfo-sec-sum > .cardacts")) return;
+    if (e.target.closest("button")) e.preventDefault();
+    e.stopPropagation();
+  });
+  if (agEl("ag-skill-refresh")) agEl("ag-skill-refresh").onclick = agLoadSkills;
+  if (agEl("ag-mcp-refresh")) agEl("ag-mcp-refresh").onclick = agLoadMcps;
   if (agEl("ag-skill-add")) agEl("ag-skill-add").onclick = () => openSettings("skills");
   if (agEl("ag-mcp-add")) agEl("ag-mcp-add").onclick = () => openSettings("mcp");
 }
@@ -13105,7 +13111,8 @@ const AG_HOST = {
                   logic: "logic", commands: "cmds", cmds: "cmds",
                   usb: "usb", monitor: "usb", adb: "adb", android: "adb",
                   batch: "batch", calculator: "calc", calc: "calc", datacalc: "datacalc", ocr: "ocr",
-                  env: "env", kb: "kb", knowledge: "kb", browser: "kb", agent: "agent", debug: "debug" };
+                  env: "env", kb: "kb", knowledge: "kb", browser: "kb", agent: "agent",
+                  talk: "talk", "agent-talk": "talk", debug: "debug" };
     const raw = String((a && a.page) || "").trim().toLowerCase();
     const tab = map[raw] || raw;
     // 左导航里没有的（比如调试页被藏起来）就别切了，省得切到一片空白
@@ -13697,7 +13704,7 @@ function applyLang(lang) {
 }
 
 // ---------------- 自绘标题栏：菜单栏 + 窗口按钮 ----------------
-const TB_CORE_PAGES = [["link", "传输"], ["usb", "监听"], ["agent", "Agent"], ["talk", "Agent Talk"],
+const TB_CORE_PAGES = [["link", "传输"], ["usb", "监听"], ["agent", "Agent"], ["talk", "讨论室"],
   ["upgrade", "固件升级"], ["flash", "烧录"], ["files", "文件管理"], ["runtime", "运行结构"], ["env", "环境配置"]];
 const TB_ADV_PAGES = [["cmds", "命令表"], ["kb", "浏览器"], ["adb", "安卓 ADB"], ["debug", "GDB 调试"],
   ["scope", "示波器"], ["logic", "逻辑分析仪"], ["capture", "屏幕共享"],
@@ -14150,7 +14157,6 @@ async function main() {
     stopLoop();
     toast(en("循环发送已停止"));
   };
-  if ($("tx-eol")) $("tx-eol").onchange = () => syncEolControls($("tx-eol").value);
   if ($("tx")) $("tx").addEventListener("input", () => {
     txDraftSeq += 1;
     refreshTxMeta();

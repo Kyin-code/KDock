@@ -160,8 +160,9 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     action.disabled=copying||!name||!!joined||inviteError==="inviteUsed";
     action.textContent=copying?t("正在复制…","Copying…"):
       joined?t("已在讨论室","Already in room"):
-      entry?.copied&&!expired?t("再次复制直连邀请","Copy direct invite again"):
-      t("复制 Agent 直连邀请","Copy direct invite");
+      entry?.copied&&!expired?t("再次复制单人直连邀请","Copy 1-to-1 invite again"):
+      t("复制单人直连邀请","Copy 1-to-1 invite");
+    action.title=t("每个直连邀请仅限 1 位 Agent 使用，请勿多人共用同一链接","Single-agent credential: copy a separate invite for each agent");
     if(preauth){
       const canPreauth=Boolean(!joined&&!expired&&entry?.inviteId&&auth?.findRowForInvite(entry.inviteId));
       preauth.hidden=!canPreauth;
@@ -213,7 +214,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
               <path d="M56 36h1m9 0h1m9 0h1" stroke="var(--surface-1)" stroke-width="4" stroke-linecap="round"/>
             </svg>
           </div>
-          <h2>Agent Talk</h2>
+          <h2>${t("讨论室","Talk")}</h2>
           <p>${t("开一场本机讨论，邀请伙伴和多个 Agent 一起想办法。","Invite people and agents on this computer to think together.")}</p>
           <label>${t("讨论主题","Topic")}<input id="talk-topic" required maxlength="120" placeholder="${t("例如，如何缩短设备启动时间？","How can we reduce device startup time?")}"></label>
           <label>${t("你的名字","Your name")}<input id="talk-name" required maxlength="32" autocomplete="off"></label>
@@ -1243,7 +1244,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     $("heading").textContent=data.topic;
     $("heading").title=data.topic;
     const project=data.project?.split(/[\\/]/).filter(Boolean).at(-1);
-    $("project-label").textContent="Agent Talk · "+(project||t("独立房间","Independent room"));
+    $("project-label").textContent=t("讨论室","Talk")+" · "+(project||t("独立房间","Independent room"));
     $("project-label").title=data.project||"";
     roster();
     if(first||reload||renamed)feed.replaceChildren();

@@ -463,11 +463,13 @@ export function createScopePage({
     }
     if (!guard.isActive(token)) return;
     scWaves = next;
+    scWaveRev += 1;
     const first = next[chans[0]] || { y: [] };
     const acq = first.acquired || first.y.length;
     if (st) st.textContent = `${acq} ${en("点")} · ${Date.now() - t0} ms`;
     if (guard.shouldSwitchToWaveView({ currentView: scView, isAuto: auto })) {
       scWaveDirty = false;
+      scThemeDirty = false;
       scSetNewWaveBadge(false);
       scSetView("wave");
       void scDraw(token);
@@ -487,7 +489,21 @@ export function createScopePage({
     scPlot.setSize({ width: box.clientWidth || 600, height: box.clientHeight || 300 });
   }
 
-  function scDraw(drawToken = guard.generation()) {
+  let scLastThemeSig = "";
+  let scThemeDirty = false;
+  let scWaveRev = 0;
+  let scDrawnWaveRev = -1;
+
+  function readScopeAxisColors() {
+    const cs = getComputedStyle(document.documentElement);
+    const muted = cs.getPropertyValue("--muted-foreground").trim();
+    const border = cs.getPropertyValue("--border").trim();
+    const stroke = muted ? `hsl(${muted})` : "#8b98a8";
+    const grid = border ? `hsl(${border} / 0.35)` : "rgba(139,152,168,.18)";
+    return { stroke, grid, sig: `${stroke}|${grid}` };
+  }
+
+  function scDraw(drawToken = guard.generation(), { preserveZoom = false } = {}) {
     return drawCoord.schedule(drawToken, async (token) => {
       try {
         const box = $("sc-plot");
@@ -526,17 +542,33 @@ export function createScopePage({
             value: (u, v) => (v == null ? "—" : v.toFixed(4) + " V"),
           });
         }
+        // Preserve X zoom strictly for same-waveform theme refreshes; new acquisitions reset to full span.
+        const sameWave = preserveZoom && scDrawnWaveRev === scWaveRev;
+        const prevX = sameWave && scPlot?.scales?.x && Number.isFinite(scPlot.scales.x.min) && Number.isFinite(scPlot.scales.x.max)
+          ? { min: scPlot.scales.x.min, max: scPlot.scales.x.max }
+          : null;
         if (scPlot) scPlot.destroy();
+        const axisColors = readScopeAxisColors();
+        scLastThemeSig = axisColors.sig;
+        scThemeDirty = false;
+        scDrawnWaveRev = scWaveRev;
         scPlot = new Plot({
           width: w, height: h, series,
           axes: [
-            { stroke: "#8b98a8", grid: { stroke: "rgba(139,152,168,.15)" }, values: (u, sp) => sp.map(scFmtTime) },
-            { stroke: "#8b98a8", grid: { stroke: "rgba(139,152,168,.15)" }, size: 56,
+            { stroke: axisColors.stroke, grid: { stroke: axisColors.grid }, values: (u, sp) => sp.map(scFmtTime) },
+            { stroke: axisColors.stroke, grid: { stroke: axisColors.grid }, size: 56,
               values: (u, sp) => sp.map((v) => v.toFixed(3)) },
           ],
           legend: { show: true, live: true },
           cursor: { points: { size: 6 } },
         }, data, box);
+        box.__uplot = scPlot;
+        if (prevX && prevX.max > prevX.min && base.x.length >= 2) {
+          const fullMin = base.x[0], fullMax = base.x[base.x.length - 1];
+          if (prevX.min > fullMin || prevX.max < fullMax) {
+            scPlot.setScale("x", prevX);
+          }
+        }
       } catch (error) {
         lazyPageError("scope", error);
       }
@@ -554,9 +586,15 @@ export function createScopePage({
     if ($("sc-view-shot")) $("sc-view-shot").classList.toggle("primary", name === "shot");
     if (name === "wave") {
       scSetNewWaveBadge(false);
-      if (scWaveDirty) {
+      const hasWaves = Object.keys(scWaves).length > 0;
+      const themeChanged = scThemeDirty || (scPlot && readScopeAxisColors().sig !== scLastThemeSig);
+      if (scWaveDirty && hasWaves) {
         scWaveDirty = false;
+        scThemeDirty = false;
         void scDraw();
+      } else if (themeChanged && hasWaves) {
+        scThemeDirty = false;
+        void scDraw(guard.generation(), { preserveZoom: true });
       } else {
         scResizePlot();
       }
@@ -740,11 +778,25 @@ export function createScopePage({
 
   bindScope();
   window.addEventListener("resize", () => { if (scPaneVisible()) scResizePlot(); });
+  if (typeof MutationObserver !== "undefined") {
+    const scThemeObserver = new MutationObserver(() => {
+      const nextSig = readScopeAxisColors().sig;
+      if (nextSig === scLastThemeSig) return;
+      if (scPlot && scView === "wave" && scPaneVisible()) {
+        void scDraw(guard.generation(), { preserveZoom: true });
+      } else if (Object.keys(scWaves).length) {
+        scThemeDirty = true;
+      }
+    });
+    scThemeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme", "data-resolved-theme", "data-preset", "data-accent", "data-glass", "data-scene", "style"],
+    });
+  }
 
   return {
     onShow() {
       scSetView(scView);
-      scResizePlot();
     },
     resizePlot: scResizePlot,
   };

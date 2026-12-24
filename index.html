@@ -852,11 +852,11 @@
             <button class="navitem" data-tab="agent" title="和 KDock 一起工作"><svg class="navico" aria-hidden="true"><use href="#ni-sparkles"></use></svg><span>Agent</span><span id="ag-nav-unread" hidden></span></button>
             <button id="ag-ws-new" class="navmini" title="新建工作区（选一个目录）"><svg class="navico" aria-hidden="true"><use href="#ni-folder-plus"></use></svg></button>
           </div>
-          <button class="navitem talk-nav" data-tab="talk" title="Agent Talk">
-            <svg class="navico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16H7l-4 3V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2"/><path d="M12 10h8a2 2 0 0 1 2 2v9l-4-3h-6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z"/></svg>
-            <span>Agent Talk</span>
-          </button>
           <div id="ag-nav-tree" class="navsub"></div>
+          <button class="navitem talk-nav" data-tab="talk" title="讨论室：多 Agent 协作讨论" data-en-title="Talk: multi-agent collaboration room">
+            <svg class="navico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 16H7l-4 3V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v2"/><path d="M12 10h8a2 2 0 0 1 2 2v9l-4-3h-6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z"/></svg>
+            <span data-en="Talk">讨论室</span>
+          </button>
         </div>
         <div class="navsec">
           <div class="navgroup">设备</div>
@@ -874,7 +874,7 @@
           <button id="nav-advanced-toggle" class="navitem navadvanced-toggle" title="展开低频开发、测量和效率工具">
             <svg class="navico" aria-hidden="true"><use href="#ni-layers"></use></svg>
             <span>高级工具</span>
-            <span id="nav-advanced-count" class="navcount">11</span>
+            <span id="nav-advanced-count" class="navcount">12</span>
             <span class="navchev">▸</span>
           </button>
           <div id="nav-advanced" class="navadvanced" hidden>
@@ -1000,6 +1000,9 @@
                     <div class="msec-h" data-help-topic="help-transfer-receive"><span class="help-label">发送</span></div>
                     <div class="mline">
                       <label class="lb">行尾</label><select id="line-ending" class="tight"></select>
+                      <label class="chk" title="开启后切换接收显示模式时同步切换发送编码"><input type="checkbox" id="tx-link-rx" /> <span data-en="Sync view">跟随显示</span></label>
+                    </div>
+                    <div class="mline">
                       <label class="chk"><input type="checkbox" id="loop" /> 循环</label>
                       <input id="loop-ms" type="number" min="1" max="3600000" value="1000" class="num" /> ms
                     </div>
@@ -1058,16 +1061,7 @@
                 <label><input type="radio" name="tx-mode" value="text" checked /> <span data-en="Text">文本</span></label>
                 <label><input type="radio" name="tx-mode" value="hex" /> HEX</label>
               </div>
-              <select id="tx-eol" class="tight tx-eol" title="发送行尾（与终端直连回车策略独立）">
-                <option value="crlf">\r\n</option>
-                <option value="lf">\n</option>
-                <option value="cr">\r</option>
-                <option value="none" data-en="None">无</option>
-              </select>
-              <label class="chk tx-link-chk" title="开启后切换接收显示模式时同步切换发送编码">
-                <input type="checkbox" id="tx-link-rx" /> <span data-en="Sync view">跟随显示</span>
-              </label>
-              <span id="tx-meta" class="tx-meta">0 B</span>
+              <span id="tx-meta" class="tx-meta" hidden></span>
               <div id="tx-loop-bar" class="tx-loop-bar" hidden>
                 <span id="tx-loop-txt" class="tx-loop-txt"></span>
                 <button type="button" id="tx-loop-apply" class="btn tiny primary" hidden data-en="Apply">应用更改</button>
@@ -1089,16 +1083,14 @@
           </div>
           <div id="xfer-term-bar" class="term-bar" hidden>
             <span class="term-live-dot" aria-hidden="true"></span>
-            <span class="term-bar-title" data-en="Direct terminal: click log and type">终端直连中：焦点在输出区可直接键入</span>
-            <span class="term-bar-hints" data-en="↑↓ remote · Ctrl+↑↓ slot history · Ctrl+C break / copy">↑↓ 远端 · Ctrl+↑↓ 本槽历史 · Ctrl+C 中断 / 选区复制</span>
+            <span class="term-bar-title" data-en="Terminal">终端直连</span>
             <span class="grow"></span>
-            <label class="lb term-eol-lb" for="term-eol" data-en="Enter">终端回车</label>
+            <label class="lb term-eol-lb" for="term-eol" data-en="Enter">回车</label>
             <select id="term-eol" class="tight term-eol" title="终端直连回车策略（与表单发送行尾独立）">
               <option value="cr">\r</option>
               <option value="crlf">\r\n</option>
               <option value="lf">\n</option>
             </select>
-            <button type="button" id="term-back-debug" class="btn tiny" data-en="Debug Send">切回调试发送</button>
           </div>
           <div class="outfoot"></div>
           </div>
@@ -2299,139 +2291,177 @@
 
       <!-- ===================== 右：参数区 ===================== -->
       <aside class="params" id="params">
-        <!-- Agent 会话工作区 -->
+        <!-- Agent 会话工作区（极简等高：Agent 信息 + 合一工作区视图） -->
         <div class="parampane agentpane" data-param="agent" hidden>
           <div class="agptabs" role="group" aria-label="Agent">
-            <button type="button" class="agptab active" data-agp="skills" title="Agent 信息" aria-pressed="true"><svg aria-hidden="true"><use href="#ni-info"></use></svg><span data-en="Agent info">Agent 信息</span></button>
-            <button type="button" class="agptab" data-agp="terminal" title="终端" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-terminal"></use></svg><span data-en="Terminal">终端</span></button>
-            <button type="button" class="agptab" data-agp="browser" title="浏览器" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-globe"></use></svg><span data-en="Browser">浏览器</span></button>
-            <button type="button" class="agptab" data-agp="editor" title="编辑器" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-edit"></use></svg><span data-en="Editor">编辑器</span></button>
-            <button type="button" class="agptab" data-agp="git" title="Git 比对" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-git"></use></svg><span data-en="Git diff">Git 比对</span></button>
-            <button type="button" class="agptab" data-agp="preview" title="预览" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-files"></use></svg><span data-en="Preview">预览</span></button>
-            <button type="button" class="agptab" data-agp="monitor" title="信号" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-chart"></use></svg><span data-en="Signals">信号</span></button>
+            <button type="button" class="agptab active is-pinned" data-agp="skills" title="Agent 信息" aria-pressed="true"><svg aria-hidden="true"><use href="#ni-info"></use></svg><span data-en="Agent info">Agent 信息</span></button>
+            <button type="button" class="agptab" data-agp="workspace" title="工作区（文件 / Git · 终端 · 浏览器）" aria-pressed="false"><svg aria-hidden="true"><use href="#ni-layers"></use></svg><span data-en="Workspace">工作区</span></button>
             <button type="button" id="ag-pin" aria-pressed="false" title="固定当前视图"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 3l6 6-2 2-2-1-4 5v3l-1 1-7-7 1-1h3l5-4-1-2zM8.5 15.5 3 21"/></svg></button>
           </div>
           <div class="dock-actions" id="dock-wake" hidden>
             <button class="btn small" id="dock-remains"></button><span class="dock-caption" id="dock-task"></span>
             <button id="dock-cancel" class="btn small" data-en="Cancel">取消</button>
           </div>
-          <div class="agppane" data-agpane="preview" hidden>
-            <div class="dock-actions">
-              <button class="btn small" id="dock-file-open" data-en="Open file">打开文件</button>
-              <button class="btn small" id="dock-file-edit" data-en="Edit copy" hidden>编辑副本</button>
-              <button class="btn small" id="dock-file-refresh" data-en="Reload" hidden>重新加载</button>
-            </div>
-            <div id="dock-files"></div>
-            <div id="dock-pages" class="dock-actions"></div>
-            <div id="dock-preview" tabindex="0"></div>
-          </div>
-          <div class="agppane" data-agpane="monitor" hidden>
-            <div class="dock-actions">
-              <button class="btn small" id="dock-serial" data-en="Serial">串口</button>
-              <button class="btn small" id="dock-wave" data-en="Waveform">波形</button>
-              <span class="dock-caption"></span><button class="btn small" id="dock-full" data-en="Expand">展开</button>
-            </div>
-            <div class="dock-actions" id="dock-link-controls">
-              <label for="dock-slot" data-en="Link #">连接 #</label><input type="number" id="dock-slot" min="1" value="1" aria-label="Slot" />
-              <button class="btn small" id="dock-pause"></button>
-            </div>
-            <pre class="dock-output" id="dock-log" tabindex="0"></pre>
-            <div class="dock-note" id="dock-log-note" data-en="Latest 120 records · 32 KiB max">最近 120 条收发记录 · 最多 32 KiB</div>
-            <div class="dock-actions" id="dock-wave-controls" hidden>
-              <select id="dock-ch" aria-label="Channel"><option value="1">CH1</option><option value="2">CH2</option><option value="3">CH3</option><option value="4">CH4</option></select>
-              <button class="btn small" id="dock-latest" data-en="Latest">最新采集</button>
-              <button class="btn small" id="dock-reset" data-en="Full range">全段</button>
-            </div>
-            <div id="dock-signal" hidden></div>
-          </div>
-          <div class="agppane" data-agpane="browser" hidden>
-            <div class="dock-actions">
-              <button class="btn small" data-browser-mode="web" data-en="Page">网页</button>
-              <button class="btn small" data-browser-mode="text" data-en="Content">正文</button>
-              <button class="btn small" data-browser-mode="source" data-en="Source">源码</button>
-              <span class="grow"></span>
-              <button class="btn small" id="ag-br-show" title="在浏览器页打开"><svg aria-hidden="true"><use href="#ni-fit"></use></svg></button>
-            </div>
-            <div id="ag-browser-slot"></div>
-            <pre id="ag-br-body" class="agbrbody" hidden></pre>
-          </div>
+
           <div class="agppane" data-agpane="skills">
             <div class="cardtitle" data-help-topic="help-agent-info"><span class="help-label">运行概览</span></div>
             <div id="ag-info" class="aginfo"></div>
-            <details class="adv">
-              <summary data-help-topic="help-agent-context"><span class="help-label">上下文成分</span></summary>
+            <details class="adv aginfo-sec">
+              <summary class="aginfo-sec-sum" data-help-topic="help-agent-context"><span class="help-label">上下文成分</span></summary>
               <div id="ag-ctx" class="aginfo"></div>
             </details>
-            <details class="adv">
-              <summary data-help-topic="help-agent-skills"><span class="help-label">技能</span></summary>
-              <div class="cardacts">
-                <button id="ag-skill-refresh" class="btn small">↻</button>
-                <button id="ag-skill-add" class="btn small" title="去设置里导入 / 新建技能">＋</button>
-              </div>
+            <details class="adv aginfo-sec">
+              <summary class="aginfo-sec-sum" data-help-topic="help-agent-skills">
+                <span class="help-label">技能</span>
+                <span class="cardacts">
+                  <button type="button" id="ag-skill-refresh" class="btn tiny" title="刷新技能列表" data-en-title="Refresh skills">↻</button>
+                  <button type="button" id="ag-skill-add" class="btn tiny" title="去设置里导入 / 新建技能" data-en-title="Import or create skill in Settings">＋</button>
+                </span>
+              </summary>
               <div id="ag-skill-table" class="agtable"></div>
             </details>
-            <details class="adv">
-              <summary data-help-topic="help-agent-mcp"><span class="help-label">MCP 服务</span></summary>
-              <div class="cardacts">
-                <button id="ag-mcp-refresh" class="btn small">↻</button>
-                <button id="ag-mcp-add" class="btn small" title="去设置里新增 MCP 服务">＋</button>
-              </div>
+            <details class="adv aginfo-sec">
+              <summary class="aginfo-sec-sum" data-help-topic="help-agent-mcp">
+                <span class="help-label">MCP 服务</span>
+                <span class="cardacts">
+                  <button type="button" id="ag-mcp-refresh" class="btn tiny" title="刷新 MCP 服务" data-en-title="Refresh MCP servers">↻</button>
+                  <button type="button" id="ag-mcp-add" class="btn tiny" title="去设置里新增 MCP 服务" data-en-title="Add MCP server in Settings">＋</button>
+                </span>
+              </summary>
               <div id="ag-mcp-table" class="agtable"></div>
             </details>
           </div>
 
-
-          <div class="agppane" data-agpane="editor" hidden>
-            <div class="dock-actions">
-              <button id="ag-tx-open" class="btn small" data-en="Open">打开</button>
-              <button id="ag-tx-save" class="btn small" data-en="Save as">另存为</button>
-              <button id="ag-tx-ws" class="btn small" data-en="To workspace">存到工作区</button>
-              <button id="ag-tx-clear" class="btn small" data-en="New">新建</button>
-            </div>
-            <button id="ag-tx-pending" class="btn small" hidden data-en="View incoming document">查看 Agent 发来的文档</button>
-            <input id="ag-tx-name" aria-label="File name" placeholder="note.txt" />
-            <textarea id="ag-tx-body" class="agtext" aria-label="Editor" spellcheck="false" wrap="off"></textarea>
-            <div class="dock-foot"><span id="ag-tx-hint"></span><span id="ag-tx-pos"></span></div>
-          </div>
-          <div class="agppane" data-agpane="terminal" hidden>
-            <div class="dock-actions">
-              <span class="dock-caption" id="ag-term-title"></span>
-              <button id="ag-term-clear" class="btn small" data-en="Clear">清屏</button>
-              <button id="ag-term-stop" class="btn small danger" data-en="Stop" disabled>停止</button>
-            </div>
-            <div class="dock-actions">
-              <button id="dock-cmd" class="btn small" data-en="Commands">命令</button>
-              <button id="dock-shell" class="btn small" data-en="Interactive">交互终端</button>
-              <span class="dock-caption"></span>
-              <button id="dock-timer" class="btn small" data-en="Wake timer">唤醒计时器</button>
-            </div>
-            <form id="dock-wait" hidden>
-              <div class="dock-actions">
-                <input id="dock-delay" type="number" value="30" min="1" max="86400" required aria-label="Seconds" />
-                <label for="dock-delay" data-en="seconds">秒后唤醒</label>
-                <button class="btn small primary" data-en="Start" type="submit">开始</button>
+          <div class="ag-ws-shell" id="ag-ws-shell">
+            <div class="ag-ws-bar">
+              <div class="ag-ws-tabs" role="tablist" aria-label="Workspace">
+                <button type="button" class="ag-ws-tab is-pinned" data-agp="git" title="文件与 Git" aria-pressed="false"><span data-en="Files &amp; Git">文件 / Git</span></button>
+                <button type="button" class="ag-ws-tab is-pinned" data-agp="terminal" title="终端" aria-pressed="false"><span data-en="Terminal">终端</span></button>
+                <button type="button" class="ag-ws-tab is-pinned" data-agp="browser" title="浏览器" aria-pressed="false"><span data-en="Browser">浏览器</span></button>
+                <div class="ag-ws-tabwrap" data-agp-wrap="preview" hidden>
+                  <button type="button" class="ag-ws-tab" data-agp="preview" title="预览" aria-pressed="false"><span data-en="Preview">预览</span></button>
+                  <button type="button" class="agptab-close" data-agp-close="preview" aria-label="关闭 预览">×</button>
+                </div>
+                <div class="ag-ws-tabwrap" data-agp-wrap="editor" hidden>
+                  <button type="button" class="ag-ws-tab" data-agp="editor" title="编辑器" aria-pressed="false"><span data-en="Editor">编辑器</span></button>
+                  <button type="button" class="agptab-close" data-agp-close="editor" aria-label="关闭 编辑器">×</button>
+                </div>
+                <div class="ag-ws-tabwrap" data-agp-wrap="monitor" hidden>
+                  <button type="button" class="ag-ws-tab" data-agp="monitor" title="信号" aria-pressed="false"><span data-en="Signals">信号</span></button>
+                  <button type="button" class="agptab-close" data-agp-close="monitor" aria-label="关闭 信号">×</button>
+                </div>
               </div>
-              <input id="dock-prompt" type="text" maxlength="1000" aria-label="Resume instructions" />
-            </form>
-            <div id="dock-pty" hidden></div>
-            <div id="dock-pty-note" class="dock-note" hidden></div>
-            <pre id="ag-term-log" class="dock-output" role="log" tabindex="0"></pre>
-            <form id="ag-term-form" class="dock-actions">
-              <input id="ag-term-cmd" autocomplete="off" spellcheck="false" aria-label="Command" />
-              <button class="btn small primary" type="submit" data-en="Run">执行</button>
-            </form>
-            <div class="dock-note" id="dock-cmd-note" data-en="Each command starts in the workspace with the session’s sandbox settings.">每条命令从工作区启动，沿用当前会话的沙箱设置。</div>
-          </div>
-          <div class="agppane" data-agpane="git" hidden>
-            <div class="dock-actions">
-              <select id="ag-git-mode" aria-label="Git diff">
-                <option value="work" data-en="Unstaged">未暂存</option>
-                <option value="index" data-en="Staged">已暂存</option>
-              </select>
-              <button id="ag-git-refresh" class="btn small" data-en="Refresh">刷新</button>
+              <button type="button" id="ag-term-stop" class="btn tiny danger" data-en="Stop" hidden>停止</button>
+              <div class="ag-ws-menu-wrap">
+                <button type="button" id="ag-ws-more" class="btn tiny ag-ws-more" title="更多操作" data-en-title="More actions" aria-haspopup="menu" aria-expanded="false">⋯</button>
+                <div id="ag-ws-menu" class="ag-ws-menu-pop" hidden>
+                  <div class="ag-ws-menu-sec" data-ws-menu="git" hidden>
+                    <select id="ag-git-mode" aria-label="Git diff">
+                      <option value="work" data-en="Unstaged">未暂存</option>
+                      <option value="index" data-en="Staged">已暂存</option>
+                    </select>
+                    <button type="button" id="ag-git-refresh" class="btn small" data-en="Refresh">刷新</button>
+                    <button type="button" id="ag-ws-open-preview" class="btn small" data-en="Open file preview">打开文件预览</button>
+                    <button type="button" id="ag-ws-open-editor" class="btn small" data-en="Open editor">打开编辑器</button>
+                  </div>
+                  <div class="ag-ws-menu-sec" data-ws-menu="terminal" hidden>
+                    <span class="dock-caption" id="ag-term-title"></span>
+                    <div class="ag-ws-menu-row">
+                      <button type="button" id="dock-cmd" class="btn small" data-en="Commands">命令</button>
+                      <button type="button" id="dock-shell" class="btn small" data-en="Interactive">交互终端</button>
+                    </div>
+                    <div class="ag-ws-menu-row">
+                      <button type="button" id="ag-term-clear" class="btn small" data-en="Clear">清屏</button>
+                      <button type="button" id="dock-timer" class="btn small" data-en="Wake timer">唤醒计时器</button>
+                    </div>
+                  </div>
+                  <div class="ag-ws-menu-sec" data-ws-menu="browser" hidden>
+                    <div class="ag-ws-menu-row">
+                      <button type="button" class="btn small" data-browser-mode="web" data-en="Page">网页</button>
+                      <button type="button" class="btn small" data-browser-mode="text" data-en="Content">正文</button>
+                      <button type="button" class="btn small" data-browser-mode="source" data-en="Source">源码</button>
+                    </div>
+                    <button type="button" class="btn small" id="ag-br-show" data-en="Open full browser">在浏览器页打开</button>
+                  </div>
+                  <div class="ag-ws-menu-sec" data-ws-menu="preview" hidden>
+                    <button type="button" class="btn small" id="dock-file-open" data-en="Open file">打开文件</button>
+                    <button type="button" class="btn small" id="dock-file-edit" data-en="Edit copy" hidden>编辑副本</button>
+                    <button type="button" class="btn small" id="dock-file-refresh" data-en="Reload" hidden>重新加载</button>
+                  </div>
+                  <div class="ag-ws-menu-sec" data-ws-menu="editor" hidden>
+                    <button type="button" id="ag-tx-open" class="btn small" data-en="Open">打开</button>
+                    <button type="button" id="ag-tx-save" class="btn small" data-en="Save as">另存为</button>
+                    <button type="button" id="ag-tx-ws" class="btn small" data-en="To workspace">存到工作区</button>
+                    <button type="button" id="ag-tx-clear" class="btn small" data-en="New">新建</button>
+                  </div>
+                  <div class="ag-ws-menu-sec" data-ws-menu="monitor" hidden>
+                    <div class="ag-ws-menu-row">
+                      <button type="button" class="btn small" id="dock-serial" data-en="Serial">串口</button>
+                      <button type="button" class="btn small" id="dock-wave" data-en="Waveform">波形</button>
+                      <button type="button" class="btn small" id="dock-full" data-en="Expand">展开</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
-            <div id="ag-git-stat" class="dock-note" role="status"></div>
-            <div id="ag-git-files" class="dock-diff"></div>
+
+            <div class="agppane" data-agpane="git" hidden>
+              <div id="ag-git-stat" class="dock-note" role="status"></div>
+              <div id="ag-git-files" class="dock-diff"></div>
+            </div>
+
+            <div class="agppane" data-agpane="preview" hidden>
+              <div id="dock-files"></div>
+              <div id="dock-pages" class="dock-actions"></div>
+              <div id="dock-preview" tabindex="0"></div>
+            </div>
+
+            <div class="agppane" data-agpane="editor" hidden>
+              <button type="button" id="ag-tx-pending" class="btn small" hidden data-en="View incoming document">查看 Agent 发来的文档</button>
+              <input id="ag-tx-name" aria-label="File name" placeholder="note.txt" />
+              <textarea id="ag-tx-body" class="agtext" aria-label="Editor" spellcheck="false" wrap="off"></textarea>
+              <div class="dock-foot"><span id="ag-tx-hint"></span><span id="ag-tx-pos"></span></div>
+            </div>
+
+            <div class="agppane" data-agpane="terminal" hidden>
+              <form id="dock-wait" hidden>
+                <div class="dock-actions">
+                  <input id="dock-delay" type="number" value="30" min="1" max="86400" required aria-label="Seconds" />
+                  <label for="dock-delay" data-en="seconds">秒后唤醒</label>
+                  <button class="btn small primary" data-en="Start" type="submit">开始</button>
+                </div>
+                <input id="dock-prompt" type="text" maxlength="1000" aria-label="Resume instructions" />
+              </form>
+              <div id="dock-pty" hidden></div>
+              <div id="dock-pty-note" class="dock-note" hidden></div>
+              <pre id="ag-term-log" class="dock-output" role="log" tabindex="0"></pre>
+              <form id="ag-term-form" class="ag-term-prompt">
+                <span class="ag-term-caret" aria-hidden="true">›</span>
+                <input id="ag-term-cmd" autocomplete="off" spellcheck="false" aria-label="Command" />
+                <button class="btn tiny primary" type="submit" data-en="Run" hidden>执行</button>
+              </form>
+              <div class="dock-note" id="dock-cmd-note" hidden></div>
+            </div>
+
+            <div class="agppane" data-agpane="browser" hidden>
+              <div id="ag-browser-slot"></div>
+              <pre id="ag-br-body" class="agbrbody" hidden></pre>
+            </div>
+
+            <div class="agppane" data-agpane="monitor" hidden>
+              <div class="dock-actions" id="dock-link-controls">
+                <label for="dock-slot" data-en="Link #">连接 #</label><input type="number" id="dock-slot" min="1" value="1" aria-label="Slot" />
+                <button type="button" class="btn small" id="dock-pause"></button>
+              </div>
+              <pre class="dock-output" id="dock-log" tabindex="0"></pre>
+              <div class="dock-note" id="dock-log-note" data-en="Latest 120 records · 32 KiB max">最近 120 条收发记录 · 最多 32 KiB</div>
+              <div class="dock-actions" id="dock-wave-controls" hidden>
+                <select id="dock-ch" aria-label="Channel"><option value="1">CH1</option><option value="2">CH2</option><option value="3">CH3</option><option value="4">CH4</option></select>
+                <button type="button" class="btn small" id="dock-latest" data-en="Latest">最新采集</button>
+                <button type="button" class="btn small" id="dock-reset" data-en="Full range">全段</button>
+              </div>
+              <div id="dock-signal" hidden></div>
+            </div>
           </div>
         </div>
 
@@ -3091,11 +3121,13 @@
           </details>
           <details class="rt-section" id="rt-advanced">
             <summary data-help-topic="help-runtime-layout"><span class="help-label" data-en="Advanced">高级参数</span></summary>
-            <details class="rt-sub">
-              <summary data-help-topic="help-runtime-libcfg"><span class="help-label">折叠分组</span></summary>
-              <div class="cardacts">
-                <button id="rt-group-add" class="btn small">＋ 新建</button>
-              </div>
+            <details class="rt-sub aginfo-sec">
+              <summary class="aginfo-sec-sum" data-help-topic="help-runtime-libcfg">
+                <span class="help-label">折叠分组</span>
+                <span class="cardacts">
+                  <button type="button" id="rt-group-add" class="btn tiny">＋ 新建</button>
+                </span>
+              </summary>
               <p class="hint">启用的分组会按名称或地址识别函数，并默认收起其下游分支；设置保存在本机。</p>
               <div id="rt-groups" class="rtgroups"></div>
               <div id="rt-group-editor" class="rtgroupeditor" hidden>
@@ -3327,12 +3359,14 @@
             <div id="sc-info" class="aginfo"></div>
           </details>
 
-          <details class="adv">
-            <summary data-help-topic="help-scope-measure"><span class="help-label" data-en="Auto measure">自动测量</span></summary>
-            <div class="cardacts">
-              <label class="chk" title="每 2 秒重测一次"><input type="checkbox" id="sc-meas-auto" /> <span data-en="Continuous">连续</span></label>
-              <button id="sc-meas" class="btn small" data-en="Measure once">测一次</button>
-            </div>
+          <details class="adv aginfo-sec">
+            <summary class="aginfo-sec-sum" data-help-topic="help-scope-measure">
+              <span class="help-label" data-en="Auto measure">自动测量</span>
+              <span class="cardacts">
+                <label class="chk" title="每 2 秒重测一次"><input type="checkbox" id="sc-meas-auto" /> <span data-en="Continuous">连续</span></label>
+                <button type="button" id="sc-meas" class="btn tiny" data-en="Measure once">测一次</button>
+              </span>
+            </summary>
             <div class="field"><label for="sc-meas-ch">通道</label>
               <select id="sc-meas-ch" class="tight wide"></select></div>
             <div id="sc-meas-out" class="aginfo"></div>
