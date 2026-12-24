@@ -21,6 +21,121 @@ export function computeTalkTextareaHeight({ scrollHeight, minHeight = 32, stageH
   return { height, maxHeight: maxH, scrollable: content > maxH };
 }
 
+export function extractJoinUrl(res) {
+  if (typeof res === "string") return res.trim();
+  if (res && typeof res === "object") {
+    return String(res.url || res.joinUrl || res.endpoint || "").trim();
+  }
+  return "";
+}
+
+export function buildMultiAgentJoinPrompt(url, {
+  t = (zh) => zh,
+  protocol = "",
+  exitRule = "",
+  restoreHint = "",
+  worktreeRules = "",
+  authorizationRules = "",
+} = {}) {
+  const instructions = t(
+    '请由你当前会话使用本机 HTTP 能力（例如 PowerShell Invoke-RestMethod）直接加入本机 KDock 讨论室，不安装 MCP，不启动 worker、子 CLI 或其他模型。下方是可多人共用的房间加入入口（POST /join-agent/{key}，不可用于离线重连恢复）：第一步请向该地址发送 UTF-8 JSON {"action":"join","name":"你的唯一角色名","greeting":"zh-CN","groups":true}（每位 Agent 请自行填写不同的 name，如 "前端"、"后端"、"测试"），从响应中取出你的个人专属 endpoint（以及 myName、last、contextTag），然后立即切换到该个人 endpoint 进行后续全部请求（可先对个人 endpoint 发 GET 读取完整说明）！加入成功后，如客户端支持内置改名工具，请将当前对话设为 "<myName> · KDock"（不可用或失败就跳过）。PowerShell 每次 POST 均使用 -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $payload -Compress -Depth 12)))。随后在个人 endpoint 上循环调用 {"action":"wait","after":last,"seconds":20,"groups":true,"omitSelf":true,"contextTag":"上次返回值"}，hasMore=true 时用 read 补读；收到 task 用 task 传对应 id 汇报 working（长任务每 30 秒续报 working）、done 或 blocked；收到 goal 用 turn 和 ticket 发言。以最新 myName 为准，优先用 send 回答 mentionedMe=true，mentionedMe=false 仅供参考，遵循最新 policy；空闲只等待，不翻看项目文件或同伴工作；禁止泄露任何链接。',
+    'Use this active session with local HTTP (e.g. Invoke-RestMethod) to join the local KDock Agent Talk room directly. Do not install MCP, start a worker, launch another CLI, or delegate to a model. The URL below is a reusable multi-agent join endpoint (POST /join-agent/{key}; never use it for offline recovery): first POST UTF-8 JSON {"action":"join","name":"YourUniqueName","greeting":"en","groups":true} (each agent picks its own unique name). Read your personal endpoint (plus myName, last, contextTag) from the response, then immediately switch ALL subsequent requests to that personal endpoint (you can GET your personal endpoint for full instructions)! Optionally rename this chat to "<myName> · KDock" if supported. In PowerShell always use -ContentType "application/json; charset=utf-8" -Body ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $payload -Compress -Depth 12))). Keep looping {"action":"wait","after":last,"seconds":20,"groups":true,"omitSelf":true,"contextTag":"previous value"} on your personal endpoint, draining hasMore=true with read. Handle task assignments via task with the supplied id (repeat working every 30s for long tasks, then done or blocked), and goals via turn with ticket. Prioritize mentionedMe=true, treat mentionedMe=false as context, follow latest policy, never browse files while idle, and never disclose URLs.'
+  );
+  return [instructions, protocol, exitRule, restoreHint, worktreeRules, authorizationRules, url]
+    .filter(Boolean)
+    .join("\n\n");
+}
+
+const VALID_MEMBER_STATUSES = new Set(["working", "waiting", "idle", "blocked", "offline"]);
+
+export function resolveMemberStatus(member, state = null) {
+  const raw = String(member?.status || "").trim().toLowerCase();
+  if (VALID_MEMBER_STATUSES.has(raw)) return raw;
+  if (member?.online === false) return "offline";
+  if (member?.authError) return "blocked";
+  if (state?.speaker != null && state.speaker === member?.id) return "working";
+  const jobs = (state?.jobs || []).filter((j) => j.owner === member?.id);
+  const latestFirst = [...jobs].reverse();
+  if (latestFirst.some((j) => j.status === "working")) return "working";
+  if (latestFirst[0] && ["blocked", "error", "timeout"].includes(latestFirst[0].status)) return "blocked";
+  if (member?.waiting) return "waiting";
+  return "idle";
+}
+
+export function memberStatusLabel(status, t = (zh) => zh) {
+  const map = {
+    working: ["工作中", "WORKING"],
+    waiting: ["等待中", "WAITING"],
+    idle: ["空闲", "IDLE"],
+    blocked: ["阻塞", "BLOCKED"],
+    offline: ["离线", "OFFLINE"],
+  };
+  const pair = map[status] || map.idle;
+  return t(pair[0], pair[1]);
+}
+
+export function resolveMemberLocks(member, state = null) {
+  const paths = Array.isArray(member?.leasePaths)
+    ? member.leasePaths.filter(Boolean)
+    : (state?.leases || []).filter((l) => l.owner === member?.id).map((l) => l.path).filter(Boolean);
+  const rawCount = Number(member?.leaseCount);
+  const count = Number.isFinite(rawCount) && rawCount >= 0 ? Math.max(rawCount, paths.length) : paths.length;
+  return { count, paths };
+}
+
+export function resolveMemberWorkHint(member, state = null, authRow = null) {
+  const jobs = (state?.jobs || []).filter((j) => j.owner === member?.id);
+  const latestFirst = [...jobs].reverse();
+  const activeJob = latestFirst.find((j) => j.status === "working")
+    || latestFirst.find((j) => j.status === "assigned")
+    || latestFirst.find((j) => j.status === "queued")
+    || null;
+  const rawStatus = String(member?.status || "").trim().toLowerCase();
+  const rawTaskStatus = String(member?.activeTaskStatus || "").trim().toLowerCase();
+  const currentlyBlocked = rawStatus || rawTaskStatus
+    ? rawStatus === "blocked" || rawTaskStatus === "blocked"
+    : latestFirst[0]?.status === "blocked";
+  const blockedJob = !activeJob && currentlyBlocked && latestFirst[0]?.status === "blocked"
+    ? latestFirst[0]
+    : null;
+  const job = activeJob || blockedJob;
+  const rawRoot = String(member?.worktree || member?.worktreeRoot || authRow?.authorization?.worktreeRoot || "").trim();
+  const leaf = rawRoot ? rawRoot.split(/[\\/]/).filter(Boolean).at(-1) || rawRoot : "";
+  const parts = [];
+  if (leaf) parts.push(`wt:${leaf}`);
+  if (job) parts.push(`#${job.id} ${job.brief || ""}`.trim());
+  else if (rawTaskStatus && (rawTaskStatus !== "blocked" || currentlyBlocked)) parts.push(String(member.activeTaskStatus));
+  const titleParts = [];
+  if (rawRoot) titleParts.push(rawRoot);
+  if (job) titleParts.push(`#${job.id} (${job.status}): ${job.brief || ""}`.trim());
+  else if (rawTaskStatus && (rawTaskStatus !== "blocked" || currentlyBlocked)) titleParts.push(`task: ${member.activeTaskStatus}`);
+  return { text: parts.join(" · "), title: titleParts.join("\n") };
+}
+
+export function classifyStreamMessage(msg) {
+  const text = String(msg?.text || "");
+  const mentionsMe = Boolean(
+    msg?.mentions?.includes(1)
+    || msg?.mentionSpans?.some(([, , id]) => id === 1 || !id)
+    || /@(所有人|all)\b/i.test(text),
+  );
+  const isHost = Boolean(msg?.kind === "host" || msg?.author === 1);
+  const alertStatuses = new Set(["blocked", "error", "timeout", "offline", "interrupted"]);
+  const isAlert = Boolean(
+    alertStatuses.has(msg?.taskStatus)
+    || msg?.assignments?.some((a) => alertStatuses.has(a?.status))
+    || /\b(blocked|error|fail(?:ed)?|alert|conflict)\b|阻塞|告警|冲突|遇阻|失败/i.test(text),
+  );
+  return { mentionsMe, isHost, isAlert };
+}
+
+export function matchesStreamFilter(meta, mode = "all") {
+  if (mode === "mentions") return Boolean(meta?.mentionsMe);
+  if (mode === "host") return Boolean(meta?.isHost);
+  if (mode === "alerts") return Boolean(meta?.isAlert);
+  return true;
+}
+
 function node(tag, cls, text) {
   const el = document.createElement(tag);
   el.className = cls;
@@ -62,6 +177,9 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
   const t = (zh,en) => english() ? en : zh;
   const {request,draft}=session;
   let picker,coordination,notebook,restoreAgent,views,resources,memberMenu,auth;
+  let streamFilter = draft?.streamFilter || "all";
+  let filterScrollState = null;
+  let inlineRenameId = 0;
   const reserved=draft?.reserved||new Map();
   let copying=false, inviteError="";
   function clearInvites(){
@@ -121,7 +239,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     authorizationTtl:["授权有效期须在 1 到 86400 秒之间。","Authorization TTL must be between 1 and 86,400 seconds."],
     worktreeRoot:["请填写本机已存在的绝对工作树路径；写授权每位成员须使用独立工作树。","Use an existing absolute local worktree path. Write grants require distinct worktrees."],
     authorizationTarget:["请先选择有效的在线成员或待加入具名邀请。","Select a valid online member or pending named invite."],
-    authorizationRequired:["房间强制授权仅可开启；开启后成员须持有效宿主授权才可写入。","Room authorization requirement is one-way; members need an active host grant to write."],
+    authorizationRequired:["权限门禁已开启，成员须持有效宿主授权才可写入；可在权限门禁中随时关闭。","Auth gate is on; members need an active host grant to write. You can disable it anytime."],
     authorizationScope:["请求路径超出已签发的项目授权范围。","Requested paths exceed the issued project authorization scope."],
     authorizationChanged:["授权版本已变更，请重新核对最新授权。","Authorization version changed. Review the latest state."],
     readOnly:["离线、常驻 CLI 或 CR 只读审查成员不可获授写权限。","Offline, CLI task-only, or CR read-only members cannot receive write grants."],
@@ -290,6 +408,12 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
             <select id="talk-channel" aria-label="${t("消息范围","Conversation")}"></select>
             <button class="talk-tool" id="talk-group-new">${t("＋ 小群","+ Group")}</button>
             <button class="talk-tool" id="talk-group-edit" hidden>${t("管理","Manage")}</button>
+            <div id="talk-stream-filter" class="talk-stream-filter" role="group" aria-label="${t("筛选消息流","Filter message stream")}">
+              <button type="button" class="talk-stream-pill" data-stream-filter="all" aria-pressed="true">${t("全部","All")}</button>
+              <button type="button" class="talk-stream-pill" data-stream-filter="mentions" aria-pressed="false">${t("@我","@Me")}</button>
+              <button type="button" class="talk-stream-pill" data-stream-filter="host" aria-pressed="false">${t("主持人","Host")}</button>
+              <button type="button" class="talk-stream-pill" data-stream-filter="alerts" aria-pressed="false">${t("告警阻塞","Alerts")}</button>
+            </div>
             <select id="talk-focus" title="${t("只改变阅读视图，其他人的发言仍显示摘要","Local display only. Other messages keep previews.")}" aria-label="${t("关注成员","Follow member")}"></select>
           </div>
           <small id="talk-audience" hidden></small>
@@ -311,6 +435,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
           </div>
           <button type="button" id="talk-history" class="talk-tool" hidden>${t("加载更早的消息","Load earlier messages")}</button>
           <small id="talk-group-empty" hidden></small>
+          <small id="talk-filter-empty" hidden>${t("当前筛选下暂无消息，可切换回「全部」查看。","No messages match this filter. Switch back to All.")}</small>
           <div id="talk-feed" role="log" aria-label="Agent Talk"></div>
           <div id="talk-activity" role="status"></div>
           <form id="talk-dispatch" hidden>
@@ -366,18 +491,27 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
               <h3>${t("邀请 Agent","Invite agent")}</h3>
               <button id="talk-suggest" type="button" class="talk-tool">${t("换一个","Suggest")}</button>
             </div>
-            <label for="talk-invite-name">${t("入场名字","Display name on join")}</label>
-            <div class="talk-naming">
-              <input id="talk-invite-name" maxlength="32" autocomplete="off" aria-describedby="talk-invite-status" placeholder="${t("例如，前端或小水","e.g. UI or River")}">
+            <div class="talk-multi-join">
+              <div class="talk-multi-join-actions">
+                <button id="talk-join-link" type="button" class="btn primary small">${t("复制多 Agent 共用加入提示","Copy multi-agent join prompt")}</button>
+                <button id="talk-join-rotate" type="button" class="btn small" title="${t("轮换后旧共用链接失效，已加入成员不受影响","Revoke old shared link; connected members stay connected")}">${t("轮换共用链接","Rotate link")}</button>
+              </div>
+              <small id="talk-join-status" class="talk-invite-feedback" role="status">${t("同一提示可发给多位 Agent，各自带 name 自注册领取独立凭据。","Share one prompt with multiple agents; each self-registers with its own name.")}</small>
             </div>
-            <div id="talk-roles"></div>
-            <div class="talk-title-preview">
-              <bdi id="talk-chat-title"></bdi>
-              <button id="talk-copy-title" type="button" class="talk-tool">${t("复制标题","Copy title")}</button>
+            <div class="talk-single-invite">
+              <label for="talk-invite-name">${t("单人指定入场名","Single-agent display name")}</label>
+              <div class="talk-naming">
+                <input id="talk-invite-name" maxlength="32" autocomplete="off" aria-describedby="talk-invite-status" placeholder="${t("例如，前端或小水","e.g. UI or River")}">
+              </div>
+              <div id="talk-roles"></div>
+              <div class="talk-title-preview">
+                <bdi id="talk-chat-title"></bdi>
+                <button id="talk-copy-title" type="button" class="talk-tool">${t("复制标题","Copy title")}</button>
+              </div>
+              <button id="talk-agent-invite" type="button" class="btn small">${t("复制单人直连邀请","Copy 1-to-1 invite")}</button>
+              <small id="talk-invite-status" class="talk-invite-feedback" role="status"></small>
+              <button id="talk-invite-preauth" type="button" class="talk-tool talk-invite-preauth" hidden></button>
             </div>
-            <button id="talk-agent-invite" type="button" class="btn primary small">${t("复制 Agent 直连邀请","Copy direct invite")}</button>
-            <small id="talk-invite-status" class="talk-invite-feedback" role="status"></small>
-            <button id="talk-invite-preauth" type="button" class="talk-tool talk-invite-preauth" hidden></button>
           </section>
           <section class="talk-tier" data-tier="members">
             <h3 id="talk-count"></h3>
@@ -386,19 +520,25 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
             <small id="talk-restore-help" hidden>${t("离线成员需发专属恢复邀请（重发使旧凭据失效）。","Send a private reconnect invite to offline agents (revokes old URL).")}</small>
           </section>
           <section class="talk-tier" id="talk-auth-section" data-tier="auth">
-            <div class="talk-tier-head">
-              <div class="talk-tier-label">${t("项目授权","Project Authorization")}</div>
-              <span id="talk-auth-req-badge" class="talk-auth-req-badge" data-required="false">${t("未强制","Optional")}</span>
-            </div>
-            <div class="talk-auth-toolbar">
-              <button id="talk-auth-require-btn" type="button" class="btn small">${t("开启强制授权","Require auth")}</button>
-              <button id="talk-auth-batch-btn" type="button" class="btn small" disabled>${t("批量授权","Batch grant")}</button>
-            </div>
-            <small id="talk-auth-notice" role="status"></small>
-            <div class="talk-auth-slot">
-              <small id="talk-auth-empty" class="talk-slot-empty">${t("暂无可授权成员或待加入具名邀请","No eligible agents or pending named invites")}</small>
-              <div id="talk-auth-list" hidden></div>
-            </div>
+            <details id="talk-auth-fold">
+              <summary class="talk-auth-fold-sum">
+                <span class="talk-tier-label">${t("高级 · 权限门禁","Advanced · Auth Gate")}</span>
+                <span id="talk-auth-req-badge" class="talk-auth-req-badge" data-required="false">${t("已关闭","Off")}</span>
+              </summary>
+              <div class="talk-auth-fold-body">
+                <small class="talk-auth-hint">${t("默认关闭；开启后无有效写许可的活跃任务与写锁会立即撤销，关闭时会清除既有临时授权，本机操作者权限仍适用。","Off by default. Enabling revokes unauthorized active write tasks and locks; disabling clears existing temporary grants while local operator permissions still apply.")}</small>
+                <div class="talk-auth-toolbar">
+                  <button id="talk-auth-require-btn" type="button" class="btn small" aria-pressed="false">${t("开启权限门禁","Enable gate")}</button>
+                  <button id="talk-auth-grant-all-write" type="button" class="btn small" disabled>${t("全部授写","Grant all write")}</button>
+                  <button id="talk-auth-batch-btn" type="button" class="btn small" disabled>${t("批量授权","Batch grant")}</button>
+                </div>
+                <small id="talk-auth-notice" role="status"></small>
+                <div class="talk-auth-slot">
+                  <small id="talk-auth-empty" class="talk-slot-empty">${t("暂无可授权成员或待加入具名邀请","No eligible agents or pending named invites")}</small>
+                  <div id="talk-auth-list" hidden></div>
+                </div>
+              </div>
+            </details>
           </section>
           <section class="talk-tier" data-tier="work">
             <div class="talk-tier-label">${t("写锁与消息范围","Write Locks & Message Scope")}</div>
@@ -515,7 +655,13 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     coordination=mountCoordination({$,t,node,act,confirm,getState:()=>state});
     auth=mountProjectAuthorization({$,root,t,node,act,confirm,pickFolder,toast,getState:()=>state,errorText});
     resources=mountResources({$,root,t,node,request,toast,draft,onChange:syncMessageHeight});
-    views=mountTalkViews({$,t,node,act,confirm,resources,draft,getState:()=>state,notify:()=>picker.close(),onDraftChange:syncMessageHeight});
+    views=mountTalkViews({$,t,node,act,confirm,resources,draft,getState:()=>state,notify:()=>{picker.close();filterScrollState=null;queueMicrotask(applyStreamFilter);},onDraftChange:syncMessageHeight});
+    for(const pill of $("stream-filter").querySelectorAll("[data-stream-filter]")){
+      pill.onclick=()=>{
+        setStreamFilter(pill.dataset.streamFilter||"all");
+      };
+    }
+    $("channel").addEventListener("change",()=>{filterScrollState=null;applyStreamFilter();});
     picker=mentionPicker({
       input:$("message"),menu:$("options"),trigger:$("at"),caption,avatar,
       people:()=>views.available(),
@@ -539,6 +685,8 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
           return;
         }
         if(action==="rename"){
+          const row=$("list")?.querySelector('.talk-person[data-member-id="'+target.id+'"]');
+          if(row){startInlineRename(target,row);return;}
           const value=await ask(t("成员名字","Display name"),target.name,t("重命名","Rename"));
           if(value!==null && await act("rename",{id:target.id,name:value}) && target.kind==="host"){
             $("name").value=value.trim();
@@ -695,6 +843,40 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       );
       return copyMcp([prompt,protocol,exitRule,restoreHint,worktreeRules,authorizationRules].join("\n\n"));
     };
+    $("join-link").onclick=()=>{
+      const copyBtn=$("join-link"), rotBtn=$("join-rotate"), status=$("join-status");
+      if(copyBtn.disabled)return;
+      copyBtn.disabled=rotBtn.disabled=true;
+      feedback(status,t("正在获取共用加入链接…","Fetching shared join link…"));
+      return ordered(async()=>{
+        try{
+          const res=await request("agentJoinLink");
+          if(!session.active())return;
+          const url=extractJoinUrl(res);
+          if(!url)throw "listen";
+          const text=buildMultiAgentJoinPrompt(url,{t,protocol,exitRule,restoreHint,worktreeRules,authorizationRules});
+          try{await navigator.clipboard.writeText(text);}catch{throw "clipboard";}
+          const msg=t("已复制多 Agent 共用加入提示，多位 Agent 可各自带 name 自注册。","Multi-agent join prompt copied. Agents can self-register with unique names.");
+          feedback(status,msg,"copied");
+          toast(msg);
+        }catch(error){
+          feedback(status,errorText(error),"error");
+          warn(error);
+        }finally{copyBtn.disabled=rotBtn.disabled=false;}
+      });
+    };
+    $("join-rotate").onclick=async()=>{
+      const copyBtn=$("join-link"), rotBtn=$("join-rotate"), status=$("join-status");
+      if(rotBtn.disabled)return;
+      copyBtn.disabled=rotBtn.disabled=true;
+      try{
+        if(await act("rotateAgentJoin")){
+          const msg=t("共用加入链接已轮换，旧链接失效；已加入成员不受影响，请重新复制加入提示。","Shared join link rotated. Old link revoked; connected members stay connected.");
+          feedback(status,msg,"copied");
+          toast(msg);
+        }
+      }finally{copyBtn.disabled=rotBtn.disabled=false;}
+    };
     $("agent-invite").onclick=()=>{
       const name=inviteName.value.trim();
       if(!name||copying)return;
@@ -841,10 +1023,10 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
   }
 
   const activeJob=j=>j.status==="queued"||j.status==="working";
-  const jobLabel=s=>t(...({
-    interrupted:["已中断","Interrupted"],queued:["排队中","Queued"],working:["处理中","Working"],done:["已交付","Delivered"],blocked:["遇阻","Blocked"],
+  const jobLabel=s=>t(...(({
+    interrupted:["已中断","Interrupted"],assigned:["已派发","Assigned"],queued:["排队中","Queued"],working:["处理中","Working"],done:["已交付","Delivered"],blocked:["遇阻","Blocked"],
     timeout:["响应超时","Timed out"],offline:["已断开","Disconnected"],cancelled:["已取消","Cancelled"],error:["调用失败","Failed"]
-  })[s]);
+  })[s]||[s,s]));
   let targetKey="", publishing=false;
   function targets(initial){
     const list=$("targets");
@@ -1044,6 +1226,138 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       return row;
     }));
   }
+  function setStreamFilter(next){
+    const target=next||"all";
+    if(target===streamFilter){applyStreamFilter();return;}
+    const feed=$("feed");
+    const wasAll=streamFilter==="all";
+    if(wasAll && target!=="all" && feed){
+      const atTail=feed.scrollHeight-feed.scrollTop-feed.clientHeight<80;
+      const feedTop=feed.getBoundingClientRect().top;
+      const anchor=!atTail?Array.from(feed.children).find(
+        r=>r.classList?.contains("talk-post")&&!r.hidden&&r.getBoundingClientRect().bottom>=feedTop
+      ):null;
+      filterScrollState={
+        atTail,
+        anchorId:anchor?.dataset?.msgId||null,
+        anchorOffset:anchor?anchor.getBoundingClientRect().top-feedTop:0,
+        scrollTop:feed.scrollTop,
+      };
+    }
+    streamFilter=target;
+    applyStreamFilter();
+    if(!wasAll && target==="all" && feed){
+      const saved=filterScrollState;
+      filterScrollState=null;
+      if(!saved || saved.atTail){
+        feed.scrollTop=feed.scrollHeight;
+        browsing=false;
+      }else{
+        const anchor=saved.anchorId?feed.querySelector('.talk-post[data-msg-id="'+saved.anchorId+'"]'):null;
+        if(anchor && !anchor.hidden){
+          const feedTop=feed.getBoundingClientRect().top;
+          feed.scrollTop+=(anchor.getBoundingClientRect().top-feedTop)-saved.anchorOffset;
+        }else{
+          feed.scrollTop=saved.scrollTop;
+        }
+        browsing=feed.scrollHeight-feed.scrollTop-feed.clientHeight>10;
+      }
+      seenAtTail();
+    }
+  }
+
+  function applyStreamFilter(){
+    const box=$("stream-filter"), feed=$("feed"), empty=$("filter-empty");
+    if(box){
+      for(const btn of box.querySelectorAll("[data-stream-filter]")){
+        btn.setAttribute("aria-pressed",String(btn.dataset.streamFilter===streamFilter));
+      }
+    }
+    if(!feed)return;
+    let totalInChannel=0, visibleInChannel=0;
+    for(const row of feed.children){
+      if(!row.classList?.contains("talk-post"))continue;
+      const inChannel=!row.hidden;
+      const matched=matchesStreamFilter({
+        mentionsMe:row.dataset.mentionsMe==="true",
+        isHost:row.dataset.isHost==="true",
+        isAlert:row.dataset.isAlert==="true",
+      },streamFilter);
+      row.classList.toggle("talk-stream-hidden",!matched);
+      if(inChannel){
+        totalInChannel++;
+        if(matched)visibleInChannel++;
+      }
+    }
+    if(empty)empty.hidden=streamFilter==="all"||totalInChannel===0||visibleInChannel>0;
+  }
+
+  function startInlineRename(member,row){
+    if(!member||!row||state?.speaker)return;
+    const targetNameEl=row.querySelector(".talk-person-name");
+    if(!targetNameEl)return;
+    inlineRenameId=member.id;
+    const wrap=node("span","talk-inline-rename-wrap","");
+    const input=node("input","talk-inline-rename","");
+    input.type="text";
+    input.maxLength=32;
+    input.autocomplete="off";
+    input.value=member.name;
+    input.setAttribute("aria-label",t("重命名","Rename")+" · "+member.name);
+    const okBtn=node("button","talk-tool talk-inline-ok","✓");
+    okBtn.type="button";
+    okBtn.title=t("确认重命名","Confirm rename");
+    okBtn.setAttribute("aria-label",t("确认重命名","Confirm rename"));
+    const cancelBtn=node("button","talk-tool talk-inline-cancel","×");
+    cancelBtn.type="button";
+    cancelBtn.title=t("取消重命名","Cancel rename");
+    cancelBtn.setAttribute("aria-label",t("取消重命名","Cancel rename"));
+    wrap.append(input,okBtn,cancelBtn);
+    targetNameEl.replaceWith(wrap);
+    let settled=false;
+    const cancel=()=>{
+      if(settled)return;
+      settled=true;
+      inlineRenameId=0;
+      rosterKey="";
+      roster();
+    };
+    const commit=async()=>{
+      if(settled)return;
+      const next=input.value.trim();
+      if(!next||next===member.name){cancel();return;}
+      settled=true;
+      input.disabled=okBtn.disabled=cancelBtn.disabled=true;
+      const ok=await act("rename",{id:member.id,name:next});
+      if(ok){
+        if(member.kind==="host"){
+          $("name").value=next;
+          localStorage.setItem("kdock_talk_name",next);
+        }
+        inlineRenameId=0;
+        rosterKey="";
+        roster();
+      }else{
+        settled=false;
+        input.disabled=okBtn.disabled=cancelBtn.disabled=false;
+        input.focus();
+        input.select();
+      }
+    };
+    okBtn.onmousedown=e=>e.preventDefault();
+    cancelBtn.onmousedown=e=>e.preventDefault();
+    okBtn.onclick=()=>void commit();
+    cancelBtn.onclick=cancel;
+    input.onkeydown=e=>{
+      if(e.isComposing||e.keyCode===229)return;
+      if(e.key==="Enter"){e.preventDefault();void commit();}
+      else if(e.key==="Escape"){e.preventDefault();cancel();}
+    };
+    input.onblur=()=>{if(!settled)cancel();};
+    input.focus();
+    input.select();
+  }
+
   let rosterKey;
   function roster() {
     if (!state) return;
@@ -1058,8 +1372,12 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     $("count").textContent=t("讨论成员","People")+" · "+members.length;
     removalStatus();
     $("restore-help").hidden=!members.some(m=>m.canResume);
-    const key=JSON.stringify([members,speaker,state.reporter,providers?.map(p=>[p.id,p.model]),state.jobs?.some(activeJob)]);
-    if(rosterKey!==key)$("list").replaceChildren(...members.map(m=>{
+    if(inlineRenameId && !members.some(m=>m.id===inlineRenameId))inlineRenameId=0;
+    const key=JSON.stringify([
+      members,speaker,state.reporter,providers?.map(p=>[p.id,p.model]),
+      state.jobs,state.leases,state.authorizations
+    ]);
+    if(!inlineRenameId && rosterKey!==key)$("list").replaceChildren(...members.map(m=>{
       const row=node("div","talk-person","");
       row.dataset.memberId=String(m.id);
       const av=avatar(m);
@@ -1073,12 +1391,39 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       }
       av.oncontextmenu=e=>openMemberContextMenu(m,e,av,true);
       const info=node("div","talk-person-info","");
+      const headLine=node("div","talk-person-head","");
       const name=m.kind!=="host"
         ?button(m.name,()=>mentionMember(m),false,t("左键 @ 提及 · 右键更多操作","Left-click to @ mention · Right-click for actions")+" · "+m.name)
         :node("b","talk-person-name",m.name);
       if(m.kind!=="host")name.className="talk-member-title talk-person-name";
       name.oncontextmenu=e=>openMemberContextMenu(m,e,name,true);
-      info.append(name,node("small","",caption(m)));
+      headLine.append(name);
+      const badges=node("span","talk-person-badges","");
+      if(m.kind!=="host"){
+        const st=resolveMemberStatus(m,state);
+        const stBadge=node("span","talk-status-badge",memberStatusLabel(st,t));
+        stBadge.dataset.status=st;
+        stBadge.title=caption(m);
+        badges.append(stBadge);
+      }
+      const locks=resolveMemberLocks(m,state);
+      if(locks.count>0){
+        const lockBadge=node("span","talk-lock-badge","🔒"+locks.count);
+        lockBadge.title=locks.paths.length
+          ? t("活跃写锁：\n","Active write locks:\n")+locks.paths.join("\n")
+          : t("活跃写锁：","Active write locks: ")+locks.count;
+        lockBadge.setAttribute("aria-label",locks.count+" "+t("个活跃写锁","active write locks"));
+        badges.append(lockBadge);
+      }
+      if(badges.childNodes.length)headLine.append(badges);
+      info.append(headLine,node("small","",caption(m)));
+      const authRow=m.kind==="agent"?auth?.findRowForMember(m.id):null;
+      const workHint=resolveMemberWorkHint(m,state,authRow);
+      if(workHint.text){
+        const hintEl=node("small","talk-work-hint",workHint.text);
+        hintEl.title=workHint.title||workHint.text;
+        info.append(hintEl);
+      }
       if(state.reporter===m.id)info.append(node("small","talk-role-note",t("项目汇报人","Reporter")));
       else if(m.access==="review")info.append(node("small","talk-role-note",t("CR · 只读审查","CR · Read only")));
       else if(m.access==="open")info.append(node("small","talk-role-note",t("开放讨论","Open discussion")));
@@ -1086,18 +1431,12 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         info.classList.add("talk-auth-error");
         info.append(node("small","",t("可改用上方直连邀请","Try a direct invite above")));
       }
-      info.title=[m.name,caption(m),m.role,m.note].filter(Boolean).join("\n");
+      info.title=[m.name,caption(m),workHint.title,m.role,m.note].filter(Boolean).join("\n");
       row.oncontextmenu=e=>openMemberContextMenu(m,e,name,true);
       row.append(av,info);
       if(m.kind!=="host")row.append(button("@",()=>mentionMember(m),false,t("提及","Mention")+" · "+m.name));
       if(m.kind==="model")row.append(button(t("发言","Ask"),()=>act("round",{id:m.id}),speaker||(state.jobs||[]).some(activeJob),t("请其发言","Ask to speak")+" · "+m.name));
-      row.append(button("✎",async()=>{
-        const value=await ask(t("成员名字","Display name"),m.name,t("重命名","Rename"));
-        if (value!==null && await act("rename",{id:m.id,name:value}) && m.kind==="host") {
-          $("name").value=value.trim();
-          localStorage.setItem("kdock_talk_name",value.trim());
-        }
-      },speaker,t("重命名","Rename")+" · "+m.name));
+      row.append(button("✎",()=>startInlineRename(m,row),speaker,t("重命名","Rename")+" · "+m.name));
       if(m.kind!=="host")row.append(button(t("请离","Exit"),()=>removeMember(m),false,t("请成员离开","Disconnect member")+" · "+m.name));
       if(!m.canResume)return row;
       const line=node("div","talk-offline","");
@@ -1107,7 +1446,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       line.append(row,actions);
       return line;
     }));
-    rosterKey=key;
+    if(!inlineRenameId)rosterKey=key;
     $("task-isolation").hidden=!members.some(m=>m.kind==="agent" && m.tasks);
     $("goal-isolation").hidden=!members.some(m=>m.kind==="agent" && m.goals);
     $("at").disabled=members.length<2;
@@ -1142,8 +1481,13 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         const member=participant || {...msg,id:msg.author};
         msg.name=member.name;
         const row=node("article","talk-post","");
+        row.dataset.msgId=String(msg.id);
         row.dataset.author=msg.author;
         row.dataset.agent=String(msg.kind==="agent"||msg.kind==="model");
+        const streamMeta=classifyStreamMessage(msg);
+        row.dataset.mentionsMe=String(streamMeta.mentionsMe);
+        row.dataset.isHost=String(streamMeta.isHost);
+        row.dataset.isAlert=String(streamMeta.isAlert);
         const body=node("div","talk-body","");
         const stamp=new Date(msg.time).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
         const head=node("div","talk-author","");
@@ -1197,6 +1541,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     }
     if(prepend)feed.prepend(fragment);else feed.append(fragment);
     if(prepend)views.filter();
+    applyStreamFilter();
   }
 
   let lastReporter;
@@ -1250,9 +1595,10 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     if(first||reload||renamed)feed.replaceChildren();
     if(first||reload||renamed||incoming.length)appendMessages(first||reload||renamed?posts:incoming);
     if(first||reload||peopleChanged||lastReporter!==data.reporter)views.filter();
+    applyStreamFilter();
     lastReporter=data.reporter;
     // Keep the live view light. Persisted messages can be paged in again.
-    if(posts.length>500 && tail && !first && incoming.length && !browsing){
+    if(streamFilter==="all" && posts.length>500 && tail && !first && incoming.length && !browsing){
       while(feed.children.length>500)feed.firstChild.remove();
       state.messages=posts.slice(-500);
       historyBefore=state.messages[0].id;
@@ -1263,6 +1609,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
   }
 
   function seenAtTail(){
+    if(streamFilter!=="all")return;
     const feed=$("feed");
     if(!state||!feed.clientHeight||feed.scrollHeight-feed.scrollTop-feed.clientHeight>10)return;
     if(!views.group()&&!views.hasUnreadGroup())session.seen(state.last);
@@ -1355,7 +1702,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     capture(){
       if(!state)return {name:$("name").value,topic:$("topic").value,project:$("project").value};
       return {
-        ...notebook.capture(),...views.capture(),resource:resources.take(),reserved,inviteName:$("invite-name").value,assignments:$("assignments").open,
+        ...notebook.capture(),...views.capture(),streamFilter,resource:resources.take(),reserved,inviteName:$("invite-name").value,assignments:$("assignments").open,
         message:$("message").value,objective:$("objective").value,limit:$("limit").value,
         agent:$("agent").value,role:$("role").value,model:$("model").value,
         mode:!$("dispatch").hidden?"dispatch":!$("plan").hidden?"plan":"message",

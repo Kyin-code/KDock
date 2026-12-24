@@ -70,6 +70,10 @@ export function bindConsole({state,api,tr,select,visible,safe}) {
     await refresh();
   });
   let widget=null, fit=null, owner, cursor=0, id=0, loading=false, pending=false, generation=0, themeObs=null;
+  const shellIds = new Map();
+  const recordShellId = (session, data) => {
+    if (session && Number.isSafeInteger(data?.id) && data.id > 0) shellIds.set(session, data.id);
+  };
   const call=(sessionId,op,args={})=>api.invoke("inspector_shell",{sessionId,op,args});
   function applyTermTheme(){
     if(!widget) return;
@@ -148,7 +152,8 @@ export function bindConsole({state,api,tr,select,visible,safe}) {
       if(!widget || gen!==generation)return;
       const v=await call(owner,"poll",{id,cursor});
       if(gen!==generation || state()!==s)return;
-      if(!v){s.interactive=s.alive=false;reset();select("terminal");return;}
+      if(!v){shellIds.delete(owner);s.interactive=s.alive=false;reset();select("terminal");return;}
+      recordShellId(owner, v);
       if(v.id!==id){widget.reset();id=v.id;resize();}
       s.agentShell=v.agent;
       s.alive=v.alive;
@@ -178,6 +183,7 @@ export function bindConsole({state,api,tr,select,visible,safe}) {
         if (!stillValid()) return false;
       }
       if (!data) return false;
+      recordShellId(session, data);
       s.agentShell = data.agent;
       s.alive = data.alive;
       s.interactive = true;
@@ -201,10 +207,38 @@ export function bindConsole({state,api,tr,select,visible,safe}) {
     const seq = ++openSeq;
     const s = state(), session = sid();
     const prev = { interactive: s.interactive, alive: s.alive, preferCmd: s.preferCmd };
+    const targetId = session ? ((owner === session && id > 0) ? id : shellIds.get(session)) : 0;
     s.preferCmd = true;
+    if (!session || !(Number.isSafeInteger(targetId) && targetId > 0)) {
+      s.interactive = s.alive = false;
+      if (owner === session) reset();
+      if (seq === openSeq && state() === s && sid() === session && s.view === "terminal") select("terminal");
+      return;
+    }
     try {
-      if (session) await call(session, "close");
+      await call(session, "close", { id: targetId });
     } catch (e) {
+      if (String(e).includes("Terminal changed")) {
+        if (shellIds.get(session) === targetId) shellIds.delete(session);
+        const fresh = await call(session, "poll").catch(() => null);
+        if (seq === openSeq && state() === s && sid() === session) {
+          if (fresh && Number.isSafeInteger(fresh.id) && fresh.id > 0) {
+            recordShellId(session, fresh);
+            s.agentShell = fresh.agent;
+            s.alive = fresh.alive;
+            s.interactive = true;
+            s.preferCmd = false;
+            paint();
+            if (s.view === "terminal") void poll();
+          } else {
+            s.interactive = s.alive = false;
+            s.preferCmd = true;
+            if (owner === session) reset();
+            paint();
+          }
+        }
+        return;
+      }
       if (seq === openSeq && state() === s && sid() === session) {
         s.interactive = prev.interactive;
         s.alive = prev.alive;
@@ -213,10 +247,12 @@ export function bindConsole({state,api,tr,select,visible,safe}) {
       }
       throw e;
     }
+    if (shellIds.get(session) === targetId) shellIds.delete(session);
+    if (s.preferCmd) {
+      s.interactive = s.alive = false;
+      if (owner === session) reset();
+    }
     if (seq !== openSeq) return;
-    s.interactive = s.alive = false;
-    s.preferCmd = true;
-    if (owner === session) reset();
     if (state() === s && sid() === session && s.view === "terminal") {
       select("terminal");
     }

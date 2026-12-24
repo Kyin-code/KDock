@@ -547,7 +547,7 @@ export function createScopePage({
         const prevX = sameWave && scPlot?.scales?.x && Number.isFinite(scPlot.scales.x.min) && Number.isFinite(scPlot.scales.x.max)
           ? { min: scPlot.scales.x.min, max: scPlot.scales.x.max }
           : null;
-        if (scPlot) scPlot.destroy();
+        if (scPlot) { scPlot.destroy(); scPlot = null; box.__uplot = null; }
         const axisColors = readScopeAxisColors();
         scLastThemeSig = axisColors.sig;
         scThemeDirty = false;
@@ -691,6 +691,7 @@ export function createScopePage({
       scWaves = {};
       if ($("sc-wave-state")) $("sc-wave-state").textContent = "";
       if (scPlot) { scPlot.destroy(); scPlot = null; }
+      if ($("sc-plot")) $("sc-plot").__uplot = null;
       if ($("sc-empty")) $("sc-empty").hidden = scView !== "wave";
       scRenderInfo();
       scRenderChannels();

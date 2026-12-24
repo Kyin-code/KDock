@@ -9868,6 +9868,18 @@ function agClearSessionApprovals(sid, statusText) {
   agRenderTree();
 }
 
+function agFinishApproval(item, statusText) {
+  item.resolved = true;
+  item.statusText = statusText;
+  agPaintApprovalCard(item);
+  const pending = agApprovals.get(item.session)?.filter(x => !x.resolved);
+  if (pending?.length) agApprovals.set(item.session, pending);
+  else agApprovals.delete(item.session);
+  agRefreshApprovals();
+  agRenderTree();
+  if (agMeta?.id === item.session && agRunning && !agStoppingSessions.has(item.session)) agPaintRunUi();
+}
+
 // The card and the center compete for the same waiter. Only the original
 // session card can request a persistent rule. The center submits one-shots.
 async function agResolveApproval(item, ok, alwaysValue = null) {
@@ -9883,24 +9895,20 @@ async function agResolveApproval(item, ok, alwaysValue = null) {
     });
   } catch (error) {
     item.busy = false;
+    if (item.resolved) return "stale";
     agPaintApprovalCard(item);
     agRefreshApprovals();
     toast(en("审批提交失败：") + String(error), true);
     return "failed";
   }
   const accepted = result?.ok === true;
-  item.resolved = true;
-  item.statusText = !accepted ? en(result?.reason || "这条审批已失效")
-    : !ok ? en("已拒绝")
-    : !alwaysValue ? en("已允许")
-    : en("已允许") + "（" + en("本会话内不再问") + " " + alwaysValue.replace(/^cmd:/, en("命令") + " ") + "）";
-  agPaintApprovalCard(item);
-  const pending = agApprovals.get(item.session)?.filter(x => !x.resolved);
-  if (pending?.length) agApprovals.set(item.session, pending);
-  else agApprovals.delete(item.session);
-  agRefreshApprovals();
-  agRenderTree();
-  if (agMeta?.id === item.session && agRunning && !agStoppingSessions.has(item.session)) agPaintRunUi();
+  if (!item.resolved) agFinishApproval(
+    item,
+    !accepted ? en(result?.reason || "这条审批已失效")
+      : !ok ? en("已拒绝")
+      : !alwaysValue ? en("已允许")
+      : en("已允许") + "（" + en("本会话内不再问") + " " + alwaysValue.replace(/^cmd:/, en("命令") + " ") + "）",
+  );
   return accepted ? "ok" : "stale";
 }
 function agBuildApprovalCard(item) {
@@ -13521,6 +13529,11 @@ async function bindAgentEvents() {
       }
       if (!agStoppingSessions.has(sid)) agState("等你批准…", "wait");
     }
+  });
+  await agOn("agent://approval-resolved", (ev) => {
+    const p = ev.payload || {}, r = p.reason;
+    const item = p.session && agApprovals.get(p.session)?.find(x => x.id === p.id && !x.resolved);
+    if (item) agFinishApproval(item, p.allowed ? en("已允许") : r === "stopped" ? en("已停止") : r && r !== "decided" ? en("这条审批已失效") : en("已拒绝"));
   });
   await agOn("kb://active", async (ev) => {
     const page = String((ev.payload || {}).page || "");
