@@ -103,6 +103,7 @@ impl Query {
     pub(super) fn excerpt(&self, text: &str, stopped: impl Fn() -> bool) -> Option<Excerpt> {
         let mut hits = Vec::new();
         let mut more = Vec::new();
+        let mut first_empty = None;
         let mut truncated = false;
         // Establish that *all* terms match before spending work on optional
         // highlights. Each required term always gets its first hit.
@@ -114,7 +115,11 @@ impl Query {
             if !matches!(term, Term::Fuzzy(_)) {
                 more.push((term, advance(text, &first[0])));
             }
-            hits.extend(first);
+            if first[0].is_empty() {
+                first_empty.get_or_insert(first[0].clone());
+            } else {
+                hits.extend(first);
+            }
         }
         // Bound both the number of rescans and the size of the rescanned
         // input. The first match above still searches the complete message.
@@ -135,11 +140,19 @@ impl Query {
                     break;
                 }
                 from = cursor;
-                hits.extend(next);
+                // Empty hits prove a match but cannot paint a glyph. Do not
+                // spend an excerpt slot or anchor the preview on them.
+                if !next[0].is_empty() {
+                    hits.extend(next);
+                }
             }
         }
         if stopped() {
             return None;
+        }
+        if hits.is_empty() {
+            hits.push(first_empty?);
+            truncated |= text.chars().nth(EXCERPT).is_some();
         }
         Some(excerpt(text, hits, truncated))
     }
@@ -383,6 +396,16 @@ mod tests {
         let empty = find("", "^$", re).unwrap();
         assert!(empty.ranges.is_empty());
         assert!(find(&"界".repeat(800), "x*", re).unwrap().truncated);
+        // Hundreds of leading zero-width hits must not push the first
+        // visible match out of both the range budget and the excerpt.
+        for n in [MAX_RANGES - 1, MAX_RANGES, MAX_RANGES + 1, 400] {
+            let text = format!("{}aaa", "😀".repeat(n));
+            let hit = find(&text, "a*", re).unwrap();
+            assert!(hit.snippet.ends_with("aaa"));
+            let at = hit.snippet.encode_utf16().count() - 3;
+            assert_eq!(hit.ranges, [[at, at + 3]]);
+            assert!(!hit.truncated);
+        }
         let long = find(&("ok ok ".repeat(4000)), "ok", re).unwrap();
         assert!(long.truncated);
         assert_eq!(long.ranges, [[0, 2]]);

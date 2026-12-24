@@ -489,3 +489,156 @@ fn cold_reopen_keeps_only_restrictions() {
         "authorizationRequired"
     );
 }
+
+#[test]
+fn host_can_disable_and_reenable_without_resurrecting_grants() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("policy.db");
+    let mut hub = storage::Hub::at(&path).unwrap();
+    let room = hub
+        .manage(&json!({"op":"create","topic":"Room","name":"Host"}))
+        .unwrap()
+        .unwrap();
+    let id = field(&room, "roomId");
+    let toggle = |enabled| json!({"op":"requireAuthorization","enabled":enabled});
+    let files = json!(["Cargo.toml"]);
+    {
+        let mut d = hub.room(id).unwrap().data.lock().unwrap();
+        let key = join(&mut d, "Writer");
+        let waiting = invite(&mut d, "Reserved");
+        let mut read = grant(2);
+        read.as_object_mut().unwrap().remove("memberId");
+        read["inviteId"] = json!(d.bindings[&waiting].invite_id);
+        read["mode"] = json!("read");
+        d.manage_authorization(&toggle(true)).unwrap();
+        d.manage_authorization(&grant(2)).unwrap();
+        d.manage_authorization(&read).unwrap();
+        let old = d.policy_revision;
+        assert!(invoke(&mut d, &key, "talk_requireAuthorization", &toggle(false)).is_err());
+        assert!(d
+            .manage_authorization(&json!({"op":"requireAuthorization","enabled":0}))
+            .is_err());
+        assert!(d.authorization_required);
+        d.manage_authorization(&toggle(false)).unwrap();
+        assert!(d.policy_revision > old);
+        for row in d.authorization_table().as_array().unwrap() {
+            assert_eq!(row["required"], false);
+            assert!(row["authorization"].is_null());
+            assert_eq!(row["version"], 2);
+        }
+        let joined = invoke(&mut d, &waiting, "talk_join", &json!({})).unwrap();
+        assert_eq!(joined["policy"]["authorizationRequired"], false);
+        assert_eq!(joined["policy"]["authorizationVersion"], 2);
+        assert_eq!(d.file_action(2, "lock", &files).unwrap()["ok"], true);
+        d.save().unwrap();
+    }
+    drop(hub);
+    for enabled in [false, true] {
+        let mut hub = storage::Hub::at(&path).unwrap();
+        let v = hub
+            .manage(&json!({"op":"open","roomId":id}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(v["authorizationRequired"], enabled);
+        assert!(v["authorizations"][0]["authorization"].is_null());
+        let mut d = hub.room(id).unwrap().data.lock().unwrap();
+        if !enabled {
+            d.manage_authorization(&toggle(true)).unwrap();
+        }
+        assert_eq!(
+            d.authorize_write(2, &files).unwrap_err(),
+            "authorizationRequired"
+        );
+    }
+}
+
+#[test]
+fn failed_disable_does_not_relax_a_live_room_or_create_a_ghost_seat() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("policy.db");
+    let mut hub = storage::Hub::at(&path).unwrap();
+    let info = hub
+        .manage(&json!({"op":"create","topic":"Room","name":"Host"}))
+        .unwrap()
+        .unwrap();
+    let mut d = hub
+        .room(field(&info, "roomId"))
+        .unwrap()
+        .data
+        .lock()
+        .unwrap();
+    join(&mut d, "Writer");
+    invite(&mut d, "Pending");
+    d.manage_authorization(&json!({"op":"requireAuthorization","enabled":true}))
+        .unwrap();
+    d.manage_authorization(&grant(2)).unwrap();
+    let policy = d.authorization_table();
+    let revision = d.policy_revision;
+    let credentials = d.bindings.len();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_save BEFORE UPDATE ON rooms BEGIN SELECT RAISE(ABORT,'test'); END;",
+    )
+    .unwrap();
+    assert!(d
+        .manage_authorization(&json!({"op":"requireAuthorization","enabled":false}))
+        .is_err());
+    assert!(d.authorization_required);
+    assert_eq!(d.authorization_table(), policy);
+    assert_eq!(d.policy_revision, revision);
+    assert!(d
+        .join_agent(0, &json!({"name":"New","greeting":"en"}))
+        .is_err());
+    assert_eq!(d.members.len(), 2);
+    assert!(d.messages.is_empty());
+    assert_eq!(d.bindings.len(), credentials);
+    db.execute_batch("DROP TRIGGER fail_save").unwrap();
+}
+
+#[test]
+fn shared_link_does_not_survive_storage_or_reactivate_a_member() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("private.db");
+    let mut hub = storage::Hub::at(&path).unwrap();
+    let info = hub
+        .manage(&json!({"op":"create","topic":"Team","name":"Host"}))
+        .unwrap()
+        .unwrap();
+    let id = field(&info, "roomId");
+    let (shared, personal) = {
+        let mut d = hub.room(id).unwrap().data.lock().unwrap();
+        let response = d.join_agent(0, &json!({"name":"Writer"})).unwrap();
+        d.manage_authorization(&grant(2)).unwrap();
+        let shown = d.view(true, 0);
+        let tree = field(&shown["members"][1], "worktree");
+        assert!(!tree.is_empty() && !tree.contains(['/', '\\']));
+        assert!(d.view(false, 0)["members"][1].get("worktree").is_none());
+        (
+            d.agent_join_key.clone(),
+            field(&response, "endpoint")
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_owned(),
+        )
+    };
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let snapshot: String = db
+        .query_row(
+            "SELECT CAST(snapshot AS TEXT) FROM rooms WHERE id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(!snapshot.contains(&shared) && !snapshot.contains(&personal));
+    drop(hub);
+    let mut hub = storage::Hub::at(&path).unwrap();
+    hub.manage(&json!({"op":"open","roomId":id})).unwrap();
+    let mut d = hub.room(id).unwrap().data.lock().unwrap();
+    assert!(d.agent_join_key != shared);
+    assert!(!d.bindings.contains_key(&personal));
+    let next = d.join_agent(0, &json!({"name":"writer"})).unwrap();
+    assert_eq!(next["myName"], "writer-2");
+    assert_eq!(next["me"], 3);
+    assert!(next["policy"]["authorization"].is_null());
+}

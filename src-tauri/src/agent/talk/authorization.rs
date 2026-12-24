@@ -93,6 +93,12 @@ impl Authorization {
         self.grant.as_ref().filter(|g| g.current())
     }
 
+    pub(super) fn worktree(&self) -> Option<&str> {
+        std::path::Path::new(&self.active()?.root)
+            .file_name()?
+            .to_str()
+    }
+
     pub(super) fn writable(&self) -> bool {
         self.active().is_some_and(|g| g.mode == "write")
     }
@@ -238,13 +244,58 @@ impl Data {
         })
     }
 
+    // Disabling enforcement relaxes the policy. Only publish that change
+    // after durable storage succeeds, including grants on unredeemed invites.
+    fn disable_authorization(&mut self) -> Result<()> {
+        let previous = (
+            self.authorization_required,
+            self.revision,
+            self.policy_revision,
+        );
+        let mut changes = Vec::new();
+        for (i, member) in self.members.iter_mut().enumerate() {
+            if member.kind == "agent"
+                && (self.authorization_required || member.authorization.required)
+            {
+                let a = &mut member.authorization;
+                changes.push((Subject::Member(i), a.clone()));
+                *a = Authorization::restored(a.version, false);
+            }
+        }
+        for (key, binding) in &mut self.bindings {
+            let a = &mut binding.authorization;
+            if binding.member.is_none() && (self.authorization_required || a.required) {
+                changes.push((Subject::Invitation(key.clone()), a.clone()));
+                *a = Authorization::restored(a.version, false);
+            }
+        }
+        if self.authorization_required || !changes.is_empty() {
+            self.authorization_required = false;
+            self.policy_changed();
+        }
+        if let Err(error) = self.save() {
+            for (subject, old) in changes {
+                *self.subject_authorization(&subject) = old;
+            }
+            (
+                self.authorization_required,
+                self.revision,
+                self.policy_revision,
+            ) = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     // Called only by the main-window IPC handler. Validate every confirmed
     // identity and its version under the same mutex before changing any grant.
     pub(super) fn manage_authorization(&mut self, request: &Value) -> Result<()> {
         let op = field(request, "op");
         if op == "requireAuthorization" {
-            if request["enabled"] != true {
-                return Err("authorizationRequired".into());
+            match request["enabled"].as_bool() {
+                Some(false) => return self.disable_authorization(),
+                Some(true) => {}
+                None => return Err("authorizationRequired".into()),
             }
             if !self.authorization_required {
                 self.authorization_required = true;

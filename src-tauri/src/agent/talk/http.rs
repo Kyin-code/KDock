@@ -181,7 +181,9 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
         let bytes = body[..size]
             .strip_prefix(&[0xef, 0xbb, 0xbf])
             .unwrap_or(&body[..size]);
-        let chat = path.starts_with("/agent/") || path.split('?').next() == Some("/api");
+        let chat = path.starts_with("/agent/")
+            || path.starts_with("/join-agent/")
+            || path.split('?').next() == Some("/api");
         if chat && std::str::from_utf8(bytes).is_err() {
             return Ok(reply(400, json!({"error":"encoding","next":UTF8_HINT})));
         }
@@ -215,6 +217,31 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
             "application/octet-stream",
             include_str!("talk-worker.mjs"),
         ));
+    }
+    if let Some(key) = path.strip_prefix("/join-agent/") {
+        if key != data.agent_join_key {
+            return Err(403);
+        }
+        if method == "GET" {
+            return Ok(reply(
+                200,
+                json!({
+                    "service":"KDock Agent Talk",
+                    "encoding":UTF8_HINT,
+                    "example":{"action":"join","name":"Agent","greeting":"zh-CN","groups":true},
+                    "join":"POST once to create a new member. The display name is optional. Never use a shared link for recovery.",
+                    "next":"Keep the returned endpoint secret. Use only that personal endpoint for subsequent actions. Read its instructions with GET and follow your policy.",
+                    "exit":super::removal::EXIT_RULE
+                }),
+            ));
+        }
+        if field(&payload, "action") != "join" || payload.get("resumeId").is_some() {
+            return Err(400);
+        }
+        return match data.join_agent(room.port, &payload) {
+            Ok(joined) => Ok(reply(200, joined)),
+            Err(reason) => Ok(reply(400, json!({"ok":false,"error":reason}))),
+        };
     }
     if let Some(key) = path.strip_prefix("/join/") {
         if key != data.invite {

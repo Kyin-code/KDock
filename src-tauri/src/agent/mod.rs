@@ -94,7 +94,7 @@ pub struct AgentState {
     pub host_waiters: Mutex<HashMap<u64, (String, Sender<Result<String, String>>)>>,
     pub host_seq: std::sync::atomic::AtomicU64,
     /// perm=ask 时要等用户点"允许/拒绝"
-    approve_waiters: Mutex<approval::Waiters>,
+    approve_waiters: Mutex<approval::Inbox>,
     pub approve_seq: std::sync::atomic::AtomicU64,
     /// 屏幕会话 → 打开它的 agent 会话。防止 A 关掉 B 的屏幕。
     pub screen_owners: Mutex<HashMap<u32, String>>,
@@ -176,6 +176,19 @@ fn mark_runs_stopped(
     Ok(stopped)
 }
 
+fn rescan_stopped_family(
+    st: &AgentState,
+    wanted: &mut std::collections::HashSet<String>,
+    current: std::collections::HashSet<String>,
+) -> Result<(), String> {
+    let before = wanted.len();
+    wanted.extend(current);
+    if wanted.len() != before {
+        mark_runs_stopped(st, Some(wanted))?;
+    }
+    Ok(())
+}
+
 fn session_closure(
     metas: &[(String, String)],
     root: &str,
@@ -195,6 +208,16 @@ fn session_closure(
 }
 
 impl AgentState {
+    fn update_approvals<T>(
+        &self,
+        app: &AppHandle,
+        edit: impl FnOnce(&mut approval::Waiters, &mut approval::Events) -> Result<T, String>,
+    ) -> Result<T, String> {
+        approval::update(&self.approve_waiters, edit, |name, payload| {
+            emit(app, name, payload)
+        })
+    }
+
     pub fn running(&self, session: Option<&str>) -> bool {
         self.runs
             .lock()
@@ -741,10 +764,14 @@ fn form_key(app: &AppHandle, provider: &Provider, typed: Option<String>) -> Resu
 #[tauri::command]
 pub fn agent_session_set_perm(app: AppHandle, id: String, perm: String) -> Result<Value, String> {
     let st = app.state::<Arc<AgentState>>();
-    let mut pending = st.approve_waiters.lock().map_err(|_| "审批不可用")?;
-    let meta = store::session_set_permission(&app, &id, &perm)?;
-    let approved = approval::change(&mut pending, &id, &meta.perm);
-    drop(pending);
+    let (meta, approved) = st.update_approvals(&app, |pending, events| {
+        let meta = store::session_set_permission(&app, &id, &perm)?;
+        let (approved, resolved) = approval::change(pending, &id, &meta.perm);
+        for event in resolved {
+            events.resolved(event);
+        }
+        Ok((meta, approved))
+    })?;
     append_state_note(&app, &id);
     Ok(json!({ "ok": true, "perm": meta.perm, "autoApproved": approved }))
 }
@@ -977,31 +1004,34 @@ pub fn agent_approval_result(
     session: Option<String>,
 ) -> Result<Value, String> {
     let st = app.state::<Arc<AgentState>>().inner().clone();
-    let mut pending = st.approve_waiters.lock().map_err(|_| "审批不可用")?;
-    let grant = if ok { always.as_deref() } else { None };
-    let Some(waiter) = approval::take(&mut pending, id, session.as_deref(), grant)? else {
-        return Ok(json!({ "ok": false, "reason": "审批已撤销或过期" }));
-    };
-    let Some(meta) = store::session_meta_of(&app, &waiter.sid) else {
-        let _ = waiter.tx.send(false);
-        return Ok(json!({ "ok": false, "reason": "原会话已不存在" }));
-    };
-    if meta.id != waiter.sid
-        || meta.perm == "read"
-        || waiter.cancelled()
-        || store::tools_off(&app).contains(&waiter.tool)
-    {
-        let _ = waiter.tx.send(false);
-        return Ok(json!({ "ok": false, "reason": "当前权限或工具状态已变化" }));
-    }
-    if let Some(rule) = grant {
-        if let Err(e) = store::session_grant(&app, &waiter, rule) {
-            let _ = waiter.tx.send(false);
-            return Err(e);
+    st.update_approvals(&app, |pending, events| {
+        let grant = if ok { always.as_deref() } else { None };
+        let Some(waiter) = approval::take(pending, id, session.as_deref(), grant)? else {
+            return Ok(json!({ "ok": false, "reason": "审批已撤销或过期" }));
+        };
+        let notify = |event| events.resolved(event);
+        let Some(meta) = store::session_meta_of(&app, &waiter.sid) else {
+            waiter.finish(id, "deleted", false, notify);
+            return Ok(json!({ "ok": false, "reason": "原会话已不存在" }));
+        };
+        if meta.id != waiter.sid
+            || meta.perm == "read"
+            || waiter.cancelled()
+            || store::tools_off(&app).contains(&waiter.tool)
+        {
+            let reason = waiter.cancel_reason().unwrap_or("perm_changed");
+            waiter.finish(id, reason, false, notify);
+            return Ok(json!({ "ok": false, "reason": "当前权限或工具状态已变化" }));
         }
-    }
-    let _ = waiter.tx.send(ok);
-    Ok(json!({ "ok": true, "allowed": grant }))
+        if let Some(rule) = grant {
+            if let Err(e) = store::session_grant(&app, &waiter, rule) {
+                waiter.finish(id, "decided", false, notify);
+                return Err(e);
+            }
+        }
+        waiter.finish(id, "decided", ok, notify);
+        Ok(json!({ "ok": true, "allowed": grant }))
+    })
 }
 
 /// 把"文本"页/附件写进工作区（二进制也用这个）
@@ -1074,7 +1104,7 @@ pub async fn agent_session_load(app: AppHandle, id: String) -> Result<Value, Str
 #[tauri::command]
 pub fn agent_session_delete(app: AppHandle, id: String) -> Result<Value, String> {
     store::session_delete_with_cleanup(&app, &id, || {
-        let _ = agent_stop(app.clone(), Some(id.clone()));
+        let _ = stop_sessions(app.clone(), Some(id.clone()), "deleted");
         if let Some(st) = app.try_state::<Arc<AgentState>>() {
             st.link_close_session(&id);
             st.cache_clear(&id);
@@ -1162,15 +1192,15 @@ pub fn agent_session_set_workspace(
     id: String,
     path: String,
 ) -> Result<Value, String> {
-    let mut changed = false;
-    store::session_edit(&app, &id, |meta| {
-        changed = meta.workspace != path;
-        meta.workspace = path.clone();
-        Ok(())
+    terminal::rebind(&id, || {
+        let mut changed = false;
+        store::session_edit(&app, &id, |meta| {
+            changed = meta.workspace != path;
+            meta.workspace = path.clone();
+            Ok(())
+        })?;
+        Ok(changed)
     })?;
-    if changed {
-        terminal::close(&id);
-    }
     std::fs::create_dir_all(&path).map_err(|e| format!("建不了工作区 {path}: {e}"))?;
     Ok(json!({ "ok": true, "workspace": path }))
 }
@@ -1218,14 +1248,20 @@ pub fn agent_workspace_delete(app: AppHandle, id: String) -> Result<Value, Strin
             if session.ws != id {
                 continue;
             }
-            store::session_edit(&app, &session.id, |moved| {
-                if moved.ws == id {
-                    moved.ws = "default".into();
-                    moved.workspace = fallback.path.clone();
-                    moved_sessions += 1;
-                }
-                Ok(())
-            })?;
+            if terminal::rebind(&session.id, || {
+                let mut rebound = false;
+                store::session_edit(&app, &session.id, |moved| {
+                    if moved.ws == id {
+                        moved.ws = "default".into();
+                        moved.workspace = fallback.path.clone();
+                        rebound = true;
+                    }
+                    Ok(())
+                })?;
+                Ok(rebound)
+            })? {
+                moved_sessions += 1;
+            }
         }
         list.retain(|w| w.id != id);
         Ok(json!({ "ok": true, "moved_sessions": moved_sessions }))
@@ -2585,24 +2621,21 @@ fn ask_user(
     }
     let id = st.approve_seq.fetch_add(1, Ordering::Relaxed) + 1;
     let (tx, rx) = std::sync::mpsc::channel();
-    {
-        let mut pending = st.approve_waiters.lock().map_err(|_| "审批不可用")?;
+    let immediate = st.update_approvals(app, |pending, events| {
         let meta = store::session_meta_of(app, session).ok_or("会话已不存在")?;
         if stop_requested() || meta.perm == "read" {
-            return Ok(false);
+            return Ok(Some(false));
         }
         if meta.perm == "auto" {
-            return Ok(true);
+            return Ok(Some(true));
         }
         pending.insert(id, approval::Pending::new(session, tool, args, tx));
+        events.requested(json!({"id": id, "session": session, "tool": tool, "args": args}));
+        Ok(None)
+    })?;
+    if let Some(allowed) = immediate {
+        return Ok(allowed);
     }
-    emit(
-        app,
-        "agent://approval",
-        json!({
-            "id": id, "session": session, "tool": tool, "args": args
-        }),
-    );
     let deadline = std::time::Instant::now() + Duration::from_secs(300);
     let r = loop {
         if stop_requested() {
@@ -2618,9 +2651,13 @@ fn ask_user(
             Err(e) => break Err(e),
         }
     };
-    if let Ok(mut m) = st.approve_waiters.lock() {
-        m.remove(&id);
-    }
+    st.update_approvals(app, |pending, events| {
+        if let Some(waiter) = pending.remove(&id) {
+            let reason = if stop_requested() { "stopped" } else { "timeout" };
+            waiter.finish(id, reason, false, |v| events.resolved(v));
+        }
+        Ok(())
+    })?;
     match r {
         Ok(ok) => Ok(ok),
         Err(_) => Err("等你点允许/拒绝等太久了（5 分钟），这次先跳过".into()),
@@ -3669,41 +3706,35 @@ pub async fn agent_running(app: AppHandle, session: Option<String>) -> Value {
 /// 停止指定会话（不传 session 时兼容旧行为：停止所有会话）。
 #[tauri::command]
 pub fn agent_stop(app: AppHandle, session: Option<String>) -> Result<Value, String> {
+    stop_sessions(app, session, "stopped")
+}
+
+fn stop_sessions(app: AppHandle, session: Option<String>, reason: &str) -> Result<Value, String> {
     let st = app.state::<Arc<AgentState>>().inner().clone();
-    let wanted = if let Some(sid) = session.as_deref() {
-        // 递归带上由这个会话创建的 subagent；父会话停止后不能在后台继续烧 token。
-        let metas: Vec<(String, String)> = store::sessions_list(&app)
+    let family = |root: &str| {
+        let metas: Vec<_> = store::sessions_list(&app)
             .into_iter()
             .map(|m| (m.id, m.parent_session))
             .collect();
-        Some(session_closure(&metas, sid))
-    } else {
-        None
+        session_closure(&metas, root)
     };
-    let stopped = mark_runs_stopped(&st, wanted.as_ref())?;
-    // 兼容旧调用：没有指定会话时才动全局 STOPPED（UI 上的升级/烧录等非 agent 操作仍用它）。
-    if session.is_none() {
-        STOPPED.store(true, Ordering::Relaxed);
-    }
-    let want: std::collections::HashSet<String> = stopped.into_iter().collect();
-    let approvals: Vec<(u64, Sender<bool>)> = {
-        let mut g = st
-            .approve_waiters
-            .lock()
-            .map_err(|_| "approve mutex".to_string())?;
-        let ids: Vec<u64> = g
-            .iter()
-            .filter(|(_, waiter)| session.is_none() || want.contains(&waiter.sid))
-            .map(|(id, _)| *id)
-            .collect();
-        ids.into_iter()
-            .filter_map(|id| g.remove(&id).map(|w| (id, w.tx)))
-            .collect()
-    };
-    let n = approvals.len();
-    for (_id, tx) in approvals {
-        let _ = tx.send(false);
-    }
+    let mut wanted = session.as_deref().map(family);
+    let n = st.update_approvals(&app, |pending, events| {
+        mark_runs_stopped(&st, wanted.as_ref())?;
+        if let (Some(root), Some(ids)) = (session.as_deref(), wanted.as_mut()) {
+            // A child may have appeared between the first scan and the stop signal.
+            rescan_stopped_family(&st, ids, family(root))?;
+        } else {
+            // 只有未指定会话时才动全局 STOPPED，升级/烧录等非 agent 操作仍用它。
+            STOPPED.store(true, Ordering::Relaxed);
+        }
+        Ok(approval::cancel(
+            pending,
+            |sid| wanted.as_ref().is_none_or(|ids| ids.contains(sid)),
+            reason,
+            |v| events.resolved(v),
+        ))
+    })?;
     cancel_host_waiters(&st, wanted.as_ref(), |id, sid| {
         emit_host_cancel(&app, id, sid)
     })?;
@@ -4471,6 +4502,34 @@ mod tests {
         assert_eq!(cancelled, Some((1, "child".to_string())));
         assert!(!resolve_host_result(&st, 1, Ok("late".into())).unwrap());
         assert!(st.host_waiters.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn stop_rescan_cancels_late_child_without_touching_other_runs() {
+        let st = AgentState::default();
+        let root = Arc::new(RunHandle::new());
+        let child = Arc::new(RunHandle::new());
+        let other = Arc::new(RunHandle::new());
+        let mut wanted = session_closure(&[], "root");
+        {
+            let mut runs = st.runs.lock().unwrap();
+            runs.insert("root".into(), root.clone());
+            runs.insert("late".into(), child.clone());
+            runs.insert("other".into(), other.clone());
+        }
+        mark_runs_stopped(&st, Some(&wanted)).unwrap();
+        assert!(root.stop.load(Ordering::Relaxed));
+        assert!(!child.stop.load(Ordering::Relaxed));
+        let now = session_closure(&[("late".into(), "root".into())], "root");
+        rescan_stopped_family(&st, &mut wanted, now).unwrap();
+        assert!(child.stop.load(Ordering::Relaxed));
+        assert!(!other.stop.load(Ordering::Relaxed));
+        let mut pending = approval::Waiters::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        pending.insert(1, approval::Pending::new("late", "flash", &json!({}), tx));
+        let n = approval::cancel(&mut pending, |sid| wanted.contains(sid), "stopped", |_| {});
+        assert_eq!(n, 1);
+        assert_eq!(rx.try_recv(), Ok(false));
     }
 
     #[test]
