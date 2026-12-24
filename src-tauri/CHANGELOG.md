@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.89 -->
+## v0.3.89
+
+### 修复
+
+- fix(ci,desktop): prewarm UIAutomation/Add-Type in CI and raise desktop_ui PS timeout to 45s
+
+### Dependencies
+
+- Update kdock-core to 0.3.89.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.88 -->
 ## v0.3.88
 
