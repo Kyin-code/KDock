@@ -189,7 +189,8 @@ try {
       for (const session of ["2", "4", "6", "7"]) await window.signal("done", { session });
     });
     await count(0);
-    await opener.click();
+    assert.equal(await opener.isVisible(), false, "#ag-approval-open must hide at 0 pending approvals (#32)");
+    await page.evaluate(() => window.dispatchEvent(new CustomEvent("kdock:show-approvals")));
     await dialog.locator(".ac-empty").waitFor();
     // Synthetic read requests exercise the allow-list. Normal workspace reads
     // currently pass without an approval event.

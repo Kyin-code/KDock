@@ -69,8 +69,25 @@ export async function testInspector(browser, url) {
     await page.goto(url);
     await page.waitForSelector("#ag-pin[aria-label]",{state:"attached"});
     const show = tab => page.locator('.navitem[data-tab="'+tab+'"]').evaluate(el=>el.click());
-    const choose = view => page.click('[data-agp="'+view+'"]');
-    const active = () => page.locator(".agptab.active").getAttribute("data-agp");
+    const choose = async view => {
+      if (view === "skills") return page.click('.agptabs [data-agp="skills"]');
+      await page.click('.agptabs [data-agp="workspace"]');
+      const btn = page.locator('.ag-ws-tabs [data-agp="'+view+'"]');
+      if (await btn.isVisible()) return btn.click();
+      if (view === "preview" || view === "editor") {
+        await page.click('.ag-ws-tabs [data-agp="git"]');
+        await page.click('#ag-ws-more');
+        await page.click(view === "preview" ? '#ag-ws-open-preview' : '#ag-ws-open-editor');
+      }
+    };
+    const openWsMenu = async () => {
+      if (await page.locator('#ag-ws-menu').isHidden()) await page.click('#ag-ws-more');
+    };
+    const active = () => page.evaluate(() => {
+      const top = document.querySelector(".agptabs .agptab.active")?.dataset.agp;
+      if (top === "skills") return "skills";
+      return document.querySelector(".ag-ws-tabs .ag-ws-tab.active")?.dataset.agp || top;
+    });
     const emit = (name,payload) => page.evaluate(([name,payload])=>window.emitInspector("agent://"+name,{session:"demo0", ...payload}),[name,payload]);
     const checkChrome = async () => {
       await page.click(".kbtabnew");
@@ -105,6 +122,7 @@ export async function testInspector(browser, url) {
     await page.click("#dock-signal dd button");
     await page.waitForFunction(()=>document.querySelector("#dock-signal").textContent.includes((3000).toLocaleString()));
     await choose("terminal");
+    await openWsMenu();
     await page.click("#dock-timer");
     await page.fill("#dock-delay","60");
     await page.fill("#dock-prompt","Check command status");
@@ -112,12 +130,13 @@ export async function testInspector(browser, url) {
     await page.waitForSelector("#dock-wake");
     assert.equal(await page.textContent("#dock-task"),"Check command status");
     await page.locator("#ag-nav-tree .sess").filter({hasText:"Demo B"}).click();
-    await page.waitForSelector('[data-agp="skills"].active');
+    await page.waitForSelector('.agptabs [data-agp="skills"].active');
     assert.ok(await page.locator("#dock-wake").isHidden());
     await page.locator("#ag-nav-tree .sess").filter({hasText:"Demo A"}).click();
     await page.waitForSelector("#dock-wake");
     await page.click("#dock-cancel");
     await page.waitForSelector("#dock-wake",{state:"hidden"});
+    await openWsMenu();
     await page.click("#dock-shell");
     await page.waitForSelector("#dock-pty .xterm");
     await page.waitForTimeout(240);
@@ -136,12 +155,16 @@ export async function testInspector(browser, url) {
     await page.evaluate(()=>{ window.calls.length=0; });
     await page.click("#tb-params");
     await page.waitForFunction(()=>window.calls.some(([name])=>name==="kb_show"));
+    await openWsMenu();
     await page.click('[data-browser-mode="source"]');
     await page.waitForFunction(()=>document.querySelector("#ag-br-body").textContent==="<h1>hello</h1>");
     assert.equal(await page.locator("#ag-br-body h1").count(),0);
+    await openWsMenu();
     await page.click('[data-browser-mode="text"]');
     await page.waitForFunction(()=>document.querySelector("#ag-br-body").textContent==="hello");
+    await openWsMenu();
     await page.click('[data-browser-mode="web"]');
+    await openWsMenu();
     await page.click("#ag-br-show");
     await page.waitForFunction(()=>window.calls.some(([name,p])=>name==="kb_show" && p.w>600));
     assert.equal(await page.locator("#kb-host").count(),1);
@@ -171,9 +194,11 @@ export async function testInspector(browser, url) {
     assert.equal(await active(),"git");
     assert.match(await page.locator("#ag-git-files").textContent(),/\+work/);
     await emit("tool_result",{id:"staged",name:"workspace_diff",args:{staged:true},ok:true,text:"diff"});
+    await openWsMenu();
     assert.equal(await page.inputValue("#ag-git-mode"),"index");
     await page.selectOption("#ag-git-mode","work");
     await page.selectOption("#ag-git-mode","index");
+    await page.keyboard.press("Escape");
     await page.waitForFunction(()=>document.querySelector("#ag-git-files").textContent.includes("+index"));
     await page.click("#ag-pin");
     await emit("tool_call",{id:"c3",name:"browser_open",args:{}});
@@ -188,7 +213,7 @@ export async function testInspector(browser, url) {
     await emit("tool_result",{id:"c4",name:"workspace_diff",ok:true});
     assert.equal(await active(),"editor");
     await page.locator("#ag-nav-tree .sess").filter({hasText:"Demo B"}).click();
-    await page.waitForSelector('[data-agp="skills"].active');
+    await page.waitForSelector('.agptabs [data-agp="skills"].active');
     await emit("terminal",{});
     await emit("tool_result",{id:"bg",name:"local_run",ok:true,text:"background output"});
     await emit("tool_result",{id:"bg2",name:"workspace_edit",ok:true,text:"changed"});
@@ -213,9 +238,36 @@ export async function testInspector(browser, url) {
     await checkChrome();
     for (const view of ["monitor","terminal","preview","editor","git"]) {
       await choose(view);
-      const sizes=await page.locator(".agentpane").evaluate(p=>[p,p.querySelector(".agptabs"),p.querySelector(".agppane:not([hidden])")].map(el=>el.scrollWidth-el.clientWidth));
+      const sizes=await page.locator(".agentpane").evaluate(p=>[p,p.querySelector(".agptabs"),p.querySelector(".ag-ws-bar"),p.querySelector(".agppane:not([hidden])")].filter(Boolean).map(el=>el.scrollWidth-el.clientWidth));
       assert.ok(sizes.every(n=>n<=1), view+" overflow at 900x600: "+sizes);
     }
+    // #30 narrow-width guard: zero nested buttons, zero close-button squeeze/overlap at 292/293/294px.
+    await page.setViewportSize({width:1440,height:900});
+    if (await page.locator(".agentpane").isHidden()) await page.click("#tb-params");
+    for (const pw of [292, 293, 294]) {
+      await page.evaluate(w => document.documentElement.style.setProperty("--param-w", w + "px"), pw);
+      await page.waitForTimeout(40);
+      const narrowCheck = await page.evaluate(() => {
+        const pane = document.querySelector(".agentpane");
+        const nested = pane.querySelectorAll("button button, button [role='button']").length;
+        const overflow = [pane, pane.querySelector(".agptabs"), pane.querySelector(".ag-ws-bar"), pane.querySelector(".agppane:not([hidden])")]
+          .filter(Boolean).map(el => el.scrollWidth - el.clientWidth);
+        const overlaps = [];
+        for (const wrap of pane.querySelectorAll(".ag-ws-tabwrap:not([hidden])")) {
+          const wr = wrap.getBoundingClientRect();
+          const sp = wrap.querySelector(".ag-ws-tab > span")?.getBoundingClientRect();
+          const cl = wrap.querySelector(".agptab-close")?.getBoundingClientRect();
+          if (!sp || !cl || cl.right > wr.right + 1 || cl.left < wr.left - 1 || cl.left < sp.right - 1) {
+            overlaps.push({ wrap: wrap.dataset.agpWrap, wr, sp, cl });
+          }
+        }
+        return { nested, overflow, overlaps };
+      });
+      assert.equal(narrowCheck.nested, 0, `nested interactive buttons at ${pw}px`);
+      assert.ok(narrowCheck.overflow.every(n => n <= 1), `overflow at ${pw}px: ${JSON.stringify(narrowCheck.overflow)}`);
+      assert.deepEqual(narrowCheck.overlaps, [], `close button overlap/squeeze at ${pw}px`);
+    }
+    await page.evaluate(() => document.documentElement.style.removeProperty("--param-w"));
     assert.deepEqual(errors,[]);
   } finally {
     await page.close();

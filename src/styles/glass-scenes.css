@@ -7,18 +7,61 @@
      - autumn default --log-opacity: 0% with transparent #rx .rxline rows
    ========================================================================== */
 
-/* ── 1. Frosted Glass Hierarchy (Plan A: unified in-window translucency) ── */
+/* ── 1. Frosted Glass Hierarchy (Semantic surface-token translucency across all 22 pages) ── */
 :root[data-glass="1"] {
-  --glass-surface-card: color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent);
-  --glass-surface-content: color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent);
+  --solid-surface-0: var(--surface-0);
+  --solid-surface-1: var(--surface-1);
+  --solid-surface-2: var(--surface-2);
+  --solid-surface-3: var(--surface-3);
+  --glass-surface-0: color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent);
+  --glass-surface-1: color-mix(in srgb, var(--surface-1) var(--glass-card, 64%), transparent);
+  --glass-surface-2: color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent);
+  --glass-surface-3: color-mix(in srgb, var(--surface-3) var(--glass-input, 66%), transparent);
+  --glass-surface-card: var(--glass-surface-2);
+  --glass-surface-content: var(--glass-surface-0);
   --glass-surface-input: color-mix(in srgb, var(--surface-0) var(--glass-input, 66%), transparent);
   --glass-surface-input-focus: color-mix(in srgb, var(--surface-0) var(--glass-input-focus, 76%), transparent);
   --dialog-surface: color-mix(in srgb, var(--surface-1) var(--glass-modal, 84%), transparent);
   --dialog-filter: blur(max(14px, var(--glass-blur, 12px) + 6px)) saturate(min(1.25, var(--glass-sat, 1)));
 }
 
-:root[data-glass="1"] :is(.split, .work, .shellcard, .xfer-terminal-host, .xfer-compare-host) {
+/* Semantic surface token propagation: every child card, editor, list, table & pane across all 22 pages
+   automatically becomes live frosted-glass without maintaining a fragile per-class whitelist.
+   Excludes native WebView2 browser ([data-work="kb"]), Talk (which manages its own --glass-surf rules),
+   real media previews, and raised dialogs/popovers (which restore --solid-surface-* below). */
+:root[data-glass="1"] :is(.workpane:not([data-work="kb"]):not([data-work="talk"]), .params) > * {
+  --surface-0: var(--glass-surface-0);
+  --surface-1: var(--glass-surface-1);
+  --surface-2: var(--glass-surface-2);
+  --surface-3: var(--glass-surface-3);
+}
+
+:root[data-glass="1"] #ag-browser-slot {
+  --surface-0: var(--solid-surface-0);
+  --surface-1: var(--solid-surface-1);
+  --surface-2: var(--solid-surface-2);
+  --surface-3: var(--solid-surface-3);
+}
+
+:root[data-glass="1"] :is(.split, .work, .shellcard, .xfer-terminal-host, .xfer-compare-host, .workpane[data-work="agent"]) {
   background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+:root[data-glass="1"] .workpane[data-work="agent"] > .framebox.agentbox {
+  background: var(--glass-surface-content);
+  backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
+  border: 1px solid color-mix(in srgb, var(--surface-line) 55%, transparent);
+  border-radius: var(--panel-radius);
+}
+
+:root[data-glass="1"] .workpane[data-work="agent"] > .inpane {
+  background: var(--glass-surface-1);
+  backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
 }
 
 :root[data-glass="1"] .titlebar {
@@ -54,14 +97,13 @@
   -webkit-backdrop-filter: none;
 }
 
-/* Card-tier glass containers */
+/* Card-tier glass containers outside .workpane/.params (left nav & modals) */
 :root[data-glass="1"] :is(
-  .navsec, .xfer-tabbar, .outhead, .qstable, .card, .ts-section,
-  .agentpane #ag-info, .agentpane #ag-ctx,
-  .sms-tabs, .sms-card, .sms-ed-card, .sms-empty, .sms-drawer, .sms-mini-row,
+  .navsec, .sms-tabs, .sms-card, .sms-ed-card, .sms-empty, .sms-drawer, .sms-mini-row,
   .sms-info-banner, .sms-json-preview, .mcp-probe,
   .sc-toolbar, .sc-action, .about-card, .about-tools,
-  .ladecrow, .envcard, .ch-fmt-chip, .ch-ch-row, .fontstudio
+  .cachehero, .cachetoolbar, .cachecard, .provcurrent, .reasonresult, .reasonrow,
+  .ts-section, .fontstudio
 ),
 :root[data-glass="1"] #settings-modal :is(
   .setpane > .field, .setpane > .trow, .setpane > .setcard, .setpane > .aginfo,
@@ -73,22 +115,10 @@
 }
 
 :root[data-glass="1"] :is(.sc-action:focus-within, .sc-action:hover, .shortcutkey:not(.recording)) {
-  background: color-mix(in srgb, var(--surface-3) var(--glass-input, 66%), transparent);
+  background: var(--glass-surface-3);
 }
 
-:root[data-glass="1"] .qshead {
-  background: color-mix(in srgb, var(--surface-3) var(--glass-card, 64%), transparent);
-}
-
-:root[data-glass="1"] :is(.inpane, .shellcard .toolbar, .shellcard .inpane, .shellcard .term-bar, .lalabels, .ladecresults, .ch-toolbar, .ch-empty-card) {
-  background: color-mix(in srgb, var(--surface-1) var(--glass-card, 64%), transparent);
-}
-
-/* Content/canvas-tier glass containers */
-:root[data-glass="1"] :is(
-  .rx, .shellcard .outpane > .rx, .agentbox, .agbrbody, .framebox, .fl-list,
-  .flashlog, #dbg-out, #fl-log, .seqlog, .ch-stage, .ch-empty, .lawrap, .envlog
-) {
+:root[data-glass="1"] .capview:not(:has(> img:not([hidden]))) {
   background: var(--glass-surface-content);
 }
 
@@ -116,11 +146,11 @@
 }
 
 :root[data-glass="1"] :is(.btn:not(.primary):not(.danger), .agwelcome-chip, .sms-filter:not(.active)) {
-  background: color-mix(in srgb, var(--surface-2) var(--glass-input, 66%), transparent);
+  background: color-mix(in srgb, var(--solid-surface-2, var(--surface-2)) var(--glass-input, 66%), transparent);
 }
 
 :root[data-glass="1"] :is(.btn:not(.primary):not(.danger):hover:not(:disabled), .sms-filter:not(.active):hover) {
-  background: color-mix(in srgb, var(--surface-3) var(--glass-input-focus, 78%), transparent);
+  background: color-mix(in srgb, var(--solid-surface-3, var(--surface-3)) var(--glass-input-focus, 78%), transparent);
 }
 
 :root[data-glass="1"] :is(.agcomposer .btn.agattach:not(:hover), .agcomposer .agctl select) {
@@ -132,15 +162,18 @@
   background: hsl(var(--primary) / 0.16);
 }
 
-:root[data-glass="1"] .agentchat:has(.agmsg.assistant) {
-  background-color: color-mix(in srgb, var(--surface-2) 68%, transparent);
-}
-
-:root[data-glass="1"] :is(.seg, .agptabs) {
+:root[data-glass="1"] :is(.seg, .agptabs, .ag-ws-tabs, .ag-fg-seg) {
   background: var(--glass-surface-input);
 }
 
-:root[data-glass="1"][data-term-theme]:not([data-term-theme="follow"]) :is(.rx, .shellcard .outpane > .rx) {
+:root[data-glass="1"] .ag-ws-menu-pop {
+  background: var(--dialog-surface);
+  -webkit-backdrop-filter: var(--dialog-filter);
+  backdrop-filter: var(--dialog-filter);
+  box-shadow: var(--shadow-2), inset 0 1px 0 hsl(0 0% 100% / var(--glass-edge-a, 0.16));
+}
+
+:root[data-glass="1"][data-term-theme]:not([data-term-theme="follow"]) :is(.rx, .shellcard .outpane > .rx, #dock-pty) {
   background: color-mix(in srgb, var(--term-bg) var(--glass-content, 62%), transparent);
 }
 
@@ -151,9 +184,13 @@
 
 :root[data-glass="1"] :is(
   .modalbox, .dlgbox, .kdbox, .panelbox, .xfer-ctxmenu,
-  .tb-menu-pop, .wsctxmenu, .agselect-menu, .agpop, .agcmdpop, .search-popup, .kdtip, .context-help,
-  #ag-approval-center .ac-panel, .ag-paper, .talk-dialog
+  .tb-menu-pop, .wsctxmenu, .agselect-menu, .agpop, .agcmdpop, .agrailpreview, .search-popup, .kdtip, .context-help,
+  #ag-approval-center .ac-panel, .ag-paper, .talk-dialog, .ag-ws-menu-pop
 ) {
+  --surface-0: var(--solid-surface-0);
+  --surface-1: var(--solid-surface-1);
+  --surface-2: var(--solid-surface-2);
+  --surface-3: var(--solid-surface-3);
   background: var(--dialog-surface);
   -webkit-backdrop-filter: var(--dialog-filter);
   backdrop-filter: var(--dialog-filter);
@@ -182,11 +219,11 @@
 }
 
 :root[data-glass="1"] .chip {
-  --toolbar-chip-bg: color-mix(in srgb, var(--surface-2) var(--glass-input, 66%), transparent);
+  --toolbar-chip-bg: color-mix(in srgb, var(--solid-surface-2, var(--surface-2)) var(--glass-input, 66%), transparent);
 }
 
 :root[data-glass="1"] .xfer-tab.active {
-  background: color-mix(in srgb, var(--surface-1) var(--glass-input, 66%), transparent);
+  background: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) var(--glass-input, 66%), transparent);
 }
 
 /* Workspace-only wallpaper without dynamic atmosphere: keep chrome & side rails solid */
@@ -201,26 +238,27 @@
   -webkit-backdrop-filter: none;
 }
 :root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] :is(.nav, .params) {
-  background: var(--surface-1);
+  background: var(--solid-surface-1);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
 }
-:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] :is(
-  .navsec, .qstable, .params .agentpane #ag-info, .params .agentpane #ag-ctx, .params .btn:not(.primary):not(.danger)
-) {
-  background: var(--surface-2);
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params > * {
+  --surface-0: var(--solid-surface-0);
+  --surface-1: var(--solid-surface-1);
+  --surface-2: var(--solid-surface-2);
+  --surface-3: var(--solid-surface-3);
 }
-:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .agptabs {
-  background: var(--surface-3);
-}
-:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .agbrbody {
-  background: var(--surface-0);
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .navsec {
+  background: var(--solid-surface-2);
 }
 :root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params :is(
   input[type="text"]:not(.ch-name), input[type="search"], input[type="number"],
   input[type="password"], input:not([type]), select, textarea, .seg
 ) {
-  background-color: var(--surface-1);
+  background-color: var(--solid-surface-1);
+}
+:root[data-glass="1"][data-atm="none"][data-bg-on="1"][data-bg-scope="workspace"] .params .btn:not(.primary):not(.danger) {
+  background: var(--solid-surface-2);
 }
 
 /* ── 2. Full-Window Scenes & Continuous Log Readability ── */
@@ -284,14 +322,14 @@
 /* Harmonized seamless top chrome & unified bottom dock around the transparent log canvas
    (replaces 5 fragmented opaque bands with 2 cohesive light decks) */
 :root[data-scene] .shellcard :is(.xfer-tabbar, .outhead) {
-  background: color-mix(in srgb, var(--surface-1) max(64%, var(--glass-card)), transparent);
+  background: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) max(64%, var(--glass-card)), transparent);
   backdrop-filter: blur(var(--glass-blur));
   -webkit-backdrop-filter: blur(var(--glass-blur));
   border-color: color-mix(in srgb, var(--surface-line) 48%, transparent);
 }
 :root[data-scene] .shellcard .outhead { border-top: none; }
 :root[data-scene] .shellcard :is(.toolbar, .inpane, .term-bar) {
-  background: color-mix(in srgb, var(--surface-1) max(68%, var(--glass-card)), transparent);
+  background: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) max(68%, var(--glass-card)), transparent);
   backdrop-filter: blur(var(--glass-blur));
   -webkit-backdrop-filter: blur(var(--glass-blur));
   border-color: color-mix(in srgb, var(--surface-line) 48%, transparent);
@@ -338,7 +376,7 @@
 
 :root .shellcard .outpane > #rx,
 :root #ts-prev-term {
-  background: color-mix(in srgb, var(--term-bg, var(--surface-0)) var(--log-opacity, 100%), transparent);
+  background: color-mix(in srgb, var(--term-bg, var(--solid-surface-0, var(--surface-0))) var(--log-opacity, 100%), transparent);
   color: var(--log-ink);
   --edge: rgb(var(--log-edge) / var(--log-halo, 0));
   --edge-soft: rgb(var(--log-edge) / calc(var(--log-halo, 0) * 0.72));
@@ -376,12 +414,12 @@
   text-decoration: double underline;
 }
 
-:root[data-scene] .workpane:not(.shell):not(.kbpane) {
-  background: color-mix(in srgb, var(--surface-2) max(72%, var(--glass-work)), transparent);
+:root[data-scene] .workpane:not(.shell):not(.kbpane):not([data-work="agent"]) {
+  background: color-mix(in srgb, var(--solid-surface-2, var(--surface-2)) max(24%, var(--glass-work)), transparent);
 }
 
 :root[data-scene] :is(.lawrap, .ch-stage, .seqcanvas) {
-  background-color: color-mix(in srgb, var(--surface-1) 92%, transparent);
+  background-color: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) max(54%, var(--glass-content, 58%)), transparent);
 }
 
 /* ── 3. Theme Studio Scene Cards & Decorative Leaves ── */

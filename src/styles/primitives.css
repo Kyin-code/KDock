@@ -13,6 +13,7 @@
   --ctl-chk-border: hsl(var(--foreground) / 0.28);
   --ctl-chk-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.24);
   --ctl-pri-bg: hsl(var(--primary));
+  --danger-fg: color-mix(in srgb, hsl(var(--destructive)) 50%, hsl(var(--foreground)));
   --focus-ring: 0 0 0 2px var(--surface-1), 0 0 0 4px hsl(var(--primary) / 0.65);
 }
 
@@ -24,6 +25,7 @@
   --ctl-chk-bg: var(--surface-2);
   --ctl-chk-border: hsl(var(--foreground) / 0.28);
   --ctl-chk-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.06);
+  --danger-fg: color-mix(in srgb, hsl(var(--destructive)) 76%, hsl(var(--foreground)));
 }
 
 /* ── Unified Text / Number / Search / Password Inputs, Selects & Textareas ── */
@@ -319,9 +321,15 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
 }
 
 .btn.danger {
+  color: var(--danger-fg);
   background: hsl(var(--destructive) / 0.08);
-  border-color: hsl(var(--destructive) / 0.34);
+  border-color: hsl(var(--destructive) / 0.38);
   box-shadow: none;
+}
+
+:root[data-resolved-theme="light"] .btn.danger {
+  color: var(--danger-fg);
+  border-color: hsl(var(--destructive) / 0.45);
 }
 
 .btn.danger:hover:not(:disabled) {
@@ -346,6 +354,7 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
 .seg > label {
   padding: 3px 10px;
   border-radius: var(--radius-sm);
+  color: color-mix(in srgb, hsl(var(--foreground)) 82%, hsl(var(--muted-foreground)));
   font-weight: 500;
   white-space: nowrap;
   transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;

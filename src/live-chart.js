@@ -1383,14 +1383,22 @@ export function createLiveChart(ctx) {
     if (pauseBtn) pauseBtn.disabled = isSnap && !demoTimer;
   }
 
-  // ── 2. uPlot 构建、主题自适应配色与缩放锁定 ──────────────────────
-  function buildPlotOptions(store) {
-    const box = q("chart-box");
-    const w = Math.max(240, (box?.clientWidth || 640));
-    const h = Math.max(200, (box?.clientHeight || 340) - 34);
+  let lastThemeSig = "";
+  let themeDirty = false;
+
+  function readChartTheme() {
     const axisStroke = resolveCanvasColor("hsl(var(--muted-foreground))", "#8b98a8");
     const gridStroke = resolveCanvasColor("hsl(var(--border) / 0.35)", "rgba(139,152,168,0.16)");
     const tickStroke = resolveCanvasColor("hsl(var(--border) / 0.45)", "rgba(139,152,168,0.22)");
+    return { axisStroke, gridStroke, tickStroke, sig: `${axisStroke}|${gridStroke}|${tickStroke}` };
+  }
+
+  // ── 2. uPlot 构建、主题自适应配色与缩放锁定 ──────────────────────
+  function buildPlotOptions(store, theme = readChartTheme()) {
+    const box = q("chart-box");
+    const w = Math.max(240, (box?.clientWidth || 640));
+    const h = Math.max(200, (box?.clientHeight || 340) - 34);
+    const { axisStroke, gridStroke, tickStroke } = theme;
 
     return {
       width: w,
@@ -1449,6 +1457,9 @@ export function createLiveChart(ctx) {
     buildPromise = (async () => {
       const box = q("chart-box");
       if (!box) return;
+      const savedX = isZoomed && chart?.scales?.x && Number.isFinite(chart.scales.x.min) && Number.isFinite(chart.scales.x.max)
+        ? { min: chart.scales.x.min, max: chart.scales.x.max }
+        : null;
       if (chart) {
         chart.destroy();
         chart = null;
@@ -1461,8 +1472,14 @@ export function createLiveChart(ctx) {
         const latestStore = activeStore();
         renderedStoreRef = latestStore;
         if (!latestStore.channels.length || !latestStore.xs.length || !box.clientWidth) return;
+        const theme = readChartTheme();
+        lastThemeSig = theme.sig;
+        themeDirty = false;
         const data = [currentXData(latestStore), ...latestStore.channels.map((ch) => ch.values)];
-        chart = new Plot(buildPlotOptions(latestStore), data, box);
+        chart = new Plot(buildPlotOptions(latestStore, theme), data, box);
+        if (savedX && savedX.max > savedX.min) {
+          chart.setScale("x", savedX);
+        }
         channelsDirty = false;
       } catch (error) {
         onError?.(error);
@@ -2151,11 +2168,17 @@ export function createLiveChart(ctx) {
 
     if (typeof MutationObserver !== "undefined") {
       themeObserver = new MutationObserver(() => {
-        if (chart && isVisible()) void rebuildChart();
+        const nextSig = readChartTheme().sig;
+        if (nextSig === lastThemeSig) return;
+        if (chart && isVisible()) {
+          void rebuildChart();
+        } else if (activeStore().xs.length) {
+          themeDirty = true;
+        }
       });
       themeObserver.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: ["data-theme", "data-mode", "data-preset", "data-palette", "data-scheme", "class"],
+        attributeFilter: ["data-theme", "data-resolved-theme", "data-mode", "data-preset", "data-palette", "data-scheme", "data-accent", "data-glass", "data-scene", "style", "class"],
       });
     }
   }
@@ -2168,6 +2191,10 @@ export function createLiveChart(ctx) {
   function onShow() {
     refreshSources();
     maybeAutoBackfill(activeStore());
+    if ((themeDirty || (chart && readChartTheme().sig !== lastThemeSig)) && activeStore().xs.length) {
+      themeDirty = false;
+      channelsDirty = true;
+    }
     dirty = true;
     flushFrame();
     requestAnimationFrame(() => resize());

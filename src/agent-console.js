@@ -1,4 +1,19 @@
 const $ = id => document.getElementById(id);
+
+function readTermTheme() {
+  const root = document.documentElement;
+  const cs = typeof getComputedStyle === "function" ? getComputedStyle(root) : null;
+  const prop = (name) => cs ? cs.getPropertyValue(name).trim() : "";
+  const isLight = root.dataset.resolvedTheme === "light";
+  const termTheme = root.dataset.termTheme || "follow";
+  const customTerm = termTheme && termTheme !== "follow";
+  const bg = (customTerm ? prop("--term-bg") : "") || prop("--surface-0") || (isLight ? "#f4f7fc" : "#151923");
+  const fg = (customTerm ? prop("--term-fg") : "") || (prop("--foreground") ? `hsl(${prop("--foreground")})` : (isLight ? "#1b2434" : "#edf0fa"));
+  const primary = prop("--primary") ? `hsl(${prop("--primary")})` : (isLight ? "#1d6ce0" : "#38bdf8");
+  const selectionBackground = prop("--primary") ? `hsl(${prop("--primary")} / 0.28)` : "rgba(56, 189, 248, 0.28)";
+  return { background: bg, foreground: fg, cursor: primary, selectionBackground };
+}
+
 export function bindConsole({state,api,tr,select,visible,safe}) {
   const wait=$("dock-wait"), prompt=$("dock-prompt"), delay=$("dock-delay"), shell=$("dock-pty");
   const timers=new Map();
@@ -54,10 +69,16 @@ export function bindConsole({state,api,tr,select,visible,safe}) {
     if(state()===s){prompt.value="";wait.hidden=true;}
     await refresh();
   });
-  let widget=null, fit=null, owner, cursor=0, id=0, loading=false, pending=false, generation=0;
+  let widget=null, fit=null, owner, cursor=0, id=0, loading=false, pending=false, generation=0, themeObs=null;
   const call=(sessionId,op,args={})=>api.invoke("inspector_shell",{sessionId,op,args});
+  function applyTermTheme(){
+    if(!widget) return;
+    try { widget.options.theme = readTermTheme(); } catch (_) {}
+  }
   function reset(){
     generation++;
+    themeObs?.disconnect();
+    themeObs=null;
     widget?.dispose();
     shell.replaceChildren();
     widget=fit=owner=null;
@@ -79,11 +100,18 @@ export function bindConsole({state,api,tr,select,visible,safe}) {
       ]);
       if(gen!==generation || s!==state())return;
       owner=sid();
-      widget=new Terminal({fontSize:12,fontFamily:"Consolas, monospace",scrollback:2000,
-        theme:{background:"#151923",foreground:"#edf0fa",cursor:"#bdb0ff"}});
+      widget=new Terminal({fontSize:12,fontFamily:'"Cascadia Mono", Consolas, monospace',scrollback:2000,
+        theme:readTermTheme()});
       fit=new FitAddon();
       widget.loadAddon(fit);
       widget.open(shell);
+      if (typeof MutationObserver === "function") {
+        themeObs = new MutationObserver(applyTermTheme);
+        themeObs.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ["data-resolved-theme", "data-preset", "data-term-theme", "data-scene", "data-glass", "style"],
+        });
+      }
       widget.onData(data=>{
         if(id && s.alive && !s.agentShell) void call(owner,"input",{id,data}).catch(e=>api.toast(String(e)));
       });
@@ -92,14 +120,21 @@ export function bindConsole({state,api,tr,select,visible,safe}) {
   }
   function paint(){
     const s=state(),on=!!s.interactive;
-    $("dock-pty-note").hidden=shell.hidden=!on;
-    for (const key of ["ag-term-form","ag-term-log","dock-cmd-note"]) $(key).hidden=on;
+    const ptyNote=$("dock-pty-note");
+    shell.hidden=!on;
+    if(ptyNote) ptyNote.hidden=!on || s.alive!==false;
+    for (const key of ["ag-term-form","ag-term-log"]) { const el=$(key); if(el) el.hidden=on; }
+    const cmdNote=$("dock-cmd-note");
+    if(cmdNote) cmdNote.hidden=true;
     $("dock-cmd").setAttribute("aria-pressed",String(!on));
     $("dock-shell").setAttribute("aria-pressed",String(on));
     if(on){
-      $("ag-term-stop").disabled=false;
-      $("ag-term-title").textContent=s.agentShell?"Agent · cmd.exe":"cmd.exe";
-      $("dock-pty-note").textContent=s.alive===false ? tr("Shell 已退出，点停止关闭","Shell exited. Stop to close.") :
+      if(s.view==="terminal"){
+        $("ag-term-stop").hidden=false;
+        $("ag-term-stop").disabled=false;
+      }
+      $("ag-term-title").textContent=s.agentShell?"Agent · cmd.exe":(api.meta()?.workspace || "cmd.exe");
+      if(ptyNote) ptyNote.textContent=s.alive===false ? tr("Shell 已退出，点停止关闭","Shell exited. Stop to close.") :
         s.agentShell ? tr("Agent 终端 · 只读，可停止","Agent shell · View or stop") :
         tr("个人终端 · Agent 无权读写","Private shell · Inaccessible to Agent");
     }
@@ -125,31 +160,81 @@ export function bindConsole({state,api,tr,select,visible,safe}) {
     }finally{pending=false;}
   }
   setInterval(poll,180);
-  $("dock-shell").onclick=safe(async()=>{
-    const s=state(),session=sid();
-    if(!session)return;
-    const data=await call(session,"poll") || await call(session,"open");
-    s.agentShell=data.agent;
-    s.alive=data.alive;
-    s.interactive=true;
-    if(s===state())select("terminal");
-  });
-  $("dock-cmd").onclick=()=>{state().interactive=false;select("terminal");};
+  let openSeq = 0;
+  async function openInteractive(silent = false){
+    const s = state(), session = sid();
+    if (!session) return false;
+    const seq = ++openSeq;
+    const stillValid = () =>
+      seq === openSeq &&
+      state() === s &&
+      sid() === session &&
+      (!silent || (s.view === "terminal" && !s.preferCmd && !s.running && !s.agent && api.meta()?.sandbox_mode === "trusted"));
+    try {
+      let data = await call(session, "poll");
+      if (!stillValid()) return false;
+      if (!data) {
+        data = await call(session, "open");
+        if (!stillValid()) return false;
+      }
+      if (!data) return false;
+      s.agentShell = data.agent;
+      s.alive = data.alive;
+      s.interactive = true;
+      s.preferCmd = false;
+      if (state() === s && sid() === session) select("terminal");
+      return true;
+    } catch (e) {
+      if (!silent && stillValid()) throw e;
+      return false;
+    }
+  }
+  $("dock-shell").onclick = safe(() => openInteractive(false));
+  $("dock-cmd").onclick = () => {
+    openSeq++;
+    const s = state();
+    s.interactive = false;
+    s.preferCmd = true;
+    select("terminal");
+  };
   async function close(){
-    const s=state();
-    await call(sid(),"close");
-    s.interactive=s.alive=false;
-    if(s===state()){reset();select("terminal");}
+    const seq = ++openSeq;
+    const s = state(), session = sid();
+    const prev = { interactive: s.interactive, alive: s.alive, preferCmd: s.preferCmd };
+    s.preferCmd = true;
+    try {
+      if (session) await call(session, "close");
+    } catch (e) {
+      if (seq === openSeq && state() === s && sid() === session) {
+        s.interactive = prev.interactive;
+        s.alive = prev.alive;
+        s.preferCmd = prev.preferCmd;
+        paint();
+      }
+      throw e;
+    }
+    if (seq !== openSeq) return;
+    s.interactive = s.alive = false;
+    s.preferCmd = true;
+    if (owner === session) reset();
+    if (state() === s && sid() === session && s.view === "terminal") {
+      select("terminal");
+    }
   }
   function render(){
-    const s=state();
-    wait.hidden=true;
-    delay.value=s.delay||"30";
-    prompt.value=s.prompt||"";
+    const s = state();
+    wait.hidden = true;
+    delay.value = s.delay || "30";
+    prompt.value = s.prompt || "";
     paintTimer();
-    if(s.view!=="terminal" || !s.interactive || owner!==sid())reset();
+    if (s.view !== "terminal" || !s.interactive || owner !== sid()) reset();
+    if (s.view !== "terminal" || s.preferCmd) openSeq++;
+    // Match Windows Terminal: when the session already grants full access, auto-open the workspace shell directly.
+    if (s.view === "terminal" && !s.interactive && !s.preferCmd && !s.running && !s.agent && api.meta()?.sandbox_mode === "trusted" && sid()) {
+      void openInteractive(true);
+    }
     paint();
-    if(s.view==="terminal" && s.interactive)void poll();
+    if (s.view === "terminal" && s.interactive) void poll();
   }
   return {refresh,paint,render,close,clear:()=>widget?.clear()};
 }
