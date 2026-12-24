@@ -264,6 +264,49 @@ export function formatAuthExpiry(expiresAt, nowMs = Date.now(), t = (zh) => zh) 
   return `${t("至", "Until")} ${clock} (${rem})`;
 }
 
+/**
+ * Returns all rows eligible for write authorization (excludes offline,
+ * task-only CLI workers, and CR read-only reviewers; includes pending invites).
+ */
+export function selectAllWritableAuthorizationTargets(rows) {
+  return (Array.isArray(rows) ? rows : []).filter(
+    (r) => r && r.access !== "review" && !(r.memberId != null && (r.online === false || r.taskOnly)),
+  );
+}
+
+/**
+ * Pure descriptor for the reversible project authorization gate toggle.
+ */
+export function buildRequireAuthorizationToggle(currentRequired, t = (zh) => zh) {
+  const required = Boolean(currentRequired);
+  const nextEnabled = !required;
+  return {
+    required,
+    nextEnabled,
+    badgeText: required ? t("强制中", "Enforced") : t("已关闭", "Off"),
+    buttonText: required ? t("关闭权限门禁", "Disable gate") : t("开启权限门禁", "Enable gate"),
+    buttonTitle: required
+      ? t("点击关闭权限门禁，解除强制校验（随时可再次开启）", "Disable host authorization gate (re-enable anytime)")
+      : t("开启后写入与新成员须持有效宿主授权（随时可关闭）", "Require host authorization for writes (toggle off anytime)"),
+    confirmTitle: nextEnabled
+      ? t("开启房间权限门禁？", "Enable project authorization gate?")
+      : t("关闭房间权限门禁？", "Disable project authorization gate?"),
+    confirmBody: nextEnabled
+      ? t(
+        "开启后本房间将强制校验项目授权（含后续新加入成员），当前无有效写许可的活跃任务与文件写锁会立即撤销。\n\n此开关可随时关闭。",
+        "Enforces host project authorization for current and future members in this room; active write tasks and file locks without a valid write grant are revoked immediately.\n\nYou can disable this gate anytime.",
+      )
+      : t(
+        "关闭后本房间将不再强制校验项目授权，同时会清除成员与待兑现邀请的既有临时授权（再次开启需重新授权）；本机操作者权限仍适用。",
+        "Disables mandatory project authorization checks and clears existing temporary grants for members and pending invites (re-enabling will require re-granting). Local operator permissions still apply.",
+      ),
+    confirmOk: nextEnabled ? t("确认开启", "Enable") : t("确认关闭", "Disable"),
+    toastDone: nextEnabled
+      ? t("已开启权限门禁，无写许可的活跃任务与写锁已撤销（可随时关闭）", "Authorization gate enabled; unauthorized write tasks and locks revoked (toggle off anytime)")
+      : t("已关闭权限门禁并清除既有临时授权，本机操作者权限仍适用", "Authorization gate disabled and temporary grants cleared; local operator permissions still apply"),
+  };
+}
+
 function rowKey(row) {
   return row?.memberId != null ? `m:${row.memberId}` : `i:${row?.inviteId || ""}`;
 }
@@ -274,6 +317,7 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
   const empty = $("auth-empty");
   const reqBadge = $("auth-req-badge");
   const reqBtn = $("auth-require-btn");
+  const grantAllWriteBtn = $("auth-grant-all-write");
   const batchBtn = $("auth-batch-btn");
   const notice = $("auth-notice");
   const dialog = $("auth-dialog");
@@ -324,10 +368,15 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
   }
 
   function syncBatchButton() {
-    if (!batchBtn) return;
-    const count = checkedKeys().length;
-    batchBtn.textContent = count ? `${t("批量授权", "Batch grant")} · ${count}` : t("批量授权", "Batch grant");
-    batchBtn.disabled = saving || count === 0;
+    if (batchBtn) {
+      const count = checkedKeys().length;
+      batchBtn.textContent = count ? `${t("批量授权", "Batch grant")} · ${count}` : t("批量授权", "Batch grant");
+      batchBtn.disabled = saving || count === 0;
+    }
+    if (grantAllWriteBtn) {
+      const writableCount = selectAllWritableAuthorizationTargets(currentRows()).length;
+      grantAllWriteBtn.disabled = saving || writableCount === 0;
+    }
   }
 
   function renderImmediate() {
@@ -335,16 +384,16 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
     if (!state) return;
     const rows = currentRows();
     const required = Boolean(state.authorizationRequired);
+    const toggle = buildRequireAuthorizationToggle(required, t);
     if (reqBadge) {
-      reqBadge.textContent = required ? t("强制校验中", "Required") : t("未强制", "Optional");
+      reqBadge.textContent = toggle.badgeText;
       reqBadge.dataset.required = String(required);
     }
     if (reqBtn) {
-      reqBtn.disabled = saving || required;
-      reqBtn.textContent = required ? t("已开启强制", "Enforced") : t("开启强制授权", "Require auth");
-      reqBtn.title = required
-        ? t("本房间已开启强制项目授权（仅可开启）", "Project authorization is enforced for this room (one-way)")
-        : t("开启后所有写入与后续新成员均须持有宿主授权（仅可开启）", "Require host authorization for all writes and future members (one-way)");
+      reqBtn.disabled = saving;
+      reqBtn.setAttribute("aria-pressed", String(required));
+      reqBtn.textContent = toggle.buttonText;
+      reqBtn.title = toggle.buttonTitle;
     }
     const nextSig = JSON.stringify([
       required,
@@ -494,26 +543,30 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
 
   if (reqBtn) {
     reqBtn.onclick = async () => {
-      if (reqBtn.disabled || getState()?.authorizationRequired) return;
-      const ok = await confirm(
-        t(
-          "开启后本房间将持续强制校验项目授权（包含后续新加入成员），并立即停止当前无有效写授权的写任务及写锁。\n\n注意：此开关仅可开启，不可关闭。",
-          "Enforces host project authorization for all current and future members in this room, immediately stopping unauthorized write tasks and releasing locks.\n\nNote: This switch is one-way and cannot be turned off.",
-        ),
-        t("开启房间强制项目授权？", "Require project authorization?"),
-        true,
-        t("确认开启", "Enable"),
-      );
+      if (reqBtn.disabled || saving) return;
+      const toggle = buildRequireAuthorizationToggle(getState()?.authorizationRequired, t);
+      const ok = await confirm(toggle.confirmBody, toggle.confirmTitle, toggle.nextEnabled, toggle.confirmOk);
       if (!ok) return;
       saving = true;
       syncBatchButton();
       try {
-        const done = await act("requireAuthorization", { enabled: true });
-        if (done) toast(t("已开启房间强制项目授权", "Room project authorization is now required"));
+        const done = await act("requireAuthorization", { enabled: toggle.nextEnabled });
+        if (done) toast(toggle.toastDone);
       } finally {
         saving = false;
         update(true);
       }
+    };
+  }
+
+  if (grantAllWriteBtn) {
+    grantAllWriteBtn.onclick = () => {
+      const targets = selectAllWritableAuthorizationTargets(currentRows());
+      if (!targets.length) {
+        toast(t("没有可授写的在线成员或待加入具名邀请。", "No eligible writable agents or pending named invites."));
+        return;
+      }
+      openGrantDialog(targets, true, grantAllWriteBtn, { defaultMode: "write" });
     };
   }
 
@@ -547,7 +600,7 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
     }));
   }
 
-  function openGrantDialog(targets, batch = false, opener = null) {
+  function openGrantDialog(targets, batch = false, opener = null, { defaultMode = null } = {}) {
     const valid = targets.filter((r) => r && !(r.memberId != null && (r.online === false || r.taskOnly)));
     if (!valid.length) {
       toast(t("没有可授权的在线成员或待加入具名邀请。", "No eligible online member or pending named invite."));
@@ -566,7 +619,7 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
     if (modeSel) {
       const writeOpt = modeSel.querySelector('option[value="write"]');
       if (writeOpt) writeOpt.disabled = hasReviewOnly;
-      const initialMode = !hasReviewOnly && valid.length === 1 && valid[0].authorization?.mode === "write"
+      const initialMode = !hasReviewOnly && (defaultMode === "write" || (valid.length === 1 && valid[0].authorization?.mode === "write"))
         ? "write"
         : "read";
       modeSel.value = initialMode;

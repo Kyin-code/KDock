@@ -190,6 +190,84 @@ try {
     });
     await count(0);
     assert.equal(await opener.isVisible(), false, "#ag-approval-open must hide at 0 pending approvals (#32)");
+
+    // V4 Wave 2 (#32 + CR #172): agent://approval-resolved requires non-empty session + id, idempotently clears
+    // parent/child approvals, and delayed failed IPC never overwrites an already-resolved card.
+    await page.evaluate(async () => {
+      await window.ask("0", 31, "workspace_run", { cmd: "echo parent" });
+      await window.ask("1", 32, "workspace_run", { cmd: "echo child-1" });
+      await window.ask("2", 33, "workspace_run", { cmd: "echo child-2" });
+    });
+    await count(3);
+    assert.equal(await opener.isVisible(), true);
+    assert.equal(await cardButtons.count() > 0, true, "Parent session card should show active buttons before resolution");
+    // Missing or empty session MUST be ignored (strict (id, session) match)
+    await page.evaluate(async () => {
+      await window.signal("approval-resolved", { id: 31, allowed: true });
+      await window.signal("approval-resolved", { session: "", id: 31, allowed: true });
+      await window.signal("approval-resolved", { session: "wrong", id: 31, allowed: true });
+    });
+    await count(3);
+    await page.evaluate(async () => {
+      await window.signal("approval-resolved", { session: "1", id: 32, allowed: true });
+      await window.signal("approval-resolved", { session: "1", id: 32, allowed: true }); // duplicate must be idempotent
+    });
+    await count(2);
+    await page.evaluate(async () => {
+      await window.signal("approval-resolved", { session: "2", id: 33, allowed: false });
+      await window.signal("approval-resolved", { session: "0", id: 31, reason: "expired" });
+    });
+    await count(0);
+    assert.equal(await opener.isVisible(), false, "#ag-approval-open must hide after agent://approval-resolved clears all items");
+    assert.equal(await cardButtons.count(), 0, "Resolved parent session card must replace action buttons with status hint");
+
+    // Delayed failed IPC must NOT overwrite already-resolved card or revert badge/buttons.
+    await page.evaluate(async () => {
+      await window.ask("0", 34, "workspace_run", { cmd: "echo late-fail" });
+      window.hold = 34;
+      window.fail = 34;
+      window.resume = null;
+    });
+    await count(1);
+    const lateBtn = page.locator('#ag-chat .agapprove[data-approval-id="34"] .acts button').first();
+    await lateBtn.click();
+    await page.waitForFunction(() => typeof window.resume === "function");
+    await page.evaluate(async () => {
+      await window.signal("approval-resolved", { session: "0", id: 34, reason: "stopped", allowed: false });
+      window.resume();
+    });
+    await count(0);
+    await page.waitForTimeout(60);
+    const lateCardText = await page.locator('#ag-chat .agapprove[data-approval-id="34"] .acts').innerText();
+    assert.match(lateCardText, /已停止|Stopped/, "Late failed IPC must preserve resolved stopped status: " + lateCardText);
+    assert.equal(await page.locator('#ag-chat .agapprove[data-approval-id="34"] .acts button').count(), 0);
+    assert.equal(await opener.isVisible(), false);
+    await page.evaluate(() => { window.hold = null; window.fail = null; window.resume = null; });
+
+    // CR #182 + QA3 #185: approval-resolved(decided) arriving BEFORE invoke({ok:true}) returns must STILL report .ac-ok (0 .ac-stale).
+    await page.evaluate(async () => {
+      await window.ask("1", 35, "workspace_run", { cmd: "echo decided-first" });
+      window.hold = 35;
+      window.resume = null;
+    });
+    await count(1);
+    await opener.click();
+    await dialog.waitFor();
+    await btn("allow-35").click();
+    await btn("confirm").click();
+    await page.waitForFunction(() => typeof window.resume === "function");
+    await page.evaluate(async () => {
+      await window.signal("approval-resolved", { session: "1", id: 35, reason: "decided", allowed: true });
+      window.resume();
+    });
+    await dialog.locator(".ac-ok").waitFor();
+    assert.equal(await dialog.locator(".ac-ok").count(), 1, "decided event before {ok:true} must render .ac-ok");
+    assert.equal(await dialog.locator(".ac-stale").count(), 0, "decided event before {ok:true} must NOT render .ac-stale");
+    await count(0);
+    assert.equal(await opener.isVisible(), false);
+    await btn("close").click();
+    await page.evaluate(() => { window.hold = null; window.resume = null; });
+
     await page.evaluate(() => window.dispatchEvent(new CustomEvent("kdock:show-approvals")));
     await dialog.locator(".ac-empty").waitFor();
     // Synthetic read requests exercise the allow-list. Normal workspace reads

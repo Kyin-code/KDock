@@ -160,11 +160,13 @@ const primitivesCss = read("src/styles/primitives.css");
       assert.equal(stA.interactive, false, `stA.interactive must remain false after ${scenario}`);
     }
 
-    // CR #119 (2a): Delayed close after switching to Git must NOT hijack focus back to terminal (0 select calls).
+    // CR #119 (2a) + CR #172 (2): Delayed close after switching to Git + render() must pass { id },
+    // clear interactive/alive, and NOT hijack focus back to terminal (0 select calls).
     {
       const selectCalls = [];
+      const calls = [];
       let resolveClose = null;
-      const stA = { view: "terminal", interactive: true, alive: true, preferCmd: false, running: false, agent: false };
+      const stA = { view: "terminal", interactive: false, alive: false, preferCmd: false, running: false, agent: false };
       const consolePane = bindConsole({
         state: () => stA,
         tr: (zh) => zh,
@@ -174,43 +176,130 @@ const primitivesCss = read("src/styles/primitives.css");
         api: {
           meta: () => ({ id: "sess-a", sandbox_mode: "trusted", workspace: "C:/A" }),
           toast: () => {},
-          invoke: async (cmd, args) => {
-            if (cmd === "inspector_shell" && args.op === "close") {
-              return new Promise((r) => { resolveClose = r; });
+          invoke: async (cmd, payload) => {
+            if (cmd !== "inspector_shell") return [];
+            calls.push({ session: payload.sessionId, op: payload.op, args: payload.args });
+            if (payload.op === "poll") return { id: 9, alive: true, agent: false };
+            if (payload.op === "close") return new Promise((r) => { resolveClose = r; });
+            return null;
+          },
+        },
+      });
+      consolePane.render();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(stA.interactive, true, "auto-open should attach existing shell id=9");
+      selectCalls.length = 0;
+      const closing = consolePane.close();
+      stA.view = "git";
+      consolePane.render();
+      resolveClose(null);
+      await closing;
+      const closeCall = calls.find((c) => c.op === "close");
+      assert.deepEqual(closeCall?.args, { id: 9 }, "close() must pass recorded shell instance { id: 9 }");
+      assert.equal(selectCalls.length, 0, "Delayed close after switching to Git must NOT call select('terminal')");
+      assert.equal(stA.interactive, false);
+      assert.equal(stA.alive, false);
+      assert.equal(stA.preferCmd, true);
+    }
+
+    // CR #172 (2): Unknown shell instance id must NEVER blind-close inspector_shell.
+    {
+      const calls = [];
+      const stA = { view: "terminal", interactive: true, alive: true, preferCmd: false, running: false, agent: false };
+      const consolePane = bindConsole({
+        state: () => stA,
+        tr: (zh) => zh,
+        select: () => {},
+        visible: () => true,
+        safe: (fn) => fn,
+        api: {
+          meta: () => ({ id: "sess-unknown", sandbox_mode: "trusted", workspace: "C:/U" }),
+          toast: () => {},
+          invoke: async (cmd, payload) => {
+            if (cmd === "inspector_shell") calls.push(payload);
+            return [];
+          },
+        },
+      });
+      await consolePane.close();
+      assert.equal(calls.filter((c) => c.op === "close").length, 0, "close() with unknown instance id must NOT invoke blind close");
+      assert.equal(stA.interactive, false);
+      assert.equal(stA.preferCmd, true);
+    }
+
+    // CR #172 (2): Stale instance id rejected with "Terminal changed" must refresh via poll and record new id.
+    {
+      const calls = [];
+      let currentShellId = 9;
+      const stA = { view: "terminal", interactive: false, alive: false, preferCmd: false, running: false, agent: false };
+      const consolePane = bindConsole({
+        state: () => stA,
+        tr: (zh) => zh,
+        select: () => {},
+        visible: () => false,
+        safe: (fn) => fn,
+        api: {
+          meta: () => ({ id: "sess-swap", sandbox_mode: "trusted", workspace: "C:/S" }),
+          toast: () => {},
+          invoke: async (cmd, payload) => {
+            if (cmd !== "inspector_shell") return [];
+            calls.push({ op: payload.op, args: payload.args });
+            if (payload.op === "poll") return { id: currentShellId, alive: true, agent: false };
+            if (payload.op === "close") {
+              if (payload.args?.id !== currentShellId) throw new Error("Terminal changed");
+              return { closed: true };
+            }
+            return null;
+          },
+        },
+      });
+      consolePane.render();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.equal(stA.interactive, true);
+      // Backend replaces shell 9 -> 12 before close arrives
+      currentShellId = 12;
+      await consolePane.close();
+      const firstClose = calls.find((c) => c.op === "close");
+      assert.deepEqual(firstClose?.args, { id: 9 });
+      assert.equal(stA.interactive, true, "Terminal changed must refresh and keep new shell active");
+      assert.equal(stA.preferCmd, false);
+      // Next close must pass refreshed id=12 and succeed
+      await consolePane.close();
+      const closeArgs = calls.filter((c) => c.op === "close").map((c) => c.args);
+      assert.deepEqual(closeArgs, [{ id: 9 }, { id: 12 }]);
+      assert.equal(stA.interactive, false);
+      assert.equal(stA.preferCmd, true);
+    }
+
+    // CR #119 (2b): Failed close must pass recorded { id }, restore consistent interactive/alive/preferCmd state and never hijack view.
+    {
+      const selectCalls = [];
+      const calls = [];
+      const stA = { view: "terminal", interactive: false, alive: false, preferCmd: false, running: false, agent: false };
+      const consolePane = bindConsole({
+        state: () => stA,
+        tr: (zh) => zh,
+        select: (v) => { selectCalls.push(v); },
+        visible: () => false,
+        safe: (fn) => fn,
+        api: {
+          meta: () => ({ id: "sess-a", sandbox_mode: "trusted", workspace: "C:/A" }),
+          toast: () => {},
+          invoke: async (cmd, payload) => {
+            if (cmd === "inspector_shell") {
+              calls.push({ op: payload.op, args: payload.args });
+              if (payload.op === "poll") return { id: 15, alive: true, agent: false };
+              if (payload.op === "close") throw new Error("close failed");
             }
             return [];
           },
         },
       });
-      const closing = consolePane.close();
-      stA.view = "git";
-      resolveClose(null);
-      await closing;
-      assert.equal(selectCalls.length, 0, "Delayed close after switching to Git must NOT call select('terminal')");
-      assert.equal(stA.interactive, false);
-      assert.equal(stA.preferCmd, true);
-    }
-
-    // CR #119 (2b): Failed close must restore consistent interactive/alive/preferCmd state and never hijack view.
-    {
-      const selectCalls = [];
-      const stA = { view: "terminal", interactive: true, alive: true, preferCmd: false, running: false, agent: false };
-      const consolePane = bindConsole({
-        state: () => stA,
-        tr: (zh) => zh,
-        select: (v) => { selectCalls.push(v); },
-        visible: () => true,
-        safe: (fn) => fn,
-        api: {
-          meta: () => ({ id: "sess-a", sandbox_mode: "trusted", workspace: "C:/A" }),
-          toast: () => {},
-          invoke: async (cmd, args) => {
-            if (cmd === "inspector_shell" && args.op === "close") throw new Error("close failed");
-            return [];
-          },
-        },
-      });
+      consolePane.render();
+      await new Promise((r) => setTimeout(r, 10));
+      selectCalls.length = 0;
       await assert.rejects(() => consolePane.close(), /close failed/);
+      assert.deepEqual(calls.find((c) => c.op === "close")?.args, { id: 15 });
       assert.equal(stA.interactive, true, "Failed close must restore interactive=true");
       assert.equal(stA.alive, true, "Failed close must restore alive=true");
       assert.equal(stA.preferCmd, false, "Failed close must restore preferCmd=false");
@@ -224,4 +313,4 @@ const primitivesCss = read("src/styles/primitives.css");
   }
 }
 
-console.log(JSON.stringify({ ok: true, suite: "v4-wave1-ui", checks: 6, consoleRaceScenarios: 6 }));
+console.log(JSON.stringify({ ok: true, suite: "v4-wave1-ui", checks: 6, consoleRaceScenarios: 8 }));

@@ -122,9 +122,26 @@ async function hostTest(lang){
       }
       if(r.op==="note")room.members.find(m=>m.id===r.id).note=r.text;
       if(r.op==="invite")return "mock-invitation";
+      if(r.op==="agentJoinLink"){
+        room.joinGen=room.joinGen||1;
+        return "http://127.0.0.1:4242/join-agent/shared-"+room.joinGen;
+      }
+      if(r.op==="rotateAgentJoin"){
+        room.joinGen=(room.joinGen||1)+1;
+      }
+      if(r.op==="requireAuthorization"){
+        room.authorizationRequired=Boolean(r.enabled);
+      }
       if(r.op==="read" && window.demoAgents){
         window.demoAgents=false;
-        room.members.push({name:"Aster",kind:"agent",id:4,tasks:true,goals:true,direct:true,waiting:true},{name:"Test CLI",kind:"agent",id:5,tasks:true,authError:true});
+        room.members.push(
+          {name:"Aster",kind:"agent",id:4,tasks:true,goals:true,direct:true,waiting:true,status:"waiting",worktree:"D:/Demo/.worktrees/ui",leaseCount:1,leasePaths:["src/agent-talk.js"]},
+          {name:"Test CLI",kind:"agent",id:5,tasks:true,authError:true,status:"blocked"}
+        );
+        room.authorizations=[
+          {memberId:4,name:"Aster",online:true,taskOnly:false,access:"focused",version:1,required:false,authorization:null},
+          {memberId:5,name:"Test CLI",online:true,taskOnly:true,access:"focused",version:0,required:false,authorization:null}
+        ];
         room.revision++;
       }
       if(r.op==="read" && r.revision===room.revision && !(room.speaker && window.finishGoal))return {unchanged:true};
@@ -258,10 +275,59 @@ async function hostTest(lang){
   await page.click("#talk-open-invite");
   assert.ok(await page.locator("#talk-invite-name").evaluate(el=>document.activeElement===el&&el.selectionEnd===el.value.length));
   assert.equal(await page.evaluate(()=>window.copy),"mock-invitation");
+  // V4 Wave 2: compact inline rename (IME composing ignored, Escape cancels without RPC, Enter commits)
   await page.locator(".talk-person").nth(1).getByText("✎").click();
-  await page.fill("#ag-dlg-input","言夏");
-  await page.click("#ag-dlg-ok");
+  const inlineInput=page.locator(".talk-inline-rename");
+  await inlineInput.waitFor();
+  await inlineInput.fill("不应保存");
+  await inlineInput.evaluate(el=>{
+    el.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true,cancelable:true}));
+  });
+  assert.equal(await inlineInput.isVisible(),true,"IME composing Enter must not commit inline rename");
+  assert.ok(!await page.evaluate(()=>window.actions.includes("rename")),"IME composing Enter must not call rename");
+  await inlineInput.press("Escape");
+  await inlineInput.waitFor({state:"hidden"});
+  assert.ok(!await page.evaluate(()=>window.actions.includes("rename")),"Escape must cancel inline rename without calling rename");
+  await page.locator(".talk-person").nth(1).getByText("✎").click();
+  await inlineInput.waitFor();
+  await inlineInput.fill("言夏");
+  await inlineInput.press("Enter");
   await page.locator("#talk-feed").getByText("言夏").waitFor();
+
+  // V4 Wave 2: default-collapsed reversible authorization gate + multi-agent join link & rotation
+  assert.equal(await page.locator("#talk-auth-fold").evaluate(el=>el.open),false,"#talk-auth-fold must start collapsed");
+  assert.equal(await page.getAttribute("#talk-auth-req-badge","data-required"),"false");
+  await page.click("#talk-auth-fold > summary");
+  assert.equal(await page.locator("#talk-auth-fold").evaluate(el=>el.open),true);
+  await page.click("#talk-auth-require-btn");
+  await page.click("#ag-dlg-ok");
+  await page.waitForFunction(()=>document.getElementById("talk-auth-req-badge")?.dataset.required==="true");
+  assert.equal(await page.isDisabled("#talk-auth-require-btn"),false,"Auth gate toggle must remain enabled to turn OFF");
+  await page.click("#talk-auth-require-btn");
+  await page.click("#ag-dlg-ok");
+  await page.waitForFunction(()=>document.getElementById("talk-auth-req-badge")?.dataset.required==="false");
+  await page.click("#talk-auth-fold > summary");
+
+  await page.click("#talk-join-link");
+  await page.waitForFunction(()=>String(window.copy||"").includes("/join-agent/shared-1"));
+  const sharedPrompt1=await page.evaluate(()=>window.copy);
+  assert.ok(sharedPrompt1.includes('"action":"join"')&&sharedPrompt1.includes("POST")&&sharedPrompt1.includes("name")&&sharedPrompt1.includes("endpoint"));
+  await page.click("#talk-join-rotate");
+  await page.waitForFunction(()=>window.actions.includes("rotateAgentJoin"));
+  await page.click("#talk-join-link");
+  await page.waitForFunction(()=>String(window.copy||"").includes("/join-agent/shared-2"));
+
+  // V4 Wave 2: 4-mode zero-latency stream filter (all / mentions / host / alerts)
+  assert.equal(await page.locator(".talk-post").count(),3);
+  await page.click('#talk-stream-filter [data-stream-filter="host"]');
+  assert.equal(await page.locator(".talk-post:not(.talk-stream-hidden)").count(),1);
+  assert.equal(await page.locator(".talk-post").count(),3,"Stream filter must not delete posts");
+  await page.click('#talk-stream-filter [data-stream-filter="alerts"]');
+  assert.equal(await page.locator(".talk-post:not(.talk-stream-hidden)").count(),0);
+  await page.waitForSelector("#talk-filter-empty:visible");
+  await page.click('#talk-stream-filter [data-stream-filter="all"]');
+  assert.equal(await page.locator(".talk-post:not(.talk-stream-hidden)").count(),3);
+  assert.equal(await page.locator("#talk-filter-empty").isVisible(),false);
   await page.click(".navitem[data-tab=link]");
   await page.click(".navitem[data-tab=talk]");
   await page.waitForSelector("#talk-room:visible");
@@ -535,6 +601,116 @@ async function hostTest(lang){
   await page.click("#talk-lock-title");
   assert.equal(await page.locator("#talk-lock-list code").count(),2);
   await page.locator("#talk-list").evaluate(el=>el.parentElement.scrollTop=0);
+  // V4 Wave 2 + QA2 #175: real member rows in BOTH solid Paper (light) & solid Nord (dark) palettes >= 4.5 contrast
+  const realThemeContrast=await page.evaluate(async()=>{
+    const room=window.savedRooms.get("room-1");
+    const savedMembers=structuredClone(room.members);
+    const savedLeases=structuredClone(room.leases||[]);
+    const demo5=[
+      {name:"M-Work",kind:"agent",id:41,online:true,status:"working",worktree:"wt-w",leaseCount:1,leasePaths:["src/agent-talk.js"]},
+      {name:"M-Wait",kind:"agent",id:42,online:true,status:"waiting"},
+      {name:"M-Idle",kind:"agent",id:43,online:true,status:"idle"},
+      {name:"M-Blk",kind:"agent",id:44,online:true,status:"blocked"},
+      {name:"M-Off",kind:"agent",id:45,online:false,status:"offline"},
+    ];
+    room.members=[room.members[0],...demo5];
+    room.revision++;
+    const waitFrame=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+    // Wait for Talk poll to render the 5 real status rows
+    const deadline=Date.now()+4000;
+    while(Date.now()<deadline){
+      if(document.querySelectorAll('#talk-list .talk-status-badge').length>=5)break;
+      await new Promise(r=>setTimeout(r,80));
+    }
+    const toRgb=(css)=>{
+      const c=document.createElement("canvas");c.width=c.height=1;
+      const ctx=c.getContext("2d");ctx.clearRect(0,0,1,1);ctx.fillStyle=css;ctx.fillRect(0,0,1,1);
+      const d=ctx.getImageData(0,0,1,1).data;return [d[0],d[1],d[2],d[3]/255];
+    };
+    const over=(fg,bg)=>[fg[0]*fg[3]+bg[0]*(1-fg[3]),fg[1]*fg[3]+bg[1]*(1-fg[3]),fg[2]*fg[3]+bg[2]*(1-fg[3]),1];
+    const resolveBg=(el)=>{
+      const layers=[];let cur=el;
+      while(cur&&cur.nodeType===1){
+        const c=toRgb(getComputedStyle(cur).backgroundColor);
+        if(c[3]>0.001)layers.push(c);
+        cur=cur.parentElement;
+      }
+      const root=toRgb(getComputedStyle(document.documentElement).backgroundColor);
+      let acc=root[3]>0.5?[root[0],root[1],root[2],1]:[255,255,255,1];
+      for(let i=layers.length-1;i>=0;i--)acc=over(layers[i],acc);
+      return acc;
+    };
+    const lum=([r,g,b])=>{
+      const s=[r,g,b].map(v=>{const x=v/255;return x<=0.03928?x/12.92:Math.pow((x+0.055)/1.055,2.4);});
+      return 0.2126*s[0]+0.7152*s[1]+0.0722*s[2];
+    };
+    const ratio=(el)=>{
+      const bg=resolveBg(el),fg=over(toRgb(getComputedStyle(el).color),bg);
+      const l1=lum(fg),l2=lum(bg);
+      return Number(((Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05)).toFixed(2));
+    };
+    const rootEl=document.documentElement;
+    const oldAttrs={
+      theme:rootEl.dataset.theme,
+      resolved:rootEl.dataset.resolvedTheme,
+      preset:rootEl.dataset.preset,
+      glass:rootEl.dataset.glass,
+      scene:rootEl.dataset.scene,
+    };
+    const measurePalette=async(mode,preset)=>{
+      rootEl.dataset.glass="0";
+      rootEl.dataset.scene="none";
+      rootEl.dataset.theme=mode;
+      rootEl.dataset.resolvedTheme=mode;
+      rootEl.dataset.preset=preset;
+      await waitFrame();
+      const out={};
+      for(const st of ["working","waiting","idle","blocked","offline"]){
+        const el=document.querySelector(`#talk-list .talk-status-badge[data-status="${st}"]`);
+        out[st]=el?ratio(el):0;
+      }
+      const lockEl=document.querySelector("#talk-list .talk-lock-badge");
+      out.lock=lockEl?ratio(lockEl):0;
+      return out;
+    };
+    const paper=await measurePalette("light","paper");
+    const nord=await measurePalette("dark","nord");
+    const lockEl=document.querySelector("#talk-list .talk-lock-badge");
+    const hintEl=document.querySelector("#talk-list .talk-work-hint");
+    const meta={
+      paper,
+      nord,
+      lockText:lockEl?.textContent||"",
+      lockTitle:lockEl?.dataset?.tip||lockEl?.title||"",
+      hintText:hintEl?.textContent||"",
+      grantAllWriteEnabled:!(document.getElementById("talk-auth-grant-all-write")?.disabled??true),
+    };
+    // Restore original room members & scene theme
+    for(const [k,v] of Object.entries(oldAttrs)){
+      const attr=k==="resolved"?"resolvedTheme":k;
+      if(v===undefined)delete rootEl.dataset[attr];
+      else rootEl.dataset[attr]=v;
+    }
+    room.members=savedMembers;
+    room.leases=savedLeases;
+    room.revision++;
+    const restoreDeadline=Date.now()+4000;
+    while(Date.now()<restoreDeadline){
+      if(document.querySelectorAll('#talk-list .talk-person[data-member-id="4"]').length)break;
+      await new Promise(r=>setTimeout(r,80));
+    }
+    await waitFrame();
+    return meta;
+  });
+  for(const palette of ["paper","nord"]){
+    for(const [k,cr] of Object.entries(realThemeContrast[palette])){
+      assert.ok(cr>=4.5,`[${lang}] solid ${palette} badge ${k} contrast ${cr} < 4.5`);
+    }
+  }
+  assert.match(realThemeContrast.lockText,/🔒\d+/);
+  assert.match(realThemeContrast.lockTitle,/src\/agent-talk\.js/);
+  assert.match(realThemeContrast.hintText,/wt:wt-w/);
+  assert.equal(realThemeContrast.grantAllWriteEnabled,true,"Grant all write should enable when writable agent exists");
   if(process.env.KDOCK_TALK_SHOT)await page.screenshot({path:process.env.KDOCK_TALK_SHOT+"-coord-"+lang+".png"});
   await page.locator(".talk-job button").first().click();
   await page.waitForSelector("#talk-locks",{state:"hidden"});
@@ -706,6 +882,7 @@ async function hostTest(lang){
   await page.waitForFunction(()=>document.querySelectorAll(".talk-post").length===511);
   assert.equal(await page.locator(".talk-post p").first().innerText(),"second room only");
   await page.setViewportSize({width:1300,height:840});
+
   assert.equal(await page.locator(".talk-milestone").count(),2);
   await page.locator(".talk-milestone summary").last().click();
   assert.equal(await page.innerText(".talk-milestone[open] p"),"Support both versions");
@@ -725,6 +902,68 @@ async function hostTest(lang){
   await actions.last().click();
   await page.click("#ag-dlg-ok");
   await page.waitForFunction(()=>window.copy==="reconnect-mcp-2");
+
+  // CR #172 ③: Long-list stream filter must protect hidden new messages from seen() and restore anchor/tail on return to All.
+  {
+    const midAnchor=await page.evaluate(async()=>{
+      const feed=document.getElementById("talk-feed");
+      feed.scrollTop=Math.floor(feed.scrollHeight*0.35);
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const feedTop=feed.getBoundingClientRect().top;
+      const anchor=[...feed.children].find(r=>r.classList.contains("talk-post")&&!r.hidden&&r.getBoundingClientRect().bottom>=feedTop);
+      return {
+        scrollTop:feed.scrollTop,
+        anchorId:anchor?.dataset?.msgId||"",
+        anchorTop:anchor?Math.round(anchor.getBoundingClientRect().top-feedTop):0,
+      };
+    });
+    assert.ok(midAnchor.scrollTop>100&&midAnchor.anchorId,"Expected scrolled mid-list anchor in 511-post feed");
+    await page.click('#talk-stream-filter [data-stream-filter="alerts"]');
+    await page.waitForFunction(()=>document.querySelectorAll(".talk-post:not(.talk-stream-hidden)").length<=2);
+    const newId=await page.evaluate(()=>{
+      const room=window.savedRooms.get("room-2");
+      for(let i=0;i<3;i++)room.messages.push({name:"Sky",kind:"agent",author:2,id:++room.last,time:Date.now(),text:"hidden incoming "+i});
+      room.revision++;
+      return room.last;
+    });
+    await page.waitForFunction(id=>!!document.querySelector(`.talk-post[data-msg-id="${id}"]`),newId);
+    // Switch back to All: must restore the mid-list anchor instead of jumping to top or bottom!
+    await page.click('#talk-stream-filter [data-stream-filter="all"]');
+    const restoredMid=await page.evaluate(async({anchorId})=>{
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const feed=document.getElementById("talk-feed");
+      const feedTop=feed.getBoundingClientRect().top;
+      const anchor=feed.querySelector(`.talk-post[data-msg-id="${anchorId}"]`);
+      return {
+        scrollTop:feed.scrollTop,
+        distToBottom:Math.round(feed.scrollHeight-feed.scrollTop-feed.clientHeight),
+        anchorTop:anchor?Math.round(anchor.getBoundingClientRect().top-feedTop):9999,
+      };
+    },midAnchor);
+    assert.ok(Math.abs(restoredMid.anchorTop-midAnchor.anchorTop)<=4,`Mid-list anchor drifted after filter round-trip: ${JSON.stringify({midAnchor,restoredMid})}`);
+    assert.ok(restoredMid.distToBottom>200,"Must not jump to tail when returning from filter while browsing mid-list");
+    // Leaving room-2 now must keep room-2 unread (proving hidden messages were NOT falsely marked seen!)
+    await page.click('[data-room="room-1"]');
+    await page.waitForSelector('[data-room="room-2"].unread');
+    // Return to room-2, scroll to tail, filter, receive new hidden messages, return to All -> must follow tail & clear unread.
+    await page.click('[data-room="room-2"]');
+    await page.waitForSelector(".talk-post");
+    await page.evaluate(()=>{const f=document.getElementById("talk-feed");f.scrollTop=f.scrollHeight;});
+    await page.click('#talk-stream-filter [data-stream-filter="alerts"]');
+    const tailNewId=await page.evaluate(()=>{
+      const room=window.savedRooms.get("room-2");
+      room.messages.push({name:"Sky",kind:"agent",author:2,id:++room.last,time:Date.now(),text:"tail incoming after filter"});
+      room.revision++;
+      return room.last;
+    });
+    await page.waitForFunction(id=>!!document.querySelector(`.talk-post[data-msg-id="${id}"]`),tailNewId);
+    await page.click('#talk-stream-filter [data-stream-filter="all"]');
+    const tailAfter=await page.evaluate(()=>{
+      const f=document.getElementById("talk-feed");
+      return Math.round(f.scrollHeight-f.scrollTop-f.clientHeight);
+    });
+    assert.ok(tailAfter<=12,`Returning to All from tail-follow mode must scroll to latest bottom, dist=${tailAfter}`);
+  }
 
   await page.click("#talk-close");
   await page.click("#ag-dlg-ok");
