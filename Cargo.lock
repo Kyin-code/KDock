@@ -2282,6 +2282,7 @@ dependencies = [
  "kdock-core",
  "md-5",
  "portable-pty",
+ "regex",
  "rusqlite",
  "rustls",
  "screenshots",
