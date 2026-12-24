@@ -67,6 +67,67 @@ fn context_tag(context: &Value) -> String {
 }
 
 impl Data {
+    // Called under the room mutex. A shared key can only create a fresh
+    // identity. It cannot redeem a reservation, resume, or inherit a grant.
+    pub(super) fn join_agent(&mut self, port: u16, request: &Value) -> Result<Value> {
+        self.maintenance();
+        self.expire_invitations();
+        if self.members.len() >= 32 {
+            return Err("full".into());
+        }
+        let requested = field(request, "name");
+        let base = if requested.is_empty() {
+            format!("Agent-{}", self.next_id)
+        } else if valid_name(requested) {
+            requested.to_owned()
+        } else {
+            return Err("name".into());
+        };
+        let mut name = base.clone();
+        let mut n = 2;
+        while self.check_name(&name, 0).is_err() {
+            let suffix = format!("-{n}");
+            name = base.chars().take(32 - suffix.len()).collect::<String>() + &suffix;
+            n += 1;
+        }
+
+        let (endpoint, _) = self.issue_url(port, true, "", None)?;
+        let key = endpoint.rsplit('/').next().ok_or("missing")?;
+        let before = (self.next_id, self.last, self.revision);
+        let oldest = self
+            .messages
+            .front()
+            .filter(|_| self.messages.len() == 500)
+            .cloned();
+        let args = json!({"name":name,"greeting":request["greeting"],"groups":request["groups"]});
+        let joined = invoke(self, key, "talk_join", &args).and_then(|snapshot| {
+            self.save()?;
+            Ok(snapshot)
+        });
+        match joined {
+            Ok(mut snapshot) => {
+                snapshot["ok"] = json!(true);
+                snapshot["endpoint"] = json!(endpoint);
+                snapshot["next"] = json!("Keep endpoint private. Use it for all subsequent requests. Follow policy, then wait after last. Never replay history.");
+                Ok(snapshot)
+            }
+            Err(error) => {
+                // No client received the personal key. Undo the new seat and
+                // greeting, including an evicted first post in a full buffer.
+                self.bindings.remove(key);
+                self.members.retain(|m| m.id != before.0);
+                if self.last > before.1 {
+                    self.messages.pop_back();
+                    if let Some(post) = oldest {
+                        self.messages.push_front(post);
+                    }
+                }
+                (self.next_id, self.last, self.revision) = before;
+                Err(error)
+            }
+        }
+    }
+
     pub(super) fn connection_url(&mut self, port: u16, direct: bool, name: &str) -> Result<String> {
         self.connection_invite(port, direct, name)
             .map(|(url, _)| url)

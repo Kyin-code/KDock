@@ -156,12 +156,46 @@ pub fn close(id: &str) {
     }
 }
 
+// dispatch holds TERMS from the workspace lookup through shell insertion.
+// Commit the new binding and detach the old instance under that same lock.
+pub(super) fn rebind(
+    id: &str,
+    commit: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    rebind_in(&TERMS, id, commit)
+}
+
+fn rebind_in<T>(
+    terms: &Mutex<HashMap<String, T>>,
+    id: &str,
+    commit: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    let mut all = terms.lock().map_err(|_| "terminal lock")?;
+    if !commit()? {
+        return Ok(false);
+    }
+    let old = all.remove(id);
+    drop(all);
+    drop(old);
+    Ok(true)
+}
+
+fn check_close(current: Option<u64>, requested: Option<&Value>, agent: bool) -> Result<(), String> {
+    if let (false, Some(active), Some(id)) = (agent, current, requested) {
+        if id.as_u64() != Some(active) {
+            return Err("Terminal changed".into());
+        }
+    }
+    Ok(())
+}
+
 fn dispatch(app: &AppHandle, id: &str, op: &str, a: &Value, agent: bool) -> Result<Value, String> {
     let mut all = TERMS.lock().map_err(|_| "terminal lock")?;
     if agent && all.get(id).is_some_and(|t| !t.agent) {
         return Err("User terminal is private".into());
     }
     if op == "close" {
+        check_close(all.get(id).map(|shell| shell.id), a.get("id"), agent)?;
         all.remove(id);
         return Ok(json!({"closed":true}));
     }
@@ -252,6 +286,50 @@ pub async fn inspector_shell(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rebind_retires_inflight_old_shell_and_preserves_default_shell() {
+        let terms = Mutex::new(HashMap::new());
+        let start = std::sync::Barrier::new(2);
+        let committed = std::sync::Barrier::new(2);
+        let (old, closed) = std::sync::mpsc::channel::<()>();
+        let (new, live) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            // An old open has read its path, but has not inserted the shell yet.
+            let mut opening = terms.lock().unwrap();
+            scope.spawn(|| {
+                start.wait();
+                assert!(rebind_in(&terms, "s", || {
+                    let serialized = terms.try_lock().is_err();
+                    committed.wait();
+                    assert!(serialized);
+                    Ok(true)
+                })
+                .unwrap());
+            });
+            start.wait();
+            opening.insert("s".into(), old);
+            drop(opening);
+            // A default open can only insert once the old instance is detached.
+            committed.wait();
+            assert!(terms.lock().unwrap().insert("s".into(), new).is_none());
+        });
+        use std::sync::mpsc::TryRecvError;
+        assert_eq!(closed.try_recv(), Err(TryRecvError::Disconnected));
+        assert!(!rebind_in(&terms, "s", || Ok(false)).unwrap());
+        assert!(rebind_in(&terms, "s", || Err("failed".into())).is_err());
+        assert_eq!(live.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn closing_an_old_instance_cannot_stop_a_new_shell() {
+        assert!(check_close(Some(9), Some(&json!(8)), false).is_err());
+        assert!(check_close(Some(9), Some(&json!("9")), false).is_err());
+        assert!(check_close(Some(9), Some(&json!(9)), false).is_ok());
+        assert!(check_close(None, Some(&json!(8)), false).is_ok());
+        assert!(check_close(Some(9), None, false).is_ok());
+        assert!(check_close(Some(9), Some(&json!(8)), true).is_ok());
+    }
+
     #[test]
     fn bounded_output_and_cursor() {
         let mut r = Ring::default();

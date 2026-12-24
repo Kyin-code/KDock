@@ -87,6 +87,8 @@ struct Data {
     store: Option<storage::Store>,
     topic: String,
     invite: String,
+    // Runtime only. Independent of human invitations and individual bindings.
+    agent_join_key: String,
     members: Vec<Member>,
     groups: Vec<channels::Group>,
     receipts: std::collections::BTreeMap<u64, [u8; 32]>,
@@ -116,6 +118,7 @@ impl Data {
             store: None,
             topic: topic.into(),
             invite: secret()?,
+            agent_join_key: secret()?,
             members: vec![],
             groups: vec![],
             receipts: Default::default(),
@@ -230,7 +233,58 @@ impl Data {
         }
         Ok(())
     }
+    fn rotate_agent_join(&mut self) -> Result<()> {
+        self.agent_join_key = secret()?;
+        self.transient_change();
+        Ok(())
+    }
+
+    fn member_status(&self, m: &Member, leases: &Value, view: &mut Value) {
+        let mut paths: Vec<_> = leases
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|lease| lease["owner"] == m.id)
+            .filter_map(|lease| lease["path"].as_str())
+            .collect();
+        paths.sort_unstable();
+        let mut jobs = self.jobs.iter().filter(|job| job.owner == m.id);
+        let active = jobs.clone().find(|job| job.active());
+        let blocked =
+            active.is_none() && jobs.next_back().is_some_and(|job| job.status == "blocked");
+        let needs_grant = m.kind == "agent"
+            && m.access != "review"
+            && (self.authorization_required || m.authorization.required)
+            && !m.authorization.writable();
+        let status = if !m.online {
+            "offline"
+        } else if m.worker_auth_error || blocked || needs_grant {
+            "blocked"
+        } else if self.speaker == Some(m.id) || active.is_some() || !paths.is_empty() {
+            "working"
+        } else if view["waiting"] == true {
+            "waiting"
+        } else {
+            "idle"
+        };
+        view["status"] = json!(status);
+        view["leaseCount"] = json!(paths.len());
+        view["leasePaths"] = json!(paths);
+        if let Some(job) = active {
+            view["activeTaskStatus"] = json!(job.status);
+        }
+        if let Some(name) = m.authorization.worktree() {
+            view["worktree"] = json!(name);
+        }
+    }
+
     fn view(&self, host: bool, after: u64) -> Value {
+        // Share one lease snapshot so counts and shown paths cannot disagree.
+        let leases = if host {
+            self.leases.view()
+        } else {
+            Value::Null
+        };
         let members: Vec<_> = self
             .members
             .iter()
@@ -241,6 +295,7 @@ impl Data {
                     v["direct"]=json!(b.direct);
                     v["waiting"]=json!(b.waiting);
                 }
+                if host { self.member_status(m, &leases, &mut v); }
                 if host && m.kind=="agent" {
                     v["access"]=json!(m.access);
                     v["canResume"]=json!(self.can_resume(m.id));
@@ -269,7 +324,7 @@ impl Data {
             v["groups"] = self.group_list(1);
             v["removals"] = self.removal_status();
             v["reporter"] = json!(self.reporter);
-            v["leases"] = self.leases.view();
+            v["leases"] = leases;
             v["jobs"] = Value::Array(self.jobs.iter().map(tasks::Job::view).collect());
             v["errors"] = json!(self.errors);
         }
@@ -534,6 +589,13 @@ pub fn agent_talk(
                 .connection_url(room.port, op == "direct", name)
                 .map(Value::String);
         }
+        "agentJoinLink" => {
+            return Ok(json!(format!(
+                "http://127.0.0.1:{}/join-agent/{}",
+                room.port, d.agent_join_key
+            )))
+        }
+        "rotateAgentJoin" => d.rotate_agent_join()?,
         "invite" => {
             return Ok(json!(format!(
                 "http://127.0.0.1:{}/join/{}",
