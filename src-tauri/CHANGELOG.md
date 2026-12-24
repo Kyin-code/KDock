@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.90 -->
+## v0.3.90
+
+### 修复
+
+- Merge V4 Wave 2 Track 2 R3 (Agent Talk overhaul UI, #32 approval-resolved, #31 console id close) into main
+
+### Dependencies
+
+- Update kdock-core to 0.3.90.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.89 -->
 ## v0.3.89
 
