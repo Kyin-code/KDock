@@ -1,0 +1,311 @@
+/* Lazy-loaded styles for #45 Capture / Remote Screen page (zero initial bundle impact). */
+
+/* 1. Eliminate heavy right sidebar so remote/local screen gets full width */
+:is(html[data-tab="capture"], html:has(.workpane[data-work="capture"]:not([hidden]))) .split {
+  grid-template-columns: var(--nav-track) 0px minmax(0, 1fr);
+}
+:is(html[data-tab="capture"], html:has(.workpane[data-work="capture"]:not([hidden]))) :is(.split > .params, #gutter-r) {
+  display: none !important;
+}
+
+.workpane[data-work="capture"] {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-height: 0;
+  overflow: hidden;
+  --cap-card: var(--surface-1);
+  --cap-well: var(--surface-0);
+}
+:root:is([data-glass="1"], [data-scene]:not([data-scene="off"])) .workpane[data-work="capture"] {
+  --cap-card: var(--glass-surface-card, color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent));
+  --cap-well: var(--glass-surface-content, color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent));
+}
+
+/* 2. Streamlined single-row Top Control Bar */
+.workpane[data-work="capture"] .capbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--cap-card);
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.workpane[data-work="capture"] .capbar::-webkit-scrollbar {
+  display: none;
+}
+.workpane[data-work="capture"] .capbar > * {
+  flex: 0 0 auto;
+}
+.workpane[data-work="capture"] .capbar > .grow {
+  flex: 1 1 8px;
+  min-width: 4px;
+}
+.cap-sr-meta {
+  display: none !important;
+}
+.workpane[data-work="capture"] .capbar select,
+.workpane[data-work="capture"] .capbar input[type="text"],
+.workpane[data-work="capture"] .capbar input[type="number"],
+.workpane[data-work="capture"] .capbar input[type="password"],
+.workpane[data-work="capture"] .capbar input:not([type]) {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+.workpane[data-work="capture"] .capbar #cap-src {
+  max-width: 146px;
+}
+.cap-inline-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+.cap-inline-group[hidden] {
+  display: none !important;
+}
+.cap-inline-group #cap-mon {
+  max-width: 185px;
+}
+.cap-inline-group #cap-vnc-host {
+  width: 132px;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+.cap-inline-group #cap-vnc-port {
+  width: 60px;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+.cap-inline-group #cap-vnc-pass {
+  width: 96px;
+}
+.cap-inline-group #cap-rtsp-url,
+.cap-inline-group #cap-rtmp-url,
+.cap-inline-group #cap-h264-url {
+  width: 220px;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+.cap-inline-group #cap-rtsp-tr {
+  width: 84px;
+}
+.cap-inline-group .btn.icon {
+  height: 26px;
+  min-height: 26px;
+  width: 26px;
+  padding: 0;
+}
+.workpane[data-work="capture"] .capbar #cap-start,
+.workpane[data-work="capture"] .capbar #cap-stop {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.workpane[data-work="capture"] .capbar #cap-state {
+  max-width: 15rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+.cap-hist-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 15px;
+  padding: 0 4px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: hsl(var(--foreground) / 0.85);
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 10px;
+}
+.cap-hist-badge:empty {
+  display: none;
+}
+
+/* 3. Collapsible Options Strip */
+.cap-subbar {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--cap-card);
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+}
+.cap-subbar[hidden] {
+  display: none !important;
+}
+.cap-opt-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.cap-opt-item[hidden] {
+  display: none !important;
+}
+.cap-opt-item > label {
+  font-size: 11.5px;
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+}
+.cap-opt-item input.num {
+  width: 58px;
+  height: 25px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+.cap-opt-item select {
+  height: 25px;
+  font-size: 12px;
+}
+.cap-subbar-tip {
+  margin-left: auto;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+}
+
+/* 4. SSH-Style Saved Connection History Drawer */
+.cap-hist-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--cap-card);
+  flex: 0 0 auto;
+  max-height: min(34cqh, 210px);
+  overflow: hidden;
+}
+.cap-hist-panel[hidden] {
+  display: none !important;
+}
+.cap-hist-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.cap-hist-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: hsl(var(--foreground));
+}
+.cap-hist-head #cap-hist-alias {
+  width: 170px;
+  height: 25px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  border-radius: 6px;
+}
+.cap-hist-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: 6px;
+  overflow: auto;
+  padding-right: 2px;
+}
+.cap-hist-empty {
+  grid-column: 1 / -1;
+  padding: 10px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+}
+.cap-hist-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--cap-well);
+  min-width: 0;
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.cap-hist-card:hover {
+  border-color: hsl(var(--primary) / 0.55);
+  background: color-mix(in srgb, hsl(var(--primary)) 7%, var(--cap-well));
+}
+.cap-hist-proto {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, hsl(var(--primary)) 15%, var(--surface-2));
+  color: hsl(var(--foreground));
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  flex: 0 0 auto;
+}
+.cap-hist-info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.cap-hist-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: hsl(var(--foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cap-hist-ep {
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cap-hist-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.cap-hist-acts .btn.tiny {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+
+/* 5. Main Stage & Fullscreen */
+.workpane[data-work="capture"] #cap-view {
+  flex: 1 1 0;
+  min-height: 120px;
+  background: var(--cap-well);
+}
+.workpane[data-work="capture"] #cap-view:has(> img:not([hidden])) {
+  background: #000;
+}
+html[data-fs="1"] .cap-subbar,
+html[data-fs="1"] .cap-hist-panel {
+  display: none !important;
+}

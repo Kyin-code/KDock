@@ -2,6 +2,18 @@
  * 示波器页：SCPI（Rigol DS1000Z 等）懒加载模块，首次进入示波器页时初始化。
  */
 
+if (typeof document !== "undefined" && document.head && !document.head.querySelector('link[data-kdock-style="scope-page"]')) {
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.setAttribute("data-kdock-style", "scope-page");
+  link.href = new URL("./styles/scope-page.css", import.meta.url).href;
+  document.head.appendChild(link);
+}
+
+const isScopeEn = () =>
+  typeof document !== "undefined" && document.documentElement?.dataset?.lang === "en";
+const pickScope = (zh, enText) => (isScopeEn() ? enText : zh);
+
 /**
  * Pure generation, serialized connection queue, busy-token & view-switch guard for Scope async I/O:
  * - Bumping generation on manual disconnect invalidates in-flight reads,
@@ -275,9 +287,16 @@ export function createScopePage({
     const box = $("sc-channels");
     if (!box) return;
     box.innerHTML = "";
+    const chBadge = $("sc-dock-ch-badge");
     if (!scInfo) {
       box.innerHTML = '<p class="hint">' + en("连上之后这里会列出通道。") + "</p>";
+      if (chBadge) chBadge.textContent = "0";
       return;
+    }
+    if (chBadge) {
+      const list = Array.isArray(scInfo.channels) ? scInfo.channels : [];
+      const active = list.filter((c) => c.display).length;
+      chBadge.textContent = list.length ? `${active}/${list.length}` : "0";
     }
     for (const c of scInfo.channels) {
       const card = document.createElement("div");
@@ -777,10 +796,321 @@ export function createScopePage({
     scRenderChannels();
   }
 
+  let scopeDockApi = null;
+  let syncScopeDockLabels = () => {};
+
+  function mountScopeWorkbench() {
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return;
+    const work = document.querySelector('.workpane[data-work="scope"]');
+    const toolbar = work?.querySelector(".scopetoolbar");
+    const param = document.querySelector('.parampane[data-param="scope"]');
+    if (!work || !toolbar || !param || param.dataset.scDockMounted === "1") return;
+    param.dataset.scDockMounted = "1";
+
+    // 1. Move compact connection controls into the top toolbar so right sidebar is eliminated
+    const connGroup = document.createElement("div");
+    connGroup.className = "sc-conn-group";
+    const hostEl = $("sc-host");
+    const portEl = $("sc-port");
+    const openEl = $("sc-open");
+    const closeEl = $("sc-close");
+    const stateEl = $("sc-state");
+    const modelEl = $("sc-model");
+    if (hostEl) {
+      hostEl.placeholder = "192.168.1.100";
+      connGroup.appendChild(hostEl);
+    }
+    if (portEl) connGroup.appendChild(portEl);
+    if (openEl) {
+      openEl.classList.add("small");
+      connGroup.appendChild(openEl);
+    }
+    if (closeEl) {
+      closeEl.classList.add("small");
+      connGroup.appendChild(closeEl);
+    }
+    if (stateEl) connGroup.appendChild(stateEl);
+    const sep = document.createElement("span");
+    sep.className = "sep";
+    toolbar.insertBefore(sep, toolbar.firstChild);
+    if (modelEl) toolbar.insertBefore(modelEl, sep);
+    toolbar.insertBefore(connGroup, toolbar.firstChild);
+
+    // 2. Capture existing controls from parampane before mounting bottom collapsible dock
+    const channelsEl = $("sc-channels");
+    const infoEl = $("sc-info");
+    const measDetailsEl = param.querySelector("details:has(#sc-meas)") || $("sc-meas")?.closest("details");
+    const measChEl = $("sc-meas-ch");
+    const measOutEl = $("sc-meas-out");
+    const tbEl = $("sc-tb");
+    const tbApplyEl = $("sc-tb-apply");
+    const trigSrcEl = $("sc-trig-src");
+    const trigLevEl = $("sc-trig-lev");
+    const trigApplyEl = $("sc-trig-apply");
+    const idnEl = $("sc-idn");
+    const cmdEl = $("sc-cmd");
+    const sendEl = $("sc-send");
+    const logEl = $("sc-log");
+
+    // 3. Build Bottom Collapsible Tabbed Dock (reusing createBottomDock)
+    const bar = document.createElement("div");
+    bar.className = "sc-dock-bar";
+    bar.setAttribute("role", "tablist");
+
+    const tabsMeta = [
+      { id: "channels", zh: "通道", enText: "Channels", badgeId: "sc-dock-ch-badge", badgeText: "0" },
+      { id: "trig", zh: "时基与触发", enText: "Timebase & Trigger" },
+      { id: "measure", zh: "测量与状态", enText: "Measure & Info" },
+      { id: "scpi", zh: "SCPI 控制台", enText: "SCPI Console" },
+    ];
+    const tabBtns = new Map();
+    const tabLabels = new Map();
+    for (const meta of tabsMeta) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "sc-dock-tab";
+      btn.setAttribute("role", "tab");
+      btn.dataset.scTab = meta.id;
+      const txt = document.createElement("span");
+      txt.textContent = pickScope(meta.zh, meta.enText);
+      btn.appendChild(txt);
+      tabLabels.set(meta.id, { el: txt, zh: meta.zh, enText: meta.enText });
+      if (meta.badgeId) {
+        const badge = document.createElement("span");
+        badge.id = meta.badgeId;
+        badge.className = "sc-dock-badge";
+        badge.textContent = meta.badgeText || "";
+        btn.appendChild(badge);
+      }
+      tabBtns.set(meta.id, btn);
+      bar.appendChild(btn);
+    }
+
+    const barSpacer = document.createElement("span");
+    barSpacer.className = "grow";
+    bar.appendChild(barSpacer);
+
+    if (measDetailsEl) {
+      measDetailsEl.classList.add("sc-quick-meas");
+      const summaryEl = measDetailsEl.querySelector(":scope > summary");
+      if (summaryEl) measDetailsEl.replaceChildren(summaryEl);
+      bar.appendChild(measDetailsEl);
+    }
+
+    const toggleBtn = document.createElement("button");
+    toggleBtn.type = "button";
+    toggleBtn.className = "btn small sc-dock-toggle";
+    bar.appendChild(toggleBtn);
+
+    const body = document.createElement("div");
+    body.className = "sc-dock-body";
+
+    const panels = new Map();
+    const makePanel = (id) => {
+      const el = document.createElement("div");
+      el.className = "sc-dock-panel";
+      el.id = `sc-dock-panel-${id}`;
+      el.setAttribute("role", "tabpanel");
+      el.hidden = true;
+      panels.set(id, el);
+      body.appendChild(el);
+      return el;
+    };
+
+    // Panel: Channels
+    const chPanel = makePanel("channels");
+    if (channelsEl) chPanel.appendChild(channelsEl);
+
+    // Panel: Timebase & Trigger
+    const trigPanel = makePanel("trig");
+    const trigGrid = document.createElement("div");
+    trigGrid.className = "sc-trig-grid";
+    const mkGroup = (zh, enText, ...nodes) => {
+      const g = document.createElement("div");
+      g.className = "sc-trig-item";
+      const lb = document.createElement("span");
+      lb.className = "lb";
+      lb.textContent = pickScope(zh, enText);
+      g.appendChild(lb);
+      for (const n of nodes) if (n) g.appendChild(n);
+      trigGrid.appendChild(g);
+      return lb;
+    };
+    const lbTb = mkGroup("时基", "Timebase", tbEl, tbApplyEl);
+    const lbSrc = mkGroup("触发源", "Trigger", trigSrcEl);
+    const lbLev = mkGroup("电平 V", "Level V", trigLevEl, trigApplyEl);
+    if (idnEl) trigGrid.appendChild(idnEl);
+    trigPanel.appendChild(trigGrid);
+
+    // Panel: Measure & Instrument Info
+    const measPanel = makePanel("measure");
+    const measGrid = document.createElement("div");
+    measGrid.className = "sc-meas-grid";
+    const measCard = document.createElement("div");
+    measCard.className = "sc-meas-card";
+    const measHead = document.createElement("div");
+    measHead.className = "sc-meas-head";
+    const measTitle = document.createElement("b");
+    measTitle.textContent = pickScope("自动测量", "Auto Measure");
+    const measGrow = document.createElement("span");
+    measGrow.className = "grow";
+    measHead.appendChild(measTitle);
+    if (measChEl) measHead.appendChild(measChEl);
+    measHead.appendChild(measGrow);
+    measCard.appendChild(measHead);
+    if (measOutEl) measCard.appendChild(measOutEl);
+
+    const infoCard = document.createElement("div");
+    infoCard.className = "sc-meas-card";
+    const infoHead = document.createElement("div");
+    infoHead.className = "sc-meas-head";
+    const infoTitle = document.createElement("b");
+    infoTitle.textContent = pickScope("设备状态", "Instrument Status");
+    infoHead.appendChild(infoTitle);
+    infoCard.appendChild(infoHead);
+    if (infoEl) infoCard.appendChild(infoEl);
+
+    measGrid.append(measCard, infoCard);
+    measPanel.appendChild(measGrid);
+
+    // Panel: SCPI Console
+    const scpiPanel = makePanel("scpi");
+    const scpiGrid = document.createElement("div");
+    scpiGrid.className = "sc-scpi-grid";
+    const scpiForm = document.createElement("div");
+    scpiForm.className = "sc-scpi-form";
+    if (cmdEl) scpiForm.appendChild(cmdEl);
+    const scpiBtns = document.createElement("div");
+    scpiBtns.className = "trow";
+    if (sendEl) {
+      sendEl.classList.add("small");
+      scpiBtns.appendChild(sendEl);
+    }
+    scpiForm.appendChild(scpiBtns);
+    scpiGrid.appendChild(scpiForm);
+    if (logEl) scpiGrid.appendChild(logEl);
+    scpiPanel.appendChild(scpiGrid);
+
+    param.replaceChildren(bar, body);
+
+    let activeTab = "channels";
+    let collapsed = true;
+    let bottomDock = null;
+    let userTouchedDock = false;
+
+    const scheduleResize = () => {
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => scResizePlot());
+      } else {
+        scResizePlot();
+      }
+      setTimeout(() => { if (scPaneVisible()) scResizePlot(); }, 220);
+    };
+
+    const applyDockUi = ({ animate = false } = {}) => {
+      param.classList.toggle("sc-dock-collapsed", collapsed);
+      toggleBtn.textContent = collapsed ? pickScope("展开 ▴", "Expand ▴") : pickScope("收起 ▾", "Collapse ▾");
+      toggleBtn.setAttribute("aria-expanded", String(!collapsed));
+      for (const [id, btn] of tabBtns) {
+        btn.setAttribute("aria-selected", String(!collapsed && activeTab === id));
+      }
+      for (const [id, panel] of panels) {
+        panel.hidden = collapsed || activeTab !== id;
+      }
+      if (bottomDock) {
+        if (!collapsed) {
+          bottomDock.openPanel(activeTab, { panelId: activeTab });
+        } else {
+          bottomDock.setCollapsed(true, { animate });
+        }
+      } else {
+        body.hidden = collapsed;
+      }
+      scheduleResize();
+    };
+
+    for (const [id, btn] of tabBtns) {
+      btn.onclick = () => {
+        userTouchedDock = true;
+        if (!collapsed && activeTab === id) {
+          collapsed = true;
+        } else {
+          activeTab = id;
+          collapsed = false;
+        }
+        applyDockUi({ animate: true });
+      };
+    }
+    toggleBtn.onclick = () => {
+      userTouchedDock = true;
+      collapsed = !collapsed;
+      applyDockUi({ animate: true });
+    };
+
+    syncScopeDockLabels = () => {
+      bar.setAttribute("aria-label", pickScope("示波器面板", "Scope panels"));
+      for (const item of tabLabels.values()) item.el.textContent = pickScope(item.zh, item.enText);
+      lbTb.textContent = pickScope("时基", "Timebase");
+      lbSrc.textContent = pickScope("触发源", "Trigger");
+      lbLev.textContent = pickScope("电平 V", "Level V");
+      measTitle.textContent = pickScope("自动测量", "Auto Measure");
+      infoTitle.textContent = pickScope("设备状态", "Instrument Status");
+      toggleBtn.textContent = collapsed ? pickScope("展开 ▴", "Expand ▴") : pickScope("收起 ▾", "Collapse ▾");
+    };
+
+    syncScopeDockLabels();
+    applyDockUi({ animate: false });
+
+    // Lazily wire shared createBottomDock primitive to keep initial bundle delta minimal
+    void import("./workbench-dock.js").then(({ createBottomDock, createPanelRegistry }) => {
+      const registry = createPanelRegistry();
+      for (const meta of tabsMeta) {
+        registry.register(meta.id, {
+          label: meta.enText,
+          defaultSlot: "bottom",
+          mount() {
+            for (const [pid, pEl] of panels) pEl.hidden = pid !== meta.id;
+          },
+        });
+      }
+      bottomDock = createBottomDock({
+        id: "scope",
+        registry,
+        storageKey: "kdock_scope_dock_v5",
+        defaultCollapsed: true,
+        defaultRatio: 0.28,
+      });
+      bottomDock.bindBody(body);
+      if (!userTouchedDock) {
+        const saved = bottomDock.getState();
+        if (saved.activeId && panels.has(saved.activeId)) activeTab = saved.activeId;
+        collapsed = saved.collapsed;
+      }
+      applyDockUi({ animate: false });
+    }).catch(() => {});
+
+    scopeDockApi = {
+      openTab(id) {
+        if (!panels.has(id)) return;
+        userTouchedDock = true;
+        activeTab = id;
+        collapsed = false;
+        applyDockUi({ animate: false });
+      },
+      setCollapsed(next) {
+        userTouchedDock = true;
+        collapsed = Boolean(next);
+        applyDockUi({ animate: false });
+      },
+    };
+  }
+
+  mountScopeWorkbench();
   bindScope();
   window.addEventListener("resize", () => { if (scPaneVisible()) scResizePlot(); });
   if (typeof MutationObserver !== "undefined") {
     const scThemeObserver = new MutationObserver(() => {
+      syncScopeDockLabels();
       const nextSig = readScopeAxisColors().sig;
       if (nextSig === scLastThemeSig) return;
       if (scPlot && scView === "wave" && scPaneVisible()) {
@@ -791,14 +1121,21 @@ export function createScopePage({
     });
     scThemeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "data-resolved-theme", "data-preset", "data-accent", "data-glass", "data-scene", "style"],
+      attributeFilter: ["data-theme", "data-resolved-theme", "data-preset", "data-accent", "data-glass", "data-scene", "data-lang", "style"],
     });
   }
 
   return {
     onShow() {
+      syncScopeDockLabels();
       scSetView(scView);
     },
     resizePlot: scResizePlot,
+    openDockTab(id) {
+      scopeDockApi?.openTab(id);
+    },
+    setDockCollapsed(next) {
+      scopeDockApi?.setCollapsed(next);
+    },
   };
 }

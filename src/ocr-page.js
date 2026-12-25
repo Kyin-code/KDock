@@ -1,7 +1,202 @@
 // Read-only OCR uses the native recognizer. Only explicit result actions leave this page.
+if (typeof document !== "undefined" && document.head) {
+  void import("./styles/ocr-page.css");
+}
+
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const formats = new Map([["image/png","png"],["image/jpeg","jpg"],["image/jpg","jpg"],
   ["image/gif","gif"],["image/webp","webp"],["image/bmp","bmp"]]);
+
+export function base64PngToBlob(dataBase64) {
+  const b64 = String(dataBase64 ?? "").trim();
+  if (!b64.length || b64.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 || b64.length % 4 ||
+      /[^A-Za-z0-9+/=]/.test(b64) || /=/.test(b64.slice(0, -2)) || (/=.$/.test(b64) && !b64.endsWith("=="))) {
+    throw Error("Invalid clipboard image data");
+  }
+  const expected = b64.length * 3 / 4 - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
+  if (expected < 1 || expected > MAX_IMAGE_BYTES) throw Error("Invalid clipboard image size");
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: "image/png" });
+}
+
+function isEditableElement(target) {
+  if (!target || typeof target !== "object") return false;
+  const tag = String(target.tagName || "").toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || Boolean(target.isContentEditable);
+}
+
+function extractNativeImageFile(clipboardData) {
+  if (!clipboardData) return null;
+  const files = Array.from(clipboardData.files || []);
+  const direct = files.find((f) => f && String(f.type || "").startsWith("image/"));
+  if (direct) return direct;
+  const items = Array.from(clipboardData.items || []);
+  for (const item of items) {
+    if (item && item.kind === "file" && String(item.type || "").startsWith("image/") && typeof item.getAsFile === "function") {
+      const f = item.getAsFile();
+      if (f) return f;
+    }
+  }
+  return null;
+}
+
+function hasClipboardPlainText(clipboardData) {
+  if (!clipboardData) return false;
+  try {
+    if (typeof clipboardData.getData === "function" && clipboardData.getData("text/plain")) return true;
+  } catch (_) {}
+  const types = Array.from(clipboardData.types || []);
+  return types.includes("text/plain");
+}
+
+/**
+ * Coordinates OCR clipboard pasting (REQ-20):
+ * - Prefers WebView2 native `paste` image files when present.
+ * - Falls back to `ocr_clipboard_image({ requestId })` on empty `paste`, suppressed `Ctrl+V` keydown,
+ *   or explicit Paste Image toolbar click.
+ * - Enforces single-consume `requestId` deduplication, re-entrancy lock, and active-page isolation
+ *   (no double-trigger, no cross-page consumption).
+ */
+export function createOcrClipboardController({
+  invoke,
+  isPageActive = () => true,
+  onNativeFile = () => {},
+  onBase64Image = () => {},
+  onEmpty = () => {},
+  onError = () => {},
+  makeRequestId,
+  fallbackDelayMs = 40,
+} = {}) {
+  let disposed = false;
+  let seq = 0;
+  let pasteEpoch = 0;
+  let inFlight = false;
+  let activeRequestId = "";
+  let fallbackTimer = null;
+  const consumedIds = new Set();
+
+  const nextId = () => {
+    const raw = typeof makeRequestId === "function"
+      ? String(makeRequestId(++seq) ?? "").trim()
+      : `ocr-paste-${++seq}-${Date.now()}`;
+    return raw.slice(0, 128);
+  };
+
+  const clearFallbackTimer = () => {
+    if (fallbackTimer != null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
+
+  const invalidate = () => {
+    pasteEpoch += 1;
+    clearFallbackTimer();
+    inFlight = false;
+    activeRequestId = "";
+    return pasteEpoch;
+  };
+
+  const recordConsumed = (id) => {
+    consumedIds.add(id);
+    if (consumedIds.size > 64) {
+      const oldest = consumedIds.values().next().value;
+      if (oldest !== undefined) consumedIds.delete(oldest);
+    }
+  };
+
+  async function pasteFromBackend(trigger = "button") {
+    clearFallbackTimer();
+    if (disposed || inFlight || !isPageActive()) {
+      return { status: "ignored", trigger };
+    }
+    const requestId = nextId();
+    if (!requestId || consumedIds.has(requestId)) {
+      return { status: "duplicate", trigger, requestId };
+    }
+    const myEpoch = ++pasteEpoch;
+    inFlight = true;
+    activeRequestId = requestId;
+    try {
+      const res = await invoke("ocr_clipboard_image", { requestId });
+      if (disposed || myEpoch !== pasteEpoch) {
+        return { status: "stale", trigger, requestId };
+      }
+      if (!isPageActive()) {
+        return { status: "inactive", trigger, requestId };
+      }
+      const respId = res && res.requestId != null ? String(res.requestId) : requestId;
+      if (respId !== requestId || consumedIds.has(requestId)) {
+        return { status: "stale", trigger, requestId };
+      }
+      recordConsumed(requestId);
+      if (!res || !res.dataBase64) {
+        onEmpty(trigger, requestId);
+        return { status: "empty", trigger, requestId };
+      }
+      await onBase64Image(res.dataBase64, requestId);
+      return { status: "loaded", trigger, requestId };
+    } catch (error) {
+      if (!disposed && myEpoch === pasteEpoch && isPageActive()) onError(error);
+      return { status: "error", trigger, requestId, error };
+    } finally {
+      if (activeRequestId === requestId) {
+        inFlight = false;
+        activeRequestId = "";
+      }
+    }
+  }
+
+  function handlePaste(event) {
+    if (disposed || event?.defaultPrevented || !isPageActive()) return "ignored";
+    clearFallbackTimer();
+    const file = extractNativeImageFile(event?.clipboardData);
+    if (file) {
+      // Native paste supersedes any scheduled keydown fallback or in-flight backend clipboard read.
+      invalidate();
+      event?.preventDefault?.();
+      void onNativeFile(file);
+      return "native";
+    }
+    if (isEditableElement(event?.target) && hasClipboardPlainText(event?.clipboardData)) {
+      return "text-passthrough";
+    }
+    event?.preventDefault?.();
+    void pasteFromBackend("paste");
+    return "backend";
+  }
+
+  function handleKeydown(event) {
+    if (disposed || event?.defaultPrevented || event?.repeat || !isPageActive()) return "ignored";
+    const key = String(event?.key || "").toLowerCase();
+    if (!(event?.ctrlKey || event?.metaKey) || event?.altKey || event?.shiftKey || key !== "v") {
+      return "ignored";
+    }
+    if (isEditableElement(event?.target)) return "editable";
+    clearFallbackTimer();
+    const scheduledEpoch = pasteEpoch;
+    fallbackTimer = setTimeout(() => {
+      fallbackTimer = null;
+      if (!disposed && scheduledEpoch === pasteEpoch && isPageActive()) void pasteFromBackend("keydown");
+    }, fallbackDelayMs);
+    return "scheduled";
+  }
+
+  return {
+    handlePaste,
+    handleKeydown,
+    pasteFromBackend,
+    invalidate,
+    isBusy: () => inFlight,
+    hasConsumed: (id) => consumedIds.has(id),
+    destroy() {
+      disposed = true;
+      invalidate();
+    },
+  };
+}
 
 export function imageDataUrl(info) {
   const {mime,b64,size} = info || {};
@@ -101,6 +296,30 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
       filters:[{name:"Images",extensions:["png","jpg","jpeg","gif","webp","bmp"]}]});
     if (selected && !disposed) await load(typeof selected === "string" || selected instanceof Blob ? selected : selected.path);
   });
+  const isPageActive = () => {
+    if (disposed || !page.getClientRects().length) return false;
+    if (typeof page.closest === "function" && page.closest("[hidden]")) return false;
+    const docTab = document.documentElement?.dataset?.tab;
+    if (docTab && docTab !== "ocr") return false;
+    if (document.querySelector(".kdmodal, .modal:not([hidden])")) return false;
+    return true;
+  };
+  const clipCtrl = createOcrClipboardController({
+    invoke,
+    isPageActive,
+    onNativeFile: (file) => void load(file, { fromClipboard: true }),
+    onBase64Image: async (b64) => {
+      const blob = base64PngToBlob(b64);
+      await load(blob, { fromClipboard: true });
+    },
+    onEmpty: () => {
+      setStatus({kind:"raw",text:t("剪贴板中没有图片","No image found in clipboard")});
+      toast(status.textContent);
+    },
+    onError: (error) => fail(error),
+  });
+  const pasteBtn = button("粘贴图片","Paste image",() => clipCtrl.pasteFromBackend("button"));
+  pasteBtn.setAttribute("data-ocr-paste","1");
   const run = button("识别文字","Recognize",async () => {
     if (busy || !source) return;
     const id = ++revision;
@@ -141,8 +360,9 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
     send.disabled = clipboard.disabled || !sendToAgent;
     page.setAttribute("aria-busy",String(busy));
   }
-  function reset() {
+  function reset({ invalidatePaste = true } = {}) {
     revision++;
+    if (invalidatePaste) clipCtrl.invalidate();
     source = null;
     busy = false;
     if (url) URL.revokeObjectURL(url);
@@ -154,9 +374,9 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
     setStatus({kind:"none"});
     update();
   }
-  async function load(file) {
+  async function load(file, { fromClipboard = false } = {}) {
     if (!file || disposed) return;
-    reset();
+    reset({ invalidatePaste: !fromClipboard });
     const id = revision;
     try {
       let src;
@@ -182,18 +402,24 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
       fail(error);
     }
   }
-  const paste = event => {
-    if (event.defaultPrevented || !page.getClientRects().length ||
-        document.querySelector(".kdmodal, .modal:not([hidden])")) return;
-    const file = Array.from(event.clipboardData?.files || []).find(f => f.type.startsWith("image/"));
-    if (file) { event.preventDefault(); void load(file); }
-  };
+  const paste = event => { clipCtrl.handlePaste(event); };
+  const keydown = event => { clipCtrl.handleKeydown(event); };
   picker.onchange = () => load(picker.files?.[0]);
   drop.ondragover = e => e.preventDefault();
   drop.ondrop = e => { e.preventDefault(); void load(e.dataTransfer?.files?.[0]); };
   document.addEventListener("paste",paste);
+  document.addEventListener("keydown",keydown);
+  let tabObserver = null;
+  if (typeof MutationObserver !== "undefined" && document.documentElement) {
+    tabObserver = new MutationObserver(() => {
+      const docTab = document.documentElement?.dataset?.tab;
+      if (docTab && docTab !== "ocr") clipCtrl.invalidate();
+    });
+    tabObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-tab"] });
+  }
   text.oninput = update;
-  bar.append(choose,picker,lang,run,clear,clipboard,save,send);
+  const spacer = node("span","ocr-toolbar-spacer");
+  bar.append(choose,pasteBtn,picker,lang,run,spacer,clipboard,save,send,clear);
   drop.append(image,hint);
   result.append(text);
   body.append(drop,result);
@@ -208,9 +434,13 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
   }
   onLangChange();
   update();
-  return {load, onShow:onLangChange, onLangChange, destroy() {
+  return {load, pasteFromClipboard:() => clipCtrl.pasteFromBackend("button"), onShow:onLangChange, onLangChange, destroy() {
     disposed = true;
+    tabObserver?.disconnect();
+    tabObserver = null;
+    clipCtrl.destroy();
     document.removeEventListener("paste",paste);
+    document.removeEventListener("keydown",keydown);
     reset();
     page.remove();
   }};
