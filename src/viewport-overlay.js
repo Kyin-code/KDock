@@ -62,6 +62,48 @@ export function computeOverlayRect({
   const naturalW = Math.max(80, Math.ceil(Number(overlaySize?.width) || 220));
   const naturalH = Math.max(40, Math.ceil(Number(overlaySize?.height) || 180));
   const effW = Math.min(naturalW, maxWidth);
+  const totalAvail = Math.max(80, safeBottom - safeTop);
+
+  // Horizontal side placement ("left" | "right"), e.g. agent rail preview flyout.
+  if (preferredSide === "left" || preferredSide === "right") {
+    const availLeft = Math.max(0, Math.floor(aLeft - gap - margin));
+    const availRight = Math.max(0, Math.floor(vw - margin - (aRight + gap)));
+    let side = preferredSide;
+    let flipped = false;
+    if (side === "left" && effW > availLeft && availRight > availLeft) {
+      side = "right";
+      flipped = true;
+    } else if (side === "right" && effW > availRight && availLeft > availRight) {
+      side = "left";
+      flipped = true;
+    }
+    const availW = side === "left" ? availLeft : availRight;
+    const clampedW = Math.min(effW, Math.max(120, availW >= 120 ? availW : maxWidth));
+    let left = side === "left"
+      ? Math.floor(aLeft - gap - clampedW)
+      : Math.ceil(aRight + gap);
+    left = Math.max(margin, Math.min(left, Math.max(margin, vw - margin - clampedW)));
+
+    const maxHeight = totalAvail;
+    const effH = Math.min(naturalH, maxHeight);
+    let top;
+    if (preferredAlign === "center") top = Math.round((aTop + aBottom - effH) / 2);
+    else if (preferredAlign === "end") top = Math.floor(aBottom - effH);
+    else top = Math.floor(aTop);
+    top = Math.max(safeTop, Math.min(top, Math.max(safeTop, safeBottom - effH)));
+
+    return {
+      top,
+      left,
+      maxHeight,
+      maxWidth: clampedW,
+      width: clampedW,
+      height: effH,
+      side,
+      flipped,
+      scrollable: naturalH > maxHeight,
+    };
+  }
 
   const availAbove = Math.max(0, Math.floor(aTop - gap - safeTop));
   const belowStart = Math.max(safeTop, Math.ceil(aBottom + gap));
@@ -80,7 +122,6 @@ export function computeOverlayRect({
   }
 
   const avail = side === "top" ? availAbove : availBelow;
-  const totalAvail = Math.max(80, safeBottom - safeTop);
   // If neither side has >= 120px, use full safe viewport height and clamp cleanly.
   const useFullClamp = avail < 120 && totalAvail > avail;
   const maxHeight = Math.max(80, Math.min(totalAvail, useFullClamp ? totalAvail : avail));
@@ -147,6 +188,8 @@ export function positionViewportOverlay(overlayEl, anchorEl, {
   margin = 8,
   respectTitlebar = true,
   minHeightFloor = 0,
+  maxHeight = Infinity,
+  preserveOverflow = false,
 } = {}) {
   if (!overlayEl || !anchorEl) return null;
   const vp = measureLogicalViewport(root, { respectTitlebar });
@@ -176,7 +219,9 @@ export function positionViewportOverlay(overlayEl, anchorEl, {
   const cbLeft = rawBox.left / scale;
   const cbTop = rawBox.top / scale;
   const naturalW = Math.max(overlayEl.offsetWidth || 0, overlayEl.scrollWidth || 0, rawBox.width / scale);
-  const naturalH = Math.max(overlayEl.offsetHeight || 0, overlayEl.scrollHeight || 0, rawBox.height / scale);
+  const rawNaturalH = Math.max(overlayEl.offsetHeight || 0, overlayEl.scrollHeight || 0, rawBox.height / scale);
+  const hasCap = Number.isFinite(maxHeight) && maxHeight > 0;
+  const naturalH = hasCap ? Math.min(rawNaturalH, maxHeight) : rawNaturalH;
 
   const placed = computeOverlayRect({
     anchorRect,
@@ -188,12 +233,15 @@ export function positionViewportOverlay(overlayEl, anchorEl, {
     margin,
   });
 
-  const finalMaxH = Math.max(minHeightFloor, placed.maxHeight);
+  const cappedMaxH = hasCap ? Math.min(placed.maxHeight, maxHeight) : placed.maxHeight;
+  const finalMaxH = Math.max(minHeightFloor, cappedMaxH);
   overlayEl.style.top = `${Math.round(placed.top - cbTop)}px`;
   overlayEl.style.left = `${Math.round(placed.left - cbLeft)}px`;
   overlayEl.style.maxHeight = `${finalMaxH}px`;
   overlayEl.style.maxWidth = `${placed.maxWidth}px`;
-  overlayEl.style.overflowY = placed.scrollable ? "auto" : "";
+  if (!preserveOverflow) {
+    overlayEl.style.overflowY = (placed.scrollable || rawNaturalH > finalMaxH) ? "auto" : "";
+  }
   overlayEl.dataset.overlaySide = placed.side;
 
   // Post-placement verification: if rendered rect still exceeds right/bottom edge (e.g. font/scrollbar shift), shift inward.

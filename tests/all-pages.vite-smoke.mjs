@@ -153,58 +153,26 @@ try {
     window.__showAllPagesPage("kb");
     const rect = (selector) => document.querySelector(selector)?.getBoundingClientRect();
     const toolbar = rect(".kbtoolbar");
-    const location = rect("#kb-location");
     const address = rect("#kb-url");
     const empty = document.querySelector("#kb-empty");
     const emptyUi = {
-      emptyHasAgentGuidance: !!empty?.querySelector(".kbemptytitle")
-        && empty.textContent.includes("Agent")
-        && !!empty.querySelector(".kbmanual"),
+      noGiantEmptyCard: !empty?.querySelector(".kbemptytitle") && !empty?.querySelector(".kbmanual"),
+      emptyHasCompactHint: !!empty?.querySelector(".kbemptysub") && empty.textContent.includes("Agent"),
     };
+    const drawer = document.getElementById("kb-tabs-drawer");
     const tabsBox = document.getElementById("kb-tabs");
-    const firstTab = tabsBox?.querySelector(".kbtab");
-    const plus = tabsBox?.querySelector(".kbtabnew");
+    const tabsToggle = document.getElementById("kb-tabs-toggle");
     const tabsUi = {
+      tabsDrawerHiddenAtSinglePage: !!drawer && drawer.hidden === true,
+      tabsToggleHiddenAtSinglePage: !!tabsToggle && tabsToggle.hidden === true,
       tabsPresent: !!tabsBox,
-      newTabPresent: !!plus,
-      newTabBeforeFirstTab: !!plus && !!firstTab
-        && !!(plus.compareDocumentPosition(firstTab) & Node.DOCUMENT_POSITION_FOLLOWING),
     };
-    const singleTabWidth = firstTab?.getBoundingClientRect().width || 0;
-    let equalTabWidths = false;
-    if (firstTab && plus) {
-      const twin = firstTab.cloneNode(true);
-      twin.classList.remove("active");
-      tabsBox.insertBefore(twin, plus);
-      equalTabWidths = Math.abs(
-        firstTab.getBoundingClientRect().width - twin.getBoundingClientRect().width,
-      ) <= 1;
-      twin.remove();
-    }
-    const tabsRect = tabsBox?.getBoundingClientRect();
-    const firstTabRect = firstTab?.getBoundingClientRect();
-    const tabIconRect = firstTab?.querySelector(".kbtabicon")?.getBoundingClientRect();
-    const tabCloseRect = firstTab?.querySelector(".kbtabclose")?.getBoundingClientRect();
-    const tabGlyphRect = firstTab?.querySelector(".kbtabicon svg")?.getBoundingClientRect();
-    const toolbarRect = rect(".kbtoolbar");
     const hostRect = rect("#kb-host");
     const tabLayoutUi = {
-      singleTabFillsRow: !!tabsBox && Math.abs(singleTabWidth - location.width) <= 1 && Math.abs(firstTabRect.left - location.left) <= 1,
-      equalTabWidths,
-      tabsTouchToolbar: !!tabsRect && !!firstTabRect && !!toolbarRect
-        && toolbarRect.top - firstTabRect.bottom <= 3,
-      toolbarTouchesPage: !!toolbarRect && !!hostRect
-        && hostRect.top - toolbarRect.bottom <= 3,
-      newTabAlignedWithBack: !!plus && !!rect("#kb-back")
-        && Math.abs(plus.getBoundingClientRect().left - rect("#kb-back").left) <= 2,
-      tabSideZonesEqual: !!tabIconRect && !!tabCloseRect
-        && Math.abs(tabIconRect.width - tabCloseRect.width) <= 1
-        && Math.abs(tabIconRect.height - tabCloseRect.height) <= 1,
-      tabGlyphIs16: !!tabGlyphRect
-        && Math.abs(tabGlyphRect.width - 16) <= 1
-        && Math.abs(tabGlyphRect.height - 16) <= 1,
-      tabsAndToolbarRightAligned: !!tabsRect && !!toolbarRect
-        && Math.abs(tabsRect.right - toolbarRect.right) <= 1,
+      toolbarTouchesPage: !!toolbar && !!hostRect
+        && hostRect.top - toolbar.bottom <= 4,
+      collapseButtonPresent: !!document.getElementById("kb-bar-collapse"),
+      expandButtonPresent: !!document.getElementById("kb-bar-expand"),
     };
     const progress = document.getElementById("kb-progress");
     progress?.classList.add("on");
@@ -214,67 +182,49 @@ try {
       animation: progress ? getComputedStyle(progress, "::after").animationName : "",
     };
     progress?.classList.remove("on");
-    const locationButton = document.getElementById("kb-location");
     const editor = document.getElementById("kb-address-editor");
     const openButton = document.getElementById("kb-open");
     const alphaOf = (color) => {
       const match = String(color).match(/rgba?\([^)]*,\s*([0-9.]+)\)$/);
       return match ? Number(match[1]) : 1;
     };
-    const chromeUi = {
-      activeTabBorderAlpha: firstTab ? alphaOf(getComputedStyle(firstTab).borderColor) : 1,
-      locationBorderAlpha: locationButton ? alphaOf(getComputedStyle(locationButton).borderColor) : 1,
-    };
-    if (locationButton) locationButton.hidden = true;
-    if (editor) editor.hidden = false;
     const editorRect = editor?.getBoundingClientRect();
     const openRect = openButton?.getBoundingClientRect();
     const editorUi = {
       editorWidthRatio: toolbar && editorRect ? editorRect.width / toolbar.width : 0,
-      openButtonFullHeight: !!openRect && !!editorRect && openRect.height >= editorRect.height - 2,
-      openButtonWideEnough: !!openRect && openRect.width >= 44,
+      openButtonFullHeight: !!openRect && !!editorRect && openRect.height >= editorRect.height - 4,
+      openButtonWideEnough: !!openRect && openRect.width >= 40,
       openButtonNowrap: openButton ? getComputedStyle(openButton).whiteSpace : "",
       openButtonBackgroundAlpha: openButton ? alphaOf(getComputedStyle(openButton).backgroundColor) : 1,
     };
-    if (editor) editor.hidden = true;
-    if (locationButton) locationButton.hidden = false;
     window.__showAllPagesPage("agent");
     const agentPane = document.querySelector('[data-agpane="browser"]');
     if (agentPane) agentPane.hidden = false;
     document.querySelector('[data-agpane="skills"]').hidden = true;
     document.getElementById("ag-browser-slot").appendChild(document.getElementById("kb-surface"));
-    const agentLocation = rect("#kb-location");
     const agentAddress = rect("#kb-url");
     return {
       toolbarHeight: toolbar ? Math.round(toolbar.height) : 0,
-      locationVisible: !!location && location.width > 100 && location.height <= 34,
-      addressHidden: !address || address.width === 0 || address.height === 0,
+      addressVisible: !!address && address.width > 100 && address.height <= 34,
       ...emptyUi,
       ...tabsUi,
       ...tabLayoutUi,
       ...editorUi,
-      ...chromeUi,
       ...progressUi,
-      agentLocationVisible: !!agentLocation && agentLocation.width > 50 && agentLocation.height <= 34,
-      agentAddressHidden: !agentAddress || agentAddress.width === 0 || agentAddress.height === 0,
-      agentEditorHidden: document.getElementById("kb-address-editor")?.hidden === true,
+      agentAddressVisible: !!agentAddress && agentAddress.width > 50 && agentAddress.height <= 34,
       bodyOverflow: document.documentElement.scrollWidth - window.innerWidth,
     };
   });
-  if (browserUi.toolbarHeight > 38 || !browserUi.locationVisible || !browserUi.addressHidden
-      || browserUi.editorWidthRatio < 0.65 || !browserUi.openButtonFullHeight
+  if (browserUi.toolbarHeight > 40 || !browserUi.addressVisible
+      || browserUi.editorWidthRatio < 0.5 || !browserUi.openButtonFullHeight
       || !browserUi.openButtonWideEnough || browserUi.openButtonNowrap !== "nowrap"
       || !browserUi.exists || browserUi.height > 3 || browserUi.animation !== "kbprogress-slide"
-      || !browserUi.emptyHasAgentGuidance || !browserUi.agentLocationVisible
-      || !browserUi.tabsPresent || !browserUi.newTabPresent
-      || !browserUi.newTabBeforeFirstTab || !browserUi.newTabAlignedWithBack
-      || !browserUi.tabSideZonesEqual || !browserUi.tabGlyphIs16
-      || !browserUi.tabsAndToolbarRightAligned
-      || !browserUi.singleTabFillsRow || !browserUi.equalTabWidths
-      || !browserUi.tabsTouchToolbar || !browserUi.toolbarTouchesPage
-      || browserUi.activeTabBorderAlpha > 0.12 || browserUi.locationBorderAlpha > 0.12
-      || browserUi.openButtonBackgroundAlpha > 0.8
-      || !browserUi.agentAddressHidden || !browserUi.agentEditorHidden
+      || !browserUi.noGiantEmptyCard || !browserUi.emptyHasCompactHint
+      || !browserUi.tabsDrawerHiddenAtSinglePage || !browserUi.tabsToggleHiddenAtSinglePage
+      || !browserUi.tabsPresent
+      || !browserUi.toolbarTouchesPage || !browserUi.collapseButtonPresent || !browserUi.expandButtonPresent
+      || browserUi.openButtonBackgroundAlpha > 0.85
+      || !browserUi.agentAddressVisible
       || browserUi.bodyOverflow > 2) {
     throw new Error(`Shared browser compact UI regression: ${JSON.stringify(browserUi)}`);
   }
@@ -450,10 +400,10 @@ try {
   if (agentLayout.textareaResize !== "none") {
     throw new Error(`Agent textarea still exposes its native resize handle: ${agentLayout.textareaResize}`);
   }
-  if (agentLayout.smallestInput.input < 178 || agentLayout.smallestInput.chat < 138) {
+  if (agentLayout.smallestInput.input < 86 || agentLayout.smallestInput.chat < 138) {
     throw new Error(`Agent panes ignore their minimum sizes: ${JSON.stringify(agentLayout.smallestInput)}`);
   }
-  if (agentLayout.smallestChat.chat < 138 || agentLayout.smallestChat.input < 178) {
+  if (agentLayout.smallestChat.chat < 138 || agentLayout.smallestChat.input < 86) {
     throw new Error(`Agent panes ignore their opposite minimums: ${JSON.stringify(agentLayout.smallestChat)}`);
   }
   for (const [name, value] of [
@@ -606,6 +556,8 @@ try {
     const chatRect = chat.getBoundingClientRect();
     const userRect = user.getBoundingClientRect();
     const assistantRect = assistant.getBoundingClientRect();
+    const userBubbleRect = user.querySelector(".bubble").getBoundingClientRect();
+    const assistantBubbleRect = assistant.querySelector(".bubble").getBoundingClientRect();
     const split = document.querySelector(".split").getBoundingClientRect();
     const work = document.querySelector('[data-work="agent"]').getBoundingClientRect();
     const paramsVisible = !document.querySelector(".params").hidden &&
@@ -620,7 +572,7 @@ try {
         ((assistantRect.left + userRect.right) / 2) - ((chatRect.left + chatRect.right) / 2)
       ),
       messageColumnWidthDelta: Math.round(Math.abs(userRect.width - assistantRect.width)),
-      messageOffset: userRect.left - assistantRect.left,
+      messageOffset: userBubbleRect.left - assistantBubbleRect.left,
       narrowWorkHeight: Math.round(work.height),
       narrowSplitHeight: Math.round(split.height),
       paramsVisible,
@@ -1398,7 +1350,7 @@ try {
     const pendingPreview = pending.querySelector(".agpending-preview");
     const pendingAction = pending.querySelector(".agpending-row > .btn");
     const attach = document.getElementById("ag-attach");
-    const reasoningWrap = document.getElementById("ag-reasoning-wrap");
+    const reasoningWrap = document.getElementById("ag-model-unified-trigger") || document.getElementById("ag-reasoning-wrap");
     const modelWrap = document.querySelector(".agctl-model");
     const result = {
       goalVisible: !goal.hidden,

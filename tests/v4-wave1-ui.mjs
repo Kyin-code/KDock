@@ -63,14 +63,15 @@ const primitivesCss = read("src/styles/primitives.css");
   assert.doesNotMatch(mainJs, /addEventListener\("keyup"[\s\S]*?summary\.aginfo-sec-sum\s*>\s*\.cardacts[\s\S]*?preventDefault/, "keyup must NOT preventDefault on .cardacts or Space activation breaks");
 }
 
-// 4. #30 & #31: Unified equal-height workspace shell, non-nested sibling close buttons, terminal_close sets preferCmd=true.
+// 4. #30 & #31 (V5 REQ-04 OpenCode flat '+' SplitPaneHost): non-nested sibling close buttons, terminal_close sets preferCmd=true.
 {
   assert.match(html, /id="ag-ws-shell"/);
-  assert.match(html, /class="ag-ws-tabwrap" data-agp-wrap="preview"/);
-  assert.match(html, /class="agptab-close" data-agp-close="preview"/);
+  assert.match(html, /id="ag-split-tabs"/);
+  assert.match(html, /id="ag-split-add"/);
+  assert.match(html, /id="ag-split-picker"/);
   assert.doesNotMatch(inspectorJs, /createElement\("i"\)[\s\S]*?agptab-close/, "close button must be a sibling <button>, never nested inside tab <button>");
   assert.match(inspectorJs, /s\.preferCmd\s*=\s*closed;/, "terminal_close must suppress auto-reopen");
-  assert.match(legacyCss, /\.ag-ws-tabwrap\s*>\s*\.agptab-close/);
+  assert.match(legacyCss, /\.ag-split-tabwrap\s*>\s*\.agptab-close/);
 }
 
 // 5. #32, Transfer bottom de-bloat, Talk #37/#38 alignment, QA2 #82 contrast & Kyin #92 font scale.

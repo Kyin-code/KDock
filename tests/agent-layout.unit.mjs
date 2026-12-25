@@ -13,7 +13,7 @@ assert.equal(
   "the composer must leave the minimum conversation height available",
 );
 assert.equal(
-  clampAgentInputHeight(120, 500),
+  clampAgentInputHeight(40, 500),
   AGENT_INPUT_MIN,
   "the composer must keep its usable minimum height",
 );
@@ -23,7 +23,7 @@ assert.equal(
   "a valid composer height should stay unchanged",
 );
 assert.equal(
-  clampAgentInputHeight(999, 300),
+  clampAgentInputHeight(999, 200),
   AGENT_INPUT_MIN,
   "very short layouts should still return a bounded composer height",
 );

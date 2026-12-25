@@ -13,6 +13,7 @@ import { bindDialogFocus } from "./dialog-focus.js";
 import { effectiveTheme, logTransparency, normalizeLogTransparency, normalizeScene } from "./theme-scenes.js";
 import {
   agentDisplayName,
+  applySessionRenameResult,
   assistantMetaText,
   countUserTurns,
   createFailedSendStore,
@@ -20,6 +21,7 @@ import {
   eventTimeText,
   freezeSessionDeleteTarget,
   mergeRecoveredDraft,
+  mergeSessionList,
   mergeSessionMeta,
   resolveFailedSendDraft,
   sessionMetaDisplayChanged,
@@ -1476,9 +1478,15 @@ async function refreshStats() {
       : baseChip;
     chipSet(chip, s.connected || connectedTabs.length > 0, chipTip);
     syncUpgradeSummary();
-    $("status").textContent = hasAlias
-      ? (s.connected ? `${namedDisplay} · ${state} · ${s.label || ""}` : `${namedDisplay} · ${state}`)
-      : (multiPrefix + (s.connected ? `${state} · ${s.label || ""}` : state));
+    // #405 嵌入式信息去重：顶栏 #status-chip 已唯一展示当前目标/连接态，底栏 #status 不再重复展示「未连接」
+    const bottomStatus = s.reconnecting
+      ? (hasAlias ? `${namedDisplay} · ${reconnectLabel}` : reconnectLabel)
+      : s.connected && s.label && !chip.includes(s.label)
+        ? s.label
+        : s.listening && !chip.includes(en("监听中"))
+          ? en("监听中")
+          : "";
+    $("status").textContent = bottomStatus;
     /* REQ-01: 统计精简至底栏单行显示，释放右侧工作区 */
     if ($("stats")) {
       $("stats").textContent =
@@ -2622,8 +2630,33 @@ function kbPageTitle(page) {
   return page.title || kbAddressLabel(page.url) || en("新页面");
 }
 
+let kbTabsDrawerOpen = false;
+let kbChromeCollapsed = false;
+let kbDrawerAnimGen = 0;
+let kbChromeAnimGen = 0;
+let kbDockModPromise = null;
+let kbDockModResolved = null;
+function kbEnsureDockMod() {
+  return kbDockModPromise ??= import("./workbench-dock.js").then((mod) => {
+    kbDockModResolved = mod;
+    return mod;
+  });
+}
+
 function kbRenderTabs() {
   const box = $("kb-tabs");
+  const toggle = $("kb-tabs-toggle");
+  const drawer = $("kb-tabs-drawer");
+  const count = kbPages.size;
+  if (toggle) {
+    const showToggle = count > 1 || kbTabsDrawerOpen;
+    toggle.hidden = !showToggle;
+    toggle.textContent = `${count} ${en("页")}`;
+    toggle.setAttribute("aria-expanded", String(kbTabsDrawerOpen));
+  }
+  if (drawer && count <= 1 && !kbTabsDrawerOpen) {
+    drawer.hidden = true;
+  }
   if (!box) return;
   box.innerHTML = "";
   const add = document.createElement("button");
@@ -2663,6 +2696,65 @@ function kbRenderTabs() {
     };
     box.appendChild(tab);
   }
+}
+
+async function kbSetTabsDrawer(open, animate = true) {
+  const drawer = $("kb-tabs-drawer");
+  const toggle = $("kb-tabs-toggle");
+  const gen = ++kbDrawerAnimGen;
+  kbTabsDrawerOpen = Boolean(open);
+  if (toggle) toggle.setAttribute("aria-expanded", String(kbTabsDrawerOpen));
+  if (!drawer) return;
+  if (!animate) {
+    kbDockModResolved?.cancelCollapse?.(drawer);
+    drawer.hidden = !kbTabsDrawerOpen;
+    kbSyncSoon();
+    return;
+  }
+  try {
+    const { animateCollapse } = await kbEnsureDockMod();
+    if (gen !== kbDrawerAnimGen) return;
+    await animateCollapse(drawer, kbTabsDrawerOpen, { durationMs: 180 });
+    if (gen !== kbDrawerAnimGen) return;
+  } catch (_) {
+    if (gen !== kbDrawerAnimGen) return;
+  }
+  drawer.hidden = !kbTabsDrawerOpen;
+  kbSyncSoon();
+}
+
+async function kbSetChromeCollapsed(collapsed, animate = true) {
+  const chrome = $("kb-chrome");
+  const expandBtn = $("kb-bar-expand");
+  const collapseBtn = $("kb-bar-collapse");
+  const gen = ++kbChromeAnimGen;
+  kbChromeCollapsed = Boolean(collapsed);
+  if (collapseBtn) collapseBtn.setAttribute("aria-expanded", String(!kbChromeCollapsed));
+  if (expandBtn) {
+    expandBtn.hidden = !kbChromeCollapsed;
+    expandBtn.setAttribute("aria-expanded", String(!kbChromeCollapsed));
+    const hostSpan = $("kb-expand-host");
+    if (hostSpan) hostSpan.textContent = kbAddressLabel(kbUrl) || en("地址栏");
+  }
+  kbEmptyText();
+  if (!chrome) return;
+  if (!animate) {
+    kbDockModResolved?.cancelCollapse?.(chrome);
+    chrome.hidden = kbChromeCollapsed;
+    kbSyncSoon();
+    return;
+  }
+  try {
+    const { animateCollapse } = await kbEnsureDockMod();
+    if (gen !== kbChromeAnimGen) return;
+    await animateCollapse(chrome, !kbChromeCollapsed, { durationMs: 200 });
+    if (gen !== kbChromeAnimGen) return;
+  } catch (_) {
+    if (gen !== kbChromeAnimGen) return;
+  }
+  chrome.hidden = kbChromeCollapsed;
+  if (expandBtn) expandBtn.hidden = !kbChromeCollapsed;
+  kbSyncSoon();
 }
 
 async function kbSelectPage(id, edit = false) {
@@ -2724,21 +2816,16 @@ function kbAddressLabel(url) {
 }
 
 function kbSetLocation(url) {
-  const text = $("kb-location-text");
-  const location = $("kb-location");
   kbPaintIcon($("kb-location-icon"), kbPageOf().icon);
-  if (text) text.textContent = kbAddressLabel(url) || en("由 Agent 打开页面，或点击输入地址");
-  if (location) location.title = url || en("点击输入网址");
+  const hostSpan = $("kb-expand-host");
+  if (hostSpan) hostSpan.textContent = kbAddressLabel(url) || en("地址栏");
 }
 
 function kbShowAddressEditor(show) {
-  const editor = $("kb-address-editor");
-  const location = $("kb-location");
   const input = $("kb-url");
-  if (!editor || !location || !input) return;
-  editor.hidden = !show;
-  location.hidden = show;
+  if (!input) return;
   if (show) {
+    if (kbChromeCollapsed) void kbSetChromeCollapsed(false, false);
     input.value = kbUrl || "";
     kbAddressDirty = false;
     requestAnimationFrame(() => {
@@ -2875,32 +2962,32 @@ function kbSetLoading(on) {
   progress.setAttribute("aria-hidden", on ? "false" : "true");
 }
 
-/** 空态那块提示（没配地址 / 还没建起来） */
+/** 空态极简提示（不占大块占位卡片，随需出现） */
 function kbEmptyText() {
   const el = $("kb-empty");
   if (!el) return;
   el.hidden = !!kbUrl && kbWasCreated;
-  if (el.dataset.lang === LANG && el.querySelector(".kbmanual")) return;
+  const mode = kbChromeCollapsed ? "collapsed" : "expanded";
+  if (el.dataset.lang === LANG && el.dataset.mode === mode && el.querySelector(".kbemptysub")) return;
   el.dataset.lang = LANG;
+  el.dataset.mode = mode;
   el.innerHTML = "";
-  const icon = document.createElement("div");
-  icon.className = "kbemptyicon";
-  icon.innerHTML = '<svg aria-hidden="true"><use href="#ni-globe"></use></svg>';
-  const title = document.createElement("div");
-  title.className = "kbemptytitle";
-  title.textContent = en("等待 Agent 打开页面");
-  const sub = document.createElement("div");
-  sub.className = "kbemptysub";
-  sub.textContent = en("Agent 打开的页面会显示在这里；需要手动访问时再输入网址");
-  const manual = document.createElement("button");
-  manual.type = "button";
-  manual.className = "btn small kbmanual";
-  manual.textContent = en("输入网址");
-  manual.onclick = (event) => {
-    event.stopPropagation();
-    kbShowAddressEditor(true);
-  };
-  el.append(icon, title, sub, manual);
+  if (kbChromeCollapsed) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn small kbemptysub kbempty-expand";
+    btn.textContent = en("展开地址栏");
+    btn.onclick = (event) => {
+      event.stopPropagation();
+      kbShowAddressEditor(true);
+    };
+    el.append(btn);
+  } else {
+    const sub = document.createElement("span");
+    sub.className = "kbemptysub";
+    sub.textContent = en("在上方输入网址按 Enter 访问，或由 Agent 按需打开网页。");
+    el.append(sub);
+  }
   el.onclick = () => kbShowAddressEditor(true);
 }
 
@@ -2995,12 +3082,18 @@ function bindKb() {
     kbEmptyText();
   };
   $("kb-open").onclick = () => open().catch((e) => toast(String(e)));
-  $("kb-location")?.addEventListener("click", () => kbShowAddressEditor(true));
+  $("kb-new-tab")?.addEventListener("click", () => kbNewTab(true));
+  $("kb-reload")?.addEventListener("click", () => globalThis.__kdockBrowserReload?.());
+  $("kb-tabs-toggle")?.addEventListener("click", () => void kbSetTabsDrawer(!kbTabsDrawerOpen, true));
+  $("kb-bar-collapse")?.addEventListener("click", () => void kbSetChromeCollapsed(true, true));
+  $("kb-bar-expand")?.addEventListener("click", () => void kbSetChromeCollapsed(false, true));
   urlIn.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") { e.preventDefault(); $("kb-open").click(); }
     if (e.key === "Escape") {
-      kbShowAddressEditor(false);
+      urlIn.value = kbUrl || "";
+      kbAddressDirty = false;
+      urlIn.blur();
     }
   });
   globalThis.__kdockBrowserReload = () => {
@@ -7831,8 +7924,7 @@ function ensureFinder() {
       sessions: agSessions, session: agMeta, events: agEvents, stream: agStreamText,
     }),
     editProvider(provider) {
-      if (provider) { agFillProvider(provider.id); agProvToEdit(provider); }
-      else agBeginProviderAdd();
+      void ensureAgentInfoPanel().then((p) => p.editProvider(provider)).catch(() => {});
     },
     logs: () => (xferTabs?.manager.linkTabs() || []).map(tab => ({
       key: tab.key, name: xferTabs.formatSlotDisplay(tab.id),
@@ -7885,9 +7977,14 @@ function openSettings(section = "general") {
   m.querySelector(".modaltab.active").scrollIntoView({ block: "nearest", inline: "nearest" });
   if (section === "theme") tbSyncTheme();
   let ready;
-  if (section === "model" && !agNewProfile) ready = agLoadConfig();
-  // 打开模型页先落在「已配置」列表；新增流程由“添加模型”单独进入。
-  if (section === "model") agProvTab("use");
+  if (section === "model") {
+    ready = ensureAgentInfoPanel().then(async (p) => {
+      p.bindProviderSettings();
+      if (!p.isNewProfile()) await agLoadConfig();
+      p.syncProviderSettings();
+      p.provTab("use");
+    });
+  }
   if (section === "shortcuts") ready = ensureShortcutSettings().then((ui) => ui?.refresh());
   if (section === "skills") ready = Promise.all([agLoadSkills(), ensureSkillsMcpStudio().then(api => api.mountSkills())]);
   if (section === "mcp") ready = Promise.all([agLoadMcps(), ensureSkillsMcpStudio().then(api => api.mountMcp())]);
@@ -7903,7 +8000,7 @@ function openSettings(section = "general") {
 }
 
 function closeSettings() {
-  agNewProfile = false;
+  agInfoPanelApi?.resetNewProfile?.();
   if (document.documentElement.dataset.tab === "talk") openTalk();
   if (shortcutSettingsUi && shortcutSettingsUi.stopRecording) shortcutSettingsUi.stopRecording();
   const m = document.getElementById("settings-modal");
@@ -8294,10 +8391,16 @@ function agEnsureCatalog() {
       toast,
       invoke,
       getCfg: () => agCfg,
-      pickPreset: agPickPreset,
-      recommendedEfforts: agRecommendedEfforts,
+      pickPreset: (p) => void ensureAgentInfoPanel().then((x) => { x.bindProviderSettings(); x.pickPreset(p); }),
+      recommendedEfforts: (model, known) => (
+        agInfoPanelApi
+          ? agInfoPanelApi.recommendedEfforts(model, known)
+          : (known || /(?:reason|thinking|deepseek|glm|kimi|qwen3|o[134](?:-|$)|gpt-5)/i.test(String(model || ""))
+            ? ["low", "medium", "high"]
+            : [])
+      ),
       loadConfig: agLoadConfig,
-      provTab: agProvTab,
+      provTab: (name) => void ensureAgentInfoPanel().then((x) => { x.bindProviderSettings(); x.provTab(name); }),
     });
     return agCatalogApi;
   });
@@ -8338,16 +8441,19 @@ function agEnsureUx() {
       sendText: (text) => agSend(text),
       compactNow: async () => {
         if (!agMeta) return;
-        const r = await invoke("agent_compact", { sessionId: agMeta.id }).catch((e) => ({ note: String(e) }));
+        const targetSid = agMeta.id;
+        const r = await invoke("agent_compact", { sessionId: targetSid }).catch((e) => ({ note: String(e) }));
         toast(r.note || en("完成"));
-        await agOpenSession(agMeta.id);
+        if (agMeta && agMeta.id === targetSid) await agOpenSession(targetSid);
       },
       renameSession: async (sess) => {
+        const targetSid = sess?.id;
+        if (!targetSid) return;
         const name = await agAsk(en("给这个对话起个名字"), sess.title || "", en("重命名对话"));
         if (!name) return;
-        await invoke("agent_session_rename", { id: sess.id, title: name }).catch((e) => toast(String(e)));
-        if (agMeta && agMeta.id === sess.id) { agMeta.title = name; agUpdateHeader(); }
-        agLoadTree();
+        const res = await invoke("agent_session_rename", { id: targetSid, title: name }).catch((e) => { toast(String(e)); return null; });
+        if (!res) return;
+        agApplyRename(targetSid, name, res);
       },
       deleteSession: async (sess) => {
         if (!sess || !sess.id) return;
@@ -8441,11 +8547,17 @@ async function agAttachFiles(files) {
 function agMd(text) {
   const visuals = [];
   let src = String(text == null ? "" : text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
-  src = src.replace(/```(?:visualize|kdock-viz)\s*\n([\s\S]*?)```/gi, (_m, config) => {
+  // #39: Support 4-backtick outer visualize fences & trailing language labels (e.g. ```visualize json)
+  // while leaving ordinary ```json code blocks completely untouched.
+  src = src.replace(/````(?:visualize|kdock-viz)(?:[ \t:][^\n]*)?[ \t]*\n([\s\S]*?)````/gi, (_m, config) => {
     const index = visuals.push(config.trim()) - 1;
     return `\u0000V${index}\u0000`;
   });
-  src = src.replace(/```(?:svg|kdock-svg)\s*\n([\s\S]*?)```/gi, (full, markup) => {
+  src = src.replace(/```(?:visualize|kdock-viz)(?:[ \t:][^\n]*)?[ \t]*\n([\s\S]*?)```/gi, (_m, config) => {
+    const index = visuals.push(config.trim()) - 1;
+    return `\u0000V${index}\u0000`;
+  });
+  src = src.replace(/```(?:svg|kdock-svg)(?:[ \t:][^\n]*)?[ \t]*\n([\s\S]*?)```/gi, (full, markup) => {
     if (!/<svg[\s>]/i.test(markup)) return full;
     const index = visuals.push(JSON.stringify({ type: "svg", svg: markup.trim() })) - 1;
     return `\u0000V${index}\u0000`;
@@ -8614,10 +8726,44 @@ function agClearIdleStopping() {
 /** agent 页现在是不是可见（用户有没有可能正看着它） */
 const agAgentVisible = () => { const p = document.querySelector('.workpane[data-work="agent"]'); return !!p && !p.hidden; };
 const agWatching = () => agAgentVisible() && !document.hidden && document.hasFocus();
+function agCurrentTurnMarker(meta = agMeta, events = agEvents) {
+  if (!meta) return "";
+  for (let i = (events?.length || 0) - 1; i >= 0; i--) {
+    const ev = events[i];
+    const explicit = ev?.turnId ?? ev?.turn;
+    if (explicit != null && explicit !== "") return String(explicit);
+  }
+  const metaTurn = meta.last_turn_id ?? meta.turn_id;
+  if (metaTurn != null && metaTurn !== "") return String(metaTurn);
+  const count = countUserTurns(events);
+  const tailTs = events?.length ? Number(events[events.length - 1]?.ts || 0) : 0;
+  if (!count && !tailTs && !meta.updated) return "";
+  return `${count}:${tailTs || meta.updated || 0}`;
+}
+
+function agApplyRename(targetId, title, response) {
+  const applied = applySessionRenameResult({
+    sessions: agSessions,
+    activeMeta: agMeta,
+    targetId,
+    title,
+    response,
+    manual: true,
+  });
+  agSessions = applied.sessions;
+  if (applied.activeMeta && agMeta && applied.activeMeta.id === agMeta.id) {
+    agMeta = applied.activeMeta;
+    agUpdateHeader();
+  }
+  agRenderTree();
+  void agLoadTree();
+  return applied;
+}
+
 function agPaintSessionStatus(markRead = false) {
   const visible = agAgentVisible();
   const current = agMeta?.id;
-  if (markRead && agWatching()) agStatus.viewed(current);
+  if (markRead && agWatching()) agStatus.viewed(current, agCurrentTurnMarker());
   for (const row of document.querySelectorAll("#ag-nav-tree .wsrow")) {
     row.classList.toggle("current", !!(visible && current && row.dataset.ws === (agMeta.ws || "default")));
   }
@@ -9150,11 +9296,55 @@ function agActivityNode(events, title = "", isLive = agRunning) {
   head.append(name, list, status);
   const body = document.createElement("div");
   body.className = "gbody";
+  const WAIT_POLL_TOOLS = new Set(["agent_wait", "port_read", "terminal_read", "talk_wait", "wait", "poll", "sleep"]);
+  let pollRun = [];
+  const flushPollRun = () => {
+    if (!pollRun.length) return;
+    if (pollRun.length === 1) {
+      const only = pollRun[0];
+      const node = agToolNode({
+        name: only.name,
+        args: only.args,
+        ok: only.result ? only.result.ok : undefined,
+        text: only.result ? only.result.text : undefined,
+      });
+      if (only.id) { agToolArgs[only.id] = only.args; agToolCards[only.id] = node; }
+      body.appendChild(node);
+    } else {
+      const fold = document.createElement("details");
+      fold.className = "agpoll-fold";
+      const sum = document.createElement("summary");
+      sum.className = "agpoll-sum";
+      const namesSet = [...new Set(pollRun.map((x) => x.name))].join(" / ");
+      sum.textContent = `${en("连续等待/轮询")} ×${pollRun.length}（${namesSet}）`;
+      fold.appendChild(sum);
+      for (const pItem of pollRun) {
+        const node = agToolNode({
+          name: pItem.name,
+          args: pItem.args,
+          ok: pItem.result ? pItem.result.ok : undefined,
+          text: pItem.result ? pItem.result.text : undefined,
+        });
+        if (pItem.id) { agToolArgs[pItem.id] = pItem.args; agToolCards[pItem.id] = node; }
+        fold.appendChild(node);
+      }
+      body.appendChild(fold);
+    }
+    pollRun = [];
+  };
   for (const item of items) {
     if (item.kind === "reasoning") {
+      flushPollRun();
       body.appendChild(agThinkNodeFrom(item.text));
       continue;
     }
+    const isBenignPoll = WAIT_POLL_TOOLS.has(String(item.name || "").toLowerCase())
+      && item.result && item.result.ok !== false;
+    if (isBenignPoll) {
+      pollRun.push(item);
+      continue;
+    }
+    flushPollRun();
     const node = agToolNode({
       name: item.name,
       args: item.args,
@@ -9167,6 +9357,7 @@ function agActivityNode(events, title = "", isLive = agRunning) {
     }
     body.appendChild(node);
   }
+  flushPollRun();
   head.onclick = () => wrap.classList.toggle("open");
   wrap.append(head, body);
   if (stats.failures > 0) wrap.classList.add("open");
@@ -9579,10 +9770,25 @@ let agWorkspaces = [];
 function agSetMeta(m, why) {
   window.__agMeta = (window.__agMeta || []).concat([why + ":" + (m && m.id ? String(m.id).slice(-6) : "null")]);
   if (window.__agMeta.length > 50) window.__agMeta.shift();
-  agMeta = m;
+  const prevId = agMeta?.id || "";
+  const prevPid = (agMeta && agMeta.provider_id) || (agCfg && agCfg.activeId) || "";
+  let next = m;
+  if (m && m.id) {
+    const known = (agMeta && agMeta.id === m.id ? agMeta : null)
+      || agSessions.find((s) => s && s.id === m.id)
+      || null;
+    if (known) next = mergeSessionMeta(known, m);
+  }
+  agMeta = next;
+  const nextId = next?.id || "";
+  const nextPid = (next && next.provider_id) || (agCfg && agCfg.activeId) || "";
+  if (prevId !== nextId || prevPid !== nextPid) {
+    agInfoPanelApi?.invalidateSnapshot();
+    agSyncQuickModelSelection();
+  }
   agDock?.session();
   agMaterials().then(mod => mod.setSession(agMeta?.id));
-  agRunning = !!(m && agRunSessions.has(m.id));
+  agRunning = !!(next && agRunSessions.has(next.id));
   agClearIdleStopping();
   agPaintRunUi();
   agRenderPending();
@@ -9596,14 +9802,18 @@ async function agLoadTree() {
   const ss = await invoke("agent_sessions").catch(() => null);
   agWorkspaces = Array.isArray(ws) ? ws : [];
   if (Array.isArray(ss)) {
-    agSessions = ss;
-    agStatus.reconcile(ss);
+    agSessions = mergeSessionList(agSessions, ss, agMeta);
+    if (agMeta) {
+      const matched = agSessions.find((s) => s.id === agMeta.id);
+      if (matched) agMeta = mergeSessionMeta(agMeta, matched);
+    }
+    agStatus.reconcile(agSessions);
   }
   if (!agWorkspaces.length) agWorkspaces = [{ id: "default", name: "默认工作区", path: "" }];
   if (!Object.keys(agOpenWs).length) agOpenWs[agWorkspaces[0].id] = true;
   agRenderTree();
   agUpdateHeader();
-  return { sessions: Array.isArray(ss) ? ss : null };
+  return { sessions: Array.isArray(ss) ? agSessions : null };
 }
 
 function agRenderTree() {
@@ -9671,7 +9881,7 @@ function agRenderTree() {
       const b = document.createElement("button");
       b.className = depth ? "sess subagent" : "sess";
       b.dataset.session = x.id;
-      b.style.paddingLeft = (24 + depth * 14) + "px";
+      b.style.paddingLeft = (12 + depth * 12) + "px";
       const role = document.createElement("span");
       role.className = "role " + (depth || x.parent_session ? "sub" : "main");
       role.textContent = (depth || x.parent_session)
@@ -9852,323 +10062,70 @@ function agUpdateHeader() {
   }
 }
 
-/* ── Agent 信息面板（参考 opencode 的状态栏）：上下文占用 / 工作区 git / token / 缓存命中 / 花费 ── */
-const AG_PRICE_FLASH = {
-  currency: "USD",
-  peak_enabled: false,
-  peak_hit: 0.006, peak_miss: 0.30, peak_out: 1.20,
-  offpeak_hit: 0.003, offpeak_miss: 0.15, offpeak_out: 0.60,
-};
-const AG_PRICE_V4_PRO = {
-  currency: "USD",
-  peak_enabled: false,
-  peak_hit: 0.044, peak_miss: 1.32, peak_out: 3.96,
-  offpeak_hit: 0.022, offpeak_miss: 0.66, offpeak_out: 1.98,
-};
-const AG_PRICE_FIXED = {
-  currency: "CNY",
-  peak_enabled: false,
-  peak_hit: 0.5, peak_miss: 2, peak_out: 8,
-  offpeak_hit: 0.5, offpeak_miss: 2, offpeak_out: 8,
-};
-const AG_PEAK_WINDOWS = "09:00–12:00 / 14:00–18:00";
-const agPriceFallback = (model) => {
-  const m = String(model || "").toLowerCase();
-  if (/deepseek-v4-pro/.test(m)) return { ...AG_PRICE_V4_PRO };
-  if (/deepseek/.test(m)) return { ...AG_PRICE_FLASH };
-  return { ...AG_PRICE_FIXED };
-};
-const agEffectivePricing = (prov) => {
-  const saved = prov && prov.pricing;
-  if (saved && Object.keys(saved).length) return {
-    currency: String(saved.currency || "CNY").toUpperCase(),
-    peak_enabled: !!saved.peak_enabled,
-    peak_hit: Number(saved.peak_hit) || 0,
-    peak_miss: Number(saved.peak_miss) || 0,
-    peak_out: Number(saved.peak_out) || 0,
-    offpeak_hit: Number(saved.offpeak_hit) || 0,
-    offpeak_miss: Number(saved.offpeak_miss) || 0,
-    offpeak_out: Number(saved.offpeak_out) || 0,
-  };
-  return agPriceFallback(prov && prov.model);
-};
-const agMoney = (y, currency) => {
-  const sym = String(currency || "CNY").toUpperCase() === "USD" ? "$" : "¥";
-  const n = Number(y) || 0;
-  if (n === 0) return sym + "0";
-  if (n < 0.01) return sym + n.toFixed(4);
-  if (n < 1) return sym + n.toFixed(3);
-  return sym + n.toFixed(2);
-};
-const agCostText = (totals, approx) => {
-  const rows = Object.entries(totals || {}).filter(([, v]) => Number(v) > 0);
-  if (!rows.length) return "";
-  const text = rows.map(([cur, v]) => agMoney(v, cur)).join(" / ");
-  return approx ? "≈" + text : text;
-};
+/* ── Agent 信息面板 / 单币种计费(#42) / 供应商设置 / 工具与技能（按需懒加载 agent-info-panel.js） ── */
 const agK = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "K" : String(n || 0));
-
-let agGit = null;      // 工作区 git 快照（workspace_git 的结果）
-let agGitFor = "";     // 这份快照对应的目录
-let agBalance = null;      // 余额（agent_provider_balance 的结果，格式化过的）
-let agBalanceAt = 0;       // 上次查询时间（60 秒内不重复查）
-let agPricingStatus = null; // 峰谷状态 + 节假日表（后端统一按北京时间算）
-let agPricingAt = 0;
-async function agRefreshGit() {
-  const ws = (agMeta && agMeta.workspace) || (agCfg && agCfg.workspace) || "";
-  if (!ws) { agGit = { repo:false }; agGitFor = ""; agRenderInfo(); return; }
-  let info;
-  try {
-    info = await invoke("workspace_git", { path: ws });
-  } catch (e) {
-    info = { repo: false, error: String(e) };
+let agInfoPanelApi = null;
+let agInfoPanelPromise = null;
+function ensureAgentInfoPanel() {
+  if (agInfoPanelApi) return Promise.resolve(agInfoPanelApi);
+  if (!agInfoPanelPromise) {
+    agInfoPanelPromise = import("./agent-info-panel.js").then(({ createAgentInfoPanel }) => {
+      agInfoPanelApi = createAgentInfoPanel({
+        invoke,
+        toast,
+        en,
+        escapeHtml: agEscape,
+        getMeta: () => agMeta,
+        getCfg: () => agCfg,
+        getLang: () => LANG,
+        getSpeed: () => agSpeed,
+        fmtTps,
+        reasoningName: agReasoningName,
+        reasoningOptions: AG_REASONING_OPTIONS,
+        reasoningNames: AG_REASONING_NAMES,
+        trName: agTrName,
+        useProvider: agUseProvider,
+        loadConfig: agLoadConfig,
+        ensurePresets: agEnsurePresets,
+        mdEnsure,
+        mdRenderPick,
+        mdAddModel,
+        mdSetQuery,
+        dlgOpen,
+        dlgSave,
+        readFile,
+        writeTextFile,
+        agConfirm,
+        langWalk,
+        getSkills: () => agSkills,
+        reloadSkills: () => agLoadSkills(),
+        openSession: (id) => agOpenSession(id),
+        loadToolDescriptions,
+      });
+      return agInfoPanelApi;
+    }).catch((err) => { agInfoPanelPromise = null; throw err; });
   }
-  if (ws !== (agMeta?.workspace || agCfg?.workspace)) return;
-  agGit = info;
-  agGitFor = ws;
-  agRenderInfo();
+  return agInfoPanelPromise;
 }
 
-async function agRefreshPricing(force) {
-  if (!force && agPricingStatus && Date.now() - agPricingAt < 20000) {
-    agRenderInfo();
-    return;
-  }
-  try {
-    const year = new Date().getFullYear();
-    agPricingStatus = await invoke("agent_pricing_calendar", { years: [year] });
-    agPricingAt = Date.now();
-  } catch (_) {
-    agPricingStatus = agPricingStatus || null;
-  }
-  agRenderInfo();
-}
-
-/** 老会话没有逐轮 cost 字段时，用最近留档和当前价格补一个可视估算。 */
-function agRecentCost(prov) {
-  const totals = {};
-  const providers = (agCfg && agCfg.providers) || [];
-  for (const row of (agMeta && agMeta.usage_recent) || []) {
-    let cost = Number(row.cost);
-    let cur = row.currency;
-    if (!(cost >= 0) || !cur) {
-      const rp = providers.find((x) => x.id === row.provider) || prov;
-      if (!rp) continue;
-      const price = agEffectivePricing(rp);
-      const peak = price.peak_enabled &&
-        (typeof row.peak === "boolean" ? row.peak : !!(agPricingStatus && agPricingStatus.peak));
-      const hit = Number(row.hit) || 0, miss = Number(row.miss) || 0, out = Number(row.out) || 0;
-      cost = peak
-        ? (hit / 1e6) * price.peak_hit + (miss / 1e6) * price.peak_miss + (out / 1e6) * price.peak_out
-        : (hit / 1e6) * price.offpeak_hit + (miss / 1e6) * price.offpeak_miss + (out / 1e6) * price.offpeak_out;
-      cur = price.currency;
-    }
-    if (!(cost > 0)) continue;
-    const key = String(cur || "CNY").toUpperCase();
-    totals[key] = (totals[key] || 0) + cost;
-  }
-  return totals;
-}
-
-/** 精确账本覆盖不到的旧 token 只补一次当前价估算，避免升级后花费突然变小。 */
-function agSessionCost(prov) {
-  const stored = { ...((agMeta && agMeta.cost_total) || {}) };
-  const coveredPrompt = Number(agMeta && agMeta.cost_prompt_tokens) || 0;
-  const coveredCompletion = Number(agMeta && agMeta.cost_completion_tokens) || 0;
-  const totalPrompt = Number(agMeta && agMeta.total_prompt) || 0;
-  const totalCompletion = Number(agMeta && agMeta.total_completion) || 0;
-  const missingPrompt = Math.max(0, totalPrompt - coveredPrompt);
-  const missingCompletion = Math.max(0, totalCompletion - coveredCompletion);
-  if (!Object.keys(stored).length) {
-    return { totals: agRecentCost(prov), approx: missingPrompt > 0 || missingCompletion > 0 };
-  }
-  let approx = false;
-  if ((missingPrompt > 0 || missingCompletion > 0) && prov) {
-    const price = agEffectivePricing(prov);
-    const peak = price.peak_enabled && !!(agPricingStatus && agPricingStatus.peak);
-    const hit = Number(agMeta.total_cache_hit) || 0;
-    const miss = Number(agMeta.total_cache_miss) || 0;
-    const hitRatio = hit + miss > 0 ? hit / (hit + miss) : 0;
-    const missingHit = missingPrompt * hitRatio;
-    const missingMiss = missingPrompt - missingHit;
-    const cost = peak
-      ? (missingHit / 1e6) * price.peak_hit + (missingMiss / 1e6) * price.peak_miss +
-        (missingCompletion / 1e6) * price.peak_out
-      : (missingHit / 1e6) * price.offpeak_hit + (missingMiss / 1e6) * price.offpeak_miss +
-        (missingCompletion / 1e6) * price.offpeak_out;
-    if (cost > 0) {
-      const cur = String(price.currency || "CNY").toUpperCase();
-      stored[cur] = (stored[cur] || 0) + cost;
-      approx = true;
-    }
-  }
-  return { totals: stored, approx };
-}
-
-/** 把信息面板重画一遍（同步，用缓存的 git 快照） */
 function agRenderInfo() {
-  const box = agEl("ag-info");
-  if (!box) return;
-  const providers = (agCfg && agCfg.providers) || [];
-  const prov = providers.find((p) => p.id === ((agMeta && agMeta.provider_id) || "")) || providers[0] || null;
-  const ctxWin = (prov && prov.context_window) || 0;
-  const budget = Math.max(4096, ctxWin - ((prov && (prov.max_output_tokens ?? prov.reserve_output)) || 32768));
-  const used = (agMeta && agMeta.last_tokens) || 0;
-  const pct = budget > 0 ? Math.min(100, Math.round((used / budget) * 100)) : 0;
-  const inTok = (agMeta && agMeta.total_prompt) || 0;
-  const outTok = (agMeta && agMeta.total_completion) || 0;
-  const hit = (agMeta && agMeta.total_cache_hit) || 0;
-  const miss = (agMeta && agMeta.total_cache_miss) || 0;
-  const hitRate = hit + miss > 0 ? Math.round((hit / (hit + miss)) * 1000) / 10 : 0;
-  const pricing = agEffectivePricing(prov);
-  const sessionCost = agSessionCost(prov);
-  const costText = agCostText(sessionCost.totals, sessionCost.approx);
-  const fp = (prov && agMeta && agMeta.model_fingerprint &&
-    (!agMeta.fingerprint_provider || agMeta.fingerprint_provider === prov.id))
-    ? agMeta.model_fingerprint : "";
-  const fpTitle = fp
-    ? [
-        agMeta.fingerprint_family
-          ? `${agMeta.fingerprint_family}${agMeta.fingerprint_family_source ? " (" + agMeta.fingerprint_family_source + ")" : ""}`
-          : "",
-        agMeta.fingerprint_model,
-        agMeta.fingerprint_system,
-      ].filter(Boolean).join(" · ")
-    : "";
-  const reasonEffort = (agMeta && agMeta.reasoning_effort) || (prov && prov.reasoning_effort) || "";
-  const reasonText = reasonEffort
-    ? en(agReasoningName(reasonEffort) || reasonEffort)
-    : en("模型默认");
-  const showRateColor = pricing.peak_enabled && !!agPricingStatus && !!costText;
-  const costHtml = !costText ? "—" : showRateColor
-    ? `<span class="costpill ${agPricingStatus.peak ? "peak" : "offpeak"}" title="${en("北京时间")} ${AG_PEAK_WINDOWS}；${en("周末与法定节假日为谷价")}">${costText}</span>`
-    : costText;
-  const ws = (agMeta && agMeta.workspace) || (agCfg && agCfg.workspace) || "";
-  const wsShort = ws ? ws.replace(/[\\/]+$/, "").split(/[\\/]/).pop() : en("（默认）");
-
-  const row = (k, v, cls) => `<div class="row"><span class="k">${en(k)}</span><span class="v ${cls || ""}">${v}</span></div>`;
-  const git = agGitFor === ws ? agGit : null;
-  let gitLine;
-  if (!git) gitLine = `<span class="sub">${en("读取中…")}</span>`;
-  else if (!git.repo) gitLine = `<span class="sub">${en("不是 git 仓库")}</span>`;
-  else {
-    const cls = git.dirty > 0 ? "warn" : "ok";
-    gitLine =
-      `<span class="v ${cls}" title="${agEscape(git.path || "")}">${agEscape(git.branch || "?")}` +
-      (git.dirty ? ` · ${git.dirty} 处改动` : en(" · 干净")) +
-      (git.head ? ` · ${agEscape(git.head)}` : "") +
-      `</span>`;
-  }
-  box.innerHTML =
-    row("上下文", `${agK(used)} / ${agK(budget)}（${pct}%）`, pct >= 90 ? "bad" : pct >= 70 ? "warn" : "") +
-    `<div class="bar${pct >= 70 ? " hot" : ""}"><i style="width:${pct}%"></i></div>` +
-    (pct >= 70 && agMeta
-      ? `<div class="aginfo-compact-row"><button type="button" id="ag-info-compact" class="btn tiny aginfo-compact">${en("压缩上下文")}</button></div>`
-      : "") +
-    row("工作区", `<span title="${agEscape(ws)}">${agEscape(wsShort)}</span>`) +
-    `<button type="button" class="row dock-git-link"><span class="k">Git</span>${gitLine}</button>` +
-    `<div class="sep"></div>` +
-    row("Token", `${en("输入")} ${agK(inTok)} / ${en("输出")} ${agK(outTok)}`) +
-    row("思考强度", reasonText) +
-    row("缓存命中", hit + miss > 0 ? `${hitRate}%（${agK(hit)} / ${agK(hit + miss)}）` : "—", hitRate >= 50 ? "ok" : "") +
-    row("模型指纹", fp
-      ? `<span title="${agEscape(fpTitle)}">${en("当前为")} ${agEscape(fp)}</span>`
-      : en("未采样")) +
-    (() => {
-      // 速度按"实际跑的那条 profile"取：优先当前生效的（下一轮就是它跑），
-      // 没有它的数据再退回这个会话记录的那条
-      const activeId = agCfg && agCfg.activeId;
-      const sp = agSpeed[activeId] || agSpeed[(prov && prov.id) || ""];
-      if (!sp || !(sp.last > 0)) return row("出字速度", "—");
-      return row("出字速度", `${fmtTps(sp.last)} ${en("最近")} · ${fmtTps(sp.avg)} ${en("平均")}`, "ok");
-    })() +
-    row("花费", costHtml, "") +
-    (agBalance ? row("余额", agEscape(agBalance), "") : "");
-  const infoCompact = box.querySelector("#ag-info-compact");
-  if (infoCompact) {
-    infoCompact.onclick = async () => {
-      if (!agMeta) return;
-      infoCompact.disabled = true;
-      const r = await invoke("agent_compact", { sessionId: agMeta.id }).catch((e) => ({ note: String(e) }));
-      toast(r.note || en("完成"));
-      await agOpenSession(agMeta.id);
-    };
-  }
+  if (agInfoPanelApi) { agInfoPanelApi.renderInfo(); return; }
+  void ensureAgentInfoPanel().then((p) => p.renderInfo()).catch(() => {});
 }
-
-/* ── 上下文成分分析（参考 opencode 的 context 面板）：把占 token 的东西按类目拆开 ── */
-let agBreak = null;
-let agBreakRequest = 0;
+async function agRefreshModelSummary() {
+  return ensureAgentInfoPanel().then((p) => p.refreshModelSummary()).catch(() => {});
+}
+async function agRefreshGit() {
+  return ensureAgentInfoPanel().then((p) => p.refreshGit()).catch(() => {});
+}
+async function agRefreshPricing(force) {
+  return ensureAgentInfoPanel().then((p) => p.refreshPricing(force)).catch(() => {});
+}
 async function agRefreshBreakdown() {
-  const request = ++agBreakRequest;
-  const sessionId = agMeta && agMeta.id;
-  if (!sessionId) { agBreak = null; agRenderBreakdown(); return; }
-  try {
-    const next = await invoke("agent_context_breakdown", { sessionId });
-    if (request !== agBreakRequest || !agMeta || agMeta.id !== sessionId) return;
-    agBreak = next;
-  } catch (_) {
-    return;
-  }
-  agRenderBreakdown();
+  return ensureAgentInfoPanel().then((p) => p.refreshBreakdown()).catch(() => {});
 }
-function agRenderBreakdown() {
-  const box = agEl("ag-ctx");
-  if (!box) return;
-  const b = agBreak;
-  if (!b) { box.innerHTML = `<div class="sub">${en("读取中…")}</div>`; return; }
-  const items = [
-    ["system", "系统提示", "#8b98a8"],
-    ["tools", "工具定义", "#4f8cff"],
-    ["summary", "摘要", "#b388ff"],
-    ["user", "用户消息", "#3ddc97"],
-    ["assistant", "助手回复", "#ffc857"],
-    ["tool", "内置工具结果", "#ff6b6b"],
-    ["mcpTool", "MCP 工具结果", "#d977ff"],
-  ];
-  const total = Math.max(1, (b.used || 0) + (b.free || 0));
-  const bar = items
-    .map(([k, n, c]) => `<i style="width:${((b[k] || 0) / total) * 100}%;background:${c}" title="${en(n)}"></i>`)
-    .join("");
-  const legend = items
-    .map(([k, n, c]) => {
-      const v = b[k] || 0;
-      const pct = (v / total) * 100;
-      return `<div class="r"><span class="dot" style="background:${c}"></span><span class="n">${en(n)}</span>` +
-        `<span class="v">${agK(v)} · ${pct < 1 ? pct.toFixed(1) : pct.toFixed(0)}%</span></div>`;
-    })
-    .join("");
-  const freePct = ((b.free || 0) / total) * 100;
-  box.innerHTML =
-    `<div class="agctx-bar">${bar}<i style="width:${freePct}%;background:var(--surface-3)" title="${en("剩余可用")}"></i></div>` +
-    `<div class="agctx-legend">${legend}` +
-    `<div class="r"><span class="dot" style="background:var(--surface-3)"></span><span class="n">${en("剩余可用")}</span>` +
-    `<span class="v">${agK(b.free || 0)} · ${freePct.toFixed(0)}%</span></div></div>` +
-    // 只报"你自己的东西"占多少：指导文件（AGENTS.md）与技能索引都是用户能看见/能改的
-    `<div class="sub">${en("其中指导文件")} ${agK(b.systemGuidance || 0)} · ${en("技能索引")} ${agK(b.systemSkills || 0)}</div>` +
-    (b.dropped
-      ? `<div class="sub">${en("已被摘要压掉")}: ${agK(b.dropped)} tokens · ${b.coveredEvents} ${en("条旧事件；原文仍在会话文件里，可用 history_search 回查")}</div>`
-      : "") +
-    (b.calibrated
-      ? `<div class="sub">${en("本机粗估")} ${agK(b.estimated || b.used)} · ${en("模型上报")} ${agK(b.lastPromptTokens)} · ${en("校准")} ×${Number(b.estimateScale || 1).toFixed(2)} · ${en("窗口预算")} ${agK(b.budget)}</div>`
-      : `<div class="sub">${en("本机估算")} ${agK(b.used)} · ${en("窗口预算")} ${agK(b.budget)}</div>`);
-}
-
-/** 余额（DeepSeek 有 /user/balance；其它厂商返回"无接口"）。60 秒内不重复查。 */
 async function agRefreshBalance(force) {
-  const id = (agCfg && agCfg.activeId) || (agMeta && agMeta.provider_id) || "";
-  if (!id) { agBalance = null; agRenderInfo(); return; }
-  if (!force && agBalance && Date.now() - agBalanceAt < 60000) { agRenderInfo(); return; }
-  try {
-    const b = await invoke("agent_provider_balance", { id });
-    agBalance = !b.supported
-      ? "该厂商没有余额接口"
-      : ((b.infos || []).map((i) => `${i.currency} ${i.total}`).join(" / ") || "—");
-  } catch (e) {
-    agBalance = "查询失败";
-  }
-  agBalanceAt = Date.now();
-  agRenderInfo();
+  return ensureAgentInfoPanel().then((p) => p.refreshBalance(force)).catch(() => {});
 }
 
 const agLifecycle = createSessionLifecycleGuard();
@@ -10254,8 +10211,8 @@ async function agOpenSession(id) {
     if (seq !== agLoadSeq || !agLifecycle.isLoadValid(token)) return;
     agResetStreamState();
     agSetMeta(data.meta, "open:" + String(id).slice(-6));
-    agPaintSessionStatus(true);
     agEvents = data.events || [];
+    agPaintSessionStatus(true);
     agToolCards = {};
     agToolArgs = {};
     agRender();
@@ -10273,8 +10230,9 @@ async function agOpenSession(id) {
     agUpdateHeader();
     agBuildRail();
     agRenderTree();
-    agSyncReasoningControl();
+    agSyncQuickModelSelection();
     agRenderInfo();
+    agRefreshModelSummary();
     agRefreshGit();        // 每个会话的工作区可能不一样
     agRefreshBreakdown();
     agRefreshBalance();
@@ -10438,8 +10396,10 @@ async function agSlash(text) {
       return true;
     case "model": {
       const list = (agCfg && agCfg.providers) || [];
+      const targetSid = agMeta && agMeta.id;
+      const effectivePid = agSessionProviderId(targetSid) || "";
       if (!arg) {
-        note("当前模型：" + ((list.find((x) => x.id === ((agCfg && agCfg.activeId) || "")) || {}).name || "（没选）") +
+        note("当前模型：" + ((list.find((x) => x.id === effectivePid) || {}).name || "（没选）") +
              "\n用法：/model <名字或 id 的一部分>（可用的见输入框右边下拉）");
         return true;
       }
@@ -10447,18 +10407,20 @@ async function agSlash(text) {
       const hit = list.find((x) => x.id.toLowerCase() === q)
         || list.find((x) => [x.id, x.name, x.model].join(" ").toLowerCase().includes(q));
       if (!hit) { note(`没找到匹配「${arg}」的模型（可用：${list.map((x) => x.name || x.id).join(" / ") || "无"}）`); return true; }
-      await agUseProvider(hit.id);
-      note(`已切到模型：${hit.name || hit.id}`);
+      const switched = await agUseProvider(hit.id);
+      if (switched?.sessionSwitched && (!targetSid || (agMeta && agMeta.id === targetSid))) {
+        note(`已切到模型：${hit.name || hit.id}`);
+      }
       return true;
     }
     case "rename": {
       if (!arg) { note(`用法：/rename 新标题（当前：${(agMeta && agMeta.title) || ""}）`); return true; }
+      const targetSid = agMeta && agMeta.id;
+      if (!targetSid) return true;
       try {
-        await invoke("agent_session_rename", { id: agMeta.id, title: arg });
-        agMeta.title = arg;
-        agUpdateHeader();
-        agLoadTree();
-        note(`标题已改为：${arg}`);
+        const res = await invoke("agent_session_rename", { id: targetSid, title: arg });
+        agApplyRename(targetSid, arg, res);
+        if (agMeta && agMeta.id === targetSid) note(`标题已改为：${arg}`);
       } catch (e) { toast(String(e)); }
       return true;
     }
@@ -10566,10 +10528,22 @@ async function agSlash(text) {
   }
 }
 
+function agSessionProviderId(sid) {
+  if (sid) {
+    if (agMeta && agMeta.id === sid && agMeta.provider_id) return agMeta.provider_id;
+    const matched = agSessions.find((s) => s && s.id === sid);
+    if (matched && matched.provider_id) return matched.provider_id;
+  }
+  return (agCfg && agCfg.activeId) || null;
+}
+
 // ---------- 发送 / 流 ----------
 async function agPendingSendNow() {
   if (!agMeta || agPendingSending.has(agMeta.id)) return;
   const sid = agMeta.id;
+  // Freeze the target session's provider before awaiting stop so switching sessions mid-stop
+  // never borrows another session's provider or global default.
+  const sendProviderId = agSessionProviderId(sid);
   const rows = (agPending.get(sid) || []).slice();
   const text = pendingBatchText(rows);
   if (!text) return;
@@ -10603,7 +10577,7 @@ async function agPendingSendNow() {
     const r = await invoke("agent_send", {
       sessionId: sid,
       text,
-      providerId: agCfg ? agCfg.activeId : null,
+      providerId: sendProviderId,
     });
     if (r && r.queued) {
       if (sameView && optimistic) {
@@ -10666,6 +10640,7 @@ async function agSend(forcedText = null, opts = {}) {
     agSetSendDisabled(agRunning);
     return false;
   }
+  const sendProviderId = agSessionProviderId(sid);
   const runningNow = agRunSessions.has(sid);
   let files;
   if (fromInput && !agEl("ag-attachments").hidden) {
@@ -10692,7 +10667,7 @@ async function agSend(forcedText = null, opts = {}) {
     agUpdateHeader();
   }
   try {
-    const r = await invoke("agent_send", { sessionId: sid, text, providerId: agCfg ? agCfg.activeId : null, vision:files?.vision });
+    const r = await invoke("agent_send", { sessionId: sid, text, providerId: sendProviderId, vision:files?.vision });
     files?.done();
     const sameView = !!(agMeta && agMeta.id === sid);
     if (r && r.queued) {
@@ -10805,12 +10780,11 @@ async function bindAgent() {
       agUpdateHeader();
       agPaintRunUi();
       agSyncReasoningControl();
-      agEnsurePresets();
+      agCatalogApi?.ensurePresets?.();
       void agLoadQuickModels();
       if (!agRunning) agRender();
     });
   }
-  agInitReasoningModes();
   await agLoadConfig();
   await agEnsureComposer();
   void agEnsureUx();
@@ -10877,10 +10851,13 @@ async function bindAgent() {
     };
   }
   agEl("ag-attach").onclick = () => agAttachFiles().catch(e=>toast(String(e)));
-  agEl("ag-artifacts").onclick = async () => {
-    if (!agMeta) await agNewSession(undefined, { keepInput:true });
-    if (agMeta) (await agMaterials()).library(agMeta.id,toast);
-  };
+  if (agEl("ag-m-artifacts")) {
+    agEl("ag-m-artifacts").onclick = async () => {
+      agMorePopover?.close();
+      if (!agMeta) await agNewSession(undefined, { keepInput: true });
+      if (agMeta) (await agMaterials()).library(agMeta.id, toast);
+    };
+  }
   if (agEl("ag-ws-new")) agEl("ag-ws-new").onclick = agNewWorkspace;
   const agMorePopover = bindHiddenPopover({
     trigger: agEl("ag-more"),
@@ -10901,21 +10878,22 @@ async function bindAgent() {
     agEl("ag-m-compact").onclick = async () => {
       agMorePopover?.close();
       if (!agMeta) return;
-      const r = await invoke("agent_compact", { sessionId: agMeta.id }).catch((e) => ({ note: String(e) }));
+      const targetSid = agMeta.id;
+      const r = await invoke("agent_compact", { sessionId: targetSid }).catch((e) => ({ note: String(e) }));
       toast(r.note || "完成");
-      await agOpenSession(agMeta.id);
+      if (agMeta && agMeta.id === targetSid) await agOpenSession(targetSid);
     };
   }
   if (agEl("ag-m-rename")) {
     agEl("ag-m-rename").onclick = async () => {
       agMorePopover?.close();
       if (!agMeta) return;
+      const targetSid = agMeta.id;
       const name = await agAsk("给这个对话起个名字", agMeta.title || "", "重命名对话");
       if (!name) return;
-      await invoke("agent_session_rename", { id: agMeta.id, title: name }).catch((e) => toast(String(e)));
-      agMeta.title = name;
-      agUpdateHeader();
-      agLoadTree();
+      const res = await invoke("agent_session_rename", { id: targetSid, title: name }).catch((e) => { toast(String(e)); return null; });
+      if (!res) return;
+      agApplyRename(targetSid, name, res);
     };
   }
   if (agEl("ag-m-del")) {
@@ -10956,125 +10934,7 @@ async function bindAgent() {
     e.preventDefault();
     agSend();
   });
-  // 供应商：两个子页（使用 / 新增）
-  document.querySelectorAll("#ag-prov-tabs .segtab").forEach((b) => {
-    b.onclick = () => b.dataset.provtab === "new" ? agBeginProviderAdd() : agProvTab("use");
-  });
-  agEnsurePresets();
-  if (agEl("ag-prov-add")) agEl("ag-prov-add").onclick = () => agBeginProviderAdd();
-  if (agEl("ag-open-catalog")) agEl("ag-open-catalog").onclick = () => agProvTab("catalog");
-  if (agEl("md-back")) agEl("md-back").onclick = () => agBeginProviderAdd();
-  if (agEl("ag-prov-back")) {
-    agEl("ag-prov-back").onclick = () => {
-      if (agOnProviderForm()) agShowProviderPicker();
-      else agProvTab("use");
-    };
-  }
-  if (agEl("md-search")) {
-    agEl("md-search").addEventListener("input", () => { mdSetQuery(agEl("md-search").value || ""); });
-  }
-  if (agEl("md-refresh")) agEl("md-refresh").onclick = () => mdEnsure(true);
-  if (agEl("md-add")) agEl("md-add").onclick = () => mdAddModel();
-  if (agEl("md-id")) agEl("md-id").addEventListener("input", () => mdRenderPick(false));
-  if (agEl("ag-model-pick")) {
-    agEl("ag-model-pick").onchange = () => {
-      const v = agEl("ag-model-pick").value;
-      if (v && agEl("ag-p-model")) agEl("ag-p-model").value = v;
-    };
-  }
-  if (agEl("ag-p-endpoint")) agEl("ag-p-endpoint").addEventListener("input", agClearModelPicker);
-  if (agEl("ag-p-kind")) agEl("ag-p-kind").addEventListener("change", agClearModelPicker);
-  agEl("ag-provider").onchange = () => {
-    const id = agEl("ag-provider").value;
-    if (!id) return;
-    agUseProvider(id);
-  };
-  if (agEl("ag-prov-cancel")) {
-    agEl("ag-prov-cancel").onclick = async () => {
-      agNewProfile = false;
-      agProvTab("use");
-      await agLoadConfig();
-    };
-  }
-  document.querySelectorAll("#ag-ctx-presets .chipbtn").forEach((b) => {
-    b.onclick = () => {
-      agEl("ag-p-ctx").value = b.dataset.ctx;
-      agSyncTokenLimitBounds(true);
-    };
-  });
-  if (agEl("ag-p-ctx")) {
-    agEl("ag-p-ctx").oninput = () => agSyncTokenLimitBounds(false);
-    agEl("ag-p-ctx").onchange = () => agSyncTokenLimitBounds(true);
-  }
-  if (agEl("ag-p-res")) agEl("ag-p-res").onchange = () => agSyncTokenLimitBounds(true);
-  if (agEl("ag-p-reasoning")) agEl("ag-p-reasoning").onchange = agUpdateAdvancedSummary;
-  if (agEl("ag-p-price-cur")) agEl("ag-p-price-cur").onchange = agUpdateAdvancedSummary;
-  if (agEl("ag-p-peak-enabled")) agEl("ag-p-peak-enabled").onchange = agUpdateAdvancedSummary;
-  agEl("ag-prov-save").onclick = agSaveProvider;
-  if (agEl("ag-prov-import")) agEl("ag-prov-import").onclick = agImportProviders;
-  if (agEl("ag-prov-export")) agEl("ag-prov-export").onclick = agExportProviders;
-  if (agEl("ag-prov-testall")) agEl("ag-prov-testall").onclick = agTestAllProviders;
-  if (agEl("ag-p-reason-test")) {
-    agEl("ag-p-reason-test").onclick = async () => {
-      const probe = agFormProvider();
-      const efforts = probe.reasoning_efforts || [];
-      const state = agEl("ag-p-reason-test-state");
-      const box = agEl("ag-p-reason-result");
-      if (!probe.endpoint || !probe.model) return toast("先填地址和模型名");
-      if (!efforts.length) return toast("先在「可用思考强度」里至少勾一个档位");
-      agEl("ag-p-reason-test").disabled = true;
-      if (state) state.textContent = en("测试中…每个档位会真实请求一次");
-      if (box) { box.hidden = true; box.innerHTML = ""; }
-      try {
-        const r = await invoke("agent_probe_reasoning", {
-          provider: probe, apiKey: agFormKey(), efforts,
-        });
-        if (state) state.textContent = `${r.results.length} ${en("个档位完成")}`;
-        if (box) {
-          box.hidden = false;
-          const head = document.createElement("div");
-          head.className = "reasonhead";
-          head.textContent = en("真实请求观察（不是隐藏 CoT 的绝对证明）");
-          box.appendChild(head);
-          for (const item of r.results) {
-            const row = document.createElement("div");
-            row.className = "reasonrow" + (item.ok ? "" : " bad");
-            row.innerHTML =
-              `<b>${agEscape(agReasoningName(item.effort) || item.effort)}</b>` +
-              (item.ok
-                ? `<span>${en("思考")} ${item.reasoning_chars} ${en("字")} · ${en("首字")} ${item.first_ms}ms · ${en("出字")} ${item.gen_ms}ms · ${item.completion_tokens} tok</span>` +
-                  (item.reasoning_preview ? `<small>${agEscape(item.reasoning_preview)}</small>` : `<small>${en("接口未暴露思考正文")}</small>`)
-                : `<span>${agEscape(item.error || "失败")}</span>`);
-            box.appendChild(row);
-          }
-        }
-      } catch (e) {
-        if (state) state.textContent = en("测试失败");
-        if (box) { box.hidden = false; box.textContent = String(e); }
-        toast(String(e));
-      } finally {
-        agEl("ag-p-reason-test").disabled = false;
-      }
-    };
-  }
-  agEl("ag-p-models").onclick = async () => {
-    const probe = agFormProvider();
-    if (!probe.endpoint) return toast("先填地址（endpoint）");
-    try {
-      const list = await invoke("agent_probe_models", { provider: probe, apiKey: agFormKey() });
-      agSetModelOptions(list);
-      toast(list.length ? `拉到 ${list.length} 个模型，右侧下拉直接选` : "这个服务没给模型列表，手填吧");
-    } catch (e) { toast(String(e)); }
-  };
-  agEl("ag-p-ping").onclick = async () => {
-    const probe = agFormProvider();
-    if (!probe.endpoint) return toast("先填地址（endpoint）");
-    toast("正在请求…");
-    try { toast(await invoke("agent_probe_chat", { provider: probe, apiKey: agFormKey() })); }
-    catch (e) { toast(String(e)); }
-  };
-
-  // 技能 / MCP 的"管理"按需懒加载自 skills-mcp-studio.js（Agent 信息页只留开关）
+  // 供应商设置 / 技能 / MCP 的管理均按需懒加载，首屏只保留入口点击
   if (agEl("set-tool-filter")) agEl("set-tool-filter").oninput = () => renderToolsPage();
   document.addEventListener("click", (e) => {
     if (!e.target?.closest?.("summary.aginfo-sec-sum > .cardacts")) return;
@@ -11090,7 +10950,6 @@ async function bindAgent() {
 async function agLoadConfig() {
   try { agCfg = await invoke("agent_config_get"); } catch (_) { return; }
   try { agSpeed = await invoke("agent_speed_get"); } catch (_) { agSpeed = agSpeed || {}; }
-  agNewProfile = false;
   const sel = agEl("ag-provider");
   if (sel) {
     sel.innerHTML = "";
@@ -11109,157 +10968,91 @@ async function agLoadConfig() {
     agEl("ag-key-hint").textContent = `${en("密钥存储：")}${scheme}　${en("数据目录：")}${agCfg.dataDir}`;
   }
   await agLoadQuickModels();
-  agEnsurePresets();
-  agRenderProviders();
-  // 用户正在「新增 / 编辑」页填表时，别被后台刷新把表单冲掉
-  if (agCfg.providers.length && !agNewProfile && !agOnNewTab()) {
-    agFillProvider(agCfg.activeId || (sel && sel.value) || agCfg.providers[0].id);
-  }
+  agInfoPanelApi?.syncProviderSettings();
   if (agMeta) agRenderInfo();
   agSetSendDisabled(agRunning);
   // 首次配完模型后立即刷新欢迎页，收起「先在设置里选择一个模型」横幅
   if (!agEvents.length) agRender();
 }
 
-let agNewProfile = false;
-
-/* ── 供应商面板：已配置列表 + 两步添加流程（参考 CC Switch）────────────── */
-function agOnNewTab() {
-  return ["new", "catalog"].some((name) => {
-    const p = document.querySelector(`.provtab[data-provtab-pane="${name}"]`);
-    return !!p && !p.hidden;
-  });
-}
-
-function agOnProviderForm() {
-  const form = agEl("ag-prov-step-form");
-  return !!form && !form.hidden;
-}
-
-function agShowProviderPicker() {
-  agNewProfile = false;
-  if (agEl("ag-prov-step-pick")) agEl("ag-prov-step-pick").hidden = false;
-  if (agEl("ag-prov-step-form")) agEl("ag-prov-step-form").hidden = true;
-  if (agEl("ag-prov-new-title")) agEl("ag-prov-new-title").textContent = en("添加模型");
-  if (agEl("ag-prov-new-sub")) agEl("ag-prov-new-sub").textContent = en("选择来源，再填写连接信息");
-  if (agEl("ag-prov-step")) agEl("ag-prov-step").textContent = "1 / 2";
-}
-
-function agBeginProviderAdd() {
-  agShowProviderPicker();
-  agProvTab("new");
-}
-
-function agPickPreset(p) {
-  if (!p) return;
-  agNewProfile = true;
-  if (agEl("ag-p-id")) {
-    agEl("ag-p-id").readOnly = false;
-    agEl("ag-p-id").title = "";
-  }
-  agClearModelPicker();
-  agEl("ag-p-vision").checked = !!p.supports_vision;
-  agEl("ag-p-id").value = p.id;
-  agEl("ag-p-name").value = p.name;
-  agEl("ag-p-endpoint").value = p.endpoint;
-  agEl("ag-p-model").value = p.model;
-  agEl("ag-p-ctx").value = p.ctx;
-  agSyncTokenLimitBounds(true);
-  const efforts = agRecommendedEfforts(p.model, false);
-  agSetReasoningModes(efforts, efforts.includes("medium") ? "medium" : "");
-  agFillPricingForm(agPriceFallback(p.model));
-  if (agEl("ag-p-peak-enabled")) agEl("ag-p-peak-enabled").checked = /deepseek/i.test(p.model);
-  if (agEl("ag-p-kind")) agEl("ag-p-kind").value = p.kind || "openai";
-  agUpdateAdvancedSummary();
-  const picked = agEl("ag-prov-selected-preset");
-  if (picked) {
-    picked.textContent = "";
-    const mark = document.createElement("span");
-    mark.className = "provselected-mark";
-    mark.textContent = (p.name.match(/[A-Za-z\u4e00-\u9fff]/) || ["M"])[0].toUpperCase();
-    const copy = document.createElement("span");
-    copy.className = "provselected-copy";
-    const name = document.createElement("strong");
-    name.textContent = en(p.name);
-    const note = document.createElement("small");
-    note.textContent = en(p.note || "");
-    copy.append(name, note);
-    picked.append(mark, copy);
-  }
-  if (agEl("ag-prov-step-pick")) agEl("ag-prov-step-pick").hidden = true;
-  if (agEl("ag-prov-step-form")) agEl("ag-prov-step-form").hidden = false;
-  if (agEl("ag-prov-new-title")) agEl("ag-prov-new-title").textContent = en("添加模型") + " · " + en(p.name);
-  if (agEl("ag-prov-new-sub")) agEl("ag-prov-new-sub").textContent = en("补全 API Key，确认参数后保存");
-  if (agEl("ag-prov-step")) agEl("ag-prov-step").textContent = "2 / 2";
-  agEl("ag-p-key").focus();
-}
-
-function agProvTab(name) {
-  if (name === "use") agNewProfile = false;
-  const tabName = name === "catalog" ? "new" : name;
-  document.querySelectorAll("#ag-prov-tabs .segtab").forEach((b) =>
-    b.classList.toggle("active", b.dataset.provtab === tabName));
-  document.querySelectorAll(".provtab").forEach((p) => { p.hidden = p.dataset.provtabPane !== name; });
-  if (name === "catalog") mdEnsure(false);
-  if (name === "new") agEnsurePresets();
-  if (LANG === "en") langWalk();
-}
-
-/** 「编辑」= 带着这条的数据跳到「新增 / 编辑」那一页 */
-function agProvToEdit(p) {
-  if (agEl("ag-p-id")) {
-    agEl("ag-p-id").readOnly = true;
-    agEl("ag-p-id").title = en("编辑已有模型时内部 ID 不可修改");
-  }
-  if (agEl("ag-prov-new-title")) agEl("ag-prov-new-title").textContent = en("编辑：") + agTrName(p.name || p.id);
-  if (agEl("ag-prov-new-sub")) agEl("ag-prov-new-sub").textContent = en("修改连接、模型和能力参数");
-  if (agEl("ag-prov-step")) agEl("ag-prov-step").textContent = en("编辑");
-  if (agEl("ag-prov-step-pick")) agEl("ag-prov-step-pick").hidden = true;
-  if (agEl("ag-prov-step-form")) agEl("ag-prov-step-form").hidden = false;
-  const picked = agEl("ag-prov-selected-preset");
-  if (picked) {
-    picked.textContent = "";
-    const mark = document.createElement("span");
-    mark.className = "provselected-mark";
-    mark.textContent = (p.name.match(/[A-Za-z\u4e00-\u9fff]/) || ["M"])[0].toUpperCase();
-    const copy = document.createElement("span");
-    copy.className = "provselected-copy";
-    const name = document.createElement("strong");
-    name.textContent = agTrName(p.name || p.id);
-    const note = document.createElement("small");
-    note.textContent = `${p.model} · ${p.endpoint}`;
-    copy.append(name, note);
-    picked.append(mark, copy);
-  }
-  agProvTab("new");
-}
-
 /** 切"当前用哪个模型"：全局 active + 当前会话记住的 profile 一起换 */
 async function agUseProvider(id, silent) {
-  if (!id) return;
+  if (!id) return { ok: false, globalSwitched: false, sessionSwitched: false, providerId: null };
   const before = (agCfg && agCfg.activeId) || "";
+  const sid = agMeta && agMeta.id;
+  const prevSessionPid = (agMeta && agMeta.provider_id) || before || "";
   try {
     await invoke("agent_provider_set_active", { id });
-  } catch (e) { toast(String(e)); return; }
+  } catch (e) {
+    toast(String(e));
+    return { ok: false, globalSwitched: false, sessionSwitched: false, providerId: prevSessionPid || before || null };
+  }
   // 会话自己也有"用哪个 profile"的记忆，不一起改的话上下文面板/压缩判断还是旧模型的口径
-  const sid = agMeta && agMeta.id;
-  let switched = null;
+  let sessionSwitched = !sid;
+  let sessionSwitchErr = null;
   if (sid) {
-    switched = await invoke("agent_session_set_provider", { id: sid, providerId: id }).catch(() => null);
-    if (switched && agMeta) {
-      agMeta.provider_id = switched.provider || agMeta.provider_id;
-      agMeta.model = switched.model || agMeta.model;
-      agMeta.reasoning_effort = switched.reasoning_effort || "";
+    try {
+      const switched = await invoke("agent_session_set_provider", { id: sid, providerId: id });
+      if (!switched || typeof switched !== "object") {
+        throw new Error(en("会话切换模型未返回确认结果"));
+      }
+      sessionSwitched = true;
+      if (agMeta && agMeta.id === sid) {
+        const nextPid = switched.provider || id;
+        const changed = agMeta.provider_id !== nextPid || prevSessionPid !== nextPid;
+        agMeta.provider_id = nextPid;
+        if (switched.model) agMeta.model = switched.model;
+        agMeta.reasoning_effort = switched.reasoning_effort || "";
+        if (changed) {
+          agMeta.model_fingerprint = "";
+          agMeta.fingerprint_provider = nextPid;
+          agMeta.fingerprint_family = "";
+          agMeta.fingerprint_family_source = "";
+          agMeta.fingerprint_model = "";
+          agMeta.fingerprint_system = "";
+          agInfoPanelApi?.invalidateSnapshot();
+        }
+      }
+    } catch (err) {
+      sessionSwitched = false;
+      sessionSwitchErr = err;
+      if (agMeta && agMeta.id === sid) {
+        const confirmedList = await invoke("agent_sessions").catch(() => null);
+        const confirmed = Array.isArray(confirmedList)
+          ? confirmedList.find((s) => s && s.id === sid)
+          : null;
+        const keptPid = (confirmed && confirmed.provider_id) || prevSessionPid;
+        if (agMeta && agMeta.id === sid && keptPid) {
+          agMeta.provider_id = keptPid;
+        }
+      }
     }
+  } else if (before !== id) {
+    agInfoPanelApi?.invalidateSnapshot();
   }
   await agLoadConfig();
   agSyncReasoningControl();
-  agRefreshPricing(true);
-  if (!silent) {
-    const p = (agCfg.providers || []).find((x) => x.id === id);
-    toast(en("后面这轮用：") + (p ? agTrName(p.name) : id));
+  agRenderInfo();
+  if (sessionSwitched) {
+    void agRefreshModelSummary();
+    void agRefreshBreakdown();
+    void agRefreshBalance(true);
+    agRefreshPricing(true);
+    if (!silent) {
+      const p = (agCfg.providers || []).find((x) => x.id === id);
+      toast(en("后面这轮用：") + (p ? agTrName(p.name) : id));
+    }
+    if ((before !== id || prevSessionPid !== id) && (!sid || (agMeta && agMeta.id === sid))) {
+      await agGuardContextFit();
+    }
+  } else if (!silent) {
+    const detail = sessionSwitchErr ? `：${String(sessionSwitchErr.message || sessionSwitchErr)}` : "";
+    toast(`${en("已切换全局默认模型，但当前会话未切换")}${detail}`, true);
   }
-  if (before !== id) await agGuardContextFit();
+  const effectivePid = sessionSwitched
+    ? id
+    : ((agMeta && agMeta.id === sid && agMeta.provider_id) || prevSessionPid || before || null);
+  return { ok: sessionSwitched, globalSwitched: true, sessionSwitched, providerId: effectivePid };
 }
 
 /** 半路换成上下文更小的模型：旧会话可能已经装不进新窗口 → 主动压一次。
@@ -11269,163 +11062,22 @@ async function agGuardContextFit() {
   const sid = agMeta && agMeta.id;
   if (!sid || !agCfg) return;
   if (agRunning) return;                       // 正在跑就交给后端这一轮的边界处理
-  const np = (agCfg.providers || []).find((x) => x.id === agCfg.activeId);
+  const activePid = (agMeta && agMeta.provider_id) || agCfg.activeId;
+  const np = (agCfg.providers || []).find((x) => x.id === activePid);
   if (!np) return;
   const budget = Math.max(4096, (Number(np.context_window) || 0) - (Number(np.max_output_tokens ?? np.reserve_output) || 32768));
   if (!budget) return;
   let b;
   try { b = await invoke("agent_context_breakdown", { sessionId: sid }); } catch (_) { return; }
+  if (!b || typeof b !== "object" || !agMeta || agMeta.id !== sid) return;
   const used = Math.max(Number(b.used) || 0, Number(b.lastPromptTokens) || 0);
   if (!used) return;
   if (used * 10 < budget * 8) return;          // 跟后端一个口径：留 20% 余量
   toast(`${en("新模型窗口更小：当前约")} ${used} tokens${en("，预算")} ${budget} —— ${en("先压一次上下文")}`);
   try {
     await invoke("agent_compact", { sessionId: sid });
-    await agRefreshBreakdown();
+    if (agMeta && agMeta.id === sid) await agRefreshBreakdown();
   } catch (e) { toast(en("压缩失败：") + String(e)); }
-}
-
-/** 表单现在填的是什么（探针用，不用先保存） */
-function agFormNum(id, fallback) {
-  const el = agEl(id);
-  if (!el || el.value === "") return fallback;
-  const n = Number(el.value);
-  return Number.isFinite(n) && n >= 0 ? n : fallback;
-}
-
-function agPricingFromForm() {
-  const fallback = agPriceFallback(agEl("ag-p-model") ? agEl("ag-p-model").value : "");
-  return {
-    currency: agEl("ag-p-price-cur") ? agEl("ag-p-price-cur").value : fallback.currency,
-    peak_enabled: !!(agEl("ag-p-peak-enabled") && agEl("ag-p-peak-enabled").checked),
-    peak_hit: agFormNum("ag-p-peak-hit", fallback.peak_hit),
-    peak_miss: agFormNum("ag-p-peak-miss", fallback.peak_miss),
-    peak_out: agFormNum("ag-p-peak-out", fallback.peak_out),
-    offpeak_hit: agFormNum("ag-p-offpeak-hit", fallback.offpeak_hit),
-    offpeak_miss: agFormNum("ag-p-offpeak-miss", fallback.offpeak_miss),
-    offpeak_out: agFormNum("ag-p-offpeak-out", fallback.offpeak_out),
-  };
-}
-
-function agFillPricingForm(pricing) {
-  const p = pricing || AG_PRICE_FIXED;
-  if (agEl("ag-p-price-cur")) agEl("ag-p-price-cur").value = String(p.currency || "CNY").toUpperCase();
-  if (agEl("ag-p-peak-enabled")) agEl("ag-p-peak-enabled").checked = !!p.peak_enabled;
-  agEl("ag-p-peak-hit").value = p.peak_hit;
-  agEl("ag-p-peak-miss").value = p.peak_miss;
-  agEl("ag-p-peak-out").value = p.peak_out;
-  agEl("ag-p-offpeak-hit").value = p.offpeak_hit;
-  agEl("ag-p-offpeak-miss").value = p.offpeak_miss;
-  agEl("ag-p-offpeak-out").value = p.offpeak_out;
-}
-
-function agTokenLimits() {
-  const rawContext = Number(agEl("ag-p-ctx").value);
-  const rawOutput = Number(agEl("ag-p-res").value);
-  const context = Math.max(
-    8192,
-    Math.min(10_000_000, Number.isFinite(rawContext) && rawContext > 0 ? Math.floor(rawContext) : 128000),
-  );
-  const requestedOutput =
-    Number.isFinite(rawOutput) && rawOutput > 0 ? Math.floor(rawOutput) : 32768;
-  const maxAllowed = Math.max(1024, Math.min(65536, context - 4096));
-  const maxOutput = Math.max(1024, Math.min(maxAllowed, requestedOutput));
-  return { context, maxAllowed, maxOutput };
-}
-
-function agSyncTokenLimitBounds(normalize) {
-  const ctx = agEl("ag-p-ctx");
-  const out = agEl("ag-p-res");
-  if (!ctx || !out) return agTokenLimits();
-  const limits = agTokenLimits();
-  out.max = String(limits.maxAllowed);
-  if (normalize) {
-    ctx.value = String(limits.context);
-    out.value = String(limits.maxOutput);
-  }
-  return limits;
-}
-
-function agNormalizedLimits() {
-  const limits = agTokenLimits();
-  return { context: limits.context, maxOutput: limits.maxOutput };
-}
-
-function agReadTemp() {
-  const raw = String((agEl("ag-p-temp") && agEl("ag-p-temp").value) ?? "").trim();
-  if (raw === "") return 0.2;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : 0.2;
-}
-
-function agFormProvider() {
-  const limits = agNormalizedLimits();
-  return {
-    id: (agEl("ag-p-id").value || "probe").trim(),
-    name: (agEl("ag-p-name").value || "probe").trim(),
-    kind: agEl("ag-p-kind") ? agEl("ag-p-kind").value : "openai",
-    endpoint: agEl("ag-p-endpoint").value.trim(),
-    model: agEl("ag-p-model").value.trim(),
-    api_key_ref: (agEl("ag-p-id").value || "").trim(),
-    temperature: agReadTemp(),
-    reasoning_efforts: agSelectedReasoningEfforts(),
-    reasoning_effort: agEl("ag-p-reasoning") ? agEl("ag-p-reasoning").value : "",
-    context_window: limits.context,
-    max_output_tokens: limits.maxOutput,
-    max_messages: 40,
-    supports_tools: agEl("ag-p-tools").checked,
-    supports_stream: agEl("ag-p-stream").checked,
-    supports_vision: agEl("ag-p-vision").checked,
-    pricing: agPricingFromForm(),
-  };
-}
-
-function agFormKey() {
-  const k = (agEl("ag-p-key").value || "").trim();
-  return k ? k : null;      // 空的话后端会回退到密钥库里存的那把
-}
-
-function agClearModelPicker() {
-  const pick = agEl("ag-model-pick");
-  if (pick) {
-    pick.innerHTML = "";
-    pick.hidden = true;
-  }
-  if (agEl("ag-model-list")) agEl("ag-model-list").innerHTML = "";
-}
-
-/** 「拉模型列表」之后同时填 datalist 和可点选下拉；输入框已有文字也能直接选。 */
-function agSetModelOptions(list) {
-  const dl = agEl("ag-model-list");
-  const pick = agEl("ag-model-pick");
-  const models = [...new Set((list || []).map((x) => String(x)).filter(Boolean))];
-  if (dl) {
-    dl.innerHTML = "";
-    for (const m of models) {
-      const o = document.createElement("option");
-      o.value = m;
-      dl.appendChild(o);
-    }
-  }
-  if (!pick) return;
-  pick.innerHTML = "";
-  if (!models.length) {
-    pick.hidden = true;
-    return;
-  }
-  const ph = document.createElement("option");
-  ph.value = "";
-  ph.textContent = en("选择模型…");
-  pick.appendChild(ph);
-  for (const m of models) {
-    const o = document.createElement("option");
-    o.value = m;
-    o.textContent = m;
-    pick.appendChild(o);
-  }
-  const cur = (agEl("ag-p-model") && agEl("ag-p-model").value || "").trim();
-  if (models.includes(cur)) pick.value = cur;
-  pick.hidden = false;
 }
 
 /** 对话页那个"模型"下拉：切当前生效的 profile */
@@ -11445,89 +11097,22 @@ const AG_REASONING_OPTIONS = [
 const AG_REASONING_NAMES = Object.fromEntries(AG_REASONING_OPTIONS);
 const agReasoningName = (v) => AG_REASONING_NAMES[String(v || "")] || "";
 
-function agSelectedReasoningEfforts() {
-  return [...document.querySelectorAll("#ag-p-reasoning-modes input:checked")]
-    .map((el) => el.value)
-    .filter(Boolean);
-}
-
-function agUpdateAdvancedSummary() {
-  const out = agEl("ag-prov-advanced-summary");
-  if (!out) return;
-  const efforts = agSelectedReasoningEfforts();
-  const selected = agEl("ag-p-reasoning") ? agEl("ag-p-reasoning").value : "";
-  const cur = agEl("ag-p-price-cur") ? agEl("ag-p-price-cur").value : "USD";
-  const peak = !!(agEl("ag-p-peak-enabled") && agEl("ag-p-peak-enabled").checked);
-  if (LANG === "en") {
-    out.textContent = `${efforts.length ? `${efforts.length} efforts` : "No reasoning"}${selected ? ` · ${en(agReasoningName(selected))}` : ""} · ${cur}${peak ? " · peak/off-peak" : ""}`;
-  } else {
-    out.textContent = `${efforts.length ? `${efforts.length} 档思考` : "未启用思考"}${selected ? ` · 默认${agReasoningName(selected)}` : ""} · ${cur}${peak ? " · 峰谷计费" : ""}`;
-  }
-}
-
-function agSyncReasoningDefaultOptions(selected) {
-  const sel = agEl("ag-p-reasoning");
-  const modes = agSelectedReasoningEfforts();
-  if (!sel) return;
-  const want = selected == null ? sel.value : selected;
-  sel.innerHTML = '<option value="">跟随模型默认</option>';
-  for (const mode of modes) {
-    const o = document.createElement("option");
-    o.value = mode;
-    o.textContent = en(agReasoningName(mode) || mode);
-    sel.appendChild(o);
-  }
-  sel.value = modes.includes(want) ? want : "";
-  agUpdateAdvancedSummary();
-}
-
-function agSetReasoningModes(modes, selected) {
-  const box = agEl("ag-p-reasoning-modes");
-  if (!box) return;
-  const chosen = new Set((modes || []).filter((v) => AG_REASONING_NAMES[v]));
-  box.innerHTML = "";
-  for (const [value, label] of AG_REASONING_OPTIONS) {
-    const lb = document.createElement("label");
-    lb.className = "effortchip";
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.value = value;
-    cb.checked = chosen.has(value);
-    cb.onchange = () => {
-      agSyncReasoningDefaultOptions(null);
-      agUpdateAdvancedSummary();
-    };
-    lb.append(cb, document.createTextNode(en(label)));
-    box.appendChild(lb);
-  }
-  agSyncReasoningDefaultOptions(selected || "");
-}
-
-function agInitReasoningModes() {
-  const box = agEl("ag-p-reasoning-modes");
-  if (!box || box.dataset.ready) return;
-  box.dataset.ready = "1";
-  agSetReasoningModes([], "");
-}
-
-function agRecommendedEfforts(model, knownReasoning) {
-  if (knownReasoning) return ["low", "medium", "high"];
-  return /(?:reason|thinking|deepseek|glm|kimi|qwen3|o[134](?:-|$)|gpt-5)/i.test(String(model || ""))
-    ? ["low", "medium", "high"]
-    : [];
-}
-
+/** V5 REQ-03: 仅显示纯模型名，去掉供应商前缀和实时速度数字（供应商与速度保留在 tooltip/菜单副标题和信息面板） */
 function agModelOptionText(p) {
-  const bits = [agTrName(p.name)];
-  if (p.model && !String(p.name || "").includes(p.model)) bits.push(p.model);
-  const tps = fmtTps((agSpeed[p.id] || {}).last);
+  return String(p?.model || agTrName(p?.name) || p?.id || "").trim();
+}
+function agModelOptionMeta(p) {
+  const bits = [];
+  const name = agTrName(p?.name || "");
+  if (name && name !== p?.model) bits.push(name);
+  const tps = fmtTps((agSpeed[p?.id] || {}).last);
   if (tps) bits.push(tps);
   return bits.join(" · ");
 }
 
 function agActiveProvider() {
-  const id = (agCfg && agCfg.activeId)
-    || (agMeta && agMeta.provider_id)
+  const id = (agMeta && agMeta.provider_id)
+    || (agCfg && agCfg.activeId)
     || "";
   return ((agCfg && agCfg.providers) || []).find((p) => p.id === id) || null;
 }
@@ -11553,6 +11138,19 @@ function agSyncReasoningControl() {
   agComposerApi?.syncReasoning();
 }
 
+function agSyncQuickModelSelection() {
+  const sel = agEl("ag-quick-model");
+  if (sel && agCfg && Array.isArray(agCfg.providers) && agCfg.providers.length) {
+    const sessPid = agMeta && agMeta.provider_id;
+    const nextVal = (sessPid && agCfg.providers.some((p) => p.id === sessPid))
+      ? sessPid
+      : (agCfg.activeId || agCfg.providers[0].id);
+    if (sel.value !== nextVal) sel.value = nextVal;
+  }
+  agSyncReasoningControl();
+  agComposerApi?.syncModel?.();
+}
+
 async function agLoadQuickModels() {
   const sel = agEl("ag-quick-model");
   if (!sel || !agCfg) return;
@@ -11564,14 +11162,17 @@ async function agLoadQuickModels() {
   }
   for (const p of agCfg.providers) {
     const o = document.createElement("option");
-    o.value = p.id; o.textContent = agModelOptionText(p);
+    o.value = p.id;
+    o.textContent = agModelOptionText(p);
+    const meta = agModelOptionMeta(p);
+    o.dataset.meta = meta;
+    o.dataset.fullTip = [agModelOptionText(p), meta].filter(Boolean).join(" · ");
     sel.appendChild(o);
   }
   const more = document.createElement("option");
   more.value = "__settings__"; more.textContent = en("＋ 新增/编辑…");
   sel.appendChild(more);
-  sel.value = agCfg.activeId || agCfg.providers[0].id;
-  agSyncReasoningControl();
+  agSyncQuickModelSelection();
 }
 
 function bindQuickModels() {
@@ -11610,260 +11211,6 @@ function bindQuickModels() {
   }
 }
 
-function agFillProvider(id) {
-  const p = agCfg && agCfg.providers.find((x) => x.id === id);
-  if (!p) return;
-  agClearModelPicker();
-  agEl("ag-p-id").value = p.id;
-  agEl("ag-p-name").value = p.name;
-  agEl("ag-p-endpoint").value = p.endpoint;
-  if (agEl("ag-p-kind")) agEl("ag-p-kind").value = p.kind || "openai";
-  agEl("ag-p-model").value = p.model;
-  agEl("ag-p-key").value = "";
-  agEl("ag-p-key").placeholder = en((agCfg.secrets || []).includes(p.api_key_ref) ? "已在密钥库里（留空=不改）" : "粘贴 API Key");
-  agEl("ag-p-ctx").value = p.context_window;
-  agEl("ag-p-res").value = p.max_output_tokens ?? p.reserve_output ?? 32768;
-  agSyncTokenLimitBounds(false);
-  agEl("ag-p-temp").value = p.temperature;
-  agSetReasoningModes(p.reasoning_efforts || [], p.reasoning_effort || "");
-  agEl("ag-p-tools").checked = !!p.supports_tools;
-  agEl("ag-p-stream").checked = !!p.supports_stream;
-  agEl("ag-p-vision").checked = !!p.supports_vision;
-  agFillPricingForm(agEffectivePricing(p));
-  agUpdateAdvancedSummary();
-}
-
-async function agSaveProvider() {
-  let id = agEl("ag-p-id").value.trim();
-  if (!id) {
-    // 没填 ID 就用名字兜底（只给程序用，用户不用关心）
-    const nm = agEl("ag-p-name").value.trim();
-    id = (nm || "provider").toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "") || "provider";
-    agEl("ag-p-id").value = id;
-  }
-  if (!agEl("ag-p-endpoint").value.trim()) return toast("地址（endpoint）不能空");
-  if (!agEl("ag-p-model").value.trim()) return toast("模型名不能空");
-  agSyncTokenLimitBounds(true);
-  const limits = agNormalizedLimits();
-  const provider = {
-    id,
-    name: agEl("ag-p-name").value.trim() || id,
-    kind: agEl("ag-p-kind") ? agEl("ag-p-kind").value : "openai",
-    endpoint: agEl("ag-p-endpoint").value.trim(),
-    model: agEl("ag-p-model").value.trim(),
-    api_key_ref: id,
-    temperature: agReadTemp(),
-    reasoning_efforts: agSelectedReasoningEfforts(),
-    reasoning_effort: agEl("ag-p-reasoning") ? agEl("ag-p-reasoning").value : "",
-    context_window: limits.context,
-    max_output_tokens: limits.maxOutput,
-    max_messages: 40,
-    supports_tools: agEl("ag-p-tools").checked,
-    supports_stream: agEl("ag-p-stream").checked,
-    supports_vision: agEl("ag-p-vision").checked,
-    pricing: agPricingFromForm(),
-  };
-  try {
-    await invoke("agent_provider_save", { provider, makeActive: true });
-    const key = agEl("ag-p-key").value.trim();
-    if (key) await invoke("agent_secret_set", { name: id, value: key });
-    agNewProfile = false;
-    toast("已保存");
-    await agLoadConfig();
-    agProvTab("use");            // 存完回「使用」面板
-  } catch (e) { toast(String(e)); }
-}
-
-/* ── 已配置的供应商：使用面板一行一个 —— 点行=切到它，行尾只有「编辑 / 删除」── */
-let agProvTest = {};      // id -> { ok, text }  最近一次"测一测"的结果
-
-function agProvRow(p, secrets) {
-  const row = document.createElement("div");
-  const active = !!(agCfg && agCfg.activeId === p.id);
-  row.className = "provrow" + (active ? " active" : "");
-  row.setAttribute("role", "button");
-  row.tabIndex = 0;
-  const main = document.createElement("div");
-  main.className = "provmain";
-  const title = document.createElement("div");
-  title.className = "provtitle";
-  const nm = document.createElement("span");
-  nm.className = "nm";
-  nm.textContent = agTrName(p.name || p.id);
-  nm.title = active ? en("当前在用") : en("点一下切到它");
-  const kind = document.createElement("span");
-  const isAnth = (p.kind || "openai") === "anthropic";
-  kind.className = "kind" + (isAnth ? " anthropic" : "");
-  kind.textContent = isAnth ? "Anthropic" : "OpenAI";
-  kind.title = isAnth ? "Anthropic /v1/messages" : en("OpenAI 兼容 /chat/completions");
-  title.append(nm, kind);
-  const activePill = document.createElement("span");
-  activePill.className = "provactive" + (active ? "" : " off");
-  activePill.textContent = active ? en("当前在用") : en("点击使用");
-  title.appendChild(activePill);
-  const meta = document.createElement("span");
-  meta.className = "provmeta";
-  const hasKey = secrets.includes(p.api_key_ref || p.id);
-  const reasoning = agReasoningName(p.reasoning_effort);
-  const tested = agProvTest[p.id];
-  const testTxt = tested ? ` · ${tested.ok ? "✓" : "✕"} ${tested.text}` : "";
-  meta.textContent = `${p.model}${reasoning ? " · " + en(reasoning) : ""} · ${p.endpoint}${hasKey ? "" : " · " + en("⚠ 没密钥")}${testTxt}`;
-  meta.title = meta.textContent;
-  main.append(title, meta);
-  const mk = (label, title, fn) => {
-    const b = document.createElement("button");
-    b.className = "btn small provact"; b.textContent = label; b.title = title;
-    b.onclick = (e) => { e.stopPropagation(); fn(); };
-    return b;
-  };
-  const actions = document.createElement("div");
-  actions.className = "provrow-actions";
-  actions.appendChild(mk("⚡", en("测试"), async () => {
-    try {
-      const res = await invoke("agent_ping_provider", { id: p.id });
-      agProvTest[p.id] = { ok: true, text: String(res || "OK").slice(0, 60) };
-      toast(res);
-    } catch (e) {
-      agProvTest[p.id] = { ok: false, text: String(e).slice(0, 60) };
-      toast(String(e));
-    }
-    agRenderProviders();
-  }));
-  actions.appendChild(mk("✎", en("在这条的基础上改"), () => {
-    agNewProfile = false;
-    agFillProvider(p.id);
-    agProvToEdit(p);
-  }));
-  actions.appendChild(mk("×", en("删掉这个 profile（密钥一起删）"), async () => {
-    const q = `${en("确定删掉")}「${agTrName(p.name || p.id)}」？${en("它的 API Key 也一起删。")}`;
-    if (!(await agConfirm(q, en("删除供应商"), true))) return;
-    try {
-      await invoke("agent_provider_delete", { id: p.id });
-      toast(en("已删除"));
-    } catch (e) {
-      toast(String(e));
-      return;
-    }
-    agProvTest[p.id] = undefined;
-    await agLoadConfig();
-  }));
-  actions.querySelectorAll("button")[2]?.classList.add("danger");
-  row.append(main, actions);
-  row.onclick = () => { if (!active) agUseProvider(p.id); };
-  row.onkeydown = (e) => { if ((e.key === "Enter" || e.key === " ") && !active) { e.preventDefault(); agUseProvider(p.id); } };
-  return row;
-}
-
-function agUpdateProviderSummary() {
-  const id = (agCfg && agCfg.activeId) || "";
-  const p = ((agCfg && agCfg.providers) || []).find((x) => x.id === id) || null;
-  const name = agEl("ag-provider-name");
-  const meta = agEl("ag-provider-meta");
-  if (name) name.textContent = p ? agTrName(p.name || p.id) : en("尚未选择");
-  if (meta) {
-    meta.textContent = p
-      ? `${p.model} · ${(p.kind || "openai") === "anthropic" ? "Anthropic" : "OpenAI"} · ${p.endpoint}`
-      : en("添加一个模型后即可开始对话");
-    meta.title = meta.textContent;
-  }
-}
-
-function agRenderProviders() {
-  const box = agEl("ag-prov-list");
-  if (!box) return;
-  const list = (agCfg && agCfg.providers) || [];
-  const secrets = (agCfg && agCfg.secrets) || [];
-  const pane = box.closest('[data-provtab-pane="use"]');
-  const currentCard = pane?.querySelector(".provcurrent");
-  const listHead = box.previousElementSibling;
-  const footer = pane?.querySelector(".prov-footer");
-  const hasAny = list.length > 0;
-  if (currentCard) currentCard.hidden = !hasAny;
-  if (listHead && listHead.classList.contains("cardtitle")) listHead.hidden = !hasAny;
-  if (footer) footer.hidden = !hasAny;
-  box.innerHTML = "";
-  if (!hasAny) {
-    const empty = document.createElement("div");
-    empty.className = "provempty";
-    const title = document.createElement("b");
-    title.textContent = en("还没有模型");
-    const sub = document.createElement("span");
-    sub.textContent = en("从预设、模型目录添加，或导入已有配置。");
-    const acts = document.createElement("div");
-    acts.className = "provempty-acts";
-    const addBtn = document.createElement("button");
-    addBtn.type = "button";
-    addBtn.className = "btn small primary";
-    addBtn.textContent = en("＋ 添加模型");
-    addBtn.onclick = () => agBeginProviderAdd();
-    const impBtn = document.createElement("button");
-    impBtn.type = "button";
-    impBtn.className = "btn small";
-    impBtn.textContent = en("导入…");
-    impBtn.onclick = () => agImportProviders();
-    acts.append(addBtn, impBtn);
-    empty.append(title, sub, acts);
-    box.appendChild(empty);
-  } else {
-    for (const p of list) box.appendChild(agProvRow(p, secrets));
-  }
-  agUpdateProviderSummary();
-}
-
-async function agTestAllProviders() {
-  const list = (agCfg && agCfg.providers) || [];
-  if (!list.length) return toast("还没有供应商");
-  toast(`开始逐个测 ${list.length} 个…`);
-  let ok = 0;
-  for (const p of list) {
-    try {
-      const r = await invoke("agent_ping_provider", { id: p.id });
-      agProvTest[p.id] = { ok: true, text: r }; ok++;
-    } catch (e) {
-      agProvTest[p.id] = { ok: false, text: String(e) };
-    }
-    agRenderProviders();
-  }
-  toast(`${ok}/${list.length} 个可用`);
-}
-
-/** 导出 profile（**不含密钥**：密钥是 DPAPI 按用户加密的，本来也带不到别的机器） */
-async function agExportProviders() {
-  try {
-    const data = { app: "KDock", kind: "providers", version: 1, providers: (agCfg && agCfg.providers) || [] };
-    const p = await dlgSave({
-      title: "导出供应商配置（不含密钥）", defaultPath: "kdock-providers.json",
-      filters: [{ name: "JSON", extensions: ["json"] }],
-    });
-    if (!p) return;
-    await writeTextFile(p, JSON.stringify(data, null, 2));
-    toast("已导出（密钥不在文件里，导过去要重新粘一次）");
-  } catch (e) { toast(String(e)); }
-}
-
-/** 导入 profile（按 id 合并；缺密钥的下次用时会提示补） */
-async function agImportProviders() {
-  try {
-    const p = await dlgOpen({
-      title: "导入供应商配置", multiple: false, directory: false,
-      filters: [{ name: "JSON", extensions: ["json"] }],
-    });
-    if (!p) return;
-    const path0 = typeof p === "string" ? p : p.path;
-    const v = JSON.parse(new TextDecoder().decode(await readFile(path0)));
-    const list = Array.isArray(v) ? v : (v.providers || []);
-    if (!Array.isArray(list) || !list.length) return toast("这个文件里没有 providers");
-    let n = 0;
-    for (const it of list) {
-      if (!it || !it.id || !it.endpoint || !it.model) continue;
-      await invoke("agent_provider_save", { provider: it, makeActive: false }).catch((e) => toast(`${it.id}: ${e}`));
-      n++;
-    }
-    await agLoadConfig();
-    toast(`导入 ${n} 个供应商（记得补 API Key）`);
-  } catch (e) { toast(String(e)); }
-}
-
 let agSkillsErr = "";
 let agMcpsErr = "";
 
@@ -11881,46 +11228,10 @@ async function agLoadSkills() {
   renderSkillsPage();     // 设置 → 技能：全部管理
 }
 
-/* ── Agent 信息页：技能 / MCP 只做"展示 + 开关" ───────────────────── */
+/* ── Agent 信息页：技能展示 + 开关（委托给懒加载模块 agent-info-panel.js） ── */
 function agRenderSkillTable() {
-  const box = agEl("ag-skill-table");
-  if (!box) return;
-  box.innerHTML = "";
-  if (!agSkills.length) {
-    box.innerHTML = '<div class="agrow empty">' + en("（还没有技能）· 去「设置 → 技能」导入") + '</div>';
-    return;
-  }
-  for (const s of agSkills) {
-    const row = document.createElement("div");
-    row.className = "agrow" + (s.enabled ? "" : " off");
-    const nm = document.createElement("b");
-    nm.textContent = s.slug;
-    nm.title = s.path || "";
-    const d = document.createElement("span");
-    d.className = "d"; d.textContent = s.description || "（无描述）";
-    const sz = document.createElement("span");
-    sz.className = "sz"; sz.textContent = (s.size / 1024).toFixed(1) + " KB";
-    const sw = document.createElement("input");
-    sw.type = "checkbox"; sw.className = "sw"; sw.checked = !!s.enabled;
-    sw.title = en(s.enabled ? "已启用（关掉后不进索引，只能由你点名读取）" : "已停用（不进索引，可点名读取）");
-    sw.onchange = async () => {
-      try {
-        await invoke("agent_skill_set_enabled", { name: s.slug, on: sw.checked });
-        toast(sw.checked ? `已启用 ${s.slug}` : `已停用 ${s.slug}`);
-      } catch (e) {
-        toast(String(e)); sw.checked = !sw.checked;
-      }
-      await agLoadSkills();
-    };
-    // 这一页只管"展示 + 开关"：使用/不使用；正文按需读（不再有"常驻"这回事）
-    row.appendChild(nm); row.appendChild(d); row.appendChild(sz);
-    row.appendChild(sw);
-    box.appendChild(row);
-  }
-  const foot = document.createElement("div");
-  foot.className = "agrow empty";
-  foot.textContent = en("技能在这里只管开关：正文不进上下文，模型需要时自己读");
-  box.appendChild(foot);
+  if (agInfoPanelApi) { agInfoPanelApi.renderSkillTable(); return; }
+  void ensureAgentInfoPanel().then((p) => p.renderSkillTable()).catch(() => {});
 }
 
 function formatSafeMcpDisplay(m, tr = en) {
@@ -12016,156 +11327,11 @@ function renderMcpPage() {
   skillsMcpApi?.onMcpsUpdated();
 }
 
-/* ── 设置 → 工具：只读清单 + 使用/不使用（对新会话生效）───────────── */
-let agToolRows = [];
-let agToolsState = "idle"; // "idle" | "loading" | "ready" | "error"
-let agToolsErr = "";
-let agToolsReqSeq = 0;
+/* ── 设置 → 工具：委托给懒加载模块 agent-info-panel.js ───────────── */
 async function renderToolsPage(forceReload = false) {
   const box = agEl("set-tool-list");
   if (!box || (!forceReload && box.closest(".setpane")?.hidden)) return;
-  const descriptions = await loadToolDescriptions();
-  const filterInput = agEl("set-tool-filter");
-  const sum = agEl("set-tool-sum");
-  if (forceReload || agToolsState === "idle") {
-    const req = ++agToolsReqSeq;
-    agToolsState = "loading";
-    agToolsErr = "";
-    if (filterInput) filterInput.disabled = true;
-    if (sum) sum.textContent = en("加载中…");
-    box.innerHTML = `<div class="provempty"><b>${escapeHtml(en("正在加载工具列表…"))}</b></div>`;
-    try {
-      const res = await invoke("agent_tools_list");
-      if (req !== agToolsReqSeq) return;
-      agToolRows = Array.isArray(res) ? res : [];
-      agToolsState = "ready";
-    } catch (e) {
-      if (req !== agToolsReqSeq) return;
-      agToolRows = [];
-      agToolsState = "error";
-      agToolsErr = String(e && e.message ? e.message : e);
-    } finally {
-      if (req === agToolsReqSeq && filterInput) filterInput.disabled = false;
-    }
-  }
-  box.innerHTML = "";
-  if (agToolsState === "loading") {
-    box.innerHTML = `<div class="provempty"><b>${escapeHtml(en("正在加载工具列表…"))}</b></div>`;
-    return;
-  }
-  if (agToolsState === "error") {
-    if (sum) sum.textContent = en("加载失败");
-    const empty = document.createElement("div");
-    empty.className = "provempty";
-    const title = document.createElement("b");
-    title.textContent = en("读取工具列表失败");
-    const desc = document.createElement("span");
-    desc.textContent = agToolsErr;
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.className = "btn small primary";
-    retry.textContent = en("重试");
-    retry.onclick = () => void renderToolsPage(true);
-    empty.append(title, desc, retry);
-    box.appendChild(empty);
-    return;
-  }
-  const kw = ((filterInput || {}).value || "").trim().toLowerCase();
-  const rows = agToolRows.filter((t) => !kw || [t.name, t.description, descriptions[t.name]].join(" ").toLowerCase().includes(kw));
-  let onBytes = 0;
-  for (const t of agToolRows) if (t.enabled) onBytes += t.bytes || 0;
-  if (sum) sum.textContent = `${agToolRows.filter((x) => x.enabled).length}/${agToolRows.length} · ${(onBytes / 1024).toFixed(1)} KB`;
-  if (!agToolRows.length) {
-    const empty = document.createElement("div");
-    empty.className = "provempty";
-    const title = document.createElement("b");
-    title.textContent = en("暂无可用工具");
-    const desc = document.createElement("span");
-    desc.textContent = en("当前未发现已注册的 Agent 工具，可点击刷新重新读取。");
-    const refresh = document.createElement("button");
-    refresh.type = "button";
-    refresh.className = "btn small";
-    refresh.textContent = en("刷新");
-    refresh.onclick = () => void renderToolsPage(true);
-    empty.append(title, desc, refresh);
-    box.appendChild(empty);
-    return;
-  }
-  if (!rows.length) {
-    const empty = document.createElement("div");
-    empty.className = "provempty";
-    const title = document.createElement("b");
-    title.textContent = en("没有匹配的工具");
-    const desc = document.createElement("span");
-    desc.textContent = en("尝试调整关键词或清除当前搜索条件。");
-    const clearBtn = document.createElement("button");
-    clearBtn.type = "button";
-    clearBtn.className = "btn small";
-    clearBtn.textContent = en("清除筛选");
-    clearBtn.onclick = () => {
-      if (filterInput) filterInput.value = "";
-      void renderToolsPage(false);
-    };
-    empty.append(title, desc, clearBtn);
-    box.appendChild(empty);
-    return;
-  }
-  const order = ["通信", "工作区与执行", "设备与固件", "安卓调试", "仪器与固件分析", "屏幕与图像", "中控编排", "技能与环境", "界面与上下文", "其他"];
-  const groups = new Map();
-  for (const t of rows) {
-    const cat = t.category || "其他";
-    if (!groups.has(cat)) groups.set(cat, []);
-    groups.get(cat).push(t);
-  }
-  const bulk = async (cat, on) => {
-    try {
-      const r = await invoke("agent_tools_bulk_set", { category: cat, on });
-      toast(String((r && r.note) || ""));
-      void renderToolsPage(true);
-    } catch (e) { toast(String(e)); }
-  };
-  for (const cat of [...order, ...groups.keys()].filter((v, i, a) => a.indexOf(v) === i)) {
-    const items = groups.get(cat);
-    if (!items || !items.length) continue;
-    const head = document.createElement("div");
-    head.className = "trow toolgrouphead";
-    const title = document.createElement("span");
-    title.className = "cardtitle";
-    title.textContent = en(cat);
-    const state = document.createElement("span");
-    state.className = "lb";
-    state.textContent = `${items.filter((x) => x.enabled).length}/${items.length}`;
-    const grow = document.createElement("span"); grow.className = "grow";
-    const allOn = document.createElement("button"); allOn.className = "btn small"; allOn.textContent = en("全开");
-    allOn.onclick = () => bulk(cat, true);
-    const allOff = document.createElement("button"); allOff.className = "btn small"; allOff.textContent = en("全关");
-    allOff.onclick = () => bulk(cat, false);
-    head.appendChild(title); head.appendChild(state); head.appendChild(grow); head.appendChild(allOn); head.appendChild(allOff);
-    box.appendChild(head);
-    for (const t of items) {
-      const row = document.createElement("div");
-      row.className = "row" + (t.enabled ? "" : " off") + (t.core ? " core" : "");
-      const nm = document.createElement("span");
-      nm.className = "nm"; nm.textContent = t.name;
-      const tag = document.createElement("span");
-      tag.className = "tag";
-      tag.textContent = (t.host ? en("界面") + " · " : "") + (t.danger ? en("需批准") + " · " : "") + ((t.bytes || 0) / 1024).toFixed(1) + " KB";
-      row.title = descriptions[t.name] || t.description || "";
-      const sw = document.createElement("input");
-      sw.type = "checkbox"; sw.className = "sw"; sw.checked = !!t.enabled;
-      sw.disabled = !!t.core;
-      if (t.core) row.title += "\n" + en("基本工具，不可关闭");
-      sw.onchange = async () => {
-        try {
-          const r = await invoke("agent_tool_set", { name: t.name, on: sw.checked });
-          toast(String((r && r.note) || ""));
-          void renderToolsPage(true);
-        } catch (e) { toast(String(e)); sw.checked = !sw.checked; }
-      };
-      row.appendChild(nm); row.appendChild(tag); row.appendChild(sw);
-      box.appendChild(row);
-    }
-  }
+  return ensureAgentInfoPanel().then((p) => p.renderToolsPage(forceReload)).catch(() => {});
 }
 
 /* ── 旧版 MCP 表单与技能绑定已迁移至懒加载模块 skills-mcp-studio.js ── */
@@ -12411,22 +11577,7 @@ function bindDevHistory() {
 }
 
 async function agLoadTools() {
-  const descriptions = await loadToolDescriptions();
-  const agTools = await invoke("agent_tools").catch(() => []);
-  const box = agEl("ag-tool-list");
-  if (!box) return;
-  box.innerHTML = "";
-  for (const t of agTools) {
-    const row = document.createElement("div");
-    row.className = "row";
-    const nm = document.createElement("span");
-    nm.className = "nm"; nm.textContent = t.name;
-    const tag = document.createElement("span");
-    tag.className = "tag"; tag.textContent = en(t.host ? "界面" : "本机");
-    row.title = descriptions[t.name] || t.description;
-    row.appendChild(nm); row.appendChild(tag);
-    box.appendChild(row);
-  }
+  return ensureAgentInfoPanel().then((p) => p.loadTools()).catch(() => {});
 }
 
 // Agent 工具面板与独立浏览器复用同一个原生视图和标签栏。
@@ -12447,14 +11598,20 @@ function bindAgentPanes() {
   });
 }
 
-/** 只改下拉里每条文案（速度），不重建整个 select —— 免得把当前选中项弄丢 */
+/** 只更新模型选项元数据与 tooltip，保持纯模型名不变 */
 function agRefreshModelLabels() {
   const sel = agEl("ag-quick-model");
   if (!sel || !agCfg || !agCfg.providers) return;
   for (const o of Array.from(sel.options)) {
     const p = agCfg.providers.find((x) => x.id === o.value);
-    if (p) o.textContent = agModelOptionText(p);
+    if (p) {
+      o.textContent = agModelOptionText(p);
+      const meta = agModelOptionMeta(p);
+      o.dataset.meta = meta;
+      o.dataset.fullTip = [agModelOptionText(p), meta].filter(Boolean).join(" · ");
+    }
   }
+  agComposerApi?.syncModel?.();
 }
 
 /** 页面事件来自后端的顶层 WebView2；Started/Finished 与标题查询可能分两次到。 */
@@ -12533,6 +11690,7 @@ function agOnShow() {
   agLoadSkills();
   agLoadMcps();
   agRenderInfo();
+  agRefreshModelSummary();
   agRefreshGit();
   agRefreshBreakdown();
   agRefreshBalance();
@@ -12976,11 +12134,16 @@ async function bindAgentEvents() {
   await agOn("agent://usage", (ev) => {
     const p = ev.payload || {};
     if (!agMeta || p.session !== agMeta.id) return;
+    const pPid = String(p.provider_id ?? p.providerId ?? p.provider ?? "");
+    const curPid = String((agMeta && agMeta.provider_id) || (agCfg && agCfg.activeId) || "");
+    if (pPid && curPid && pPid !== curPid) return;
     if (Number(p.prompt) > 0) agMeta.last_tokens = Number(p.prompt);
     const el = agEl("ag-usage");
     const cache = p.cacheHit || p.cacheMiss ? ` · ${en("缓存命中")} ${agK(p.cacheHit || 0)}` : "";
     if (el) el.textContent =
       `${en("输入")} ${agK(p.prompt || 0)} · ${en("输出")} ${agK(p.completion || 0)} tokens${cache}`;
+    if (agInfoPanelApi) agInfoPanelApi.onUsageEvent(p);
+    else void ensureAgentInfoPanel().then((panel) => panel.onUsageEvent(p)).catch(() => {});
     agRefreshPricing();
     agRenderInfo();
   });
@@ -13074,7 +12237,8 @@ async function bindAgentEvents() {
     const mine = !!(agMeta && sid === agMeta.id);
     if (sid) {
       agSyncRunningSeq++;
-      agStatus.finish(sid, wasStopped, mine && agWatching());
+      const turnId = ev.payload?.turnId ?? ev.payload?.turn ?? null;
+      agStatus.finish(sid, wasStopped, mine && agWatching(), turnId);
       agResolveDone(sid);
       agRunSessions.delete(sid);
       agStoppingSessions.delete(sid);
@@ -13110,6 +12274,7 @@ async function bindAgentEvents() {
       if (data && !agLifecycle.isDeleted(doneSid) && agMeta && data.meta.id === agMeta.id && agMeta.id === doneSid) {
         agSetMeta(data.meta, "done");
         agEvents = data.events || [];
+        agPaintSessionStatus(true);
       }
     }
     agToolCards = {};
@@ -13117,6 +12282,7 @@ async function bindAgentEvents() {
     agRender();
     agLoadTree();
     agRenderInfo();
+    agRefreshModelSummary();
     agRefreshGit();
     agRefreshBreakdown();
     agRefreshBalance();
@@ -13213,9 +12379,9 @@ function applyLang(lang) {
     safe(() => themeStudioApi?.refreshUi(), "themeStudio");
     safe(() => skillsMcpApi?.refreshAll(), "skillsMcpStudio");
     safe(() => liveChartApi?.applyLang(), "liveChart");
-    safe(agRenderProviders, "agRenderProviders");
+    safe(() => agInfoPanelApi?.renderProviders(), "agRenderProviders");
     safe(agRenderAbout, "agRenderAbout");
-    safe(agUpdateAdvancedSummary, "agUpdateAdvancedSummary");
+    safe(() => agInfoPanelApi?.updateAdvancedSummary(), "agUpdateAdvancedSummary");
     safe(refreshHistory, "refreshHistory");
     safe(() => { xferTabs?.ui.render(); xferTabs?.refreshPreview(); syncAsciiScopeLabels(); }, "xferTabs");
     safe(() => redrawRx(true), "redrawRx");

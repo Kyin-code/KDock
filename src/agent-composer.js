@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { mountComposerHighlight } from "./agent-composer-highlight.js";
 
 const COMMANDS = [
   {
@@ -36,6 +37,8 @@ export function bindAgentComposer(deps) {
   let matches = [];
   let active = 0;
   const policySelects = [];
+  let unifiedModel = null;
+  let composerHighlight = null;
 
   // Reasoning options change with the provider. Keep the native select as the
   // source of truth for labels, selection, and disabled state.
@@ -80,6 +83,226 @@ export function bindAgentComposer(deps) {
       entry.menu.hidden = true;
       entry.trigger.setAttribute("aria-expanded", "false");
     }
+    if (unifiedModel && unifiedModel.menu !== except) {
+      unifiedModel.menu.hidden = true;
+      unifiedModel.trigger.setAttribute("aria-expanded", "false");
+    }
+  };
+
+  /**
+   * V5 REQ-03: Unified Model Name + Reasoning Effort selector control.
+   * Displays pure model name only (no vendor prefix / tok/s in button), with
+   * reasoning effort pill inline and both selectors inside one cohesive popover.
+   */
+  const syncUnifiedModel = () => {
+    if (!unifiedModel) return;
+    const { modelSelect, reasonSelect, trigger, menu, modelList, reasonSection, reasonList } = unifiedModel;
+    const selectedModel = modelSelect.selectedOptions[0];
+    const modelLabel = selectedModel?.textContent.trim() || l("选择模型", "Select model");
+    const reasonWrap = el("ag-reasoning-wrap");
+    const hasReasoning = !!(reasonSelect && reasonSelect.options.length > 0 && (!reasonWrap || !reasonWrap.hidden));
+    const selectedReason = hasReasoning ? reasonSelect.selectedOptions[0] : null;
+    const reasonLabel = selectedReason?.textContent.trim() || "";
+
+    trigger.disabled = modelSelect.disabled;
+    const valueEl = trigger.querySelector(".agselect-value");
+    if (valueEl) valueEl.textContent = modelLabel;
+    const pillEl = trigger.querySelector(".agselect-effort-pill");
+    if (pillEl) {
+      pillEl.hidden = !hasReasoning || !reasonLabel;
+      pillEl.textContent = reasonLabel;
+    }
+    const tipParts = [
+      selectedModel?.dataset.fullTip || modelLabel,
+      hasReasoning && reasonLabel ? `${l("思考强度", "Reasoning")}: ${reasonLabel}` : "",
+      selectedReason?.dataset.description || "",
+    ].filter(Boolean);
+    trigger.dataset.tip = tipParts.join(" · ");
+    trigger.title = trigger.dataset.tip;
+
+    // Sync model rows
+    const modelOpts = [...modelSelect.options];
+    modelList.replaceChildren(...modelOpts.map((opt) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "agselect-option agunified-model-opt" + (opt.selected ? " selected" : "");
+      row.dataset.value = opt.value;
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(opt.selected));
+      row.tabIndex = opt.selected ? 0 : -1;
+      const copy = document.createElement("span");
+      copy.className = "agselect-copy";
+      const b = document.createElement("b");
+      b.textContent = opt.textContent.trim();
+      const small = document.createElement("small");
+      small.textContent = opt.dataset.meta || "";
+      copy.append(b, small);
+      const check = document.createElement("span");
+      check.className = "agselect-check";
+      check.setAttribute("aria-hidden", "true");
+      check.textContent = "✓";
+      row.append(copy, check);
+      return row;
+    }));
+
+    // Sync reasoning effort section
+    reasonSection.hidden = !hasReasoning;
+    const reasonHead = reasonSection.querySelector(".agunified-sec-title");
+    if (reasonHead) reasonHead.textContent = l("思考强度", "Reasoning effort");
+    const reasonNote = reasonSection.querySelector(".agunified-sec-note");
+    if (reasonNote) {
+      reasonNote.textContent = selectedReason?.dataset.description || "";
+      reasonNote.hidden = !reasonNote.textContent;
+    }
+    if (hasReasoning) {
+      const rOpts = [...reasonSelect.options];
+      reasonList.replaceChildren(...rOpts.map((opt) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "agunified-effort-opt" + (opt.selected ? " selected" : "");
+        btn.dataset.value = opt.value;
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", String(opt.selected));
+        btn.disabled = reasonSelect.disabled;
+        btn.textContent = opt.textContent.trim();
+        if (opt.dataset.description) btn.title = opt.dataset.description;
+        return btn;
+      }));
+    } else {
+      reasonList.replaceChildren();
+    }
+  };
+
+  const bindUnifiedModelSelect = () => {
+    const modelSelect = el("ag-quick-model");
+    const reasonSelect = el("ag-reasoning");
+    const wrap = modelSelect?.closest(".agctl");
+    if (!modelSelect || !wrap || unifiedModel) return;
+
+    const trigger = document.createElement("button");
+    trigger.id = "ag-model-unified-trigger";
+    trigger.type = "button";
+    trigger.className = "agselect-trigger agmodel-unified-trigger";
+    trigger.setAttribute("aria-haspopup", "listbox");
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.innerHTML = '<span class="agselect-value"></span><span class="agselect-effort-pill" hidden></span><span class="agselect-chev">⌄</span>';
+
+    const menu = document.createElement("div");
+    menu.id = "ag-model-unified-menu";
+    menu.className = "agselect-menu agmodel-unified-menu";
+    menu.setAttribute("role", "listbox");
+    menu.hidden = true;
+
+    const modelSection = document.createElement("div");
+    modelSection.className = "agunified-section";
+    modelSection.dataset.section = "models";
+    const modelTitle = document.createElement("div");
+    modelTitle.className = "agunified-sec-title";
+    modelTitle.textContent = l("模型", "Model");
+    const modelList = document.createElement("div");
+    modelList.className = "agunified-model-list";
+    modelSection.append(modelTitle, modelList);
+
+    const reasonSection = document.createElement("div");
+    reasonSection.className = "agunified-section agunified-reason-sec";
+    reasonSection.dataset.section = "reasoning";
+    reasonSection.hidden = true;
+    const reasonTitle = document.createElement("div");
+    reasonTitle.className = "agunified-sec-title";
+    reasonTitle.textContent = l("思考强度", "Reasoning effort");
+    const reasonList = document.createElement("div");
+    reasonList.className = "agunified-effort-list";
+    const reasonNote = document.createElement("div");
+    reasonNote.className = "agunified-sec-note";
+    reasonNote.hidden = true;
+    reasonSection.append(reasonTitle, reasonList, reasonNote);
+
+    menu.append(modelSection, reasonSection);
+    trigger.setAttribute("aria-controls", menu.id);
+    menu.setAttribute("aria-labelledby", trigger.id);
+
+    wrap.append(trigger);
+    const menuHost = wrap.closest("dialog") || el("ui-root") || document.body;
+    menuHost.append(menu);
+    wrap.classList.add("agselect-ready");
+
+    unifiedModel = {
+      modelSelect,
+      reasonSelect,
+      wrap,
+      trigger,
+      menu,
+      modelList,
+      reasonSection,
+      reasonList,
+    };
+
+    modelList.onclick = (event) => {
+      const row = event.target.closest(".agunified-model-opt");
+      if (!row || modelSelect.disabled) return;
+      modelSelect.value = row.dataset.value;
+      syncUnifiedModel();
+      closePolicyMenus();
+      trigger.focus({ preventScroll: true });
+      modelSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+
+    reasonList.onclick = (event) => {
+      const btn = event.target.closest(".agunified-effort-opt");
+      if (!btn || !reasonSelect || reasonSelect.disabled) return;
+      reasonSelect.value = btn.dataset.value;
+      syncUnifiedModel();
+      reasonSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    };
+
+    menu.onkeydown = (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closePolicyMenus();
+        trigger.focus({ preventScroll: true });
+        return;
+      }
+      if (event.key === "Tab") {
+        closePolicyMenus();
+        trigger.focus({ preventScroll: true });
+      }
+    };
+
+    trigger.onclick = (event) => {
+      event.stopPropagation();
+      const open = menu.hidden;
+      closePolicyMenus(menu);
+      if (open) {
+        modelTitle.textContent = l("模型", "Model");
+        syncUnifiedModel();
+      }
+      menu.hidden = !open;
+      trigger.setAttribute("aria-expanded", open ? "true" : "false");
+      if (!open) return;
+      const rect = trigger.getBoundingClientRect();
+      const host = el("ui-root");
+      const scale = host ? (uiScale?.() || 1) : 1;
+      const hr = host ? host.getBoundingClientRect() : { left: 0, bottom: window.innerHeight, width: window.innerWidth };
+      const vw = hr.width / scale;
+      const width = Math.min(286, vw - 16);
+      menu.style.width = width + "px";
+      menu.style.left = Math.max(8, Math.min((rect.left - hr.left) / scale, vw - width - 8)) + "px";
+      const bottom = (hr.bottom - rect.top) / scale + 6;
+      menu.style.bottom = bottom + "px";
+      menu.style.maxHeight = Math.max(140, (hr.bottom - (hr.top || 0)) / scale - bottom - 8) + "px";
+      const selected = menu.querySelector(".agunified-model-opt.selected");
+      selected?.scrollIntoView({ block: "nearest" });
+      selected?.focus({ preventScroll: true });
+    };
+
+    document.addEventListener("pointerdown", (event) => {
+      if (!(event.target instanceof Element)) return;
+      if (event.target.closest(".agselect-menu") || trigger.contains(event.target)) return;
+      closePolicyMenus();
+    }, true);
+
+    syncUnifiedModel();
   };
 
   const bindPolicySelect = (selectId, getDescriptions = () => ({}), level = () => "default") => {
@@ -386,7 +609,8 @@ export function bindAgentComposer(deps) {
       }),
       (value) => value === "trusted" ? "caution" : value === "workspace-net" ? "warn" : "default",
     );
-    bindPolicySelect("ag-reasoning");
+    bindUnifiedModelSelect();
+    composerHighlight = mountComposerHighlight(el("ag-input"));
     el("ag-goal-text")?.addEventListener("input", () => {
       resizeGoal();
       const count = el("ag-goal-count");
@@ -431,8 +655,10 @@ export function bindAgentComposer(deps) {
       }
     }, true);
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape" && policySelects.some((entry) => !entry.menu.hidden)) {
-        policySelects.find(entry => !entry.menu.hidden).trigger.focus({preventScroll: true});
+      const openEntry = policySelects.find((entry) => !entry.menu.hidden);
+      const unifiedOpen = unifiedModel && !unifiedModel.menu.hidden;
+      if (event.key === "Escape" && (openEntry || unifiedOpen)) {
+        (openEntry ? openEntry.trigger : unifiedModel.trigger).focus({ preventScroll: true });
         closePolicyMenus();
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -441,6 +667,7 @@ export function bindAgentComposer(deps) {
     window.addEventListener("resize", () => {
       positionSlash();
       closePolicyMenus();
+      composerHighlight?.sync();
     });
     window.addEventListener("scroll", (event) => {
       const target = event.target;
@@ -452,17 +679,29 @@ export function bindAgentComposer(deps) {
           entry.trigger.setAttribute("aria-expanded", "false");
         }
       }
+      if (unifiedModel && !unifiedModel.menu.hidden) {
+        if (target === document || target === window || (target instanceof Node && target.contains(unifiedModel.trigger))) {
+          unifiedModel.menu.hidden = true;
+          unifiedModel.trigger.setAttribute("aria-expanded", "false");
+        }
+      }
     }, true);
     syncGoal();
     syncPolicy();
+    syncUnifiedModel();
   };
 
   shared = {
     syncGoal,
     syncPolicy,
     syncReasoning() {
-      const entry = policySelects.find(item => item.select.id === "ag-reasoning");
-      if (entry) syncSelect(entry);
+      syncUnifiedModel();
+    },
+    syncModel() {
+      syncUnifiedModel();
+    },
+    syncHighlight() {
+      composerHighlight?.sync();
     },
     closePolicyMenus,
     saveGoal,

@@ -57,7 +57,8 @@ try {
       await send("done","0");
     });
     await go("link");
-    await check("0", "complete");
+    // V5 REQ-04/05: Reading a finished session while watching must NOT resurrect a green complete checkmark on tab switch.
+    await check("0", "");
     assert.equal(await page.locator("#ag-nav-tree .active, #ag-nav-tree .current").count(), 0);
     await page.evaluate(async () => {
       const send = window.agentEvent;
@@ -70,7 +71,7 @@ try {
       await send("error","6",{ text:"test" });
       await send("done","6");
     });
-    for (const [i, state] of ["complete","unread","running","stopped","approval","terminal","error"].entries()) await check(String(i), state);
+    for (const [i, state] of ["","unread","running","stopped","approval","terminal","error"].entries()) await check(String(i), state);
     assert.equal(await page.locator("#ag-nav-unread").textContent(), "2");
     if (process.env.KDOCK_STATUS_SHOT) await page.locator(".nav").screenshot({ path: process.env.KDOCK_STATUS_SHOT + "-" + mode + ".png" });
     await row("2").click();
@@ -90,7 +91,7 @@ try {
     await check("1", "");
     assert.equal(await page.locator("#ag-nav-unread").textContent(), "3");
     await go("usb");
-    await check("1", "complete");
+    await check("1", "");
     assert.equal(await page.locator(".sess.active,.wsrow.current").count(), 0);
     await page.evaluate(() => window.agentEvent("state","3",{ running:true }));
     await check("3", "running");

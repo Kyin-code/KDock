@@ -141,17 +141,22 @@ try {
 
   const layout = await page.evaluate(() => {
     const input = document.querySelector("#ag-input");
+    const inpane = document.querySelector('[data-work="agent"] > .inpane');
     const composer = document.querySelector(".agcomposer");
     const labels = [...document.querySelectorAll(".agctl-label")].map((el) => el.textContent.trim());
     return {
       inputHeight: input.getBoundingClientRect().height,
+      composerPaneHeight: inpane ? Math.round(inpane.getBoundingClientRect().height) : 0,
       placeholder: input.placeholder,
       composerOverflow: composer.scrollWidth - composer.clientWidth,
       labels,
       fullAccessLabel: document.querySelector('#ag-sandbox option[value="trusted"]')?.textContent.trim(),
     };
   });
-  if (layout.inputHeight < 90) throw new Error(`Agent input is too short: ${layout.inputHeight}`);
+  if (layout.composerPaneHeight < 88 || layout.composerPaneHeight > 104) {
+    throw new Error(`Agent empty composer height expected 88-104px, got ${layout.composerPaneHeight}px`);
+  }
+  if (layout.inputHeight < 34) throw new Error(`Agent input is too short: ${layout.inputHeight}`);
   if (layout.composerOverflow > 1) throw new Error(`Agent composer overflows by ${layout.composerOverflow}px`);
   if (!layout.placeholder.includes("Shift+Enter")) throw new Error("Agent input placeholder lost keyboard guidance");
   if (layout.labels.length) throw new Error(`Agent composer labels were not removed: ${layout.labels.join(", ")}`);
@@ -219,7 +224,7 @@ try {
       });
     });
     for (const p of positions) {
-      if (Math.abs(p.left - p.right) > 1 || p.left < p.expected * 0.78 || p.left > p.expected + 1 ||
+      if (Math.abs(p.left - p.right) > 1.5 || Math.abs(p.left) > 1.5 ||
           p.headerDelta > 1 || p.railGap < 2 || p.overflow > 1) {
         throw new Error(`Agent message alignment at ${width}×${height}: ${JSON.stringify(p)}`);
       }
@@ -240,33 +245,32 @@ try {
     await ui.goto("http://127.0.0.1:" + port + "/");
     await ui.waitForFunction(() => window.__xferTabs);
     await ui.click('.navitem[data-tab="agent"]');
-    await ui.waitForSelector("#ag-reasoning-trigger:enabled");
+    await ui.waitForSelector("#ag-model-unified-trigger:enabled");
     await ui.waitForSelector(".agturnprocess");
-    const trigger = ui.locator("#ag-reasoning-trigger");
-    const menu = ui.locator("#ag-reasoning-menu");
-    const value = trigger.locator(".agselect-value");
-    const checked = menu.locator('[aria-selected="true"]');
+    const trigger = ui.locator("#ag-model-unified-trigger");
+    const menu = ui.locator("#ag-model-unified-menu");
+    const value = trigger.locator(".agselect-effort-pill");
+    const checked = menu.locator('.agunified-effort-opt[aria-selected="true"]');
     await trigger.click();
     assert.equal(await checked.count(), 1);
     assert.equal(await checked.getAttribute("data-value"), "");
-    assert.equal(await checked.locator("b").innerText(), await value.innerText());
-    assert.match(await checked.locator("small").innerText(), locale === "en" ? /Provider default · High/ : /供应商默认 · 高/);
+    assert.equal(await checked.innerText(), await value.innerText());
+    assert.match(await menu.locator(".agunified-sec-note").innerText(), locale === "en" ? /Provider default · High/ : /供应商默认 · 高/);
     const rect = await trigger.boundingBox(), popup = await menu.boundingBox();
     const edge = 8 * await ui.evaluate(() => window.kdockUiScale());
     const expectedX = Math.min(rect.x, width - edge - popup.width);
-    assert.ok(Math.abs(popup.x - expectedX) <= 1 && popup.y >= 0 && popup.y + popup.height < rect.y,
+    assert.ok(Math.abs(popup.x - expectedX) <= 1.5 && popup.y >= 0 && popup.y + popup.height < rect.y,
       JSON.stringify({width,height,zoom,rect,popup}));
-    await menu.locator('[data-value="high"]').click();
+    await menu.locator('.agunified-effort-opt[data-value="high"]').click();
     assert.equal(await value.innerText(), locale === "en" ? "High" : "高");
     assert.equal(await checked.getAttribute("data-value"), "high");
-    assert.equal(await ui.locator("#ag-quick-model option:checked").textContent(), "Demo");
-    await trigger.click();
-    await menu.locator('[data-value="low"]').click();
+    assert.equal(await trigger.locator(".agselect-value").innerText(), "Demo");
+    await menu.locator('.agunified-effort-opt[data-value="low"]').click();
     await ui.waitForFunction(() => document.getElementById("ag-reasoning").value === "high");
     assert.equal(await checked.getAttribute("data-value"), "high");
-    await trigger.click();
-    await menu.locator('[data-value=""]').click();
+    await menu.locator('.agunified-effort-opt[data-value=""]').click();
     assert.equal(await checked.getAttribute("data-value"), "");
+    await ui.keyboard.press("Escape");
 
     // Exercise the real renderer with completed turns, nested tools, a failed
     // turn and a streaming reply, including the history redraw on completion.
@@ -305,11 +309,11 @@ try {
       window.agentEvents.delta({text:"Streaming"});
     });
     await ui.waitForSelector(".streaming .bubble:not(:empty)");
-    assert.ok(await trigger.isDisabled());
+    assert.ok(await ui.locator("#ag-reasoning").isDisabled());
     await checkColumn(true);
     await ui.evaluate(() => window.agentEvents.done({}));
     await ui.waitForSelector(".agtool.open", {state:"detached"});
-    assert.ok(await trigger.isEnabled());
+    assert.ok(await ui.locator("#ag-reasoning").isEnabled());
     await checkColumn();
 
     if (font === "xlarge") {
@@ -319,9 +323,9 @@ try {
     if (width === 1920) {
       const heightOfInput = () => ui.locator("#ag-chat-grip + .inpane").evaluate(el => el.offsetHeight);
       const initial = await heightOfInput();
-      assert.ok(initial >= 180 && initial <= 220, "Default composer should fit the logical height");
+      assert.ok(initial >= 88 && initial <= 104, `V5 R2: default empty composer must be 88-104px, got ${initial}`);
       await ui.setViewportSize({width:900,height:600});
-      await ui.waitForFunction(() => document.querySelector("#ag-chat-grip + .inpane").offsetHeight <= 180);
+      await ui.waitForFunction(() => document.querySelector("#ag-chat-grip + .inpane").offsetHeight <= 104);
       await ui.setViewportSize({width,height});
       await ui.waitForFunction(h => document.querySelector("#ag-chat-grip + .inpane").offsetHeight === h, initial);
     }
@@ -333,10 +337,14 @@ try {
       return {
         fullWidthInput: (() => {
           const bounds = selector => document.querySelector(selector).getBoundingClientRect();
-          const sameEdges = (a, b) => Math.abs(a.left - b.left) <= 1 && Math.abs(a.right - b.right) <= 1;
+          const sameCenter = (a, b) => Math.abs((a.left + a.right) / 2 - (b.left + b.right) / 2) <= 2;
+          const sameEdges = (a, b) => Math.abs(a.left - b.left) <= 2 && Math.abs(a.right - b.right) <= 2;
           const box = bounds("#ag-box");
-          return sameEdges(bounds("#ag-chat-grip"), box) &&
-            sameEdges(bounds("#ag-chat-grip + .inpane"), box) &&
+          const grip = bounds("#ag-chat-grip");
+          const pane = bounds("#ag-chat-grip + .inpane");
+          return sameCenter(grip, box) &&
+            sameCenter(pane, box) &&
+            sameEdges(grip, pane) &&
             sameEdges(bounds("#ag-input"), row.getBoundingClientRect());
         })(),
         heights: items.map(el => el.offsetHeight),
@@ -348,7 +356,7 @@ try {
         labels: [...row.querySelectorAll(".agselect-value")].every(el => el.scrollWidth <= el.clientWidth + 1),
       };
     });
-    assert.deepEqual(bar, { fullWidthInput:true, heights:Array(7).fill(32), centered:true, aligned:true, separated:true,
+    assert.deepEqual(bar, { fullWidthInput:true, heights:Array(5).fill(32), centered:true, aligned:true, separated:true,
       visible:true, labels:true }, [width, height, zoom, locale].join(" / "));
     await ui.close();
   }

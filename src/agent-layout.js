@@ -1,8 +1,7 @@
 export const AGENT_CHAT_MIN = 140;
-export const AGENT_INPUT_MIN = 180;
-export const AGENT_INPUT_DEFAULT = 320;
-const AGENT_SHORT_AVAIL = 640;
-const AGENT_SHORT_AUTO_MAX = 280;
+export const AGENT_INPUT_MIN = 88;
+export const AGENT_INPUT_DEFAULT = 96;
+const AGENT_INPUT_AUTO_MAX = 220;
 
 const AGENT_INPUT_KEY = "kdock_agent_input_h";
 const LEGACY_CHAT_KEY = "kdock_agent_chat_h";
@@ -64,9 +63,10 @@ export function restoreAgentChatAnchor(anchor, doc = document) {
   if (Math.abs(delta) > 0.5) chat.scrollTop += delta;
 }
 
-/** Resize the conversation/input split. The conversation flexes to fill what
- *  the input baseline leaves; the divider changes that baseline instead of
- *  setting the conversation to an unbounded pixel height. */
+/** Resize the conversation/input split.
+ *  - Empty composer defaults to a sleek 96px (within 88–104px including action bar).
+ *  - Multiline typing auto-grows cleanly up to 220px without overwriting manual drags.
+ *  - Manual drag persists `kdock_agent_input_h` and reveals 1-click reset (plus dblclick on grip). */
 export function bindAgentResize(doc = document, storage = localStorage) {
   const grip = doc.getElementById("ag-chat-grip");
   const box = doc.getElementById("ag-box");
@@ -75,29 +75,43 @@ export function bindAgentResize(doc = document, storage = localStorage) {
     : null;
   const workpane = box?.closest('.workpane[data-work="agent"]');
   const split = workpane?.closest(".split");
+  const resetBtn = doc.getElementById("ag-input-reset");
   if (!grip || !box || !inputPane || !workpane) return;
 
-  // The old implementation persisted an unbounded conversation height. It can
-  // leave the composer outside the window, so discard that value exactly once.
   storage.removeItem(LEGACY_CHAT_KEY);
+
+  const savedHeight = () => {
+    const v = Number(storage.getItem(AGENT_INPUT_KEY) || 0);
+    return Number.isFinite(v) && v >= AGENT_INPUT_MIN ? v : 0;
+  };
+
+  const syncResetUi = () => {
+    const custom = savedHeight() > 0;
+    if (custom) inputPane.dataset.customHeight = "1";
+    else delete inputPane.dataset.customHeight;
+    if (resetBtn) resetBtn.hidden = !custom;
+  };
 
   const apply = (height) => {
     const rounded = Math.round(height);
     inputPane.style.flex = `0 1 ${rounded}px`;
     split?.style.setProperty("--agent-input-height", `${rounded}px`);
   };
-  const saved = Number(storage.getItem(AGENT_INPUT_KEY) || 0);
-  if (Number.isFinite(saved) && saved >= AGENT_INPUT_MIN) {
-    apply(saved);
+
+  const initialSaved = savedHeight();
+  if (initialSaved) {
+    apply(initialSaved);
   } else {
-    inputPane.style.removeProperty("flex");
+    apply(AGENT_INPUT_DEFAULT);
   }
+  syncResetUi();
 
   let startY = 0;
   let startInput = 0;
   let active = false;
   grip.addEventListener("pointerdown", (event) => {
     if (event.button != null && event.button !== 0) return;
+    if (event.target?.closest?.("#ag-input-reset")) return;
     startY = event.clientY;
     startInput = unscaledHeight(inputPane);
     active = true;
@@ -125,51 +139,63 @@ export function bindAgentResize(doc = document, storage = localStorage) {
       AGENT_INPUT_KEY,
       String(Math.round(unscaledHeight(inputPane))),
     );
+    syncResetUi();
   };
   grip.addEventListener("pointerup", stop);
   grip.addEventListener("pointercancel", stop);
-  grip.addEventListener("dblclick", () => {
+
+  const resetHeight = () => {
     storage.removeItem(AGENT_INPUT_KEY);
     inputPane.style.removeProperty("flex");
+    syncResetUi();
     if (typeof requestAnimationFrame === "function") requestAnimationFrame(clampSaved);
     else clampSaved();
+  };
+  grip.addEventListener("dblclick", resetHeight);
+  resetBtn?.addEventListener("click", (event) => {
+    event.stopPropagation();
+    resetHeight();
   });
 
   const textarea = doc.getElementById("ag-input");
-  const compactTarget = (availableHeight) => {
-    const cap = Math.min(AGENT_SHORT_AUTO_MAX, Math.max(AGENT_INPUT_MIN, availableHeight - AGENT_CHAT_MIN));
-    if (!textarea) return AGENT_INPUT_MIN;
-    const hasText = textarea.value.length > 0;
-    if (!hasText) return AGENT_INPUT_MIN;
-    const chrome = Math.max(82, unscaledHeight(inputPane) - unscaledHeight(textarea));
-    const lines = Math.max(1, textarea.value.split("\n").length);
-    const estText = Math.max(88, Math.min(textarea.scrollHeight || lines * 22 + 16, cap - chrome));
-    return Math.round(Math.max(AGENT_INPUT_MIN, Math.min(chrome + estText, cap)));
+  const extraCardsHeight = () => {
+    let h = 0;
+    for (const id of ["ag-goal-card", "ag-attachments", "ag-pending", "ag-send-fail"]) {
+      const node = doc.getElementById(id);
+      if (node && !node.hidden) h += unscaledHeight(node) + 6;
+    }
+    return h;
+  };
+  const autoTarget = (availableHeight) => {
+    const extras = extraCardsHeight();
+    const cap = Math.min(AGENT_INPUT_AUTO_MAX + extras, Math.max(AGENT_INPUT_MIN, availableHeight - AGENT_CHAT_MIN));
+    if (!textarea) return Math.min(cap, AGENT_INPUT_DEFAULT + extras);
+    const val = textarea.value || "";
+    if (!val && !extras) return Math.min(cap, AGENT_INPUT_DEFAULT);
+    const chrome = 54 + extras;
+    const prevHeight = textarea.style.height;
+    textarea.style.height = "0px";
+    const scrollH = textarea.scrollHeight || 36;
+    textarea.style.height = prevHeight;
+    const lines = Math.max(1, val.split("\n").length);
+    const desiredText = Math.max(38, Math.min(Math.max(scrollH, lines * 21 + 10), cap - chrome));
+    return Math.round(Math.max(AGENT_INPUT_DEFAULT, Math.min(chrome + desiredText, cap)));
   };
 
   const clampSaved = () => {
     if (active || unscaledHeight(workpane) <= 0) return;
     const availableHeight = unscaledHeight(box) + unscaledHeight(inputPane);
-    const preferred = Number(storage.getItem(AGENT_INPUT_KEY) || 0);
-    let target;
-    if (Number.isFinite(preferred) && preferred >= AGENT_INPUT_MIN) {
-      target = preferred;
-    } else if (availableHeight <= AGENT_SHORT_AVAIL) {
-      target = compactTarget(availableHeight);
-    } else {
-      // Continue smoothly from the compact height and avoid inheriting a previous window's size.
-      target = Math.min(AGENT_INPUT_DEFAULT, availableHeight * AGENT_INPUT_MIN / AGENT_SHORT_AVAIL);
-    }
+    const preferred = savedHeight();
+    const target = preferred ? preferred : autoTarget(availableHeight);
     const next = clampAgentInputHeight(target, availableHeight);
     apply(next);
+    syncResetUi();
   };
   if (textarea) {
     textarea.addEventListener("input", () => {
-      const preferred = Number(storage.getItem(AGENT_INPUT_KEY) || 0);
-      if (Number.isFinite(preferred) && preferred >= AGENT_INPUT_MIN) return;
+      if (savedHeight()) return;
       if (unscaledHeight(workpane) <= 0) return;
-      const availableHeight = unscaledHeight(box) + unscaledHeight(inputPane);
-      if (availableHeight <= AGENT_SHORT_AVAIL) clampSaved();
+      clampSaved();
     });
   }
   window.addEventListener("resize", clampSaved);

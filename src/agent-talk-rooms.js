@@ -77,7 +77,12 @@ export function mountRooms(root, context, mountPage) {
       if(e.key==="Escape"&&el("space").classList.contains("show-shelf")){
         e.preventDefault();
         toggle(false);
-        el("switch").focus();
+        const backBtn=el("rooms-back");
+        const switchBtn=el("switch");
+        const target=(backBtn && backBtn.getClientRects().length) ? backBtn
+          : (switchBtn && switchBtn.getClientRects().length) ? switchBtn
+          : null;
+        target?.focus({preventScroll:true});
       }
     };
     el("retry").onclick=()=>refresh(true);
@@ -87,6 +92,7 @@ export function mountRooms(root, context, mountPage) {
   function toggle(open){
     el("space").classList.toggle("show-shelf",open);
     el("switch").setAttribute("aria-expanded",String(open));
+    el("rooms-back")?.setAttribute("aria-expanded",String(open));
     if(open)el("shelf").querySelector('[aria-current="page"]')?.focus();
   }
 
@@ -101,6 +107,7 @@ export function mountRooms(root, context, mountPage) {
     const active=rooms.filter(r=>!r.archived);
     const archives=rooms.filter(r=>r.archived);
     el("room-count").textContent=active.length;
+    el("space").dataset.hasRooms=rooms.length?"1":"0";
     el("archive-total").textContent=t("已归档","Archived")+" · "+archives.length;
     el("archives").hidden=!archives.length;
     if(!active.length&&archives.length)el("archives").open=true;
@@ -179,8 +186,10 @@ export function mountRooms(root, context, mountPage) {
     el("pane").replaceChildren(pane);
     const id=selected=data?.roomId||"";
     selectedCount=data?.members?.length;
+    el("space").dataset.inRoom=id?"1":"0";
     page=mountPage(pane,context,{
       data,id,draft:drafts.get(id),
+      openRooms:()=>toggle(!el("space").classList.contains("show-shelf")),
       updateCount:count=>{
         if(id!==selected||!pane.isConnected||selectedCount===count)return;
         selectedCount=count;

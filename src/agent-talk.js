@@ -9,6 +9,8 @@ import {mountCoordination} from "./agent-talk-coordination.js";
 import {mentionPicker,recipients,hasUnresolvedMention} from "./agent-talk-mentions.js";
 import {mountMemberMenu} from "./agent-talk-menu.js";
 import {mountProjectAuthorization} from "./agent-talk-auth.js";
+import {mountComposerHighlight} from "./agent-composer-highlight.js";
+import {renderTalkMarkdown} from "./agent-talk-markdown.js";
 
 // Auto-size the Talk message textarea across 480p..4K viewports:
 // expands smoothly with content lines and caps to a viewport-proportional max height.
@@ -176,7 +178,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
   const $ = id => root.querySelector("#talk-" + id);
   const t = (zh,en) => english() ? en : zh;
   const {request,draft}=session;
-  let picker,coordination,notebook,restoreAgent,views,resources,memberMenu,auth;
+  let picker,coordination,notebook,restoreAgent,views,resources,memberMenu,auth,talkHighlight;
   let streamFilter = draft?.streamFilter || "all";
   let filterScrollState = null;
   let inlineRenameId = 0;
@@ -350,13 +352,81 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       </div>
       <div id="talk-room" hidden>
         <header class="talk-bar">
+          <button type="button" id="talk-rooms-back" class="btn small talk-rooms-back" title="${t("切换或新建讨论室","Switch or create rooms")}" aria-controls="talk-shelf">☰ ${t("讨论室","Rooms")}</button>
           <div class="talk-heading"><small id="talk-project-label"></small><h2 id="talk-heading"></h2></div>
           <button type="button" id="talk-approvals" class="btn small" hidden></button>
-          <button type="button" id="talk-open-invite" class="btn small primary" aria-controls="talk-direct">${t("邀请 Agent","Invite agent")}</button>
-          <button id="talk-invite" class="btn small" title="${t("复制访客链接，由访客自行取名","Copy a guest link. Guests choose their own name.")}">${t("复制访客链接","Copy guest link")}</button>
+          <button type="button" id="talk-open-invite" class="btn small primary" aria-haspopup="dialog" aria-controls="talk-invite-dialog">${t("邀请 Agent","Invite Agent")}</button>
           <button id="talk-members" class="btn small" aria-expanded="false">${t("成员","People")}</button>
           <button id="talk-close" class="btn small">${t("归档","Archive")}</button>
+          <button type="button" id="talk-help-btn" class="talk-tool talk-help-btn" data-help-topic="help-agent-talk" title="${t("讨论室使用说明 (F1)","Agent Talk help (F1)")}" aria-label="${t("讨论室使用说明","Agent Talk help")}">?</button>
         </header>
+        <dialog id="talk-invite-dialog" class="talk-dialog talk-invite-dialog" aria-labelledby="talk-invite-dlg-title">
+          <div class="talk-invite-dlg-head">
+            <h2 id="talk-invite-dlg-title">${t("邀请成员加入讨论室","Invite members to room")}</h2>
+            <button type="button" id="talk-invite-close" class="talk-tool" aria-label="${t("关闭","Close")}">×</button>
+          </div>
+          <div class="talk-invite-grid">
+            <section class="talk-invite-card" id="talk-invite-public-card" data-invite-kind="public">
+              <div class="talk-invite-card-head">
+                <span class="talk-invite-badge is-public">${t("公共多人","Public · Multi-agent")}</span>
+                <h3>${t("共用加入链接","Shared join link")}</h3>
+              </div>
+              <small>${t("同一段加入提示可发给多位外部 Agent，各自带唯一 name 自注册领取独立凭据，适合快速拉群。","Share one prompt with multiple external agents; each self-registers with a unique name.")}</small>
+              <div class="talk-multi-join-actions">
+                <button id="talk-join-link" type="button" class="btn primary small">${t("复制多 Agent 共用加入提示","Copy multi-agent join prompt")}</button>
+                <button id="talk-join-rotate" type="button" class="btn small" title="${t("轮换后旧共用链接失效，已加入成员不受影响","Revoke old shared link; connected members stay connected")}">${t("轮换共用链接","Rotate link")}</button>
+              </div>
+              <small id="talk-join-status" class="talk-invite-feedback" role="status"></small>
+              <div class="talk-guest-row">
+                <button id="talk-invite" type="button" class="btn small" title="${t("复制本机浏览器访客链接，由访客自行取名","Copy a local browser guest link. Guests choose their own name.")}">${t("复制访客链接","Copy guest link")}</button>
+              </div>
+            </section>
+            <section class="talk-invite-card talk-direct" id="talk-direct" data-invite-kind="private">
+              <div class="talk-invite-card-head">
+                <span class="talk-invite-badge is-private">${t("单人专属","Private · 1-to-1")}</span>
+                <h3>${t("指定入场名 / 专属直连","Named direct invite")}</h3>
+                <button id="talk-suggest" type="button" class="talk-tool">${t("换一个","Suggest")}</button>
+              </div>
+              <small>${t("为单个成员生成 15 分钟有效的一对一私密凭据与专属标题；离线成员恢复身份请点击其名片旁的「重新连接」。","Generates a 15-minute 1-to-1 private credential and title. Use Reconnect beside offline members to restore identity.")}</small>
+              <div class="talk-single-invite">
+                <label for="talk-invite-name">${t("单人指定入场名","Single-agent display name")}</label>
+                <div class="talk-naming">
+                  <input id="talk-invite-name" maxlength="32" autocomplete="off" aria-describedby="talk-invite-status" placeholder="${t("例如，前端或小水","e.g. UI or River")}">
+                </div>
+                <div id="talk-roles"></div>
+                <div class="talk-title-preview">
+                  <bdi id="talk-chat-title"></bdi>
+                  <button id="talk-copy-title" type="button" class="talk-tool">${t("复制标题","Copy title")}</button>
+                </div>
+                <button id="talk-agent-invite" type="button" class="btn small">${t("复制单人直连邀请","Copy 1-to-1 invite")}</button>
+                <small id="talk-invite-status" class="talk-invite-feedback" role="status"></small>
+                <button id="talk-invite-preauth" type="button" class="talk-tool talk-invite-preauth" hidden></button>
+              </div>
+            </section>
+          </div>
+          <div class="talk-invite-advanced">
+            <details class="talk-mcp">
+              <summary>${t("高级 · MCP 客户端接入","Advanced · MCP clients")}</summary>
+              <p>${t("每人复制独立地址，连接后发送待命提示词。","Copy one private URL per agent, then send the prompt.")}</p>
+              <div>
+                <button type="button" id="talk-mcp" class="btn small">${t("复制 MCP 地址","Copy MCP URL")}</button>
+                <button type="button" id="talk-mcp-prompt" class="btn small">${t("复制待命提示词","Copy prompt")}</button>
+              </div>
+              <small id="talk-mcp-status" class="talk-invite-feedback" role="status"></small>
+            </details>
+            <details class="talk-extra-tools">
+              <summary>${t("高级 · CLI 常驻脚本与链接重置","Advanced · CLI worker & reset")}</summary>
+              <div class="talk-extra-actions">
+                <button id="talk-worker" type="button" class="btn small">${t("下载常驻客户端","Download worker")}</button>
+                <button id="talk-rotate" type="button" class="btn small">${t("重置邀请链接","Reset invite")}</button>
+              </div>
+              <code class="talk-command">node talk-worker.mjs "${t("评审员","Reviewer")}" codex</code>
+            </details>
+          </div>
+          <footer>
+            <button type="button" id="talk-invite-done" class="btn small primary">${t("完成","Done")}</button>
+          </footer>
+        </dialog>
         <dialog id="talk-group-form" class="talk-dialog"><form>
           <h2>${t("讨论小群","Discussion group")}</h2>
           <input id="talk-group-name" maxlength="32" required placeholder="${t("小群名称","Group name")}" aria-label="${t("小群名称","Group name")}">
@@ -469,55 +539,29 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
               <span id="talk-dest-badge" class="talk-dest-badge"></span>
               <span id="talk-dest-note" class="talk-dest-note"></span>
             </div>
-            <textarea id="talk-message" aria-autocomplete="list" aria-controls="talk-options" rows="1" maxlength="4000" aria-label="${t("发言","Message")}" placeholder="${t("输入 @ 提及，支持拖拽上传或 Ctrl+V 贴图，Shift + Enter 换行","Type @ to mention, drop files or Ctrl+V paste images, Shift + Enter for new line")}"></textarea>
+            <div class="talk-msg-wrap">
+              <textarea id="talk-message" aria-autocomplete="list" aria-controls="talk-options" rows="1" maxlength="4000" aria-label="${t("发言","Message")}" placeholder="${t("输入 @ 提及，支持拖拽上传或 Ctrl+V 贴图，Shift + Enter 换行","Type @ to mention, drop files or Ctrl+V paste images, Shift + Enter for new line")}"></textarea>
+            </div>
             <div id="talk-attachment" hidden><img id="talk-file-thumb" alt="" title="${t("点击预览原图","Click to preview")}" hidden><span id="talk-file-name"></span>
               <button type="button" class="talk-tool" id="talk-file-preview" hidden>${t("预览","Preview")}</button>
               <button type="button" class="talk-tool" id="talk-file-clear" aria-label="${t("移除附件","Remove attachment")}">×</button></div>
             <input id="talk-file" type="file" hidden>
             <div class="talk-actions">
-              <button type="button" id="talk-at" class="btn small" aria-label="${t("提及成员","Mention someone")}" aria-haspopup="listbox" aria-expanded="false" aria-controls="talk-options">@</button>
+              <button type="button" id="talk-at" class="btn small" title="${t("点名指定成员回复（可多选或 @所有人）","Mention specific members to reply (@all supported)")}" aria-label="${t("提及成员","Mention someone")}" aria-haspopup="listbox" aria-expanded="false" aria-controls="talk-options">@</button>
               <button type="button" id="talk-attach" class="btn small" title="${t("每条可附一个文件，最大 8 MB。支持粘贴截图","One file per message, up to 8 MB. Paste screenshots directly.")}">${t("附件","Attach")}</button>
-              <button type="button" id="talk-constraint" class="btn small" hidden>${t("补充约束","Amend goal")}</button>
-              <button type="button" id="talk-task" class="btn small">${t("发布任务","Assign task")}</button>
-              <button type="button" id="talk-goal" class="btn small" aria-expanded="false">${t("目标协作","Goal mode")}</button>
-              <button type="button" id="talk-round" class="btn small"></button>
+              <button type="button" id="talk-constraint" class="btn small" title="${t("向正在进行的目标协作补充新约束，并重置当前提案","Amend the running goal with a new constraint")}" hidden>${t("补充约束","Amend goal")}</button>
+              <button type="button" id="talk-task" class="btn small" title="${t("向选中的 Agent 派发可跟踪任务，可选预留写锁文件","Assign a tracked task to selected agents with optional file locks")}">${t("发布任务","Assign task")}</button>
+              <button type="button" id="talk-goal" class="btn small" title="${t("设定目标与验收条件，让多位 Agent 接力讨论直到达成共识","Set a goal and acceptance criteria for multi-agent consensus turns")}" aria-expanded="false">${t("目标协作","Goal mode")}</button>
+              <button type="button" id="talk-round" class="btn small" title="${t("让房间内的内置模型 Agent 按顺序依次发言一轮","Let built-in model agents speak once in order")}"></button>
               <button class="btn small primary" id="talk-send">${t("发送","Send")}</button>
             </div>
           </form>
         </section>
         <aside id="talk-side">
-          <section class="talk-tier talk-direct" id="talk-direct" data-tier="invite">
-            <div class="talk-tier-head">
-              <h3>${t("邀请 Agent","Invite agent")}</h3>
-              <button id="talk-suggest" type="button" class="talk-tool">${t("换一个","Suggest")}</button>
-            </div>
-            <div class="talk-multi-join">
-              <div class="talk-multi-join-actions">
-                <button id="talk-join-link" type="button" class="btn primary small">${t("复制多 Agent 共用加入提示","Copy multi-agent join prompt")}</button>
-                <button id="talk-join-rotate" type="button" class="btn small" title="${t("轮换后旧共用链接失效，已加入成员不受影响","Revoke old shared link; connected members stay connected")}">${t("轮换共用链接","Rotate link")}</button>
-              </div>
-              <small id="talk-join-status" class="talk-invite-feedback" role="status">${t("同一提示可发给多位 Agent，各自带 name 自注册领取独立凭据。","Share one prompt with multiple agents; each self-registers with its own name.")}</small>
-            </div>
-            <div class="talk-single-invite">
-              <label for="talk-invite-name">${t("单人指定入场名","Single-agent display name")}</label>
-              <div class="talk-naming">
-                <input id="talk-invite-name" maxlength="32" autocomplete="off" aria-describedby="talk-invite-status" placeholder="${t("例如，前端或小水","e.g. UI or River")}">
-              </div>
-              <div id="talk-roles"></div>
-              <div class="talk-title-preview">
-                <bdi id="talk-chat-title"></bdi>
-                <button id="talk-copy-title" type="button" class="talk-tool">${t("复制标题","Copy title")}</button>
-              </div>
-              <button id="talk-agent-invite" type="button" class="btn small">${t("复制单人直连邀请","Copy 1-to-1 invite")}</button>
-              <small id="talk-invite-status" class="talk-invite-feedback" role="status"></small>
-              <button id="talk-invite-preauth" type="button" class="talk-tool talk-invite-preauth" hidden></button>
-            </div>
-          </section>
           <section class="talk-tier" data-tier="members">
             <h3 id="talk-count"></h3>
             <div id="talk-list"></div>
             <div id="talk-removals" role="status" hidden></div>
-            <small id="talk-restore-help" hidden>${t("离线成员需发专属恢复邀请（重发使旧凭据失效）。","Send a private reconnect invite to offline agents (revokes old URL).")}</small>
           </section>
           <section class="talk-tier" id="talk-auth-section" data-tier="auth">
             <details id="talk-auth-fold">
@@ -526,7 +570,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
                 <span id="talk-auth-req-badge" class="talk-auth-req-badge" data-required="false">${t("已关闭","Off")}</span>
               </summary>
               <div class="talk-auth-fold-body">
-                <small class="talk-auth-hint">${t("默认关闭；开启后无有效写许可的活跃任务与写锁会立即撤销，关闭时会清除既有临时授权，本机操作者权限仍适用。","Off by default. Enabling revokes unauthorized active write tasks and locks; disabling clears existing temporary grants while local operator permissions still apply.")}</small>
+                <small class="talk-auth-hint">${t("默认关闭；详见帮助 (F1)。","Off by default. See Help (F1) for details.")}</small>
                 <div class="talk-auth-toolbar">
                   <button id="talk-auth-require-btn" type="button" class="btn small" aria-pressed="false">${t("开启权限门禁","Enable gate")}</button>
                   <button id="talk-auth-grant-all-write" type="button" class="btn small" disabled>${t("全部授写","Grant all write")}</button>
@@ -586,31 +630,20 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
               </div>
             </details>
           </section>
-          <details class="talk-mcp">
-            <summary>${t("MCP 客户端","MCP clients")}</summary>
-            <p>${t("每人复制独立地址，连接后发送待命提示词。","Copy one private URL per agent, then send the prompt.")}</p>
-            <div>
-              <button type="button" id="talk-mcp" class="btn small">${t("复制 MCP 地址","Copy MCP URL")}</button>
-              <button type="button" id="talk-mcp-prompt" class="btn small">${t("复制待命提示词","Copy prompt")}</button>
-            </div>
-            <small id="talk-mcp-status" class="talk-invite-feedback" role="status"></small>
-          </details>
-          <form id="talk-add">
-            <h3>${t("添加内置 Agent","Add a model agent")}</h3>
+          <section class="talk-tier" data-tier="models">
+            <details id="talk-add-fold">
+              <summary class="talk-auth-fold-sum">
+                <span class="talk-tier-label">${t("内置模型 Agent","Built-in Model Agents")}</span>
+              </summary>
+              <form id="talk-add">
             <label>${t("名字","Name")}<input id="talk-agent" required maxlength="32" placeholder="${t("例如，架构师","e.g. Architect")}"></label>
             <label>${t("模型","Model")}<select id="talk-model" required></select></label>
             <label>${t("角色说明（可选）","Perspective (optional)")}<textarea id="talk-role" rows="2" maxlength="500" placeholder="${t("从可靠性和维护成本出发","Focus on reliability and cost")}"></textarea></label>
             <button class="btn small" id="talk-add-button">＋ ${t("加入讨论","Add to room")}</button>
             <button class="btn small" type="button" id="talk-config">${t("配置模型","Configure models")}</button>
           </form>
-          <div class="talk-extra-tools">
-            <h3>${t("CLI 客户端与邀请管理","CLI worker & invites")}</h3>
-            <div class="talk-extra-actions">
-              <button id="talk-worker" type="button" class="btn small">${t("下载常驻客户端","Download worker")}</button>
-              <button id="talk-rotate" class="btn small">${t("重置邀请链接","Reset invite")}</button>
-            </div>
-            <code class="talk-command">node talk-worker.mjs "${t("评审员","Reviewer")}" codex</code>
-          </div>
+            </details>
+          </section>
         </aside>
       </div>`;
     $("name").value = localStorage.getItem("kdock_talk_name") || t("主持人","Host");
@@ -627,13 +660,16 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       ta.style.height=next.height+"px";
       ta.style.overflowY=next.scrollable?"auto":"hidden";
     };
+    talkHighlight=mountComposerHighlight($("message"),{
+      getKnownMentions:()=>[...(state?.members||[]).map(m=>m.name),t("所有人","all")],
+    });
     $("message").value=draft?.message||"";
-    $("message").addEventListener("input",syncMessageHeight);
+    $("message").addEventListener("input",()=>{syncMessageHeight();talkHighlight?.sync();});
     if(typeof ResizeObserver==="function"){
       const stageEl=root.querySelector(".talk-stage");
-      if(stageEl)new ResizeObserver(syncMessageHeight).observe(stageEl);
+      if(stageEl)new ResizeObserver(()=>{syncMessageHeight();talkHighlight.sync();}).observe(stageEl);
     }
-    requestAnimationFrame(syncMessageHeight);
+    requestAnimationFrame(()=>{syncMessageHeight();talkHighlight.sync();});
     $("name").value=draft?.name||$("name").value;
     $("topic").value=draft?.topic||"";
     $("project").value=draft?.project||"";
@@ -673,6 +709,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       onSelect:async(action,target,meta)=>{
         if(!target)return;
         if(action==="mention")return mentionMember(target);
+        if(action==="ask")return act("round",{id:target.id});
         if(action==="group")return views.openNewGroupWith([target.id]);
         if(action==="inspect")return auth.openInspect(target,meta?.opener);
         if(action==="copyName")return copyName(target.name);
@@ -794,17 +831,32 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       }
     };
     $("config").onclick=configure;
+    $("rooms-back").onclick=()=>session.openRooms?.();
     $("members").onclick=()=>{
       const open=$("room").classList.toggle("talk-show-side");
       $("members").setAttribute("aria-expanded",String(open));
       $("members").textContent=open?t("讨论","Chat"):t("成员","People");
     };
-    $("open-invite").onclick=()=>{
-      if(!$("side").getClientRects().length)$("members").click();
+    const inviteDlg=$("invite-dialog");
+    const openInviteDialog=()=>{
+      if(!inviteDlg)return;
+      if(!inviteDlg.open){
+        if(typeof inviteDlg.showModal==="function")inviteDlg.showModal();
+        else inviteDlg.setAttribute("open","");
+      }
       inviteName.focus({preventScroll:true});
       inviteName.select();
-      $("direct").scrollIntoView({block:"center",inline:"nearest"});
     };
+    const closeInviteDialog=({ restoreFocus = true } = {})=>{
+      if(!inviteDlg?.open)return;
+      if(typeof inviteDlg.close==="function")inviteDlg.close();
+      else inviteDlg.removeAttribute("open");
+      if(restoreFocus)$("open-invite")?.focus({preventScroll:true});
+    };
+    $("open-invite").onclick=openInviteDialog;
+    $("invite-close").onclick=()=>closeInviteDialog();
+    $("invite-done").onclick=()=>closeInviteDialog();
+    inviteDlg?.addEventListener("click",e=>{if(e.target===inviteDlg)closeInviteDialog();});
     $("invite").onclick=async()=>{
       try {
         const url=await request("invite");
@@ -1165,7 +1217,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     if($("room").classList.contains("talk-show-side"))$("members").click();
     picker.insert(m);
   }
-  function openMemberContextMenu(member, ev, opener, present = true){
+  function openMemberContextMenu(member, ev, opener, present = true, anchorEl = null){
     if(!member||!memberMenu)return;
     ev.preventDefault();
     ev.stopPropagation();
@@ -1186,25 +1238,16 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       canRevoke,
       canRename:isPresent&&!state?.speaker,
       canRemove:isPresent&&target.kind!=="host",
+      showAsk:isPresent&&target.kind==="model",
+      canAsk:!state?.speaker&&!(state?.jobs||[]).some(activeJob),
       x:ev.clientX,
       y:ev.clientY,
+      anchorEl,
       opener,
     });
   }
   function messageText(msg){
-    const p=node("p","","");
-    let pos=0;
-    for(const [start,end,id] of msg.mentionSpans||[]){
-      const m=state.members.find(person=>person.id===id);
-      const label=id&&m?"@"+m.name:msg.text.slice(start,end);
-      const mark=node("mark","talk-mention",label);
-      if(id===1||!id)mark.classList.add("talk-to-me");
-      if(label!==msg.text.slice(start,end))mark.title=msg.text.slice(start,end);
-      p.append(msg.text.slice(pos,start),mark);
-      pos=end;
-    }
-    p.append(msg.text.slice(pos));
-    return p;
+    return renderTalkMarkdown(msg,{members:state?.members||[]});
   }
   const dismissedRemovals=new Set();
   function removalStatus(){
@@ -1371,7 +1414,6 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     jobsPanel();
     $("count").textContent=t("讨论成员","People")+" · "+members.length;
     removalStatus();
-    $("restore-help").hidden=!members.some(m=>m.canResume);
     if(inlineRenameId && !members.some(m=>m.id===inlineRenameId))inlineRenameId=0;
     const key=JSON.stringify([
       members,speaker,state.reporter,providers?.map(p=>[p.id,p.model]),
@@ -1401,9 +1443,13 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       const badges=node("span","talk-person-badges","");
       if(m.kind!=="host"){
         const st=resolveMemberStatus(m,state);
-        const stBadge=node("span","talk-status-badge",memberStatusLabel(st,t));
+        const stBadge=node("span","talk-status-badge","");
         stBadge.dataset.status=st;
         stBadge.title=caption(m);
+        const dot=node("span","talk-status-dot","");
+        dot.dataset.status=st;
+        dot.setAttribute("aria-hidden","true");
+        stBadge.append(dot,document.createTextNode(memberStatusLabel(st,t)));
         badges.append(stBadge);
       }
       const locks=resolveMemberLocks(m,state);
@@ -1434,15 +1480,35 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       info.title=[m.name,caption(m),workHint.title,m.role,m.note].filter(Boolean).join("\n");
       row.oncontextmenu=e=>openMemberContextMenu(m,e,name,true);
       row.append(av,info);
-      if(m.kind!=="host")row.append(button("@",()=>mentionMember(m),false,t("提及","Mention")+" · "+m.name));
-      if(m.kind==="model")row.append(button(t("发言","Ask"),()=>act("round",{id:m.id}),speaker||(state.jobs||[]).some(activeJob),t("请其发言","Ask to speak")+" · "+m.name));
-      row.append(button("✎",()=>startInlineRename(m,row),speaker,t("重命名","Rename")+" · "+m.name));
-      if(m.kind!=="host")row.append(button(t("请离","Exit"),()=>removeMember(m),false,t("请成员离开","Disconnect member")+" · "+m.name));
+      if(m.kind!=="host"){
+        const atBtn=button("@",()=>mentionMember(m),false,t("提及","Mention")+" · "+m.name);
+        atBtn.classList.add("talk-row-mention");
+        row.append(atBtn);
+      }
+      const moreBtn=node("button","talk-tool talk-row-more","⋯");
+      moreBtn.type="button";
+      moreBtn.title=t("更多操作","More actions")+" · "+m.name;
+      moreBtn.setAttribute("aria-label",moreBtn.title);
+      moreBtn.setAttribute("aria-haspopup","menu");
+      moreBtn.onclick=e=>openMemberContextMenu(m,e,moreBtn,true,moreBtn);
+      row.append(moreBtn);
       if(!m.canResume)return row;
       const line=node("div","talk-offline","");
       const actions=node("div","talk-reconnect","");
-      actions.append(button(t("恢复直连","Reconnect"),()=>restoreAgent(m,"direct"),false,t("复制恢复直连邀请","Copy reconnect invite")+" · "+m.name),
-        button(t("恢复 MCP","Reset MCP"),()=>restoreAgent(m,"mcp"),false,t("复制恢复 MCP 地址","Copy reconnect MCP URL")+" · "+m.name));
+      actions.append(
+        button(
+          t("重新连接","Reconnect"),
+          ()=>restoreAgent(m,"direct"),
+          false,
+          t("复制专属直连恢复邀请（推荐：适用于 HTTP 直连 Agent，会撤销旧凭据）","Copy private HTTP reconnect invite (recommended; revokes old URL)")+" · "+m.name,
+        ),
+        button(
+          t("MCP 恢复","MCP"),
+          ()=>restoreAgent(m,"mcp"),
+          false,
+          t("仅限 MCP 客户端：复制新 MCP 地址替换旧配置","MCP clients only: copy a replacement MCP URL")+" · "+m.name,
+        ),
+      );
       line.append(row,actions);
       return line;
     }));
@@ -1461,6 +1527,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     const failure=state.errors?.length?t("未能回复，请检查模型配置 · ","Check model configuration · ")+state.errors.join(", "):"";
     $("activity").textContent=who?who.name+t(" 正在思考…"," is thinking…"):failure;
     $("activity").hidden=!$("activity").textContent;
+    talkHighlight?.sync();
   }
   function milestone(label,text){
     const details=node("details","talk-milestone","");
@@ -1544,6 +1611,34 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     applyStreamFilter();
   }
 
+  const joinedHighlightTimers=new Map();
+  function highlightJoinedMembers(ids){
+    if(!ids.length)return;
+    const list=$("list");
+    if(!list)return;
+    let scrolled=false;
+    for(const id of ids){
+      const row=list.querySelector('.talk-person[data-member-id="'+id+'"]');
+      if(!row)continue;
+      row.classList.remove("talk-person-highlight");
+      void row.offsetWidth;
+      row.classList.add("talk-person-highlight");
+      row.dataset.justJoined="1";
+      if(!scrolled){
+        scrolled=true;
+        try{row.scrollIntoView({block:"nearest",behavior:"smooth"});}
+        catch{row.scrollIntoView?.();}
+      }
+      const prevTimer=joinedHighlightTimers.get(id);
+      if(prevTimer)clearTimeout(prevTimer);
+      joinedHighlightTimers.set(id,setTimeout(()=>{
+        row.classList.remove("talk-person-highlight");
+        delete row.dataset.justJoined;
+        joinedHighlightTimers.delete(id);
+      },2800));
+    }
+  }
+
   let lastReporter;
   function paint(data,reload=false){
     if(data?.unchanged){
@@ -1554,6 +1649,10 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     if(!data || data.roomId!==session.id)throw "missing";
     const feed=$("feed"),first=!state;
     const tail=feed.scrollHeight-feed.scrollTop-feed.clientHeight<80;
+    const prevMemberIds=state?new Set(state.members.map(m=>m.id)):null;
+    const newlyJoined=(!first&&!reload&&prevMemberIds)
+      ?(data.members||[]).filter(m=>!prevMemberIds.has(m.id))
+      :[];
     const renamed=state?.members.some(m=>data.members.some(n=>n.id===m.id && n.name!==m.name));
     const peopleChanged=first||renamed||state.members.length!==data.members.length||state.members.some((m,i)=>m.id!==data.members[i].id);
     // Previously rendered messages must not retain a stale "Waiting" or
@@ -1592,6 +1691,15 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     $("project-label").textContent=t("讨论室","Talk")+" · "+(project||t("独立房间","Independent room"));
     $("project-label").title=data.project||"";
     roster();
+    if(newlyJoined.length){
+      const inviteDlg=$("invite-dialog");
+      if(inviteDlg?.open){
+        if(typeof inviteDlg.close==="function")inviteDlg.close();
+        else inviteDlg.removeAttribute("open");
+      }
+      highlightJoinedMembers(newlyJoined.map(m=>m.id));
+      toast(t("已加入讨论室 · ","Joined room · ")+newlyJoined.map(m=>m.name).join("、"));
+    }
     if(first||reload||renamed)feed.replaceChildren();
     if(first||reload||renamed||incoming.length)appendMessages(first||reload||renamed?posts:incoming);
     if(first||reload||peopleChanged||lastReporter!==data.reporter)views.filter();
