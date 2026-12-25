@@ -3225,10 +3225,10 @@ fn run_turn(
                     charge = meta.record_charge(resolved.pricing, peak, &out.usage);
                     meta.last_tokens = out.usage.prompt_tokens;
                     // 会话级账本：Agent 信息面板用它算 token 消费 / 缓存命中率 / 花费
-                    meta.total_prompt += out.usage.prompt_tokens;
-                    meta.total_completion += out.usage.completion_tokens;
-                    meta.total_cache_hit += out.usage.cache_hit_tokens;
-                    meta.total_cache_miss += out.usage.cache_miss_tokens;
+                    meta.total_prompt = meta.total_prompt.saturating_add(out.usage.prompt_tokens);
+                    meta.total_completion = meta.total_completion.saturating_add(out.usage.completion_tokens);
+                    meta.total_cache_hit = meta.total_cache_hit.saturating_add(out.usage.cache_hit_tokens);
+                    meta.total_cache_miss = meta.total_cache_miss.saturating_add(out.usage.cache_miss_tokens);
                     // 逐轮留档：界面能画出"命中率/Δ 的走势"，排障时能一眼看出是哪一轮掉的
                     meta.usage_recent.push(json!({
                         "ts": usage_ts,

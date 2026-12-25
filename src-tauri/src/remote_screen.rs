@@ -22,6 +22,8 @@ use tauri::{AppHandle, Emitter};
 
 use crate::env_setup;
 
+pub(crate) mod history;
+
 const FFMPEG_EXTRA: &str = "%ENVDIR%\\ffmpeg;%ENVDIR%;%ENVDIR%\\ffmpeg\\bin;C:\\ffmpeg;C:\\ffmpeg\\bin;D:\\ffmpeg;D:\\ffmpeg\\bin;E:\\ffmpeg\\bin;%USERPROFILE%\\ffmpeg;%LOCALAPPDATA%\\Microsoft\\WinGet\\Links";
 
 pub fn find_ffmpeg() -> Option<std::path::PathBuf> {

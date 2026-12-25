@@ -463,6 +463,13 @@ fn capture_blocking(
             format!("没采到数据：{hint}｜{msg}")
         });
     }
+    capture_payload(device, total, channels, rate, n, &bytes, &logtxt)
+}
+
+fn capture_payload(
+    device: &str, total: usize, channels: &[String], rate: u64, n: u64,
+    bytes: &[u8], logtxt: &str,
+) -> Result<Value, String> {
     let bps = infer_bps(device, total, channels, n, bytes.len())?;
     let got = (bytes.len() / bps) as u64;
     let warning = if got < n {
@@ -476,7 +483,7 @@ fn capture_blocking(
         "bps": bps,
         "requested": n,
         "channels": channels,
-        "data": crate::base64_encode(&bytes),
+        "data": crate::base64_encode(bytes),
         "warning": warning,
         "log": logtxt.lines().take(6).collect::<Vec<_>>().join("\n"),
     }))
@@ -833,6 +840,33 @@ pub async fn dsview_decode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pwm_ch1_preserves_twenty_and_eighty_percent_in_both_sample_widths() {
+        use base64::Engine;
+        let channels = ["D0".to_string(), "D1".to_string()];
+        for (driver, width) in [("fx2lafw", 1), ("saleae-logic16", 2)] {
+            for high in [2, 8] {
+                let mut raw = Vec::new();
+                for i in 0..100 {
+                    let level = (i % 10 < high) as u8;
+                    // D0 is the inverse of D1, with unrelated high channels.
+                    raw.push((level << 1) | (level ^ 1));
+                    if width == 2 { raw.push(0xA5); }
+                }
+                let packet = capture_payload(driver, 16, &channels, 1_000_000, 100, &raw, "").unwrap();
+                assert_eq!(packet["bps"], width);
+                assert_eq!(packet["n"], 100);
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(packet["data"].as_str().unwrap()).unwrap();
+                assert_eq!(bytes, raw);
+                let levels: Vec<_> = bytes.chunks_exact(width).map(|b| (b[0] >> 1) & 1).collect();
+                assert_eq!(levels.iter().filter(|&&v| v == 1).count(), high * 10);
+                assert_eq!(levels[high - 1], 1);
+                assert_eq!(levels[high], 0);
+            }
+        }
+    }
 
     #[test]
     fn parse_devices_skips_demo_and_extracts_channels() {
