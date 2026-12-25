@@ -1,0 +1,211 @@
+/* Lazy-loaded styles for Live Chart (REQ-15 & #46).
+   Zero impact on initial bundle; supports light/dark & glass surfaces. */
+
+/* 1. Clear separation of Sampling/Zoom Controls vs File/Log I/O (REQ-15 ④) */
+.workpane[data-work="chart"] .ch-toolbar {
+  gap: 6px 12px;
+  padding: 6px 10px;
+}
+.workpane[data-work="chart"] .ch-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-left: auto;
+}
+.workpane[data-work="chart"] .ch-act-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px 5px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-line-soft);
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+}
+.workpane[data-work="chart"] .ch-act-group.ch-act-ctrl {
+  border-color: hsl(var(--primary) / 0.28);
+}
+
+/* 2. Crisp Canvas & Zero-Jitter Bottom Readout Bar (#46 & REQ-15 ③) */
+.workpane[data-work="chart"] .chartbox {
+  flex: 1 1 auto;
+  min-height: 200px;
+  padding: 6px 8px 2px;
+}
+.workpane[data-work="chart"] .chartbox canvas {
+  display: block;
+}
+.workpane[data-work="chart"] .chartbox .u-wrap {
+  position: relative;
+}
+.workpane[data-work="chart"] .ch-axis-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: hidden;
+  z-index: 1;
+}
+.workpane[data-work="chart"] .ch-axis-tick {
+  position: absolute;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, hsl(var(--foreground)) 88%, hsl(var(--muted-foreground)));
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.workpane[data-work="chart"] .ch-axis-tick.ch-axis-x {
+  transform: translateX(-50%);
+}
+.workpane[data-work="chart"] .ch-axis-tick.ch-axis-y {
+  transform: translate(-100%, -50%);
+  text-align: right;
+}
+.workpane[data-work="chart"] .ch-readout-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  gap: 14px;
+  height: 30px;
+  min-height: 30px;
+  max-height: 30px;
+  padding: 0 12px;
+  border-top: 1px solid var(--surface-line-soft);
+  background: var(--glass-surface-card, var(--surface-1));
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--foreground));
+}
+.workpane[data-work="chart"] .ch-readout-bar::-webkit-scrollbar {
+  display: none;
+}
+.workpane[data-work="chart"] .ch-readout-bar[hidden] {
+  display: none !important;
+}
+.workpane[data-work="chart"] .ch-ro-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.workpane[data-work="chart"] .ch-ro-item.is-hidden {
+  opacity: 0.45;
+}
+.workpane[data-work="chart"] .ch-ro-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  flex: 0 0 auto;
+  border: 1px solid hsl(var(--foreground) / 0.25);
+}
+.workpane[data-work="chart"] .ch-ro-key {
+  font-weight: 600;
+  color: hsl(var(--foreground) / 0.88);
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workpane[data-work="chart"] .ch-ro-sep {
+  color: hsl(var(--muted-foreground));
+}
+.workpane[data-work="chart"] .ch-ro-val {
+  display: inline-block;
+  width: 10ch;
+  min-width: 10ch;
+  max-width: 10ch;
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workpane[data-work="chart"] .ch-ro-x .ch-ro-val {
+  width: 9ch;
+  min-width: 9ch;
+  max-width: 9ch;
+}
+
+/* 3. Right Sidebar Tabbed Split: Channels default active, Source & Parser in Config tab (REQ-15 ⑤⑥) */
+.parampane[data-param="chart"] {
+  gap: 8px;
+}
+.parampane[data-param="chart"] .ch-side-tabs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--surface-2);
+  flex: 0 0 auto;
+}
+.parampane[data-param="chart"] .ch-side-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: hsl(var(--foreground) / 0.78);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.parampane[data-param="chart"] .ch-side-tab:hover {
+  color: hsl(var(--foreground));
+  background: var(--surface-1);
+}
+.parampane[data-param="chart"] .ch-side-tab[aria-selected="true"] {
+  background: var(--surface-1);
+  border-color: hsl(var(--primary) / 0.55);
+  color: hsl(var(--foreground));
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.parampane[data-param="chart"] .ch-side-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, hsl(var(--primary)) 16%, var(--surface-2));
+  color: hsl(var(--foreground));
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+}
+.parampane[data-param="chart"] .ch-side-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+.parampane[data-param="chart"] .ch-side-panel[hidden] {
+  display: none !important;
+}
+.parampane[data-param="chart"] .ch-ch-list {
+  flex: 1 1 auto;
+  min-height: 120px;
+}

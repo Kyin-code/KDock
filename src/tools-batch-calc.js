@@ -325,9 +325,50 @@ function btLineNumbers() {
 /** 敲字时别每一下都重量（几万行时量起来会卡），攒 90ms 再算 */
 function btLineNumbersSoon() { clearTimeout(btLnTimer); btLnTimer = setTimeout(btLineNumbers, 90); }
 
-/** 底部状态栏：行/列 · 选中 · 字符 · 字节 · 行数 · 编码 · 行尾（跟 IDE 底部那条一个意思） */
+/** REQ-17 ⑦：状态行按编辑器栏宽自适应分级格式化（宽屏全量 / 中宽精简 / 窄栏保核心） */
+export function formatBatchStatus({ row = 1, col = 1, sel = 0, chars = 0, bytes = 0, lines = 1, eol = "", width = 600, lang = "zh" } = {}) {
+  const en = lang === "en";
+  const pos = en ? `Ln ${row}, Col ${col}` : `行 ${row}, 列 ${col}`;
+  const selStr = sel ? (en ? `Sel ${sel}` : `选中 ${sel}`) : "";
+  const charsStr = en ? `${chars} chars` : `${chars} 字符`;
+  const bytesStr = en ? `${bytes} B` : `${bytes} 字节`;
+  const linesStr = en ? `${lines} lines` : `${lines} 行`;
+  const w = Number(width) || 0;
+  let bits;
+  if (w > 0 && w < 280) {
+    bits = [pos, selStr, linesStr];
+  } else if (w > 0 && w < 440) {
+    bits = [pos, selStr, charsStr, linesStr];
+  } else {
+    bits = [pos, selStr, charsStr, bytesStr, linesStr, "UTF-8", eol];
+  }
+  return bits.filter(Boolean).join("  ·  ");
+}
+
+function btSyncFilenames() {
+  const ta = $id("bt-in");
+  const inName = $id("bt-in-filename");
+  const outName = $id("bt-out-filename");
+  const fname = ta?.dataset?.filename || "";
+  if (inName) {
+    inName.textContent = fname || uiText("未命名.txt", "untitled.txt");
+    inName.title = fname || uiText("未保存输入", "Unsaved input");
+    inName.classList.toggle("is-placeholder", !fname);
+  }
+  if (outName) {
+    const derived = fname
+      ? fname.replace(/(\.[^.]+)$/, ".out$1")
+      : uiText("结果预览", "Output preview");
+    outName.textContent = derived;
+    outName.title = derived;
+    outName.classList.toggle("is-placeholder", !fname);
+  }
+}
+
+/** 底部状态栏：右对齐并按当前栏宽自适应分级展示（REQ-17 ⑦） */
 function btStatusRender(event) {
   if (btPendingRender) return;
+  const lang = document.documentElement?.dataset?.lang === "en" ? "en" : "zh";
   for (const taId of BT_ED) {
     if (event && event.currentTarget?.id !== taId) continue;
     const ta = $id(taId), st = $id(taId + "-status");
@@ -352,15 +393,11 @@ function btStatusRender(event) {
     const col = pos - starts[row-1] + 1;
     const sel = Math.abs(end - pos);
     const eol = taId === "bt-in" ? (btEol || "LF") : "";   // 行尾只有左边那个（输入）才有意义
-    const bits = [
-      T("行 {r}, 列 {c}").replace("{r}", row).replace("{c}", col),
-      sel ? T("选中 {n}").replace("{n}", sel) : "",
-      T("{n} 字符").replace("{n}", v.length),
-      T("{n} 字节").replace("{n}", bytes),
-      T("{n} 行").replace("{n}", lineCount),
-      "UTF-8", eol,
-    ].filter(Boolean);
-    st.textContent = bits.join("  ·  ");
+    const edBox = ta.closest?.(".bted");
+    const colWidth = (edBox && edBox.clientWidth) || ta.clientWidth || 600;
+    const tier = colWidth < 280 ? "narrow" : colWidth < 440 ? "medium" : "wide";
+    st.dataset.tier = tier;
+    st.textContent = formatBatchStatus({ row, col, sel, chars: v.length, bytes, lines: lineCount, eol, width: colWidth, lang });
   }
 }
 
@@ -384,6 +421,7 @@ async function btImportFile(path0) {
     try { ta.setSelectionRange(0, 0); } catch (_) { /* 忽略 */ }
     ta.scrollTop = 0;
     btEol = r.eol || "";
+    btSyncFilenames();
     btRender();
     const name = String(path).split(/[\\/]/).pop();
     btMsg(T("已导入 {name}（{n} 字节{enc}）").replace("{name}", name).replace("{n}", r.bytes)
@@ -453,7 +491,7 @@ function btSearch(action = "count", direction = 1) {
     if (ta.value !== text || btPendingRender) return;
     enable(!!hits.length && !error);
     if (action !== "count" && revision !== btRevision) return;
-    info.textContent = error ? uiText(...batchError[error]) : !batch.query ? T("没在找")
+    info.textContent = error ? uiText(...batchError[error]) : !batch.query ? ""
       : hits.length ? T("找到 ") + hits.length + T(" 处") : T("没找到");
     if (error || !hits.length || action === "count") return;
     const match = hits.findIndex(h=>h.start === s && h.end === e);
@@ -1132,6 +1170,14 @@ function batchLabels() {
     const trigger = $id(key);
     if (trigger) trigger.textContent = uiText("代码","Code");
   }
+  const dl = $id("bt-download");
+  if (dl) {
+    const tip = uiText("另存为 (Ctrl+Shift+S)", "Save As (Ctrl+Shift+S)");
+    dl.dataset.tip = tip;
+    dl.title = tip;
+    dl.setAttribute("aria-label", tip);
+  }
+  btSyncFilenames();
   toolLabels([
     ["bt-in", "批量文本输入", "Batch input"], ["bt-out", "处理结果", "Processed text"],
     ["bt-find", "查找内容", "Find text"], ["bt-replace", "替换内容", "Replacement text"],
@@ -1152,6 +1198,10 @@ export function initBatch(opts) {
   const box = $id("bt-in");
   if (!box || box.__bound) return;
   box.__bound = true;
+  // REQ-17 ⑨：清空无意义空态示例占位文本
+  box.placeholder = "";
+  box.removeAttribute("placeholder");
+
   for (const [id, anchor] of [["bt-in","bt-import"],["bt-out","bt-copy"]]) {
     const editor = $id(id);
     const trigger = document.createElement("button");
@@ -1171,12 +1221,53 @@ export function initBatch(opts) {
       finally { trigger.disabled = false; }
     };
   }
+  // REQ-17 ①②⑩⑪：紧凑单行编辑器头部 + 补充展示当前文件名 + 轻量边缘「另存为」图标与比对/诊断位
+  const inHead = $id("bt-in-col")?.querySelector(".cardtitle");
+  if (inHead && !$id("bt-in-filename")) {
+    const fnEl = el("span", "bt-filename");
+    fnEl.id = "bt-in-filename";
+    const titleEl = inHead.querySelector(".btcoltitle");
+    if (titleEl) titleEl.after(fnEl);
+    else inHead.prepend(fnEl);
+  }
+  const outCol = $id("bt-out")?.closest(".btcol");
+  const outHead = outCol?.querySelector(".cardtitle");
+  if (outHead && !$id("bt-out-filename")) {
+    const outFn = el("span", "bt-filename");
+    outFn.id = "bt-out-filename";
+    const outTitle = outHead.querySelector(".btcoltitle");
+    if (outTitle) outTitle.after(outFn);
+    else outHead.prepend(outFn);
+  }
   const badge = el("button","btn small");
   badge.id = "bt-issues";
   badge.type = "button";
   badge.setAttribute("aria-live","polite");
   badge.onclick = btJumpIssue;
-  $id("bt-count").before(badge);
+  const outActs = outHead?.querySelector(".btcolacts");
+  const diffOpenBtn = $id("bt-diff-open");
+  if (outActs) {
+    outActs.prepend(badge);
+    if (diffOpenBtn) {
+      const dlBtn = $id("bt-download");
+      if (dlBtn) dlBtn.before(diffOpenBtn);
+      else outActs.appendChild(diffOpenBtn);
+    }
+  } else {
+    $id("bt-count")?.before(badge);
+  }
+  const dlBtn = $id("bt-download");
+  if (dlBtn) {
+    dlBtn.classList.add("bt-icon-btn");
+    dlBtn.innerHTML = '<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 2.5h8l2.5 2.5v8.5a1 1 0 0 1-1 1h-9a1 1 0 0 1-1-1v-10a1 1 0 0 1 1-1Z"/><path d="M5.5 2.5v4h5v-4"/><path d="M5 13.5v-4h6v4"/></svg>';
+  }
+  // 快捷键 Ctrl+Shift+S 触发「另存为」（REQ-17 ⑩）
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.isComposing || !(e.ctrlKey || e.metaKey) || !e.shiftKey || String(e.key).toLowerCase() !== "s") return;
+    if (document.documentElement.dataset.tab !== "batch" || document.querySelector(".modal:not([hidden]), .kdmodal")) return;
+    e.preventDefault();
+    $id("bt-download")?.click();
+  });
   const marks = el("div","bt-marks");
   marks.id = "bt-marks";
   marks.setAttribute("aria-hidden","true");
@@ -1253,7 +1344,7 @@ export function initBatch(opts) {
   };
 
   // 清空 / 复制 / 另存为 / 发送
-  $id("bt-clear").onclick = () => { delete box.dataset.filename; box.value = ""; $id("bt-out").value = ""; btEol = ""; btRender(); };
+  $id("bt-clear").onclick = () => { delete box.dataset.filename; box.value = ""; $id("bt-out").value = ""; btEol = ""; btSyncFilenames(); btRender(); };
   $id("bt-copy").onclick = async () => {
     if (!$id("bt-out").value) return;
     try { await navigator.clipboard.writeText($id("bt-out").value); $id("bt-state").textContent = T("已复制"); }
@@ -1298,8 +1389,9 @@ export function initBatch(opts) {
   // 导入 / 示例（导入也能直接把文件拖到左边那个框上）
   $id("bt-import").onclick = () => btImportFile("");
   $id("bt-sample").onclick = () => {
-    delete box.dataset.filename;
+    box.dataset.filename = "at-sample.txt";
     box.value = ["AT", "AT+NAME=KDock", "AT+BAUD=115200", "AT+SAVE", "AT+RESET"].join("\n");
+    btSyncFilenames();
     btRender();
     btMsg(T("已填入示例（一行一条，像 AT 指令那样）"));
   };
@@ -1312,7 +1404,11 @@ export function initBatch(opts) {
     });
     for (const ev of ["click", "keyup", "mouseup", "select"]) ta.addEventListener(ev, btStatusRender);
   }
-  window.addEventListener("resize", btLineNumbersSoon);
+  if (typeof ResizeObserver === "function") {
+    const grid = document.querySelector('.workpane[data-work="batch"] .btgrid');
+    if (grid) new ResizeObserver(() => { btStatusRender(); btLineNumbersSoon(); }).observe(grid);
+  }
+  window.addEventListener("resize", () => { btLineNumbersSoon(); btStatusRender(); });
   getCurrentWebview().onDragDropEvent((ev) => {
     const pane = document.querySelector('.workpane[data-work="batch"]');
     const col = $id("bt-in-col");
@@ -1998,28 +2094,33 @@ function calcRenderRadix(v) {
  *  读法就是 0xDEAD / 0xBEEF 那样两行四个十六进制位；每一组上面标这一组的十六进制值 + 序号，
  *  底下标位号。点一下就能翻那一位（组内 4 个位 MSB 在左）。 */
 /** 位板按可用高度自动折叠：4 行（32 位）放不下时只留 2 行（低 16 位），高 16 位用小字标在上面。
- *  阈值 176px ≈ 4 行 × (位按钮最小 30 + 标号 + 半字节标 + 缝)。 */
+ *  REQ-18：键盘卡与位板卡在 1920x1032 / 1296x869 / 窄窗 / 最小窗下等高铺满、无失衡空白与裁切溢出。 */
 function calcFitBits() {
-  // 键卡高度由这里"算死"（见下面的 calcFitPad）—— 不靠浏览器的固有尺寸推导，
-  // 因为那一套在窗口/缩放变化时会把整页顶出可视区（"有个控件在外面"就是这么来的）。
   const pane = document.querySelector('.workpane[data-work="calc"]');
   const ops = pane && pane.querySelector(".calcops");
+  const body = pane && pane.querySelector(".calcbody");
   const pad = pane && pane.querySelector(".calcpadcard");
-  if (pane && ops && pad) {
-    const cs = getComputedStyle(pane);
-    const inner = pane.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-    const outside = [...pane.children].filter((c) => c !== ops).reduce((a, c) => a + c.getBoundingClientRect().height, 0);
-    const rows = [".calcexprctl", ".calcctl"].map((sel) => { const e = ops.querySelector(sel); return e ? e.getBoundingClientRect().height : 0; }).reduce((a, b) => a + b, 0);
-    const gaps = parseFloat(getComputedStyle(ops).rowGap || "0") * 2;
-    const h = Math.max(178, Math.floor(inner - outside - rows - gaps) - 20);
-    if (Math.abs(pad.getBoundingClientRect().height - h) > 1) pad.style.height = h + "px";
+  const card = pane && pane.querySelector(".calcprog");
+  if (pane && ops && body && pad) {
+    const stacked = getComputedStyle(body).flexDirection === "column";
+    if (!stacked) {
+      // 横向并排时交由 CSS Flex 等高拉伸铺满可用空间，杜绝硬编码 -20px 留白或高度失衡
+      if (pad.style.height) pad.style.height = "";
+      if (card && card.style.height) card.style.height = "";
+    } else {
+      const cs = getComputedStyle(pane);
+      const inner = pane.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
+      const outside = [...pane.children].filter((c) => c !== ops).reduce((a, c) => a + c.getBoundingClientRect().height, 0);
+      const rows = [".calcexprctl", ".calcctl"].map((sel) => { const e = ops.querySelector(sel); return e ? e.getBoundingClientRect().height : 0; }).reduce((a, b) => a + b, 0);
+      const h = Math.max(168, Math.floor((inner - outside - rows) * 0.56));
+      if (Math.abs(pad.getBoundingClientRect().height - h) > 1) pad.style.height = h + "px";
+    }
   }
   const box = $id("calc-bits");
-  const card = document.querySelector(".calcprog");
   if (!box || !card) return;
   const others = [...card.children].filter((c) => c !== box).reduce((a, c) => a + c.getBoundingClientRect().height, 0);
-  const avail = card.getBoundingClientRect().height - others - 20;
-  const fold = avail < 176;
+  const avail = card.getBoundingClientRect().height - others - 16;
+  const fold = avail < 168;
   if (box.classList.contains("fold16") !== fold) box.classList.toggle("fold16", fold);
   const tag = $id("calc-fold-tag");
   if (tag) {
@@ -3380,11 +3481,110 @@ function bindSections(secs, key, expandId, collapseId) {
 }
 
 const DC_OPEN_KEY = "kdock_dc_open";
+const DC_TAB_KEY = "kdock_dc_tab";
 const BT_OPEN_KEY = "kdock_bt_open";
-/** 数据计算页那 8 块（只认这一页里的，别把批量文本右栏的卡也一起收进去） */
+
+const DC_TAB_LABELS = [
+  ["hash", "文件校验", "File Hash"],
+  ["json", "JSON", "JSON"],
+  ["float", "浮点转换", "IEEE Float"],
+  ["radix", "进制 / 字节序", "Radix / Endian"],
+  ["aes", "AES", "AES"],
+  ["hmac", "文本哈希", "Text Hash"],
+  ["rsa", "RSA", "RSA"],
+  ["vbandwidth", "视频带宽", "Video BW"],
+  ["baud", "串口波特率", "UART Baud"],
+];
+
+let dcRefreshTabsLang = null;
+
+/** REQ-21：数据计算页重构为单任务子工具标签页 + 聚焦「输入 → 参数 → 结果」流（并收入原右栏波特率换算） */
 function dcBindSections() {
   const pane = document.querySelector('.workpane[data-work="datacalc"]');
-  bindSections(pane ? [...pane.querySelectorAll(".dcsection")] : [], DC_OPEN_KEY, "dc-expand-all", "dc-collapse-all");
+  if (!pane) return;
+
+  // 把原右栏的「串口常用换算」整合进数据计算子工具标签页，释放整宽主视野
+  const baudBox = $id("calc-baud");
+  if (baudBox && !pane.querySelector('.dcsection[data-dcsec="baud"]')) {
+    const baudSec = document.createElement("details");
+    baudSec.className = "calccard dcsection";
+    baudSec.dataset.dcsec = "baud";
+    const sum = document.createElement("summary");
+    sum.className = "dcsum";
+    sum.appendChild(el("span", "dcttl", uiText("串口波特率换算", "UART Baud Timing")));
+    const body = el("div", "dcbody");
+    const note = el("p", "dc-baud-note", uiText("8N1 每字节 10 位：位时间 = 1 / 波特率，字节耗时 = 10 / 波特率。", "8N1 = 10 bits/byte: bit time = 1 / baud, byte time = 10 / baud."));
+    body.append(note, baudBox);
+    baudSec.append(sum, body);
+    pane.appendChild(baudSec);
+  }
+
+  const secs = [...pane.querySelectorAll(".dcsection")];
+  if (!secs.length) return;
+
+  const toolsBar = pane.querySelector(".trow.dctools");
+  let tabBar = $id("dc-tabs");
+  if (!tabBar) {
+    tabBar = el("div", "dc-tabbar");
+    tabBar.id = "dc-tabs";
+    tabBar.setAttribute("role", "tablist");
+    if (toolsBar) toolsBar.replaceWith(tabBar);
+    else pane.prepend(tabBar);
+  }
+
+  const validKeys = secs.map((s) => s.dataset.dcsec).filter(Boolean);
+  let activeKey = "";
+  try {
+    const saved = localStorage.getItem(DC_TAB_KEY) || "";
+    if (validKeys.includes(saved)) activeKey = saved;
+  } catch (_) {}
+  if (!activeKey) activeKey = validKeys[0] || "hash";
+
+  const activate = (key) => {
+    activeKey = validKeys.includes(key) ? key : validKeys[0];
+    try { localStorage.setItem(DC_TAB_KEY, activeKey); } catch (_) {}
+    for (const s of secs) {
+      const on = s.dataset.dcsec === activeKey;
+      s.open = true;
+      s.dataset.dcActive = on ? "1" : "0";
+    }
+    for (const btn of tabBar.querySelectorAll(".dc-tab")) {
+      const on = btn.dataset.dcTab === activeKey;
+      btn.setAttribute("aria-selected", String(on));
+      btn.classList.toggle("on", on);
+    }
+    const header = $id("dc-focus-title");
+    const meta = DC_TAB_LABELS.find(([k]) => k === activeKey);
+    if (header && meta) header.textContent = uiText(meta[1], meta[2]);
+  };
+
+  const renderTabs = () => {
+    tabBar.textContent = "";
+    for (const key of validKeys) {
+      const meta = DC_TAB_LABELS.find(([k]) => k === key);
+      const label = meta ? uiText(meta[1], meta[2]) : key;
+      const b = el("button", "dc-tab" + (key === activeKey ? " on" : ""), label);
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.dataset.dcTab = key;
+      b.setAttribute("aria-selected", String(key === activeKey));
+      b.onclick = () => activate(key);
+      tabBar.appendChild(b);
+    }
+  };
+
+  // 为每张聚焦卡标记输出/结果区，建立清晰的「输入 → 参数 → 结果」视觉焦点
+  for (const outId of ["calc-file-out", "dc-json-out", "fl-out", "dc-out", "aes-out", "hm-out", "rsa-out", "vb-out", "calc-baud"]) {
+    const elOut = $id(outId);
+    if (elOut) elOut.classList.add("dc-result-box");
+  }
+
+  renderTabs();
+  activate(activeKey);
+  dcRefreshTabsLang = () => {
+    renderTabs();
+    activate(activeKey);
+  };
 }
 
 export function initCalc() {
@@ -3529,6 +3729,7 @@ export function initCalc() {
   calcRenderBits();
   onLang(() => {
     calcLabels();
+    if (dcRefreshTabsLang) dcRefreshTabsLang();
     vbRenderPresets();
     vbRender();
     calcRenderHist();

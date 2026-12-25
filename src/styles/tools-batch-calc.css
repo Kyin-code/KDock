@@ -1,37 +1,41 @@
-/* Loaded only by the tools module. Keep scene and plain surfaces independent. */
+/* Loaded only by the tools module (REQ-17 / REQ-18 / REQ-21).
+   Keep scene, glass, and plain surfaces independent with >= 4.5 contrast. */
+
 :is([data-work],[data-param]):is([data-work="batch"],[data-work="calc"],[data-work="datacalc"],
     [data-param="batch"],[data-param="calc"],[data-param="datacalc"]) {
   --tool-ink: hsl(var(--foreground));
-  --tool-alert: color-mix(in srgb,hsl(var(--destructive)) 30%,var(--tool-ink));
-  --tool-accent: color-mix(in srgb,hsl(var(--primary)) 25%,var(--tool-ink));
-  --tool-tint: color-mix(in srgb,hsl(var(--primary)) 12%,var(--surface-1));
+  --tool-muted: color-mix(in srgb, hsl(var(--foreground)) 72%, hsl(var(--muted-foreground)));
+  --tool-alert: color-mix(in srgb, hsl(var(--destructive)) 30%, var(--tool-ink));
+  --tool-accent: color-mix(in srgb, hsl(var(--primary)) 25%, var(--tool-ink));
+  --tool-tint: color-mix(in srgb, hsl(var(--primary)) 12%, var(--surface-1));
 }
 :root:is([data-glass="1"],[data-scene]:not([data-scene="off"])) :is(
   [data-work="batch"],[data-work="calc"],[data-work="datacalc"],
   [data-param="batch"],[data-param="calc"],[data-param="datacalc"]
 ) {
-  --tool-card: var(--glass-surface-card,color-mix(in srgb,var(--surface-2) var(--glass-card,64%),transparent));
-  --tool-content: var(--glass-surface-content,color-mix(in srgb,var(--surface-0) var(--glass-content,58%),transparent));
-  --tool-input: var(--glass-surface-input,color-mix(in srgb,var(--surface-0) var(--glass-input,66%),transparent));
-  --tool-tint: color-mix(in srgb,hsl(var(--primary)) 14%,var(--tool-content));
+  --tool-card: var(--glass-surface-card, color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent));
+  --tool-content: var(--glass-surface-content, color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent));
+  --tool-input: var(--glass-surface-input, color-mix(in srgb, var(--surface-0) var(--glass-input, 66%), transparent));
+  --tool-tint: color-mix(in srgb, hsl(var(--primary)) 14%, var(--tool-content));
 }
-:is(.workpane,.parampane) :is(.batchhero,.btcol,.btsendbar,.btdiff,.btdiffbar,.calcpadcard,.calcprog,
+
+:is(.workpane,.parampane) :is(.btcol,.btdiff,.btdiffbar,.calcpadcard,.calcprog,
     .calchist,.calccard,.dcsection,.vbgroup) {
-  background: var(--tool-card,var(--surface-1));
+  background: var(--tool-card, var(--surface-1));
 }
 :is(.workpane,.parampane) :is(.bted,.btln,.btstatus,.btdiffbody,.btdiffhead,.calcview,#calc-view,
     .bitboard,.dcpane,.dcchips,.vbnum,.dcpem) {
-  background: var(--tool-content,var(--surface-1));
+  background: var(--tool-content, var(--surface-1));
 }
 :is(.dcsection,.calcprog,.calccard) :is(.dirinput,textarea,.num,.aginfo,.dcinfo,select) {
-  background: var(--tool-input,var(--surface-0));
+  background: var(--tool-input, var(--surface-0));
 }
-:is(.dcsection,.workpane[data-work="batch"],.parampane[data-param="batch"]) :is(.dclb,.btln,.btstatus,.btsendtitle span,.btstate,.dcchips button,.dchint) {
+:is(.dcsection,.workpane[data-work="batch"],.parampane[data-param="batch"]) :is(.dclb,.btln,.btstatus,.dcchips button,.dchint) {
   color: var(--tool-ink);
 }
 :is(.parampane,.workpane) .dcchips button,
 #calc-pad button:not(.eq) {
-  background: var(--tool-content,var(--surface-2));
+  background: var(--tool-content, var(--surface-2));
   color: var(--tool-ink);
 }
 #calc-pad button.op:not(.eq) { color: var(--tool-accent); }
@@ -49,65 +53,598 @@
   box-shadow: inset 0 -2px hsl(var(--primary));
   font-weight: 700;
 }
-.workpane[data-work="batch"] .batchsub, .workpane[data-work="batch"] > .hint,
+
+/* ==========================================================================
+   REQ-17: Batch Text (all 11 items cleaned & refined)
+   ========================================================================== */
+
+/* ① Remove top LINE PIPELINE banner; ⑧ Remove bottom Send Queue bar; ⑩ Remove redundant Copy button */
+.workpane[data-work="batch"] .batchhero,
+.workpane[data-work="batch"] .btsendbar,
+.workpane[data-work="batch"] > .hint,
+.workpane[data-work="batch"] #bt-copy,
+.parampane[data-param="batch"] > .trow.dctools {
+  display: none !important;
+}
+
+/* ⑥ Dramatically narrow the ~90px middle gap between left & right editors */
+.workpane[data-work="batch"] {
+  gap: 6px;
+  overflow: hidden;
+}
+.workpane[data-work="batch"] .btgrid {
+  grid-template-columns: minmax(0, 1fr) 12px minmax(0, 1fr);
+  gap: 2px;
+  min-height: 200px;
+}
+.workpane[data-work="batch"] .btarrow {
+  width: 12px;
+  opacity: 0.6;
+}
+.workpane[data-work="batch"] .btarrow > span {
+  width: 12px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  box-shadow: none;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+}
+.workpane[data-work="batch"] .btcol {
+  padding: 0;
+  gap: 0;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line);
+  box-shadow: none;
+  overflow: hidden;
+}
+
+/* ② ⑩ ⑪ Compact single-row IDE editor header with filename & edge icon actions */
+.workpane[data-work="batch"] .btcol .cardtitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 6px;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 8px;
+  margin: 0;
+  border-bottom: 1px solid var(--surface-line-soft);
+  background: var(--tool-card, var(--surface-1));
+  overflow: hidden;
+}
+.workpane[data-work="batch"] .btcol .cardtitle > .btcoltitle {
+  display: none;
+}
+.workpane[data-work="batch"] .btcol .cardtitle > .btbadge {
+  flex: 0 0 auto;
+  height: 18px;
+  padding: 0 6px;
+  font-size: 10px;
+  color: var(--tool-ink);
+}
+.workpane[data-work="batch"] .bt-filename {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--tool-ink);
+}
+.workpane[data-work="batch"] .bt-filename.is-placeholder {
+  font-weight: 500;
+  color: var(--tool-muted);
+}
+.workpane[data-work="batch"] .btcol .cardtitle > .grow {
+  display: none;
+}
+.workpane[data-work="batch"] .btcol .cardtitle > .btcolacts {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  flex: 0 0 auto;
+  flex-basis: auto;
+  gap: 3px;
+  min-height: 0;
+  margin-left: auto;
+}
+.workpane[data-work="batch"] .btcolacts > .btn.small {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.workpane[data-work="batch"] #bt-download.bt-icon-btn {
+  width: 24px;
+  min-width: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Seamless editor frame inside .btcol */
+.workpane[data-work="batch"] .bted {
+  border: 0;
+  border-radius: 0;
+  min-height: 160px;
+}
+.workpane[data-work="batch"] .bted:focus-within {
+  box-shadow: none;
+}
+.workpane[data-work="batch"] .btcol:focus-within {
+  border-color: hsl(var(--primary) / 0.65);
+}
+
+/* ⑦ Right-aligned responsive single-line status bar */
+.workpane[data-work="batch"] .bted > .btstatus {
+  justify-content: flex-end;
+  text-align: right;
+  flex-wrap: nowrap;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--tool-muted);
+  border-top: 1px solid var(--surface-line-soft);
+}
+
+/* ④ ⑤ Normalized compact right-hand Batch Processing controls & alignment */
+.parampane[data-param="batch"] {
+  gap: 6px;
+}
+.parampane[data-param="batch"] .dcsection {
+  margin-bottom: 0;
+  border-radius: 10px;
+}
+.parampane[data-param="batch"] .dcsection > summary.dcsum {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  min-height: 30px;
+  flex-wrap: nowrap;
+}
+.parampane[data-param="batch"] .dcsection > .dcsum .dcttl {
+  flex: 1 1 auto;
+  font-size: 12px;
+  font-weight: 650;
+}
+.parampane[data-param="batch"] .dcsection > .dcsum .btn.small {
+  height: 22px;
+  min-height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+}
+.parampane[data-param="batch"] .dcsection .dcbody {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding: 6px 10px 9px;
+  border-top: 1px solid var(--surface-line-soft);
+}
+.parampane[data-param="batch"] .dcsection .dcrow {
+  display: grid;
+  grid-template-columns: 4.1rem minmax(0, 1fr);
+  gap: 6px;
+  align-items: center;
+}
+.parampane[data-param="batch"] .dcrow > .dclb {
+  padding: 0;
+  font-size: 11.5px;
+  font-weight: 500;
+  text-align: right;
+  color: var(--tool-muted);
+  white-space: nowrap;
+}
+.parampane[data-param="batch"] .dcrow > .dcctl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
+}
+.parampane[data-param="batch"] .dcrow > .dcctl > :is(.dirinput, select, .num) {
+  height: 26px;
+  min-height: 26px;
+  font-size: 12px;
+  padding: 0 8px;
+  border-radius: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.parampane[data-param="batch"] .dcrow > .dcctl > .dirinput.grow {
+  flex: 1 1 8rem;
+}
+.parampane[data-param="batch"] .dcrow > .dcctl > .btn.small {
+  height: 25px;
+  min-height: 25px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.parampane[data-param="batch"] .dcchips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 7px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--tool-content, var(--surface-0));
+}
+.parampane[data-param="batch"] .dcchips button {
+  height: 22px;
+  padding: 0 7px;
+  font-size: 11px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+.parampane[data-param="batch"] .dcchips button.on {
+  border-color: hsl(var(--primary) / 0.55);
+  box-shadow: none;
+}
+/* Align checkboxes neatly in a 2-column grid (no diagonal stagger) */
+.parampane[data-param="batch"] .dcrow:has(> .dcctl > label.chk) > .dcctl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+  align-items: center;
+}
+.parampane[data-param="batch"] .dcrow:has(#bt-number) > .dcctl {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.parampane[data-param="batch"] label.chk {
+  font-size: 11.5px;
+  gap: 5px;
+  margin: 0;
+  white-space: nowrap;
+}
+/* ④ Fix [花括号自动] + [整理] alignment & weird button look cleanly */
+.parampane[data-param="batch"] .dcrow:has(#bt-indent) {
+  align-items: start;
+}
+.parampane[data-param="batch"] .dcrow:has(#bt-indent) > .dclb {
+  padding-top: 5px;
+}
+.parampane[data-param="batch"] .dcrow:has(#bt-indent) > .dcctl {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+}
+.parampane[data-param="batch"] #bt-indent {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+}
+.parampane[data-param="batch"] #bt-indent button {
+  width: 100%;
+  text-align: center;
+  padding: 0 5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.parampane[data-param="batch"] #bt-indent-run {
+  align-self: flex-end;
+  min-width: 64px;
+}
+.parampane[data-param="batch"] #bt-find-count {
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--tool-muted);
+  margin-left: auto;
+}
+.parampane[data-param="batch"] #bt-find-count:empty {
+  display: none;
+}
+
+/* Diagnostics & overlays preserved for #33-#35 */
+#bt-in-col .bted, #bt-in-col .btarea { min-width: 0; }
+#bt-in-col .btln { opacity: 1; }
+#bt-in-col .bted { position: relative; }
+#bt-in-col #bt-in { grid-area: 1 / 2; z-index: 1; }
+#bt-in-col .bt-overlay { position: absolute; grid-area: 1 / 2; inset: 0; overflow: hidden; pointer-events: none; }
+#bt-in-col .bt-marks { position: relative; }
+.bt-marks > i { position: absolute; left: 0; right: 0; }
+.bt-issue-error { background: hsl(var(--destructive) / .15); }
+.bt-issue-warning { background: hsl(var(--warning, var(--primary)) / .16); }
+.btln :is(.bt-issue-error,.bt-issue-warning) { font-weight: 700; box-shadow: inset 3px 0 hsl(var(--primary)); }
+.btln .bt-issue-error { box-shadow: inset 3px 0 hsl(var(--destructive)); }
+#bt-issues { color: var(--tool-ink); border-color: hsl(var(--primary)); }
+#bt-issues[data-level="error"] { color: var(--tool-alert); border-color: hsl(var(--destructive)); }
+.dcsection .dcctl:has(#bt-find-next:disabled) :is(#bt-find-next,#bt-find-prev) { display: none; }
+.dcsection .dcrow:has(#bt-replace-all:disabled) { display: none; }
+#bt-msg:empty { display: none; }
+#bt-msg { overflow-wrap: anywhere; margin: 0; font-size: 11.5px; }
 :is([data-param="batch"],[data-work="datacalc"]) :is(.dchint,.dclb:empty),
 [data-param="batch"] .hint:not([id]), [data-dcsec="float"] .dcctl > .hint,
 [data-work="datacalc"] #vb-preset + .hint,
 :is([data-param="batch"],[data-work="datacalc"]) .dcrow:has(> .dclb:empty):not(:has(.dcctl > :not(.hint))) { display: none; }
-:is(.parampane[data-param="batch"],.workpane[data-work="datacalc"]) .dcsection .dcbody {
-  display: grid;
-  grid-template-columns: minmax(0,1fr);
-  gap: 7px;
-  padding: 4px 10px 10px;
+[data-param="batch"] .dcsection > .dcsum .grow, [data-work="datacalc"] .dcsection > .dcsum .grow { display: none; }
+#bt-issues[hidden], .dcsection .dcrow[hidden], .dcsection button[hidden], .dctools button[hidden] { display: none; }
+.workpane[data-work="batch"] :is(.btdiffrow .ln,.btdiffrow .arrows button) { color: var(--tool-ink); }
+.workpane[data-work="batch"] :is(.btdiffrow:not(.add,.del,.mod) .ln,.btdiffrow .arrows) {
+  background: var(--tool-content, var(--surface-2));
 }
-:is(.parampane[data-param="batch"],.workpane[data-work="datacalc"]) .dcsection .dcrow {
-  grid-template-columns: minmax(0,5em) minmax(0,1fr);
-  gap: 6px;
+
+/* ==========================================================================
+   REQ-18: Calculator full-fill responsive proportions across all viewports
+   ========================================================================== */
+.workpane[data-work="calc"].calcpane {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+}
+.workpane[data-work="calc"].calcpane > .calcview,
+.workpane[data-work="calc"].calcpane > .vsplit,
+.workpane[data-work="calc"].calcpane > .calcops {
+  max-width: none;
+  width: 100%;
+  margin-inline: 0;
+}
+.workpane[data-work="calc"] .calcview {
+  flex: 0 1 27%;
+  min-height: 64px;
+}
+.workpane[data-work="calc"] .calcops {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.workpane[data-work="calc"] .calcexprctl {
+  padding: 5px 0;
+  min-height: 0;
+  gap: 8px;
+}
+.workpane[data-work="calc"] .calcexprctl .calcexprin {
+  height: clamp(1.95rem, 4.6cqh, 3.1rem);
+  font-size: clamp(0.95rem, 2.2cqh, 1.55rem);
+  padding: 0 0.7rem;
+}
+.workpane[data-work="calc"] .calcexprctl #calc-go {
+  height: clamp(1.95rem, 4.6cqh, 3.1rem);
+  min-width: clamp(3.2rem, 6vw, 5.2rem);
+  font-size: clamp(1.05rem, 2.5cqh, 1.8rem);
+  padding: 0 0.85rem;
+  border-radius: 9px;
+}
+.workpane[data-work="calc"] .calcbody {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+.workpane[data-work="calc"] .calcpadcard {
+  flex: 1.15 1 0;
+  min-width: 0;
+  min-height: 0;
+  height: auto;
+  padding: 6px 7px;
+}
+.workpane[data-work="calc"] .calcpadcard > .calcgrid {
+  grid-auto-rows: minmax(12px, 1fr);
+  gap: 2.5px;
+}
+.workpane[data-work="calc"] .calcprog {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 8px;
+}
+.workpane[data-work="calc"] .bitboard {
+  min-height: 0;
+  flex: 1 1 0;
+  gap: 5px;
+  margin: 2px 0 0;
+}
+.workpane[data-work="calc"] .bitboard .bit {
+  min-height: 18px;
+  font-size: clamp(10.5px, 1.6cqh, 18px);
+}
+@container app (max-height: 520px) {
+  .workpane[data-work="calc"].calcpane {
+    overflow-y: auto;
+  }
+  .workpane[data-work="calc"] .calcview {
+    flex: 0 0 auto;
+    min-height: 52px;
+  }
+  .workpane[data-work="calc"] .calcpadcard {
+    min-height: 158px;
+    padding: 4px 6px;
+  }
+  .workpane[data-work="calc"] .calcpadcard > .calcgrid {
+    grid-auto-rows: minmax(13px, 1fr);
+    gap: 2px;
+  }
+}
+.workpane[data-work="calc"] .bitboard .bit:not(.on),
+[data-param="calc"] .calchist .r:not(.marked) {
+  background: var(--tool-content, var(--surface-2));
+}
+@container calcpane (max-width: 500px) {
+  .workpane[data-work="calc"].calcpane {
+    overflow: auto;
+  }
+  .workpane[data-work="calc"] .calcbody {
+    flex-direction: column;
+  }
+}
+
+/* ==========================================================================
+   REQ-21: Data Calc focused sub-tool tabs + clear Input -> Params -> Result
+   ========================================================================== */
+:is(html[data-tab="datacalc"], html:has(.workpane[data-work="datacalc"]:not([hidden]))) .split {
+  grid-template-columns: var(--nav-track) 0px minmax(0, 1fr);
+}
+:is(html[data-tab="datacalc"], html:has(.workpane[data-work="datacalc"]:not([hidden]))) :is(.split > .params, #gutter-r) {
+  display: none !important;
+}
+
+.workpane[data-work="datacalc"] {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+}
+.workpane[data-work="datacalc"] .dc-tabbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 5px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--tool-card, var(--surface-1));
+  flex: 0 0 auto;
+}
+.workpane[data-work="datacalc"] .dc-tab {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--tool-muted);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.workpane[data-work="datacalc"] .dc-tab:hover {
+  background: var(--tool-content, var(--surface-2));
+  color: var(--tool-ink);
+}
+.workpane[data-work="datacalc"] .dc-tab.on,
+.workpane[data-work="datacalc"] .dc-tab[aria-selected="true"] {
+  background: var(--tool-tint);
+  border-color: hsl(var(--primary) / 0.65);
+  color: var(--tool-ink);
+  font-weight: 700;
+  box-shadow: inset 0 -2px hsl(var(--primary));
+}
+
+/* Single-task focus: hide inactive sections, promote active section */
+.workpane[data-work="datacalc"] .dcsection[data-dc-active="0"] {
+  display: none !important;
+}
+.workpane[data-work="datacalc"] .dcsection[data-dc-active="1"] {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  border-radius: 12px;
+  border: 1px solid var(--surface-line);
+}
+.workpane[data-work="datacalc"] .dcsection[data-dc-active="1"] > summary.dcsum {
+  display: none;
+}
+.workpane[data-work="datacalc"] .dcsection .dcbody {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  max-width: 980px;
+  width: 100%;
+}
+.workpane[data-work="datacalc"] .dcsection .dcrow {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 10px;
   align-items: center;
 }
-:is(.parampane[data-param="batch"],.workpane[data-work="datacalc"]) .dcrow > .dclb {
-  white-space: normal;
-  overflow-wrap: anywhere;
+.workpane[data-work="datacalc"] .dcsection .dcrow:has(textarea) {
+  align-items: start;
+}
+.workpane[data-work="datacalc"] .dcsection .dcrow:has(textarea) > .dclb {
+  padding-top: 8px;
+}
+.workpane[data-work="datacalc"] .dcsection .dcrow > .dclb {
+  text-align: right;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--tool-muted);
   padding: 0;
-  text-align: start;
 }
-:is(.parampane[data-param="batch"],.workpane[data-work="datacalc"]) .dcrow:has(> .dclb:empty) > .dcctl {
-  grid-column: 1 / -1;
-  justify-content: flex-end;
+.workpane[data-work="datacalc"] .dcsection .dcrow:has(> .dclb:empty) > .dcctl {
+  grid-column: 2;
+  justify-content: flex-start;
 }
-.dcsection .dcrow > .dcctl { gap: 5px; }
-.dcsection .dcrow > .dcctl > :is(.dirinput.grow,textarea) { flex: 1 1 9rem; }
-.workpane[data-work="batch"] :is(.btbadge,.batchcount,.btdiffrow .ln,.btdiffrow .arrows button) { color:var(--tool-ink); }
-.workpane[data-work="batch"] :is(.btdiffrow:not(.add,.del,.mod) .ln,.btdiffrow .arrows),
-.workpane[data-work="calc"] .bitboard .bit:not(.on), .dcsection .vbgroup-head,
-[data-param="calc"] .calchist .r:not(.marked), [data-param="datacalc"] #calc-baud {
-  background: var(--tool-content,var(--surface-2));
+.workpane[data-work="datacalc"] .dcsection .dcrow > .dcctl {
+  gap: 6px;
 }
-[data-param="datacalc"] .cardtitle[data-help-topic="help-datacalc-main"] { margin-block:0; }
-[data-param="datacalc"] #calc-baud ~ .cardtitle, [data-param="datacalc"] #calc-baud ~ .cardtitle + .hint { display:none; }
-[data-param="batch"] .dcsection > .dcsum .grow, [data-work="datacalc"] .dcsection > .dcsum .grow { display:none; }
-#bt-in-col .bted, #bt-in-col .btarea { min-width: 0; }
-#bt-in-col .btln { opacity: 1; }
-.dcsection .dcrow .dcctl > :is(input,textarea,select,.dcchips,.btn) { min-width: 0; max-width: 100%; }
-.dcsection > summary.dcsum { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.dcsection > .dcsum .dcttl { flex: 1 1 auto; }
-.dcsection > .dcsum .btn { flex: 0 0 auto; }
-.dcsection .dcctl:has(#bt-find-next:disabled) :is(#bt-find-next,#bt-find-prev) { display:none; }
-.dcsection .dcrow:has(#bt-replace-all:disabled) { display:none; }
-#bt-msg:empty { display:none; }
-#bt-msg { overflow-wrap:anywhere; }
-#bt-in-col .bted { position:relative; }
-#bt-in-col #bt-in { grid-area:1 / 2; z-index:1; }
-#bt-in-col .bt-overlay { position:absolute; grid-area:1 / 2; inset:0; overflow:hidden; pointer-events:none; }
-#bt-in-col .bt-marks { position:relative; }
-.bt-marks > i { position:absolute; left:0; right:0; }
-.bt-issue-error { background:hsl(var(--destructive) / .15); }
-.bt-issue-warning { background:hsl(var(--warning, var(--primary)) / .16); }
-.btln :is(.bt-issue-error,.bt-issue-warning) { font-weight:700; box-shadow: inset 3px 0 hsl(var(--primary)); }
-.btln .bt-issue-error { box-shadow: inset 3px 0 hsl(var(--destructive)); }
-#bt-issues { color:var(--tool-ink); border-color:hsl(var(--primary)); }
-#bt-issues[data-level="error"] { color:var(--tool-alert); border-color:hsl(var(--destructive)); }
-#bt-issues[hidden], .dcsection .dcrow[hidden], .dcsection button[hidden], .dctools button[hidden] { display:none; }
-@container (width < 300px) {
-  .parampane[data-param="batch"] .dcsection .dcrow { grid-template-columns: minmax(0,1fr); gap: 3px; }
+.workpane[data-work="datacalc"] .dcsection .dcrow > .dcctl > :is(.dirinput.grow, textarea) {
+  flex: 1 1 12rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.workpane[data-work="datacalc"] .dcsection textarea.dcpem {
+  min-height: 112px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.workpane[data-work="datacalc"] .dcsection .dc-result-box {
+  border: 1px solid hsl(var(--primary) / 0.35);
+  border-left: 3px solid hsl(var(--primary));
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--tool-content, var(--surface-0));
+  color: var(--tool-ink);
+}
+.workpane[data-work="datacalc"] .dcsection .dc-result-box:not(textarea):empty {
+  display: none;
+}
+.workpane[data-work="datacalc"] .dcsection textarea.dc-result-box {
+  display: block;
+  min-height: 132px;
+}
+.workpane[data-work="datacalc"] .dc-baud-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--tool-muted);
+}
+.workpane[data-work="datacalc"] .dcsection .vbgroup-head {
+  background: var(--tool-content, var(--surface-2));
+  color: var(--tool-ink);
+}
+
+@container (width < 320px) {
+  .parampane[data-param="batch"] .dcsection .dcrow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 3px;
+  }
+  .parampane[data-param="batch"] .dcrow > .dclb {
+    text-align: left;
+  }
+}
+@container app (max-width: 680px) {
+  .workpane[data-work="datacalc"] .dcsection .dcrow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .workpane[data-work="datacalc"] .dcsection .dcrow > .dclb {
+    text-align: left;
+  }
+  .workpane[data-work="datacalc"] .dcsection .dcrow:has(> .dclb:empty) > .dcctl {
+    grid-column: 1;
+  }
 }

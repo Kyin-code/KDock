@@ -797,6 +797,9 @@ function resetStoreData(store, { keepKind = false } = {}) {
 }
 
 export function createLiveChart(ctx) {
+  if (typeof document !== "undefined" && document.head) {
+    void import("./styles/live-chart.css");
+  }
   const {
     workEl,
     paramEl,
@@ -827,10 +830,13 @@ export function createLiveChart(ctx) {
   let chart = null;
   let buildPromise = null;
   let rebuildQueued = false;
+  let destroyed = false;
   let renderTimer = null;
   let demoTimer = null;
   let themeObserver = null;
   let resizeObserver = null;
+  let dprMq = null;
+  let dprHandler = null;
 
   let sourceKey = "active"; // "active" | "main#<id>" | "file"
   let prevLiveSourceKey = "active";
@@ -840,6 +846,11 @@ export function createLiveChart(ctx) {
   let channelsDirty = false;
   let renderedStoreRef = null;
   let demoTick = 0;
+  let paramTab = "channels"; // "channels" (默认常驻) | "config" (低频数据源与解析)
+  let readoutSig = "";
+  let readoutNodes = { xKey: null, xVal: null, chans: [] };
+  let lastHoverIdx = null;
+  let axisOverlaySig = "";
 
   function getSlotStore(slotId) {
     const sid = Number(slotId) || 1;
@@ -978,19 +989,24 @@ export function createLiveChart(ctx) {
           <span id="ch-ignored-badge" class="ch-ignored-badge" hidden></span>
         </div>
         <div class="ch-actions">
-          <button id="ch-pause" class="btn small" type="button"></button>
-          <button id="ch-reset-zoom" class="btn small" type="button"></button>
-          <button id="ch-demo" class="btn small" type="button"></button>
-          <button id="ch-import-file" class="btn small" type="button"></button>
-          <button id="ch-import-log" class="btn small" type="button"></button>
-          <button id="ch-export-csv" class="btn small" type="button"></button>
-          <button id="ch-export-png" class="btn small" type="button"></button>
-          <span class="ch-act-sep" aria-hidden="true"></span>
-          <button id="ch-clear" class="btn small danger" type="button"></button>
+          <div id="ch-grp-ctrl" class="ch-act-group ch-act-ctrl" role="group">
+            <button id="ch-pause" class="btn small" type="button"></button>
+            <button id="ch-reset-zoom" class="btn small" type="button"></button>
+            <button id="ch-demo" class="btn small" type="button"></button>
+          </div>
+          <div id="ch-grp-io" class="ch-act-group ch-act-io" role="group">
+            <button id="ch-import-file" class="btn small" type="button"></button>
+            <button id="ch-import-log" class="btn small" type="button"></button>
+            <button id="ch-export-csv" class="btn small" type="button"></button>
+            <button id="ch-export-png" class="btn small" type="button"></button>
+            <span class="ch-act-sep" aria-hidden="true"></span>
+            <button id="ch-clear" class="btn small danger" type="button"></button>
+          </div>
         </div>
       </div>
       <div class="ch-stage">
         <div id="chart-box" class="chartbox"></div>
+        <div id="ch-readout-bar" class="ch-readout-bar" role="status" aria-live="off" hidden></div>
         <div id="ch-empty" class="ch-empty">
           <div class="ch-empty-card">
             <div class="ch-empty-head">
@@ -1025,71 +1041,96 @@ export function createLiveChart(ctx) {
     `;
 
     paramEl.innerHTML = `
-      <div class="cardtitle" data-help-topic="help-chart-main"><span class="help-label" id="ch-p-title-src"></span></div>
-      <div class="field">
-        <label for="ch-source" id="ch-l-source"></label>
-        <select id="ch-source"></select>
+      <div class="ch-side-tabs" role="tablist">
+        <button id="ch-tab-channels" class="ch-side-tab" type="button" role="tab" data-ch-tab="channels" aria-selected="true">
+          <span id="ch-tab-ch-label"></span>
+          <span id="ch-tab-ch-badge" class="ch-side-badge">0</span>
+        </button>
+        <button id="ch-tab-config" class="ch-side-tab" type="button" role="tab" data-ch-tab="config" aria-selected="false">
+          <span id="ch-tab-cfg-label"></span>
+        </button>
       </div>
-      <label class="chk ch-sync-chk">
-        <input id="ch-sync-history" type="checkbox" />
-        <span id="ch-l-sync-history"></span>
-      </label>
-      <div class="field">
-        <label for="ch-mode" id="ch-l-mode"></label>
-        <select id="ch-mode">
-          <option value="auto"></option>
-          <option value="csv"></option>
-          <option value="kv"></option>
-          <option value="json"></option>
-          <option value="regex"></option>
-        </select>
+      <div id="ch-panel-channels" class="ch-side-panel" data-ch-panel="channels">
+        <div class="ch-ch-head" data-help-context="help-chart-channels">
+          <span class="cardtitle" data-help-topic="help-chart-channels"><span class="help-label" id="ch-p-title-ch"></span></span>
+          <button id="ch-show-all" class="btn small" type="button"></button>
+        </div>
+        <div id="ch-ch-list" data-help-context="help-chart-channels" class="ch-ch-list grow"></div>
       </div>
-      <div id="ch-regex-wrap" class="ch-regex-wrap" hidden>
-        <label for="ch-regex" id="ch-l-regex"></label>
-        <input id="ch-regex" type="text" spellcheck="false" />
-        <div id="ch-regex-err" class="ch-regex-err" hidden></div>
-      </div>
-      <div class="field">
-        <label for="ch-xaxis" id="ch-l-xaxis"></label>
-        <select id="ch-xaxis">
-          <option value="index"></option>
-          <option value="time"></option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="ch-sample" id="ch-l-sample"></label>
-        <div class="inline">
-          <input id="ch-sample" type="number" min="16" max="1000" step="10" class="num" />
-          <span class="lb">ms</span>
+      <div id="ch-panel-config" class="ch-side-panel" data-ch-panel="config" hidden>
+        <div class="cardtitle" data-help-topic="help-chart-main"><span class="help-label" id="ch-p-title-src"></span></div>
+        <div class="field">
+          <label for="ch-source" id="ch-l-source"></label>
+          <select id="ch-source"></select>
+        </div>
+        <label class="chk ch-sync-chk">
+          <input id="ch-sync-history" type="checkbox" />
+          <span id="ch-l-sync-history"></span>
+        </label>
+        <div class="field">
+          <label for="ch-mode" id="ch-l-mode"></label>
+          <select id="ch-mode">
+            <option value="auto"></option>
+            <option value="csv"></option>
+            <option value="kv"></option>
+            <option value="json"></option>
+            <option value="regex"></option>
+          </select>
+        </div>
+        <div id="ch-regex-wrap" class="ch-regex-wrap" hidden>
+          <label for="ch-regex" id="ch-l-regex"></label>
+          <input id="ch-regex" type="text" spellcheck="false" />
+          <div id="ch-regex-err" class="ch-regex-err" hidden></div>
+        </div>
+        <div class="field">
+          <label for="ch-xaxis" id="ch-l-xaxis"></label>
+          <select id="ch-xaxis">
+            <option value="index"></option>
+            <option value="time"></option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="ch-sample" id="ch-l-sample"></label>
+          <div class="inline">
+            <input id="ch-sample" type="number" min="16" max="1000" step="10" class="num" />
+            <span class="lb">ms</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="ch-keep" id="ch-l-keep"></label>
+          <div class="inline">
+            <input id="ch-keep" type="number" min="100" max="20000" step="100" class="num" />
+            <span class="lb" id="ch-l-pts"></span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="ch-export-scope" id="ch-l-export-scope"></label>
+          <select id="ch-export-scope">
+            <option value="all"></option>
+            <option value="visible"></option>
+          </select>
+        </div>
+        <div class="field ch-src-row">
+          <label id="ch-l-status"></label>
+          <span id="ch-src" class="lb"></span>
         </div>
       </div>
-      <div class="field">
-        <label for="ch-keep" id="ch-l-keep"></label>
-        <div class="inline">
-          <input id="ch-keep" type="number" min="100" max="20000" step="100" class="num" />
-          <span class="lb" id="ch-l-pts"></span>
-        </div>
-      </div>
-      <div class="field">
-        <label for="ch-export-scope" id="ch-l-export-scope"></label>
-        <select id="ch-export-scope">
-          <option value="all"></option>
-          <option value="visible"></option>
-        </select>
-      </div>
-      <div class="field ch-src-row">
-        <label id="ch-l-status"></label>
-        <span id="ch-src" class="lb"></span>
-      </div>
-      <div class="ch-ch-head" data-help-context="help-chart-channels">
-        <span class="cardtitle" data-help-topic="help-chart-channels"><span class="help-label" id="ch-p-title-ch"></span></span>
-        <button id="ch-show-all" class="btn small" type="button"></button>
-      </div>
-      <div id="ch-ch-list" data-help-context="help-chart-channels" class="ch-ch-list grow"></div>
     `;
   }
 
   const q = (id) => document.getElementById(id);
+
+  function setParamTab(tab) {
+    paramTab = tab === "config" ? "config" : "channels";
+    const tCh = q("ch-tab-channels");
+    const tCfg = q("ch-tab-config");
+    const pCh = q("ch-panel-channels");
+    const pCfg = q("ch-panel-config");
+    if (tCh) tCh.setAttribute("aria-selected", String(paramTab === "channels"));
+    if (tCfg) tCfg.setAttribute("aria-selected", String(paramTab === "config"));
+    if (pCh) pCh.hidden = paramTab !== "channels";
+    if (pCfg) pCfg.hidden = paramTab !== "config";
+  }
 
   function isVisible() {
     return !!workEl && !workEl.hidden && !workEl.closest("[hidden]");
@@ -1183,6 +1224,11 @@ export function createLiveChart(ctx) {
     q("ch-l-pts").textContent = pick("点", "pts");
     q("ch-l-status").textContent = pick("统计", "Status");
     q("ch-p-title-ch").textContent = pick("通道", "Channels");
+    if (q("ch-tab-ch-label")) q("ch-tab-ch-label").textContent = pick("通道", "Channels");
+    if (q("ch-tab-cfg-label")) q("ch-tab-cfg-label").textContent = pick("配置", "Config");
+    if (q("ch-tab-ch-badge")) q("ch-tab-ch-badge").textContent = String(store.channels.length);
+    if (q("ch-grp-ctrl")) q("ch-grp-ctrl").setAttribute("aria-label", pick("采样与缩放控制", "Sampling and zoom controls"));
+    if (q("ch-grp-io")) q("ch-grp-io").setAttribute("aria-label", pick("文件与日志操作", "File and log operations"));
     const anyHidden = store.channels.some((c) => c.hidden);
     q("ch-show-all").textContent = anyHidden ? pick("全部显示", "Show All") : pick("全部隐藏", "Hide All");
     q("ch-show-all").disabled = store.channels.length === 0;
@@ -1190,6 +1236,7 @@ export function createLiveChart(ctx) {
     refreshSources();
     updateStatusUi();
     renderChannelList();
+    syncReadoutBar(store, lastHoverIdx);
   }
 
   function refreshSources() {
@@ -1386,23 +1433,213 @@ export function createLiveChart(ctx) {
   let lastThemeSig = "";
   let themeDirty = false;
 
+  function chartPxRatio() {
+    const baseDpr = typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1;
+    const uiScale = typeof window !== "undefined" && typeof window.kdockUiScale === "function" ? window.kdockUiScale() : 1;
+    return Math.max(1, Math.min(4, Number((baseDpr * (Number(uiScale) > 0 ? Number(uiScale) : 1)).toFixed(3))));
+  }
+
   function readChartTheme() {
-    const axisStroke = resolveCanvasColor("hsl(var(--muted-foreground))", "#8b98a8");
-    const gridStroke = resolveCanvasColor("hsl(var(--border) / 0.35)", "rgba(139,152,168,0.16)");
-    const tickStroke = resolveCanvasColor("hsl(var(--border) / 0.45)", "rgba(139,152,168,0.22)");
-    return { axisStroke, gridStroke, tickStroke, sig: `${axisStroke}|${gridStroke}|${tickStroke}` };
+    const axisStroke = resolveCanvasColor(
+      "color-mix(in srgb, hsl(var(--foreground)) 86%, hsl(var(--muted-foreground)))",
+      "#cbd5e1",
+    );
+    const gridStroke = resolveCanvasColor("hsl(var(--border) / 0.42)", "rgba(139,152,168,0.20)");
+    const tickStroke = resolveCanvasColor("hsl(var(--border) / 0.65)", "rgba(139,152,168,0.34)");
+    const pxRatio = chartPxRatio();
+    return { axisStroke, gridStroke, tickStroke, pxRatio, sig: `${axisStroke}|${gridStroke}|${tickStroke}|${pxRatio}` };
+  }
+
+  /** #46 & REQ-15 ③：底部读数条原地 textContent 更新（严禁每 tick 重建 DOM），tabular-nums 定宽零抖动 */
+  function ensureReadoutSlots(store) {
+    const bar = q("ch-readout-bar");
+    if (!bar) return null;
+    const hasData = store.xs.length > 0 && store.channels.length > 0;
+    bar.hidden = !hasData;
+    if (!hasData) return null;
+    const xLabel = prefs.xAxis === "time" ? "t (s)" : "#";
+    const sig = `${store.id}|${xLabel}|` + store.channels.map((c) => `${c.key}:${c.label}:${c.color}:${c.hidden ? 1 : 0}`).join("|");
+    if (readoutSig === sig && readoutNodes.xVal) return readoutNodes;
+
+    readoutSig = sig;
+    bar.textContent = "";
+
+    const xItem = document.createElement("span");
+    xItem.className = "ch-ro-item ch-ro-x";
+    xItem.dataset.ro = "x";
+    const xKeyEl = document.createElement("span");
+    xKeyEl.className = "ch-ro-key";
+    xKeyEl.textContent = xLabel;
+    const xSep = document.createElement("span");
+    xSep.className = "ch-ro-sep";
+    xSep.textContent = ":";
+    const xValEl = document.createElement("span");
+    xValEl.className = "ch-ro-val";
+    xValEl.textContent = "--";
+    xItem.append(xKeyEl, xSep, xValEl);
+    bar.appendChild(xItem);
+
+    const chanVals = [];
+    for (const ch of store.channels) {
+      const item = document.createElement("span");
+      item.className = "ch-ro-item" + (ch.hidden ? " is-hidden" : "");
+      item.dataset.roCh = ch.key;
+      const sw = document.createElement("span");
+      sw.className = "ch-ro-swatch";
+      sw.style.background = ch.color;
+      const kEl = document.createElement("span");
+      kEl.className = "ch-ro-key";
+      kEl.textContent = ch.label || ch.key;
+      const sep = document.createElement("span");
+      sep.className = "ch-ro-sep";
+      sep.textContent = ":";
+      const vEl = document.createElement("span");
+      vEl.className = "ch-ro-val";
+      vEl.textContent = "--";
+      item.append(sw, kEl, sep, vEl);
+      bar.appendChild(item);
+      chanVals.push(vEl);
+    }
+    readoutNodes = { xKey: xKeyEl, xVal: xValEl, chans: chanVals };
+    return readoutNodes;
+  }
+
+  function syncReadoutBar(store, cursorIdx = null) {
+    const nodes = ensureReadoutSlots(store);
+    if (!nodes) return;
+    const xs = currentXData(store);
+    const len = xs.length;
+    if (!len) {
+      if (nodes.xVal.textContent !== "--") nodes.xVal.textContent = "--";
+      for (const vEl of nodes.chans) if (vEl.textContent !== "--") vEl.textContent = "--";
+      return;
+    }
+    const idx = cursorIdx != null && cursorIdx >= 0 && cursorIdx < len ? cursorIdx : len - 1;
+    const xFormatted = formatNum(xs[idx]);
+    if (nodes.xVal.textContent !== xFormatted) nodes.xVal.textContent = xFormatted;
+    for (let i = 0; i < store.channels.length && i < nodes.chans.length; i++) {
+      const v = store.channels[i].values[idx];
+      const txt = v === null || v === undefined || !Number.isFinite(v) ? "--" : formatNum(v);
+      if (nodes.chans[i].textContent !== txt) nodes.chans[i].textContent = txt;
+    }
+  }
+
+  function actualPlotPxRatio(u) {
+    if (u?.ctx?.canvas && u.width > 0) {
+      const r = u.ctx.canvas.width / u.width;
+      if (Number.isFinite(r) && r > 0) return r;
+    }
+    return Math.max(1, (u?.constructor && u.constructor.pxRatio) || window.devicePixelRatio || 1);
+  }
+
+  /** HTML 刻度层与 PNG 导出共用同一套基于实际实例倍率的刻度几何（uPlot valToPos(..., true) 已含 bbox.left/top） */
+  function computeAxisTickGeometry(u) {
+    const pxR = actualPlotPxRatio(u);
+    const bbox = u?.bbox;
+    if (!bbox) return { pxR, plotL: 0, plotT: 0, plotW: 0, plotH: 0, xTicks: [], yTicks: [] };
+    const xAx = u.axes?.[0];
+    const yAx = u.axes?.[1];
+    const xSplits = xAx?._splits || [];
+    const xVals = xAx?._values || [];
+    const ySplits = yAx?._splits || [];
+    const yVals = yAx?._values || [];
+    const xMinCan = bbox.left - 4 * pxR;
+    const xMaxCan = bbox.left + bbox.width + 4 * pxR;
+    const yMinCan = bbox.top - 6 * pxR;
+    const yMaxCan = bbox.top + bbox.height + 6 * pxR;
+    const xTicks = [];
+    const yTicks = [];
+
+    for (let i = 0; i < xSplits.length && i < xVals.length; i++) {
+      const txt = xVals[i];
+      if (txt == null || txt === "") continue;
+      const canX = u.valToPos(xSplits[i], "x", true);
+      if (!Number.isFinite(canX) || canX < xMinCan || canX > xMaxCan) continue;
+      const canY = bbox.top + bbox.height + 9 * pxR;
+      xTicks.push({
+        text: String(txt),
+        canX,
+        canY,
+        cssX: canX / pxR,
+        cssY: canY / pxR,
+      });
+    }
+    for (let i = 0; i < ySplits.length && i < yVals.length; i++) {
+      const txt = yVals[i];
+      if (txt == null || txt === "") continue;
+      const canY = u.valToPos(ySplits[i], "y", true);
+      if (!Number.isFinite(canY) || canY < yMinCan || canY > yMaxCan) continue;
+      const canX = bbox.left - 9 * pxR;
+      yTicks.push({
+        text: String(txt),
+        canX,
+        canY,
+        cssX: canX / pxR,
+        cssY: canY / pxR,
+      });
+    }
+    return {
+      pxR,
+      plotL: bbox.left,
+      plotT: bbox.top,
+      plotW: bbox.width,
+      plotH: bbox.height,
+      xTicks,
+      yTicks,
+    };
+  }
+
+  /** REQ-15 ①②：用原生 ClearType HTML 层与 uPlot 刻度完全同步渲染，彻底告别 1080P/DPI 坐标轴发糊 */
+  function syncAxisTicksOverlay(u) {
+    const wrap = u?.root?.querySelector(".u-wrap");
+    if (!wrap || !u.axes || !u.bbox) return;
+    let overlay = wrap.querySelector(".ch-axis-overlay");
+    if (!overlay) {
+      overlay = document.createElement("div");
+      overlay.className = "ch-axis-overlay";
+      overlay.setAttribute("aria-hidden", "true");
+      wrap.appendChild(overlay);
+    }
+    const geom = computeAxisTickGeometry(u);
+    const items = [];
+    for (const t of geom.xTicks) {
+      items.push(["x", Math.round(t.cssX), Math.round(t.cssY), t.text]);
+    }
+    for (const t of geom.yTicks) {
+      items.push(["y", Math.round(t.cssX), Math.round(t.cssY), t.text]);
+    }
+
+    const sig = items.map((it) => `${it[0]}:${it[1]},${it[2]}=${it[3]}`).join("|");
+    if (axisOverlaySig === sig && overlay.childElementCount === items.length) return;
+    axisOverlaySig = sig;
+    while (overlay.childElementCount > items.length) overlay.lastElementChild.remove();
+    for (let i = 0; i < items.length; i++) {
+      const [ori, left, top, txt] = items[i];
+      let span = overlay.children[i];
+      if (!span) {
+        span = document.createElement("span");
+        overlay.appendChild(span);
+      }
+      const cls = ori === "x" ? "ch-axis-tick ch-axis-x" : "ch-axis-tick ch-axis-y";
+      if (span.className !== cls) span.className = cls;
+      span.style.left = `${left}px`;
+      span.style.top = `${top}px`;
+      if (span.textContent !== txt) span.textContent = txt;
+    }
   }
 
   // ── 2. uPlot 构建、主题自适应配色与缩放锁定 ──────────────────────
   function buildPlotOptions(store, theme = readChartTheme()) {
     const box = q("chart-box");
-    const w = Math.max(240, (box?.clientWidth || 640));
-    const h = Math.max(200, (box?.clientHeight || 340) - 34);
-    const { axisStroke, gridStroke, tickStroke } = theme;
+    const w = Math.max(240, (box?.clientWidth || 640) - 16);
+    const h = Math.max(180, (box?.clientHeight || 340) - 10);
+    const { gridStroke, tickStroke, pxRatio } = theme;
+    const axisFont = '500 12px "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular, Menlo, monospace';
 
     return {
       width: w,
       height: h,
+      pxRatio,
       scales: {
         x: { time: false },
       },
@@ -1418,24 +1655,38 @@ export function createLiveChart(ctx) {
       ],
       axes: [
         {
-          stroke: axisStroke,
+          stroke: "transparent",
           grid: { stroke: gridStroke, width: 1 },
           ticks: { stroke: tickStroke, width: 1 },
-          font: "11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+          font: axisFont,
+          gap: 6,
+          size: 30,
         },
         {
-          stroke: axisStroke,
+          stroke: "transparent",
           grid: { stroke: gridStroke, width: 1 },
           ticks: { stroke: tickStroke, width: 1 },
-          font: "11px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-          size: 56,
+          font: axisFont,
+          gap: 6,
+          size: 62,
         },
       ],
-      legend: { show: true },
+      legend: { show: false },
       cursor: {
         drag: { x: true, y: false, uni: 12 },
       },
       hooks: {
+        drawAxes: [
+          (u) => {
+            syncAxisTicksOverlay(u);
+          },
+        ],
+        setCursor: [
+          (u) => {
+            lastHoverIdx = u?.cursor?.idx != null ? u.cursor.idx : null;
+            syncReadoutBar(activeStore(), lastHoverIdx);
+          },
+        ],
         setSelect: [
           (u) => {
             if (u.select && u.select.width > 4) {
@@ -1450,13 +1701,15 @@ export function createLiveChart(ctx) {
   }
 
   async function rebuildChart() {
+    if (destroyed) return;
     if (buildPromise) {
       rebuildQueued = true;
       return buildPromise;
     }
     buildPromise = (async () => {
+      if (destroyed) return;
       const box = q("chart-box");
-      if (!box) return;
+      if (!box || !box.isConnected) return;
       const savedX = isZoomed && chart?.scales?.x && Number.isFinite(chart.scales.x.min) && Number.isFinite(chart.scales.x.max)
         ? { min: chart.scales.x.min, max: chart.scales.x.max }
         : null;
@@ -1469,26 +1722,33 @@ export function createLiveChart(ctx) {
       if (!store.channels.length || !store.xs.length || !box.clientWidth) return;
       try {
         const Plot = await ensureUPlot();
+        if (destroyed || !box.isConnected) return;
         const latestStore = activeStore();
         renderedStoreRef = latestStore;
         if (!latestStore.channels.length || !latestStore.xs.length || !box.clientWidth) return;
         const theme = readChartTheme();
         lastThemeSig = theme.sig;
         themeDirty = false;
+        axisOverlaySig = "";
         const data = [currentXData(latestStore), ...latestStore.channels.map((ch) => ch.values)];
         chart = new Plot(buildPlotOptions(latestStore, theme), data, box);
+        if (box) box.dataset.pxRatio = String(theme.pxRatio);
         if (savedX && savedX.max > savedX.min) {
           chart.setScale("x", savedX);
         }
         channelsDirty = false;
+        syncAxisTicksOverlay(chart);
+        syncReadoutBar(latestStore, lastHoverIdx);
       } catch (error) {
-        onError?.(error);
+        if (!destroyed) onError?.(error);
       }
     })().finally(() => {
       buildPromise = null;
-      if (rebuildQueued) {
+      if (rebuildQueued && !destroyed) {
         rebuildQueued = false;
         void rebuildChart();
+      } else {
+        rebuildQueued = false;
       }
     });
     return buildPromise;
@@ -1502,8 +1762,8 @@ export function createLiveChart(ctx) {
       if (store.channels.length && store.xs.length) void rebuildChart();
       return;
     }
-    const w = Math.max(240, box.clientWidth || 640);
-    const h = Math.max(200, (box.clientHeight || 340) - 34);
+    const w = Math.max(240, (box.clientWidth || 640) - 16);
+    const h = Math.max(180, (box.clientHeight || 340) - 10);
     chart.setSize({ width: w, height: h });
   }
 
@@ -1522,6 +1782,7 @@ export function createLiveChart(ctx) {
     const list = q("ch-ch-list");
     if (!list) return;
     const store = activeStore();
+    if (q("ch-tab-ch-badge")) q("ch-tab-ch-badge").textContent = String(store.channels.length);
     const showAllBtn = q("ch-show-all");
     if (showAllBtn) {
       const anyHidden = store.channels.some((c) => c.hidden);
@@ -1563,6 +1824,7 @@ export function createLiveChart(ctx) {
         ch.hidden = !chk.checked;
         row.classList.toggle("is-hidden", ch.hidden);
         if (chart && chart.series[idx + 1]) chart.setSeries(idx + 1, { show: !ch.hidden });
+        syncReadoutBar(store, lastHoverIdx);
         const anyH = store.channels.some((c) => c.hidden);
         if (showAllBtn) showAllBtn.textContent = anyH ? pick("全部显示", "Show All") : pick("全部隐藏", "Hide All");
       };
@@ -1626,7 +1888,7 @@ export function createLiveChart(ctx) {
 
   // ── 4. 定时刷新循环（刷新间隔修改立即生效） ────────────────────────
   function flushFrame() {
-    if (!dirty) return;
+    if (destroyed || !dirty) return;
     if (!isVisible()) return;
     dirty = false;
     const store = activeStore();
@@ -1634,6 +1896,7 @@ export function createLiveChart(ctx) {
     renderChannelList();
     if (!store.channels.length || !store.xs.length) {
       renderedStoreRef = store;
+      syncReadoutBar(store, null);
       if (chart) {
         chart.destroy();
         chart = null;
@@ -1644,6 +1907,7 @@ export function createLiveChart(ctx) {
       void rebuildChart();
     } else {
       chart.setData([currentXData(store), ...store.channels.map((ch) => ch.values)], !isZoomed);
+      syncReadoutBar(store, lastHoverIdx);
     }
   }
 
@@ -2000,8 +2264,10 @@ export function createLiveChart(ctx) {
     const store = activeStore();
     if (!chart || !chart.ctx || !chart.ctx.canvas) return;
     const srcCanvas = chart.ctx.canvas;
-    const pad = 18;
-    const headerH = 28;
+    const geom = computeAxisTickGeometry(chart);
+    const pxR = geom.pxR;
+    const pad = Math.round(18 * pxR);
+    const headerH = Math.round(28 * pxR);
     const out = document.createElement("canvas");
     out.width = srcCanvas.width + pad * 2;
     out.height = srcCanvas.height + pad * 2 + headerH;
@@ -2009,22 +2275,41 @@ export function createLiveChart(ctx) {
     c.fillStyle = resolveCanvasColor("var(--surface-1)", "#141923");
     c.fillRect(0, 0, out.width, out.height);
 
-    c.font = "600 13px system-ui, -apple-system, sans-serif";
+    c.font = `600 ${Math.round(13 * pxR)}px system-ui, -apple-system, sans-serif`;
     let lx = pad;
-    const ly = pad + 14;
+    const ly = pad + Math.round(14 * pxR);
+    const sw = Math.round(10 * pxR);
     for (const ch of store.channels) {
       if (ch.hidden) continue;
       c.fillStyle = ch.color;
-      c.fillRect(lx, ly - 9, 10, 10);
-      lx += 14;
+      c.fillRect(lx, ly - Math.round(9 * pxR), sw, sw);
+      lx += Math.round(14 * pxR);
       c.fillStyle = resolveCanvasColor("hsl(var(--foreground))", "#e2e8f0");
       const label = ch.label || ch.key;
       c.fillText(label, lx, ly);
-      lx += c.measureText(label).width + 16;
-      if (lx > out.width - 80) break;
+      lx += c.measureText(label).width + Math.round(16 * pxR);
+      if (lx > out.width - Math.round(80 * pxR)) break;
     }
 
     c.drawImage(srcCanvas, pad, pad + headerH);
+    // 与 HTML 刻度层共用同一套实际倍率几何：仅叠加外边距与页眉，不再重复加 bbox.left/top
+    const theme = readChartTheme();
+    c.fillStyle = theme.axisStroke;
+    c.font = `500 ${Math.round(12 * pxR)}px Consolas, ui-monospace, monospace`;
+    c.textAlign = "center";
+    c.textBaseline = "top";
+    for (const t of geom.xTicks) {
+      c.fillText(t.text, pad + t.canX, pad + headerH + t.canY);
+    }
+    c.textAlign = "right";
+    c.textBaseline = "alphabetic";
+    for (const t of geom.yTicks) {
+      const m = c.measureText(t.text);
+      const dy = (Number.isFinite(m.actualBoundingBoxAscent) && Number.isFinite(m.actualBoundingBoxDescent))
+        ? (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2
+        : 4 * pxR;
+      c.fillText(t.text, pad + t.canX, pad + headerH + t.canY + dy);
+    }
     const dataUrl = out.toDataURL("image/png");
     const binStr = atob(dataUrl.split(",")[1]);
     const bytes = new Uint8Array(binStr.length);
@@ -2048,6 +2333,8 @@ export function createLiveChart(ctx) {
 
   // ── 6. 绑定交互事件 ──────────────────────────────────────────────
   function bindEvents() {
+    q("ch-tab-channels").onclick = () => setParamTab("channels");
+    q("ch-tab-config").onclick = () => setParamTab("config");
     q("ch-pause").onclick = () => {
       paused = !paused;
       applyTexts();
@@ -2155,6 +2442,7 @@ export function createLiveChart(ctx) {
       const list = q("ch-ch-list");
       if (list) list.innerHTML = "";
       renderChannelList();
+      syncReadoutBar(st, lastHoverIdx);
     };
 
     q("chart-box").addEventListener("dblclick", resetZoom);
@@ -2178,9 +2466,40 @@ export function createLiveChart(ctx) {
       });
       themeObserver.observe(document.documentElement, {
         attributes: true,
-        attributeFilter: ["data-theme", "data-resolved-theme", "data-mode", "data-preset", "data-palette", "data-scheme", "data-accent", "data-glass", "data-scene", "style", "class"],
+        attributeFilter: ["data-theme", "data-resolved-theme", "data-mode", "data-preset", "data-palette", "data-scheme", "data-accent", "data-glass", "data-scene", "data-ui-scale", "style", "class"],
       });
     }
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      const watchDpr = () => {
+        cleanupDprWatch();
+        if (destroyed) return;
+        const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+        const onDpr = () => {
+          cleanupDprWatch();
+          if (destroyed) return;
+          const nextSig = readChartTheme().sig;
+          if (nextSig !== lastThemeSig) {
+            if (chart && isVisible()) void rebuildChart();
+            else if (activeStore().xs.length) themeDirty = true;
+          }
+          watchDpr();
+        };
+        dprMq = mq;
+        dprHandler = onDpr;
+        if (mq.addEventListener) mq.addEventListener("change", onDpr, { once: true });
+        else if (mq.addListener) mq.addListener(onDpr);
+      };
+      watchDpr();
+    }
+  }
+
+  function cleanupDprWatch() {
+    if (dprMq && dprHandler) {
+      if (dprMq.removeEventListener) dprMq.removeEventListener("change", dprHandler);
+      else if (dprMq.removeListener) dprMq.removeListener(dprHandler);
+    }
+    dprMq = null;
+    dprHandler = null;
   }
 
   mountDom();
@@ -2189,6 +2508,7 @@ export function createLiveChart(ctx) {
   scheduleRenderTimer();
 
   function onShow() {
+    if (destroyed) return;
     refreshSources();
     maybeAutoBackfill(activeStore());
     if ((themeDirty || (chart && readChartTheme().sig !== lastThemeSig)) && activeStore().xs.length) {
@@ -2197,15 +2517,26 @@ export function createLiveChart(ctx) {
     }
     dirty = true;
     flushFrame();
-    requestAnimationFrame(() => resize());
+    requestAnimationFrame(() => { if (!destroyed) resize(); });
   }
 
   function destroy() {
+    destroyed = true;
+    rebuildQueued = false;
     stopDemo();
-    if (renderTimer) clearInterval(renderTimer);
+    if (renderTimer) {
+      clearInterval(renderTimer);
+      renderTimer = null;
+    }
+    cleanupDprWatch();
     resizeObserver?.disconnect();
+    resizeObserver = null;
     themeObserver?.disconnect();
-    if (chart) chart.destroy();
+    themeObserver = null;
+    if (chart) {
+      chart.destroy();
+      chart = null;
+    }
   }
 
   return {
