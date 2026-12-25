@@ -453,3 +453,368 @@ export function createTftpServerController({
     runningSnapshot: () => runningSnap,
   };
 }
+
+export const FTP_ONLY_MODES = Object.freeze(["ftp", "ftps", "ftps_implicit"]);
+
+export function isFtpOnlyMode(mode) {
+  return FTP_ONLY_MODES.includes(String(mode || "").toLowerCase());
+}
+
+/**
+ * Normalizes a local filesystem path for FileZilla left-pane navigation
+ * (supports Windows drive roots like `C:\`, subdirectories, and POSIX roots `/`).
+ */
+export function normalizeLocalPath(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (/^[A-Za-z]:[\\/]*$/.test(s)) return `${s[0].toUpperCase()}:\\`;
+  if (/^[A-Za-z]:/.test(s)) {
+    return `${s[0].toUpperCase()}:${s.slice(2).replace(/[\\/]+/g, "\\").replace(/\\+$/, "") || "\\"}`;
+  }
+  const clean = s.replace(/\\+/g, "/").replace(/\/+/g, "/");
+  return clean === "/" ? "/" : clean.replace(/\/+$/, "");
+}
+
+export function parentLocalPath(raw) {
+  const norm = normalizeLocalPath(raw);
+  if (!norm) return "";
+  if (/^[A-Za-z]:\\$/.test(norm)) return norm;
+  if (/^[A-Za-z]:\\/.test(norm)) {
+    const idx = norm.lastIndexOf("\\");
+    return idx <= 2 ? `${norm.slice(0, 2)}\\` : norm.slice(0, idx);
+  }
+  if (norm === "/") return "/";
+  const idx = norm.lastIndexOf("/");
+  return idx <= 0 ? "/" : norm.slice(0, idx);
+}
+
+export function isSafeLocalFileName(name) {
+  if (typeof name !== "string") return false;
+  // Reject leading/trailing whitespace or trailing dot so OS/trim normalization
+  // can never silently rewrite the filename and bypass overwrite checks.
+  if (!name || name !== name.trim()) return false;
+  if (name === "." || name === ".." || name.endsWith(".")) return false;
+  if (/[\\/:*?"<>|\x00-\x1f]/.test(name)) return false;
+  return true;
+}
+
+export function normalizeLocalPathKey(path) {
+  const norm = normalizeLocalPath(path);
+  if (!norm) return "";
+  return /^[A-Za-z]:/.test(norm) ? norm.toLowerCase() : norm;
+}
+
+export function joinLocalPath(dir, name) {
+  if (!isSafeLocalFileName(name)) {
+    throw new Error("非法文件名：禁止包含首尾空白、路径分隔符、相对路径段或非法字符");
+  }
+  const norm = normalizeLocalPath(dir);
+  if (!norm) return name;
+  if (/^[A-Za-z]:/.test(norm)) {
+    return norm.endsWith("\\") ? `${norm}${name}` : `${norm}\\${name}`;
+  }
+  return norm.endsWith("/") ? `${norm}${name}` : `${norm}/${name}`;
+}
+
+export function shouldRefreshLocalAfterDownload({
+  localState = "idle",
+  localDir = "",
+  inFlightCount = 0,
+  targetLocalPath = "",
+} = {}) {
+  if (localState !== "ready" || inFlightCount > 0 || !localDir || !targetLocalPath) return false;
+  return normalizeLocalPathKey(parentLocalPath(targetLocalPath)) === normalizeLocalPathKey(localDir);
+}
+
+export function shouldAutoLoadLocalOnShow({ localState = "idle", hasEntries = false } = {}) {
+  return localState === "idle" && !hasEntries;
+}
+
+export function findDownloadPathConflict({
+  targetPath = "",
+  localEntries = [],
+  localDir = "",
+  queueJobs = [],
+  excludeTransferId = "",
+} = {}) {
+  const targetKey = normalizeLocalPathKey(targetPath);
+  if (!targetKey) return null;
+  for (const job of queueJobs || []) {
+    if (!job || job.direction !== "download") continue;
+    if (excludeTransferId && job.transferId === excludeTransferId) continue;
+    if (job.status !== "queued" && job.status !== "running") continue;
+    if (normalizeLocalPathKey(job.localPath) === targetKey) {
+      return { kind: "queued", job, pathKey: targetKey };
+    }
+  }
+  for (const entry of localEntries || []) {
+    if (!entry || entry.is_dir) continue;
+    let entryPath = entry.path || "";
+    if (!entryPath && localDir && isSafeLocalFileName(entry.name)) {
+      entryPath = joinLocalPath(localDir, entry.name);
+    }
+    if (entryPath && normalizeLocalPathKey(entryPath) === targetKey) {
+      return { kind: "existing", entry, pathKey: targetKey };
+    }
+  }
+  return null;
+}
+
+/**
+ * Pure FIFO streaming transfer queue for FTP/FTPS (`netfs_put_file` / `netfs_get` / `netfs_cancel`).
+ * Guarantees one active transfer per session, matches `netfs://progress` strictly by non-empty
+ * `sessionId` + `transferId`, distinguishes requested/accepted/rejected cancel outcomes so a
+ * rejected cancel never marks a completed transfer cancelled or retires a healthy session, and
+ * invalidates remaining queued jobs of a retired session before any next job can run on it.
+ */
+export function createFtpTransferQueue({
+  runUpload,
+  runDownload,
+  cancelRemote = async () => false,
+  onChange = () => {},
+  onJobDone = () => {},
+  onCancelledSession = () => {},
+  makeId = null,
+} = {}) {
+  let seq = 0;
+  const jobs = [];
+  let draining = false;
+  const emit = () => {
+    try { onChange(list()); } catch (_) {}
+  };
+  const nextId = () => (typeof makeId === "function" ? makeId() : `ftp-${Date.now().toString(36)}-${++seq}`);
+
+  function list() {
+    return jobs.map(({ _cancelPromise, ...pub }) => ({ ...pub }));
+  }
+
+  function retireSessionJobs(sessionId) {
+    const sid = Number(sessionId) || 0;
+    if (!sid) return false;
+    let changed = false;
+    for (const j of jobs) {
+      if (j.sessionId !== sid) continue;
+      if (j.status === "queued") {
+        j.cancelState = "accepted";
+        j.cancelRequested = true;
+        j.status = "cancelled";
+        j.finishedAt = Date.now();
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  async function awaitPendingCancel(job) {
+    if (job._cancelPromise) {
+      try { await job._cancelPromise; } catch (_) {}
+    }
+  }
+
+  async function drain() {
+    if (draining) return;
+    draining = true;
+    try {
+      while (true) {
+        const job = jobs.find((j) => j.status === "queued");
+        if (!job) break;
+        job.status = "running";
+        job.startedAt = Date.now();
+        emit();
+        try {
+          const res = job.direction === "upload"
+            ? await runUpload(job)
+            : await runDownload(job);
+          if (job.cancelState === "requested") {
+            await awaitPendingCancel(job);
+          }
+          // Only mark cancelled & retire session if backend actually accepted cancellation.
+          // If cancelRemote returned false or threw and the transfer succeeded, settle as done!
+          if (job.cancelState === "accepted") {
+            job.status = "cancelled";
+            job.finishedAt = Date.now();
+            retireSessionJobs(job.sessionId);
+            emit();
+            onCancelledSession(job.sessionId, job);
+            continue;
+          }
+          if (res && Number.isFinite(Number(res.bytes))) {
+            job.doneBytes = Number(res.bytes);
+            if (!job.totalBytes) job.totalBytes = job.doneBytes;
+          }
+          if (res && res.crc32 != null) job.crc32 = res.crc32;
+          job.status = "done";
+          job.finishedAt = Date.now();
+          emit();
+          onJobDone(job, res);
+        } catch (err) {
+          if (job.cancelState === "requested") {
+            await awaitPendingCancel(job);
+          }
+          const msg = String(err?.message || err || "");
+          job.finishedAt = Date.now();
+          if (job.cancelState === "accepted" || /取消|cancel/i.test(msg)) {
+            job.cancelState = "accepted";
+            job.cancelRequested = true;
+            job.status = "cancelled";
+            job.error = msg;
+            retireSessionJobs(job.sessionId);
+            emit();
+            onCancelledSession(job.sessionId, job);
+          } else {
+            job.status = "error";
+            job.error = msg;
+            emit();
+          }
+        }
+      }
+    } finally {
+      draining = false;
+    }
+  }
+
+  function enqueue({
+    direction,
+    sessionId,
+    localPath,
+    remotePath,
+    name = "",
+    totalBytes = 0,
+    overwriteConfirmed = false,
+  } = {}) {
+    const dir = direction === "upload" ? "upload" : "download";
+    const loc = String(localPath || "");
+    if (dir === "download" && loc) {
+      const targetKey = normalizeLocalPathKey(loc);
+      const conflict = jobs.find(
+        (j) => j.direction === "download"
+          && (j.status === "queued" || j.status === "running")
+          && normalizeLocalPathKey(j.localPath) === targetKey,
+      );
+      if (conflict) {
+        throw new Error(`目标路径已有排队或传输中的下载任务：${conflict.name || loc}`);
+      }
+    }
+    const job = {
+      transferId: nextId(),
+      direction: dir,
+      sessionId: Number(sessionId) || 0,
+      localPath: loc,
+      remotePath: String(remotePath || ""),
+      name: String(name || remotePath || localPath).replace(/^.*[\\/]/, ""),
+      totalBytes: Math.max(0, Number(totalBytes) || 0),
+      doneBytes: 0,
+      status: "queued",
+      cancelState: "none",
+      cancelRequested: false,
+      overwriteConfirmed: Boolean(overwriteConfirmed),
+      error: "",
+      crc32: null,
+      startedAt: 0,
+      finishedAt: 0,
+      _cancelPromise: null,
+    };
+    jobs.push(job);
+    emit();
+    void drain();
+    const { _cancelPromise, ...pub } = job;
+    return pub;
+  }
+
+  function onProgress(payload) {
+    if (!payload || typeof payload !== "object") return false;
+    const tid = String(payload.transferId ?? "").trim();
+    const sid = Number(payload.id);
+    if (!tid || !Number.isSafeInteger(sid) || sid <= 0) return false;
+    const job = jobs.find((j) => j.transferId === tid && j.sessionId === sid && j.status === "running");
+    if (!job) return false;
+    const bytes = Number(payload.bytes);
+    if (Number.isFinite(bytes) && bytes >= 0) {
+      job.doneBytes = bytes;
+      if (job.totalBytes > 0 && bytes > job.totalBytes) job.totalBytes = bytes;
+    }
+    emit();
+    return true;
+  }
+
+  async function cancel(transferId) {
+    const job = jobs.find((j) => j.transferId === transferId);
+    if (!job) return false;
+    if (job.status === "queued") {
+      job.cancelState = "accepted";
+      job.cancelRequested = true;
+      job.status = "cancelled";
+      job.finishedAt = Date.now();
+      emit();
+      return true;
+    }
+    if (job.status === "running") {
+      if (job.cancelState === "requested" || job.cancelState === "accepted") return false;
+      job.cancelState = "requested";
+      job.cancelRequested = true;
+      emit();
+      const p = (async () => {
+        try {
+          const accepted = Boolean(await cancelRemote(job.sessionId, job.transferId));
+          if (job.status === "running") {
+            job.cancelState = accepted ? "accepted" : "rejected";
+            job.cancelRequested = accepted;
+            emit();
+          } else if (accepted) {
+            job.cancelState = "accepted";
+          } else {
+            job.cancelState = "rejected";
+            job.cancelRequested = false;
+          }
+          return accepted;
+        } catch (_) {
+          job.cancelState = "rejected";
+          job.cancelRequested = false;
+          emit();
+          return false;
+        } finally {
+          if (job._cancelPromise === p) job._cancelPromise = null;
+        }
+      })();
+      job._cancelPromise = p;
+      return await p;
+    }
+    return false;
+  }
+
+  function cancelSession(sessionId) {
+    const sid = Number(sessionId) || 0;
+    if (!sid) return;
+    let changed = retireSessionJobs(sid);
+    for (const job of jobs) {
+      if (job.sessionId !== sid || job.status !== "running") continue;
+      if (job.cancelState === "none" || job.cancelState === "rejected") {
+        void cancel(job.transferId);
+        changed = true;
+      }
+    }
+    if (changed) emit();
+  }
+
+  function clearFinished() {
+    let changed = false;
+    for (let i = jobs.length - 1; i >= 0; i--) {
+      if (jobs[i].status !== "queued" && jobs[i].status !== "running") {
+        jobs.splice(i, 1);
+        changed = true;
+      }
+    }
+    if (changed) emit();
+  }
+
+  return {
+    enqueue,
+    onProgress,
+    cancel,
+    cancelSession,
+    clearFinished,
+    list,
+    activeCount: () => jobs.filter((j) => j.status === "running" || j.status === "queued").length,
+    finishedCount: () => jobs.filter((j) => j.status !== "running" && j.status !== "queued").length,
+  };
+}

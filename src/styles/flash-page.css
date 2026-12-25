@@ -1,0 +1,341 @@
+/* Lazy-loaded styles for REQ-08 Flash page (zero initial bundle impact). */
+
+:is(html[data-tab="flash"], html:has(.workpane[data-work="flash"]:not([hidden]))) .split {
+  grid-template-columns: var(--nav-track) 0px minmax(0, 1fr);
+}
+:is(html[data-tab="flash"], html:has(.workpane[data-work="flash"]:not([hidden]))) :is(.split > .params, #gutter-r) {
+  display: none !important;
+}
+
+.workpane[data-work="flash"] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  overflow: hidden;
+  --fl-card: var(--surface-1);
+  --fl-well: var(--surface-0);
+}
+:root:is([data-glass="1"], [data-scene]:not([data-scene="off"])) .workpane[data-work="flash"] {
+  --fl-card: var(--glass-surface-card, color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent));
+  --fl-well: var(--glass-surface-content, color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent));
+}
+
+/* Top Tab Bar */
+.fl-tabbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--fl-card);
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.fl-tabbar::-webkit-scrollbar {
+  display: none;
+}
+.fl-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: hsl(var(--foreground) / 0.78);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.fl-tab:hover {
+  background: var(--surface-2);
+  color: hsl(var(--foreground));
+}
+.fl-tab[aria-selected="true"] {
+  background: color-mix(in srgb, hsl(var(--primary)) 14%, var(--surface-2));
+  border-color: hsl(var(--primary) / 0.55);
+  color: hsl(var(--foreground));
+  font-weight: 650;
+  box-shadow: inset 0 -2px hsl(var(--primary));
+}
+.fl-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: hsl(var(--foreground) / 0.85);
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+}
+.fl-tab-badge:empty {
+  display: none;
+}
+.fl-armed-pill {
+  margin-left: auto;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--fl-well);
+  color: hsl(var(--muted-foreground));
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 11px;
+}
+
+.fl-tabpanel {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: auto;
+}
+.fl-tabpanel[hidden] {
+  display: none !important;
+}
+
+/* Tab 1: Flash Config — clean 2-column card grid */
+.fl-cfg-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+@container app (max-width: 820px) {
+  .fl-cfg-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.fl-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 11px;
+  border: 1px solid var(--surface-line);
+  background: var(--fl-card);
+  min-width: 0;
+}
+.fl-card .cardtitle {
+  margin: 0;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--surface-line-soft);
+  font-size: 12.5px;
+  font-weight: 650;
+}
+.fl-card .field {
+  display: grid;
+  grid-template-columns: 5.2rem minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin: 0;
+}
+.fl-card .field > label {
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+  text-align: right;
+  white-space: nowrap;
+}
+.fl-card .field > :is(input, select, .inline) {
+  min-width: 0;
+  width: 100%;
+}
+.fl-card .inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fl-card .inline > input,
+.fl-card .inline > select {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.fl-card .hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: hsl(var(--muted-foreground));
+}
+.fl-card details.adv {
+  margin: 2px 0 0;
+  border: 1px solid var(--surface-line-soft);
+  border-radius: 8px;
+  padding: 6px 10px;
+  background: var(--fl-well);
+}
+.fl-card details.adv > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: hsl(var(--foreground));
+}
+.fl-card details.adv[open] > summary {
+  margin-bottom: 8px;
+}
+.fl-card details.adv .field + .field {
+  margin-top: 6px;
+}
+.fl-actions-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid var(--surface-line-soft);
+}
+.fl-actions-bar #fl-do {
+  min-width: 96px;
+}
+.fl-actions-bar #fl-erase {
+  margin-left: auto;
+}
+.fl-cfg-footer {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  align-items: start;
+}
+@container app (max-width: 820px) {
+  .fl-cfg-footer {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.fl-cfg-footer > details.adv {
+  margin: 0;
+  border: 1px solid var(--surface-line-soft);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: var(--fl-card);
+}
+.fl-cfg-footer > details.adv > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+.fl-cfg-footer > details.adv[open] > summary {
+  margin-bottom: 8px;
+}
+.fl-cfg-footer .field {
+  display: grid;
+  grid-template-columns: 5.5rem minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.fl-cfg-footer .field > label {
+  font-size: 11.5px;
+  color: hsl(var(--muted-foreground));
+  text-align: right;
+  white-space: nowrap;
+}
+.fl-cfg-footer #fl-cmd {
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--fl-well);
+  border: 1px solid var(--surface-line-soft);
+}
+
+/* Tab 2: Device Catalog — streamlined compact toolbar */
+.fl-dev-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--fl-card);
+  flex: 0 0 auto;
+}
+.fl-dev-toolbar #fl-dev-filter {
+  flex: 1 1 220px;
+  min-width: 140px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 7px;
+  font-size: 12.5px;
+}
+.fl-dev-toolbar #fl-src {
+  height: 30px;
+  min-width: 120px;
+  font-size: 12px;
+}
+.fl-dev-toolbar #fl-dev-src {
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  max-width: 24rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fl-dev-toolbar #fl-dev-reload {
+  height: 28px;
+  flex: 0 0 auto;
+}
+.workpane[data-work="flash"] #fl-dev-list {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  align-content: start;
+  gap: 7px;
+  padding: 2px;
+}
+.workpane[data-work="flash"] .devitem {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 9px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--fl-card);
+  text-align: left;
+  cursor: pointer;
+}
+.workpane[data-work="flash"] .devitem:hover {
+  border-color: hsl(var(--primary) / 0.65);
+  background: color-mix(in srgb, hsl(var(--primary)) 8%, var(--fl-card));
+}
+.workpane[data-work="flash"] .devitem .dd:empty {
+  display: none;
+}
+
+/* Tab 3: Flash Log — full-height terminal log */
+.workpane[data-work="flash"] #fl-log-grip {
+  display: none !important;
+}
+.workpane[data-work="flash"] #fl-panel-log #fl-logbox {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+}
+.workpane[data-work="flash"] #fl-panel-log #fl-log {
+  flex: 1 1 0;
+  min-height: 0;
+}

@@ -12,6 +12,32 @@ import {
 } from "./flash-rom.js";
 import { resolveUpgradeSlotBinding } from "./upgrade-binding.js";
 
+if (typeof document !== "undefined" && document.head && !document.head.querySelector('link[data-kdock-style="flash-page"]')) {
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.setAttribute("data-kdock-style", "flash-page");
+  link.href = new URL("./styles/flash-page.css", import.meta.url).href;
+  document.head.appendChild(link);
+}
+
+const RAW_CFG_NOISE_RE = /^(?:if\s*\{|else\b|elseif\b|set\s+|source\s+\[|proc\s+|transport\s+|adapter\s+|reset_config\b|swj_newdap\b|jtag\s+newtap\b|target\s+create\b|flash\s+bank\b|init\b|\$_?[A-Za-z0-9_]+\s+|#\s*$)/i;
+const RAW_CFG_SNIPPET_RE = /(?:\[\s*info\s+exists\b|\[\s*find\s+(?:target|board|interface)\/|\{\s*$|\$\{?_?CHIPNAME\}?)/i;
+
+/**
+ * Filters raw OpenOCD Tcl `.cfg` snippet noise (e.g. `if { [info exists CHIPNAME] } {`,
+ * `source [find target/icepick.cfg]`) from device catalog card descriptions.
+ */
+export function cleanFlashDeviceDesc(rawDesc, item = null) {
+  const s = String(rawDesc || "").replace(/\s+/g, " ").trim();
+  if (s && !RAW_CFG_NOISE_RE.test(s) && !RAW_CFG_SNIPPET_RE.test(s)) {
+    return s;
+  }
+  if (item?.src === "jlink") {
+    return [item.vendor, item.core].filter(Boolean).join(" · ");
+  }
+  return "";
+}
+
 /**
  * Strict fail-closed query of serial ports occupied by active Transfer slots.
  * Never swallows errors or malformed responses into `[]` so ROM flashing cannot
@@ -276,7 +302,10 @@ export function createFlashPage({
   let flLogNo = 0;
   let flEsptoolAvailable = null;
   let flLastRunMeta = null;
-  const isEnglish = () => document.documentElement?.dataset?.lang === "en";
+  let flActiveTab = "config";
+  let flWorkbenchMounted = false;
+  const isEnglish = () => typeof document !== "undefined" && document.documentElement?.dataset?.lang === "en";
+  const pick = (zh, enText) => (isEnglish() ? enText : zh);
 
   const FL_TOOLS = {
     openocd: {
@@ -401,7 +430,37 @@ export function createFlashPage({
   let FL_MANUAL = {};
   let flDetectGen = 0;
   let flDetecting = false;
-  let flLastDetectState = "—";
+  let flLastDetectData = null; // null | { kind: "ok", results, scripts, probes } | { kind: "err", message }
+  let flPickGen = 0;
+
+  function flRenderDetectState() {
+    const el = $("fl-tool-state");
+    if (!el) return;
+    if (flDetecting) {
+      el.textContent = pick("检测中…", "Detecting…");
+      return;
+    }
+    if (!flLastDetectData) {
+      el.textContent = "—";
+      return;
+    }
+    if (flLastDetectData.kind === "err") {
+      el.textContent = `${pick("检测失败: ", "Detection failed: ")}${flLastDetectData.message}`;
+      return;
+    }
+    const seg = [];
+    for (const { key, found, info } of flLastDetectData.results || []) {
+      const from = info?.from === "manual"
+        ? pick("手动", "manual")
+        : info?.from === "path"
+          ? "PATH"
+          : pick("自动找到", "auto");
+      seg.push(key + (found ? ` ✓ ${info?.version || ""} (${from})` : ` ✗ ${pick("没找到", "not found")}`));
+    }
+    seg.push(`scripts ${flLastDetectData.scripts ? "✓" : "✗"}`);
+    for (const p of flLastDetectData.probes || []) seg.push(p);
+    el.textContent = seg.join("  ·  ");
+  }
 
   function flSyncEffectiveCfg() {
     const next = {};
@@ -431,7 +490,7 @@ export function createFlashPage({
     flDetectGen += 1;
     if (flDetecting) {
       flDetecting = false;
-      if ($("fl-tool-state")) $("fl-tool-state").textContent = flLastDetectState || "—";
+      flRenderDetectState();
     }
     if (trimmed) {
       FL_MANUAL[key] = true;
@@ -477,7 +536,7 @@ export function createFlashPage({
       FL_AUTO_CFG = {};
       FL_MANUAL_CFG = {};
       for (const k of FL_CFG_KEYS) FL_MANUAL_CFG[k] = "";
-      flLastDetectState = "—";
+      flLastDetectData = null;
       flManualSave();
       flManualCfgSave();
     } else {
@@ -485,7 +544,7 @@ export function createFlashPage({
     }
     const overridesSnap = { ...FL_MANUAL_CFG };
     flDetecting = true;
-    $("fl-tool-state").textContent = en("检测中…");
+    flRenderDetectState();
     try {
       flBootSet(30, en("检测烧录器…"));
       const r = await invoke("flash_tools", { overrides: overridesSnap });
@@ -503,12 +562,7 @@ export function createFlashPage({
       for (const [key, id] of FL_TOOL_INPUT_MAP) {
         $(id).value = FL_CFG[key] || "";
       }
-      const seg = [];
-      for (const { key, found, info } of reconciled.results) {
-        const from = info.from === "manual" ? en("手动") : info.from === "path" ? "PATH" : en("自动找到");
-        seg.push(key + (found ? " ✓ " + (info.version || "") + " (" + from + ")" : " ✗ " + en("没找到")));
-      }
-      seg.push("scripts" + (reconciled.scripts ? " ✓" : " ✗"));
+      const probes = [];
       flBootSet(40, en("枚举探针…"));
       try {
         const [ports, cmsis] = await Promise.all([
@@ -517,25 +571,30 @@ export function createFlashPage({
         ]);
         if (detectGen !== flDetectGen) return;
         const das = (ports || []).find((p) => /Infineon DAS JDS/i.test(`${p.friendly || ""} ${p.description || ""}`));
-        seg.push(das ? `DAS ✓ ${das.port_name}` : "DAS ✗");
+        probes.push(das ? `DAS ✓ ${das.port_name}` : "DAS ✗");
         const jlink = (ports || []).find((p) => /J-?Link/i.test(`${p.friendly || ""} ${p.description || ""}`));
-        seg.push(jlink ? `J-Link probe ✓ ${jlink.port_name}` : "J-Link probe ✗");
-        seg.push(cmsis ? `CMSIS-DAP ✓ ${cmsis}` : "CMSIS-DAP ✗");
+        probes.push(jlink ? `J-Link probe ✓ ${jlink.port_name}` : "J-Link probe ✗");
+        probes.push(cmsis ? `CMSIS-DAP ✓ ${cmsis}` : "CMSIS-DAP ✗");
       } catch (_) {
         if (detectGen !== flDetectGen) return;
-        seg.push("DAS ✗");
+        probes.push("DAS ✗");
       }
       flDetecting = false;
       flManualCfgSave();
       flManualSave();
-      flLastDetectState = seg.join("  ·  ");
-      $("fl-tool-state").textContent = flLastDetectState;
+      flLastDetectData = {
+        kind: "ok",
+        results: reconciled.results || [],
+        scripts: Boolean(reconciled.scripts),
+        probes,
+      };
+      flRenderDetectState();
       flashSync();
     } catch (e) {
       if (detectGen !== flDetectGen) return;
       flDetecting = false;
-      flLastDetectState = en("检测失败: ") + e;
-      $("fl-tool-state").textContent = flLastDetectState;
+      flLastDetectData = { kind: "err", message: String(e) };
+      flRenderDetectState();
     }
   }
 
@@ -644,50 +703,64 @@ export function createFlashPage({
     let shown = 0;
     for (const x of FL_DEVS) {
       if (src === "jlink" ? x.src !== "jlink" : (src !== "all" && !(x.src === "openocd" && x.group === src))) continue;
-      if (kw && !(x.name.toLowerCase().includes(kw) || (x.desc || "").toLowerCase().includes(kw))) continue;
+      const cleanDesc = cleanFlashDeviceDesc(x.desc, x);
+      if (kw && !(x.name.toLowerCase().includes(kw) || cleanDesc.toLowerCase().includes(kw) || (x.desc || "").toLowerCase().includes(kw))) continue;
       if (shown++ >= 600) break;
       const b = document.createElement("button");
+      b.type = "button";
       b.className = "devitem";
-      b.title = x.desc || x.path || "";
+      b.title = cleanDesc || x.name;
       const n = document.createElement("span"); n.className = "dn"; n.textContent = x.name;
-      const d = document.createElement("span"); d.className = "dd"; d.textContent = x.desc || (x.path || "");
+      const d = document.createElement("span"); d.className = "dd"; d.textContent = cleanDesc;
       const g = document.createElement("span"); g.className = "badge" + (x.src === "jlink" ? " jlink" : " openocd"); g.textContent = flBadge(x);
-      b.appendChild(n); b.appendChild(d); b.appendChild(g);
+      b.appendChild(n);
+      if (cleanDesc) b.appendChild(d);
+      b.appendChild(g);
       b.onclick = () => flPickDev(x);
       frag.appendChild(b);
     }
     box.appendChild(frag);
-    if (!shown) box.innerHTML = '<p class="hint">没匹配的型号（换个来源或关键字试试）。</p>';
+    if ($("fl-tab-dev-badge")) $("fl-tab-dev-badge").textContent = FL_DEVS.length ? String(FL_DEVS.length) : "";
+    if (!shown) box.innerHTML = `<p class="hint">${pick("没匹配的型号（换个来源或关键字试试）。", "No matching devices. Try another source or keyword.")}</p>`;
   }
 
   async function flPickDev(x) {
+    const pickGen = ++flPickGen;
     $("fl-dev-pick").textContent = x.src === "jlink" ? `J-Link · ${x.name}` : `${x.group} · ${x.name}`;
     if (x.src === "jlink") {
       $("fl-tool").value = "jlink";
       $("fl-target").value = x.name;
       flashSync();
+      flSwitchTab("config");
       return toast(`J-Link 器件 = ${x.name}`);
     }
     if (x.group === "target") {
       $("fl-target").value = x.name;
       flashSync();
+      flSwitchTab("config");
       return toast(`目标芯片 = ${x.name}`);
     }
     if (x.group === "interface") {
       $("fl-adapter").value = x.name;
       flashSync();
+      flSwitchTab("config");
       return toast(`适配器 = ${x.name}`);
     }
     try {
       const txt = await invoke("flash_cfg_text", { path: x.path });
+      if (pickGen !== flPickGen) return;
       const t = txt.match(/target\/([\w.\-]+)\.cfg/);
       const i = txt.match(/interface\/([\w.\-]+)\.cfg/);
       const got = [];
       if (t) { $("fl-target").value = t[1]; got.push(`芯片 ${t[1]}`); }
       if (i && Array.from($("fl-adapter").options).some((o) => o.value === i[1])) { $("fl-adapter").value = i[1]; got.push(`适配器 ${i[1]}`); }
       flashSync();
+      flSwitchTab("config");
       toast(got.length ? `开发板 ${x.name}: 已选 ${got.join(" / ")}` : `开发板 ${x.name} 里没写 target/interface，芯片得手选`);
-    } catch (e) { toast("读板级 cfg 失败: " + e); }
+    } catch (e) {
+      if (pickGen !== flPickGen) return;
+      toast("读板级 cfg 失败: " + e);
+    }
   }
 
   function flashSync() {
@@ -742,6 +815,14 @@ export function createFlashPage({
       preview = `${en("配置未完成")}: ${e.message || e}`;
     }
     $("fl-cmd").textContent = preview;
+    const pill = $("fl-armed-pill");
+    if (pill) {
+      const toolLabel = $("fl-tool")?.selectedOptions?.[0]?.textContent?.split("（")[0]?.trim() || o.tool;
+      const targetPart = ui.probe ? o.target : (ui.serialRom ? (o.port || "COM?") : (ui.dfu ? o.dfuPort : o.netHost));
+      const filePart = o.file ? o.file.replace(/^.*[\\/]/, "") : "";
+      pill.textContent = [toolLabel, targetPart, filePart].filter(Boolean).join(" · ");
+      pill.title = pill.textContent;
+    }
   }
 
   function flashLog(text) {
@@ -755,6 +836,175 @@ export function createFlashPage({
     applyLogNoWidth(el, flLogNo);
     el.insertAdjacentHTML("beforeend", html);
     el.scrollTop = el.scrollHeight;
+    if ($("fl-tab-log-badge")) $("fl-tab-log-badge").textContent = flLogNo > 0 ? String(flLogNo) : "";
+  }
+
+  function flSwitchTab(tabId) {
+    if (!flWorkbenchMounted) return;
+    const nextTab = tabId || "config";
+    if (nextTab !== flActiveTab) flPickGen += 1;
+    flActiveTab = nextTab;
+    const work = document.querySelector('.workpane[data-work="flash"]');
+    if (!work) return;
+    for (const btn of work.querySelectorAll(".fl-tab")) {
+      btn.setAttribute("aria-selected", String(btn.dataset.flTab === flActiveTab));
+    }
+    for (const panel of work.querySelectorAll(".fl-tabpanel")) {
+      panel.hidden = panel.dataset.flPanel !== flActiveTab;
+    }
+  }
+
+  function flSyncTabLabels() {
+    if (!flWorkbenchMounted) return;
+    const labels = {
+      config: pick("烧录配置", "Flash Config"),
+      devices: pick("器件库", "Device Catalog"),
+      log: pick("烧录日志", "Flash Log"),
+    };
+    const work = document.querySelector('.workpane[data-work="flash"]');
+    if (!work) return;
+    for (const btn of work.querySelectorAll(".fl-tab")) {
+      const sp = btn.querySelector(".fl-tab-label");
+      if (sp && labels[btn.dataset.flTab]) sp.textContent = labels[btn.dataset.flTab];
+    }
+    if ($("fl-dev-goto")) $("fl-dev-goto").textContent = pick("选择器件…", "Browse Catalog…");
+    const expandBtn = work.querySelector('[data-expand="flash"]');
+    if (expandBtn) expandBtn.textContent = pick("完整配置", "Full config");
+    flRenderDetectState();
+  }
+
+  function mountFlashWorkbench() {
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return;
+    const work = document.querySelector('.workpane[data-work="flash"]');
+    const param = document.querySelector('.parampane[data-param="flash"]');
+    if (!work || !param || work.dataset.v5FlashMounted === "1") return;
+    work.dataset.v5FlashMounted = "1";
+    flWorkbenchMounted = true;
+
+    const mk = (tag, cls, text) => {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = text;
+      return n;
+    };
+
+    const tabbar = mk("div", "fl-tabbar");
+    tabbar.id = "fl-tabbar";
+    tabbar.setAttribute("role", "tablist");
+    for (const [id, zh, enText, badgeId] of [
+      ["config", "烧录配置", "Flash Config", ""],
+      ["devices", "器件库", "Device Catalog", "fl-tab-dev-badge"],
+      ["log", "烧录日志", "Flash Log", "fl-tab-log-badge"],
+    ]) {
+      const b = mk("button", "fl-tab");
+      b.type = "button";
+      b.setAttribute("role", "tab");
+      b.dataset.flTab = id;
+      b.setAttribute("aria-selected", String(id === "config"));
+      b.appendChild(mk("span", "fl-tab-label", pick(zh, enText)));
+      if (badgeId) {
+        const badge = mk("span", "fl-tab-badge", "");
+        badge.id = badgeId;
+        b.appendChild(badge);
+      }
+      b.onclick = () => flSwitchTab(id);
+      tabbar.appendChild(b);
+    }
+    const pill = mk("span", "fl-armed-pill", "");
+    pill.id = "fl-armed-pill";
+    tabbar.appendChild(pill);
+    const rawExpandBtn = param.querySelector('[data-expand="flash"]');
+    const toolsBox = $("fl-tools-box");
+    if (rawExpandBtn) {
+      // Clone to cleanly clear main.js legacy onclick that assumed closest('.parampane')
+      const expandBtn = rawExpandBtn.cloneNode(true);
+      rawExpandBtn.remove();
+      const syncExpandAria = () => {
+        expandBtn.setAttribute("aria-expanded", String(Boolean(toolsBox?.open)));
+      };
+      expandBtn.onclick = () => {
+        flSwitchTab("config");
+        if (toolsBox) {
+          toolsBox.open = !toolsBox.open;
+          syncExpandAria();
+        }
+      };
+      if (toolsBox) toolsBox.addEventListener("toggle", syncExpandAria);
+      syncExpandAria();
+      tabbar.appendChild(expandBtn);
+    }
+
+    // Panel 1: Flash Config (re-homing all controls from the removed right sidebar into clean 2-col cards)
+    const pCfg = mk("section", "fl-tabpanel");
+    pCfg.id = "fl-panel-config";
+    pCfg.dataset.flPanel = "config";
+    const grid = mk("div", "fl-cfg-grid");
+    const progCard = mk("div", "fl-card");
+    const fwCard = mk("div", "fl-card");
+    const footer = mk("div", "fl-cfg-footer");
+
+    const cmdDetails = $("fl-cmd")?.closest("details.adv");
+    const probeDetails = param.querySelector("details.adv.fl-probe-only");
+    const moveInto = (parent, el) => { if (el) parent.appendChild(el); };
+
+    const cardTitles = [...param.querySelectorAll(":scope > .cardtitle")];
+    moveInto(progCard, cardTitles[0]);
+    moveInto(progCard, $("fl-tool")?.closest(".field"));
+    moveInto(progCard, $("fl-route-hint"));
+    moveInto(progCard, $("fl-netudp-row"));
+    moveInto(progCard, $("fl-rom-serial-row"));
+    moveInto(progCard, $("fl-rom-dfu-row"));
+    moveInto(progCard, $("fl-rom-dfu-note"));
+    moveInto(progCard, $("fl-rom-boot-guide"));
+    moveInto(progCard, $("fl-target")?.closest(".field"));
+    moveInto(progCard, $("fl-dev-goto")?.closest(".field"));
+    moveInto(progCard, probeDetails);
+
+    moveInto(fwCard, cardTitles[1]);
+    moveInto(fwCard, $("fl-fw")?.closest(".field"));
+    moveInto(fwCard, $("fl-path")?.closest(".field"));
+    moveInto(fwCard, $("fl-fw-hint"));
+    moveInto(fwCard, $("fl-file-addr-row"));
+    const actionsBar = mk("div", "fl-actions-bar");
+    moveInto(actionsBar, $("fl-do"));
+    moveInto(actionsBar, $("fl-verify"));
+    moveInto(actionsBar, $("fl-reset"));
+    moveInto(actionsBar, $("fl-erase"));
+    fwCard.appendChild(actionsBar);
+
+    grid.append(progCard, fwCard);
+    moveInto(footer, toolsBox);
+    moveInto(footer, cmdDetails);
+    pCfg.append(grid, footer);
+
+    // Panel 2: Device Catalog (streamlined single-row toolbar + clean card grid)
+    const pDev = mk("section", "fl-tabpanel");
+    pDev.id = "fl-panel-devices";
+    pDev.dataset.flPanel = "devices";
+    pDev.hidden = true;
+    const origBar = $("fl-dev-filter")?.closest(".trow");
+    const devBar = mk("div", "fl-dev-toolbar");
+    moveInto(devBar, $("fl-dev-filter"));
+    moveInto(devBar, $("fl-src"));
+    moveInto(devBar, $("fl-dev-src"));
+    moveInto(devBar, $("fl-dev-reload"));
+    if (origBar) origBar.remove();
+    pDev.append(devBar);
+    moveInto(pDev, $("fl-dev-list"));
+
+    // Panel 3: Flash Log (full-height terminal view)
+    const pLog = mk("section", "fl-tabpanel");
+    pLog.id = "fl-panel-log";
+    pLog.dataset.flPanel = "log";
+    pLog.hidden = true;
+    moveInto(pLog, $("fl-logbox"));
+
+    const bootBar = $("fl-boot");
+    work.prepend(tabbar);
+    if (bootBar) tabbar.after(bootBar);
+    work.append(pCfg, pDev, pLog);
+    flSyncTabLabels();
+    flSwitchTab("config");
   }
 
   function flBootShow(text) {
@@ -910,6 +1160,7 @@ export function createFlashPage({
           confirm: agConfirm,
           en,
           runFlash: async (prepared, frozen) => {
+            flSwitchTab("log");
             flashLog(`\n===== ${frozen.action} (${frozen.tool}) =====\n`);
             $("fl-log").classList.remove("err");
             flLastRunMeta = { tool: frozen.tool, action: frozen.action };
@@ -925,6 +1176,7 @@ export function createFlashPage({
       return;
     }
     if ((action === "flash" || action === "verify") && !o.file) return toast("先选固件文件");
+    flSwitchTab("log");
     flashLog(`\n===== ${action} =====\n`);
     $("fl-log").classList.remove("err");
     try {
@@ -1003,12 +1255,13 @@ export function createFlashPage({
     try { await navigator.clipboard.writeText($("fl-path").value); toast(en("已复制路径"), false); }
     catch (e) { toast(String(e), true); }
   };
-  const on = () => flashSync();
+  const on = () => { flPickGen += 1; flashSync(); };
   ["fl-tool", "fl-adapter", "fl-swd-iface", "fl-speed", "fl-target", "fl-probe", "fl-path", "fl-addr", "fl-extra", "fl-rom-port", "fl-rom-baud", "fl-rom-dfu-port", "fl-rom-parity", "fl-netudp-host", "fl-netudp-port", "fl-netudp-iface"].forEach((id) => {
     const el = $(id);
     if (el) { el.onchange = on; el.oninput = on; }
   });
   if ($("fl-tool")) $("fl-tool").onchange = () => {
+    flPickGen += 1;
     const tool = $("fl-tool").value;
     const addr = $("fl-addr").value.trim();
     if (tool === "esprom" && (!addr || addr === "0x08000000")) $("fl-addr").value = "0x0";
@@ -1067,8 +1320,16 @@ export function createFlashPage({
     try { await flLoadDevs(false); }
     finally { flBootHide(); }
   };
-  $("fl-log-clear").onclick = () => { $("fl-log").innerHTML = ""; flLogNo = 0; };
-  $("fl-dev-goto").onclick = () => { $("fl-dev-filter").focus(); $("fl-dev-filter").select(); };
+  $("fl-log-clear").onclick = () => {
+    $("fl-log").innerHTML = "";
+    flLogNo = 0;
+    if ($("fl-tab-log-badge")) $("fl-tab-log-badge").textContent = "";
+  };
+  $("fl-dev-goto").onclick = () => {
+    flSwitchTab("devices");
+    $("fl-dev-filter")?.focus();
+    $("fl-dev-filter")?.select();
+  };
   const browseTool = (btnId, inputId, cfgKey, dir) => {
     $(btnId).onclick = async () => {
       try {
@@ -1104,16 +1365,31 @@ export function createFlashPage({
   if ($("fl-extra")) $("fl-extra").oninput = () => { flCfgSave(); flashSync(); };
   $("fl-tool-detect").onclick = () => flDetectTools(false);
   $("fl-tool-clear").onclick = () => flDetectTools(true);
+  mountFlashWorkbench();
   flCfgLoad();
   flashSync();
+  if (typeof MutationObserver !== "undefined" && typeof document !== "undefined" && document.documentElement) {
+    const flRootObs = new MutationObserver(() => {
+      if (document.documentElement.dataset.tab && document.documentElement.dataset.tab !== "flash") {
+        flPickGen += 1;
+      }
+      flSyncTabLabels();
+      flashSync();
+    });
+    flRootObs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-lang", "data-tab"] });
+  }
 
   return {
     onShow() {
+      flPickGen += 1;
       void ensureListeners().catch(() => {});
+      flSyncTabLabels();
       flashSync();
       flashBootstrap();
     },
     sync: flashSync,
+    switchTab: flSwitchTab,
+    pickDevice: flPickDev,
     ensureListeners,
   };
 }

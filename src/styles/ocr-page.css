@@ -1,0 +1,167 @@
+/* Lazy-loaded styles for REQ-20 OCR minimalist workspace (zero initial bundle impact). */
+
+/* 1. Eliminate heavy right sidebar so image + recognized text use full width */
+:is(html[data-tab="ocr"], html:has(.workpane[data-work="ocr"]:not([hidden]))) .split {
+  grid-template-columns: var(--nav-track) 0px minmax(0, 1fr);
+}
+:is(html[data-tab="ocr"], html:has(.workpane[data-work="ocr"]:not([hidden]))) :is(.split > .params, #gutter-r) {
+  display: none !important;
+}
+
+.workpane[data-work="ocr"] {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  --ocr-card: var(--surface-1);
+  --ocr-well: var(--surface-0);
+}
+:root:is([data-glass="1"], [data-scene]:not([data-scene="off"])) .workpane[data-work="ocr"] {
+  --ocr-card: var(--glass-surface-card, color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent));
+  --ocr-well: var(--glass-surface-content, color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent));
+}
+
+.workpane[data-work="ocr"] #ocr-page,
+.workpane[data-work="ocr"] .ocr-root {
+  flex: 1 1 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow: hidden;
+}
+
+/* 2. Minimalist responsive action bar (core actions always visible & clickable without horizontal scroll) */
+.workpane[data-work="ocr"] .ocr-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 5px 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--ocr-card);
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  overflow: visible;
+}
+.workpane[data-work="ocr"] .ocr-toolbar > * {
+  flex: 0 1 auto;
+  white-space: nowrap;
+}
+.workpane[data-work="ocr"] .ocr-toolbar .btn.small {
+  height: 27px;
+  min-height: 27px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+.workpane[data-work="ocr"] .ocr-toolbar-spacer {
+  flex: 1 1 0;
+  min-width: 0;
+}
+@container app (max-width: 780px) {
+  .workpane[data-work="ocr"] .ocr-toolbar-spacer {
+    display: none;
+  }
+}
+.workpane[data-work="ocr"] .ocr-lang {
+  width: auto !important;
+  min-width: 70px;
+  max-width: 108px;
+  flex: 0 0 auto;
+  height: 27px;
+  min-height: 27px;
+  padding: 0 22px 0 8px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+
+/* 3. Clean 2-column workspace (image dropzone + editable text) */
+.workpane[data-work="ocr"] .ocr-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px;
+}
+@container app (max-width: 720px) {
+  .workpane[data-work="ocr"] .ocr-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+
+.workpane[data-work="ocr"] .ocr-drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  min-width: 0;
+  min-height: 96px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1.5px dashed var(--surface-line);
+  background: var(--ocr-well);
+  overflow: hidden;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.workpane[data-work="ocr"] .ocr-drop:hover,
+.workpane[data-work="ocr"] .ocr-drop:focus-visible {
+  border-color: hsl(var(--primary) / 0.65);
+  outline: none;
+}
+.workpane[data-work="ocr"] .ocr-preview {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  border-radius: 8px;
+}
+.workpane[data-work="ocr"] .ocr-hint {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: hsl(var(--muted-foreground));
+  text-align: center;
+  max-width: 30ch;
+  user-select: none;
+}
+
+.workpane[data-work="ocr"] .ocr-result {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 96px;
+  border-radius: 12px;
+  border: 1px solid var(--surface-line);
+  background: var(--ocr-card);
+  overflow: hidden;
+}
+.workpane[data-work="ocr"] .ocr-text {
+  flex: 1 1 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 14px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: hsl(var(--foreground));
+  resize: none;
+  outline: none;
+}
+
+/* 4. Slim status footer */
+.workpane[data-work="ocr"] .ocr-status {
+  flex: 0 0 auto;
+  min-height: 20px;
+  padding: 0 4px;
+  font-size: 11.5px;
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

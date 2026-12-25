@@ -1,0 +1,408 @@
+/* Lazy-loaded styles for REQ-14 Scope page (zero initial bundle impact). */
+
+/* 1. Replace heavy right sidebar with bottom collapsible tabbed dock */
+:is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split {
+  grid-template-columns: var(--nav-track) 0px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+:is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split > .nav {
+  grid-column: 1;
+  grid-row: 1 / -1;
+}
+:is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split > #gutter-l {
+  grid-column: 2;
+  grid-row: 1 / -1;
+}
+:is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split > .work {
+  grid-column: 3;
+  grid-row: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+:is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split > #gutter-r {
+  display: none !important;
+}
+:is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split > .params {
+  grid-column: 3;
+  grid-row: 2;
+  padding: 0;
+  overflow: hidden;
+  max-height: min(36cqh, 236px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line-soft);
+}
+:is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))).noparam .split {
+  grid-template-rows: minmax(0, 1fr);
+}
+@container app (max-width: 980px) {
+  :is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split > .nav,
+  :is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split > #gutter-l {
+    grid-row: 1;
+  }
+  :is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split > .params {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    max-height: min(34cqh, 176px);
+  }
+}
+@container app (max-height: 680px) {
+  :is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))) .split > .params {
+    max-height: min(32cqh, 160px);
+  }
+}
+
+/* 2. Streamlined full-width Scope workspace */
+.workpane[data-work="scope"] {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 6px;
+  overflow: hidden;
+  --sc-card: var(--surface-1);
+  --sc-well: var(--surface-0);
+}
+:root:is([data-glass="1"], [data-scene]:not([data-scene="off"])) .workpane[data-work="scope"],
+:root:is([data-glass="1"], [data-scene]:not([data-scene="off"])) .parampane[data-param="scope"] {
+  --sc-card: var(--glass-surface-card, color-mix(in srgb, var(--surface-2) var(--glass-card, 64%), transparent));
+  --sc-well: var(--glass-surface-content, color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent));
+}
+
+.workpane[data-work="scope"] .scopetoolbar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--sc-card);
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.workpane[data-work="scope"] .scopetoolbar::-webkit-scrollbar {
+  display: none;
+}
+.workpane[data-work="scope"] .scopetoolbar > * {
+  flex: 0 0 auto;
+}
+.workpane[data-work="scope"] .scopetoolbar > .grow {
+  flex: 1 1 8px;
+  min-width: 4px;
+}
+.workpane[data-work="scope"] .scopeidentity {
+  display: none !important;
+}
+.sc-conn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.sc-conn-group #sc-host {
+  width: 122px;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 12px;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+.sc-conn-group #sc-port {
+  width: 58px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+.sc-conn-group #sc-open,
+.sc-conn-group #sc-close {
+  height: 26px;
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sc-conn-group #sc-state {
+  max-width: 11rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+}
+.workpane[data-work="scope"] .scopetoolbar #sc-model {
+  display: inline-flex;
+  align-items: center;
+  max-width: 10rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+}
+.workpane[data-work="scope"] .scopetoolbar #sc-model:empty {
+  display: none;
+}
+
+.workpane[data-work="scope"] .scopestage {
+  flex: 1 1 0;
+  min-height: 80px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.workpane[data-work="scope"] .scopestagehead {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+}
+.workpane[data-work="scope"] .scopeplotwrap {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+/* 3. Bottom Collapsible Tabbed Dock */
+.parampane[data-param="scope"] {
+  display: flex !important;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  gap: 0;
+  padding: 0;
+  --sc-card: var(--surface-1);
+  --sc-well: var(--surface-0);
+}
+.parampane[data-param="scope"][hidden] {
+  display: none !important;
+}
+.sc-dock-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--surface-line-soft);
+  background: var(--sc-card);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: 0 0 auto;
+}
+.sc-dock-bar::-webkit-scrollbar {
+  display: none;
+}
+.parampane[data-param="scope"].sc-dock-collapsed .sc-dock-bar {
+  border-bottom: 0;
+}
+.sc-dock-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: hsl(var(--foreground) / 0.8);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.sc-dock-tab:hover {
+  background: var(--surface-2);
+  color: hsl(var(--foreground));
+}
+.sc-dock-tab[aria-selected="true"] {
+  background: color-mix(in srgb, hsl(var(--primary)) 14%, var(--surface-2));
+  border-color: hsl(var(--primary) / 0.55);
+  color: hsl(var(--foreground));
+  font-weight: 600;
+}
+.sc-dock-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: hsl(var(--foreground) / 0.85);
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+}
+.sc-dock-bar > .grow {
+  flex: 1 1 6px;
+  min-width: 4px;
+}
+.sc-dock-bar > details.sc-quick-meas {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+}
+.sc-dock-bar > details.sc-quick-meas > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 0 6px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--sc-well);
+  font-size: 11.5px;
+  list-style: none;
+  white-space: nowrap;
+}
+.sc-dock-bar > details.sc-quick-meas > summary::-webkit-details-marker,
+.sc-dock-bar > details.sc-quick-meas > summary::before {
+  display: none;
+}
+.sc-dock-bar > details.sc-quick-meas .cardacts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+}
+.sc-dock-toggle {
+  flex: 0 0 auto;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.sc-dock-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px;
+  background: var(--sc-well);
+}
+.sc-dock-body[hidden] {
+  display: none !important;
+}
+.sc-dock-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+.sc-dock-panel[hidden] {
+  display: none !important;
+}
+
+/* Panel: Channels horizontal grid */
+.parampane[data-param="scope"] #sc-channels {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(228px, 1fr));
+  gap: 8px;
+}
+.parampane[data-param="scope"] #sc-channels > .hint {
+  grid-column: 1 / -1;
+  margin: 4px 0;
+}
+
+/* Panel: Timebase & Trigger compact inline strip */
+.sc-trig-grid {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.sc-trig-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sc-trig-item .lb {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.sc-trig-item #sc-trig-lev {
+  width: 78px;
+}
+
+/* Panel: Measure & Instrument Info 2-column */
+.sc-meas-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+}
+@container app (max-width: 760px) {
+  .sc-meas-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.sc-meas-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--sc-card);
+  min-width: 0;
+}
+.sc-meas-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.sc-meas-head > b {
+  font-size: 12px;
+  font-weight: 600;
+}
+.sc-meas-head > .grow {
+  flex: 1 1 auto;
+}
+.parampane[data-param="scope"] #sc-meas-out {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 3px 10px;
+}
+
+/* Panel: SCPI Console horizontal split */
+.sc-scpi-grid {
+  display: grid;
+  grid-template-columns: minmax(210px, 1fr) minmax(0, 1.8fr);
+  gap: 8px;
+  align-items: stretch;
+}
+@container app (max-width: 720px) {
+  .sc-scpi-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.sc-scpi-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sc-scpi-form #sc-cmd {
+  min-height: 62px;
+  resize: vertical;
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 12px;
+}
+.parampane[data-param="scope"] #sc-log {
+  min-height: 82px;
+  max-height: 150px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--surface-line-soft);
+  background: var(--sc-card);
+  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}

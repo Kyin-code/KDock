@@ -3,8 +3,106 @@
  * lazy-loaded on first visit to the Capture page or when Agent invokes `capture_save`.
  */
 
+if (typeof document !== "undefined" && document.head && !document.head.querySelector('link[data-kdock-style="capture-page"]')) {
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.setAttribute("data-kdock-style", "capture-page");
+  link.href = new URL("./styles/capture-page.css", import.meta.url).href;
+  document.head.appendChild(link);
+}
+
 const CAP_SRC_LABEL = { desktop: "本机桌面", vnc: "VNC", rtsp: "RTSP", rtmp: "RTMP", h264: "H.264" };
 const CAP_SRC_BACKEND = { desktop: "desktop", vnc: "rs", rtsp: "rs", rtmp: "rs", h264: "rs" };
+const CAP_HISTORY_MODES = new Set(["vnc", "rtsp", "rtmp", "h264", "ffmpeg"]);
+const CAP_DEFAULT_PORT = { vnc: 5900, rtsp: 554, rtmp: 1935 };
+
+export function sanitizeHistoryAlias(raw) {
+  const text = String(raw ?? "").trim();
+  if (!text) return "";
+  // Reject any alias containing URL/credential syntax or disallowed punctuation as a whole
+  // so no partial password/token fragments can ever be persisted.
+  if (/[^\p{L}\p{N} _\-.()（）]/u.test(text)) return "";
+  return [...text].slice(0, 64).join("").trim();
+}
+
+function normalizeBareHost(raw) {
+  const host = String(raw ?? "").trim();
+  if (!host || /[\s/@?#\\]/.test(host)) return "";
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  if (!bare) return "";
+  // IPv6 literal (contains colons, only hex/colon/dot)
+  if (bare.includes(":")) {
+    if (!/^[0-9a-fA-F:.]+$/.test(bare)) return "";
+    return bare.toLowerCase();
+  }
+  // IPv4 literal
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(bare)) {
+    const parts = bare.split(".").map(Number);
+    if (parts.every((n) => n >= 0 && n <= 255)) return parts.join(".");
+    return "";
+  }
+  // DNS hostname matching src-tauri/src/remote_screen/history.rs
+  if (bare.length > 253) return "";
+  const labels = bare.split(".");
+  for (const part of labels) {
+    if (!part || part.length > 63 || part.startsWith("-") || part.endsWith("-")) return "";
+    if (!/^[A-Za-z0-9-]+$/.test(part)) return "";
+  }
+  return bare.toLowerCase();
+}
+
+/**
+ * Extract a sanitized, credential-free `{ host, port, mode, alias }` target matching
+ * `src-tauri/src/remote_screen/history.rs` (`#[serde(deny_unknown_fields)]`).
+ * Never persists URL paths, queries, passwords, or local file paths.
+ */
+export function extractRemoteHistoryTarget(src, fields = {}) {
+  const mode = String(src ?? "").trim().toLowerCase();
+  if (!CAP_HISTORY_MODES.has(mode)) return null;
+  const alias = sanitizeHistoryAlias(fields.alias || "");
+  if (mode === "vnc") {
+    const host = normalizeBareHost(fields.host);
+    const portNum = Number(String(fields.port ?? "").trim());
+    if (!host || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) return null;
+    return { host, port: portNum, mode: "vnc", alias };
+  }
+  const rawUrl = String(fields.url ?? "").trim();
+  if (!rawUrl || !/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(rawUrl)) return null;
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch (_) {
+    return null;
+  }
+  const proto = parsed.protocol.replace(/:$/, "").toLowerCase();
+  // Only persist schemes that round-trip losslessly in the 4-field history target;
+  // skip TLS/non-lossless schemes (rtsps, rtmps, https, wss, etc.) to forbid silent plaintext downgrade.
+  const expectedProto = mode === "rtsp" ? "rtsp" : mode === "rtmp" ? "rtmp" : "tcp";
+  if (proto !== expectedProto) {
+    return null;
+  }
+  const host = normalizeBareHost(parsed.hostname);
+  const rawPort = parsed.port ? Number(parsed.port) : (CAP_DEFAULT_PORT[mode] || 0);
+  if (!host || !Number.isInteger(rawPort) || rawPort < 1 || rawPort > 65535) return null;
+  return { host, port: rawPort, mode, alias };
+}
+
+export function formatHistoryEndpoint(target) {
+  if (!target?.host || !target?.port) return "";
+  const host = target.host.includes(":") && !target.host.startsWith("[")
+    ? `[${target.host}]`
+    : target.host;
+  return `${host}:${target.port}`;
+}
+
+export function buildUrlFromHistoryTarget(target) {
+  const ep = formatHistoryEndpoint(target);
+  if (!ep) return "";
+  if (target.mode === "rtsp") return `rtsp://${ep}/`;
+  if (target.mode === "rtmp") return `rtmp://${ep}/`;
+  if (target.mode === "h264" || target.mode === "ffmpeg") return `tcp://${ep}`;
+  return ep;
+}
 
 export function vncEndpoint(host, port, allowControl = false) {
   const name = String(host ?? "").trim();
@@ -48,6 +146,10 @@ export function createCapturePage({
   const tr = (zh, eng) => document.documentElement.dataset.lang === "en" ? eng : zh;
   let listenersReady = false;
   let listenerPromise = null;
+  let historyUiMounted = false;
+  let historyEntries = [];
+  let renderHistoryList = () => {};
+  let syncCaptureLabels = () => {};
 
   function capSrcName() { return activeSource || $("cap-src").value; }
 
@@ -214,6 +316,8 @@ export function createCapturePage({
     }
     if ($("cap-shot")) $("cap-shot").disabled = !capRunning || busy();
     if ($("cap-stop")) $("cap-stop").disabled = capStopping || capStarting || saving || (!capRunning && !temporary);
+    if ($("cap-hist-alias")) $("cap-hist-alias").disabled = fixed;
+    if (historyUiMounted) renderHistoryList();
   }
 
   function clearSession() {
@@ -320,7 +424,304 @@ export function createCapturePage({
   }
 
   const view = $("cap-view");
-  view.innerHTML = '<div class="placeholder">点右边【开始】后这里显示屏幕画面</div>';
+  view.innerHTML = `<div class="placeholder">${tr("点击上方「开始」查看本机画面或连接远端", "Click Start above to view screen or connect remote")}</div>`;
+
+  async function refreshHistory() {
+    if (!historyUiMounted) return;
+    try {
+      const list = await invoke("rs_history_list");
+      historyEntries = Array.isArray(list) ? list : [];
+      renderHistoryList();
+    } catch (_) {}
+  }
+
+  async function saveCurrentHistory(src, remoteArgs) {
+    if (!historyUiMounted) return;
+    const target = extractRemoteHistoryTarget(src, {
+      host: remoteArgs?.host,
+      port: remoteArgs?.port,
+      url: remoteArgs?.url,
+      alias: $("cap-hist-alias")?.value || "",
+    });
+    if (!target) return;
+    try {
+      const list = await invoke("rs_history_save", { target });
+      if (Array.isArray(list)) {
+        historyEntries = list;
+        renderHistoryList();
+      }
+    } catch (_) {}
+  }
+
+  function applyHistoryEntry(entry) {
+    const t = entry?.target;
+    if (!t || busy() || capRunning) return false;
+    const mode = CAP_SRC_BACKEND[t.mode] ? t.mode : "h264";
+    $("cap-src").value = mode;
+    capSetSrc(mode);
+    if (mode === "vnc") {
+      if ($("cap-vnc-host")) $("cap-vnc-host").value = t.host;
+      if ($("cap-vnc-port")) $("cap-vnc-port").value = String(t.port);
+      if ($("cap-vnc-pass")) $("cap-vnc-pass").value = "";
+    } else if (mode === "rtsp") {
+      if ($("cap-rtsp-url")) $("cap-rtsp-url").value = buildUrlFromHistoryTarget(t);
+    } else if (mode === "rtmp") {
+      if ($("cap-rtmp-url")) $("cap-rtmp-url").value = buildUrlFromHistoryTarget(t);
+    } else {
+      if ($("cap-h264-url")) $("cap-h264-url").value = buildUrlFromHistoryTarget(t);
+    }
+    if ($("cap-hist-alias")) $("cap-hist-alias").value = t.alias || "";
+    return true;
+  }
+
+  function mountCaptureWorkbench() {
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return;
+    const work = document.querySelector('.workpane[data-work="capture"]');
+    const capbar = work?.querySelector(".capbar");
+    const param = document.querySelector('.parampane[data-param="capture"]');
+    if (!work || !capbar || !param || work.dataset.capMounted === "1") return;
+    work.dataset.capMounted = "1";
+    historyUiMounted = true;
+
+    // 1. Preserve hidden metadata spans for compatibility
+    const srMeta = document.createElement("span");
+    srMeta.className = "cap-sr-meta";
+    if ($("cap-src-label")) srMeta.appendChild($("cap-src-label"));
+    if ($("cap-badge")) srMeta.appendChild($("cap-badge"));
+
+    // 2. Build clean inline source inputs moved from right sidebar
+    const srcEl = $("cap-src");
+    const mkInline = (caps, ...els) => {
+      const g = document.createElement("div");
+      g.className = "cap-inline-group";
+      g.dataset.caps = caps;
+      for (const el of els) if (el) g.appendChild(el);
+      return g;
+    };
+    const grpDesktop = mkInline("desktop", $("cap-mon"), $("cap-reload"));
+    const grpVnc = mkInline("vnc", $("cap-vnc-host"), $("cap-vnc-port"), $("cap-vnc-pass"));
+    const grpRtsp = mkInline("rtsp", $("cap-rtsp-url"), $("cap-rtsp-tr"));
+    const grpRtmp = mkInline("rtmp", $("cap-rtmp-url"));
+    const grpH264 = mkInline("h264", $("cap-h264-url"), $("cap-h264-pick"));
+    const startBtn = $("cap-start");
+    const stopBtn = $("cap-stop");
+    const stateEl = $("cap-state");
+    if (startBtn) startBtn.classList.add("small");
+    if (stopBtn) stopBtn.classList.add("small");
+
+    // 3. History & Video Options toggles
+    const histToggle = document.createElement("button");
+    histToggle.type = "button";
+    histToggle.id = "cap-hist-toggle";
+    histToggle.className = "btn small";
+    histToggle.setAttribute("aria-expanded", "false");
+    const histToggleText = document.createElement("span");
+    const histBadge = document.createElement("span");
+    histBadge.id = "cap-hist-count";
+    histBadge.className = "cap-hist-badge";
+    histToggle.append(histToggleText, histBadge);
+
+    const optsToggle = document.createElement("button");
+    optsToggle.type = "button";
+    optsToggle.id = "cap-opts-toggle";
+    optsToggle.className = "btn small";
+    optsToggle.setAttribute("aria-expanded", "false");
+
+    const ctlWrap = $("cap-ctl-wrap");
+    const fsBtn = $("cap-fs");
+    const shotBtn = $("cap-shot");
+    const grow = document.createElement("span");
+    grow.className = "grow";
+
+    capbar.replaceChildren(
+      srMeta,
+      ...(srcEl ? [srcEl] : []),
+      grpDesktop,
+      grpVnc,
+      grpRtsp,
+      grpRtmp,
+      grpH264,
+      ...(startBtn ? [startBtn] : []),
+      ...(stopBtn ? [stopBtn] : []),
+      ...(stateEl ? [stateEl] : []),
+      grow,
+      ...(ctlWrap ? [ctlWrap] : []),
+      histToggle,
+      optsToggle,
+      ...(shotBtn ? [shotBtn] : []),
+      ...(fsBtn ? [fsBtn] : []),
+    );
+
+    // 4. Collapsible Video Options strip (hidden by default)
+    const optsBar = document.createElement("div");
+    optsBar.id = "cap-opts-bar";
+    optsBar.className = "cap-subbar";
+    optsBar.hidden = true;
+    const optLabels = [];
+    const addOpt = (zh, enText, control, caps = "") => {
+      if (!control) return;
+      const item = document.createElement("div");
+      item.className = "cap-opt-item";
+      if (caps) item.dataset.caps = caps;
+      const lb = document.createElement("label");
+      if (control.id) lb.htmlFor = control.id;
+      optLabels.push({ el: lb, zh, enText });
+      item.append(lb, control);
+      optsBar.appendChild(item);
+    };
+    addOpt("帧率", "FPS", $("cap-fps"));
+    addOpt("画质", "Quality", $("cap-q"));
+    addOpt("缩放", "Scale", $("cap-scale"));
+    addOpt("显示", "Fit", $("cap-mode"), "desktop rtmp h264");
+    addOpt("解码尺寸", "Decode size", $("cap-size"), "rtsp rtmp h264");
+    const optsTip = document.createElement("span");
+    optsTip.className = "cap-subbar-tip";
+    optsBar.appendChild(optsTip);
+
+    // 5. Collapsible SSH-Style Saved Connection History Drawer
+    const histPanel = document.createElement("section");
+    histPanel.id = "cap-hist-bar";
+    histPanel.className = "cap-hist-panel";
+    histPanel.hidden = true;
+    const histHead = document.createElement("div");
+    histHead.className = "cap-hist-head";
+    const histTitle = document.createElement("span");
+    histTitle.className = "cap-hist-title";
+    const aliasInput = document.createElement("input");
+    aliasInput.id = "cap-hist-alias";
+    aliasInput.type = "text";
+    aliasInput.maxLength = 64;
+    const histRefresh = document.createElement("button");
+    histRefresh.type = "button";
+    histRefresh.id = "cap-hist-refresh";
+    histRefresh.className = "btn tiny";
+    const histGrow = document.createElement("span");
+    histGrow.className = "grow";
+    histHead.append(histTitle, aliasInput, histGrow, histRefresh);
+
+    const histList = document.createElement("div");
+    histList.id = "cap-hist-list";
+    histList.className = "cap-hist-list";
+    histPanel.append(histHead, histList);
+
+    work.insertBefore(optsBar, view);
+    work.insertBefore(histPanel, view);
+
+    // Clear legacy parampane so hidden duplicate [data-caps] wrappers don't linger
+    param.replaceChildren();
+
+    histToggle.onclick = () => {
+      histPanel.hidden = !histPanel.hidden;
+      histToggle.setAttribute("aria-expanded", String(!histPanel.hidden));
+      if (!histPanel.hidden) void refreshHistory();
+    };
+    optsToggle.onclick = () => {
+      optsBar.hidden = !optsBar.hidden;
+      optsToggle.setAttribute("aria-expanded", String(!optsBar.hidden));
+    };
+    histRefresh.onclick = () => void refreshHistory();
+
+    renderHistoryList = () => {
+      histBadge.textContent = historyEntries.length ? String(historyEntries.length) : "";
+      histList.replaceChildren();
+      if (!historyEntries.length) {
+        const empty = document.createElement("div");
+        empty.className = "cap-hist-empty";
+        empty.textContent = tr("暂无远端连接历史，成功连接 VNC / RTSP / RTMP 后会自动记录主机与端口（不保存密码）。",
+          "No saved remote targets yet. Successful VNC / RTSP / RTMP sessions record host & port (never passwords).");
+        histList.appendChild(empty);
+        return;
+      }
+      const locked = busy() || capRunning;
+      for (const entry of historyEntries) {
+        const t = entry?.target;
+        if (!t) continue;
+        const card = document.createElement("div");
+        card.className = "cap-hist-card";
+        card.dataset.capHistItem = `${t.mode}:${t.host}:${t.port}`;
+
+        const proto = document.createElement("span");
+        proto.className = "cap-hist-proto";
+        proto.textContent = String(t.mode || "").toUpperCase();
+
+        const info = document.createElement("div");
+        info.className = "cap-hist-info";
+        const name = document.createElement("span");
+        name.className = "cap-hist-name";
+        name.textContent = t.alias || formatHistoryEndpoint(t);
+        const ep = document.createElement("span");
+        ep.className = "cap-hist-ep";
+        ep.textContent = formatHistoryEndpoint(t);
+        info.append(name, ep);
+
+        const acts = document.createElement("div");
+        acts.className = "cap-hist-acts";
+
+        const connBtn = document.createElement("button");
+        connBtn.type = "button";
+        connBtn.className = "btn tiny primary";
+        connBtn.dataset.capHistConnect = "1";
+        connBtn.textContent = tr("连接", "Connect");
+        connBtn.disabled = locked;
+        connBtn.onclick = (ev) => {
+          ev.stopPropagation();
+          if (applyHistoryEntry(entry)) void $("cap-start").onclick();
+        };
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn tiny danger";
+        delBtn.dataset.capHistRemove = "1";
+        delBtn.textContent = "×";
+        delBtn.title = tr("删除记录", "Remove target");
+        delBtn.setAttribute("aria-label", tr("删除记录", "Remove target"));
+        delBtn.onclick = async (ev) => {
+          ev.stopPropagation();
+          try {
+            const next = await invoke("rs_history_remove", { target: t });
+            if (Array.isArray(next)) {
+              historyEntries = next;
+              renderHistoryList();
+            }
+          } catch (err) {
+            toast(String(err));
+          }
+        };
+
+        acts.append(connBtn, delBtn);
+        card.append(proto, info, acts);
+        card.onclick = () => {
+          if (applyHistoryEntry(entry)) {
+            toast(tr("已填入连接信息", "Connection target filled"));
+          }
+        };
+        histList.appendChild(card);
+      }
+    };
+
+    syncCaptureLabels = () => {
+      histToggleText.textContent = tr("历史", "History");
+      optsToggle.textContent = tr("画面参数", "Options");
+      histTitle.textContent = tr("历史连接", "Saved Targets");
+      aliasInput.placeholder = tr("备注名（可选）", "Alias (optional)");
+      histRefresh.textContent = tr("刷新", "Refresh");
+      optsTip.textContent = tr("F11 全屏 · Esc 退出", "F11 fullscreen · Esc exit");
+      for (const item of optLabels) item.el.textContent = tr(item.zh, item.enText);
+      const ph = view.querySelector(".placeholder");
+      if (ph && !capRunning) {
+        ph.textContent = tr("点击上方「开始」查看本机画面或连接远端", "Click Start above to view screen or connect remote");
+      }
+      renderHistoryList();
+    };
+
+    syncCaptureLabels();
+    if (typeof MutationObserver !== "undefined") {
+      const langObserver = new MutationObserver(() => syncCaptureLabels());
+      langObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-lang"] });
+    }
+  }
+
+  mountCaptureWorkbench();
 
   const refresh = async () => {
     if (busy() || capRunning) return;
@@ -377,6 +778,9 @@ export function createCapturePage({
       capSession = sid;
       capRunning = true;
       capState(capBackend === "desktop" ? "采集中…" : "连接中…", "ok");
+      if (remote && historyUiMounted) {
+        void saveCurrentHistory(activeSource, remote);
+      }
       void notify({
         level: "success",
         title: en("屏幕共享"),
@@ -544,8 +948,10 @@ export function createCapturePage({
 
   return {
     onShow() {
+      syncCaptureLabels();
       void ensureListeners().catch(() => {});
       void refresh();
+      void refreshHistory();
     },
     toggleFullscreen() {
       void capSetFullscreen(!capFs);
