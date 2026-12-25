@@ -10,6 +10,7 @@ mod coordination_tests;
 #[cfg(test)]
 mod crash_tests;
 mod delivery;
+mod diff;
 mod goal;
 #[cfg(test)]
 mod goal_tests;
@@ -239,19 +240,62 @@ impl Data {
         Ok(())
     }
 
+    fn work_summary(&self, members: &[Value], leases: &Value) -> Value {
+        let mut counts = json!({
+            "working":0, "blocked":0, "done":0, "idle":0, "offline":0
+        });
+        let mut blocked = Vec::new();
+        for member in members.iter().filter(|m| m["id"] != 1) {
+            let state = member["workState"].as_str().unwrap_or("idle");
+            counts[state] = json!(counts[state].as_u64().unwrap_or(0) + 1);
+            if state == "blocked" {
+                blocked.push(&member["id"]);
+            }
+        }
+        let blocked_jobs: Vec<_> = self
+            .jobs
+            .iter()
+            .filter(|j| j.status == "blocked")
+            .map(|j| j.id)
+            .collect();
+        counts["activeTasks"] = json!(self.jobs.iter().filter(|j| j.active()).count());
+        counts["blockedTasks"] = json!(blocked_jobs.len());
+        counts["activeLeases"] = json!(leases
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|l| l["otherRoom"] != true)
+            .count());
+        counts["blockedMemberIds"] = json!(blocked);
+        counts["blockedJobIds"] = json!(blocked_jobs);
+        counts
+    }
+
+    fn host_leases(&self) -> Value {
+        let mut leases = self.leases.view();
+        for lease in leases.as_array_mut().into_iter().flatten() {
+            let owner = self
+                .members
+                .iter()
+                .find(|m| lease["otherRoom"] != true && lease["owner"] == m.id);
+            lease["ownerName"] = json!(owner.map(|m| &m.name));
+        }
+        leases
+    }
+
     fn member_status(&self, m: &Member, leases: &Value, view: &mut Value) {
         let mut paths: Vec<_> = leases
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|lease| lease["owner"] == m.id)
+            .filter(|lease| lease["otherRoom"] != true && lease["owner"] == m.id)
             .filter_map(|lease| lease["path"].as_str())
             .collect();
         paths.sort_unstable();
         let mut jobs = self.jobs.iter().filter(|job| job.owner == m.id);
         let active = jobs.clone().find(|job| job.active());
-        let blocked =
-            active.is_none() && jobs.next_back().is_some_and(|job| job.status == "blocked");
+        let latest = jobs.next_back();
+        let blocked = active.is_none() && latest.is_some_and(|job| job.status == "blocked");
         let needs_grant = m.kind == "agent"
             && m.access != "review"
             && (self.authorization_required || m.authorization.required)
@@ -268,6 +312,25 @@ impl Data {
             "idle"
         };
         view["status"] = json!(status);
+        // "waiting" remains a transport detail for legacy consumers.
+        let state = match status {
+            "offline" | "blocked" | "working" => status,
+            _ if latest.is_some_and(|j| j.status == "done") => "done",
+            _ => "idle",
+        };
+        view["workState"] = json!(state);
+        view["lastTaskId"] = json!(latest.map(|job| job.id));
+        view["lastTaskStatus"] = json!(latest.map(|job| job.status));
+        view["lastTaskBrief"] = latest.map_or(Value::Null, |job| job.view()["brief"].take());
+        if state == "blocked" {
+            view["blockedReason"] = json!(if m.worker_auth_error {
+                "auth"
+            } else if blocked {
+                "task"
+            } else {
+                "grant"
+            });
+        }
         view["leaseCount"] = json!(paths.len());
         view["leasePaths"] = json!(paths);
         if let Some(job) = active {
@@ -281,7 +344,7 @@ impl Data {
     fn view(&self, host: bool, after: u64) -> Value {
         // Share one lease snapshot so counts and shown paths cannot disagree.
         let leases = if host {
-            self.leases.view()
+            self.host_leases()
         } else {
             Value::Null
         };
@@ -324,6 +387,7 @@ impl Data {
             v["groups"] = self.group_list(1);
             v["removals"] = self.removal_status();
             v["reporter"] = json!(self.reporter);
+            v["summary"] = self.work_summary(&members, &leases);
             v["leases"] = leases;
             v["jobs"] = Value::Array(self.jobs.iter().map(tasks::Job::view).collect());
             v["errors"] = json!(self.errors);
@@ -440,7 +504,7 @@ fn generate(
 }
 
 #[tauri::command]
-pub fn agent_talk(
+pub async fn agent_talk(
     window: WebviewWindow,
     app: AppHandle,
     state: State<'_, Talk>,
@@ -449,6 +513,13 @@ pub fn agent_talk(
     if window.label() != "main" {
         return Err("forbidden".into());
     }
+    if matches!(field(&request, "op"), "diffList" | "diffFile") {
+        return diff::query(&state, request, diff::run).await;
+    }
+    host_request(app, &state, request)
+}
+
+fn host_request(app: AppHandle, state: &Talk, request: Value) -> Result<Value> {
     let op = field(&request, "op");
     use tauri::Manager;
     let mut guard = state.0.lock().map_err(|_| "room")?;

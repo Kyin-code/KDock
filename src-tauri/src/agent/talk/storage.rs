@@ -19,9 +19,9 @@ fn storage_error<T>(_: T) -> String {
 pub(super) struct Store {
     db: Database,
     id: String,
-    project: String,
+    pub(super) project: String,
     linked_checkout: bool,
-    key: String,
+    pub(super) key: String,
     memory: Memory,
     saved_revision: u64,
     saved_last: u64,
@@ -112,13 +112,17 @@ fn project_path(raw: &str, id: &str) -> Result<(String, String)> {
         return Err("project".into());
     }
     let real = path.canonicalize().map_err(|_| "project")?;
+    Ok((raw.to_owned(), project_key(&real)?))
+}
+
+pub(super) fn project_key(real: &Path) -> Result<String> {
     let key = real.to_str().ok_or("project")?;
     let key = if cfg!(windows) {
         key.to_lowercase()
     } else {
         key.to_owned()
     };
-    Ok((raw.to_owned(), format!("project/{key}")))
+    Ok(format!("project/{key}"))
 }
 
 fn messages_before(

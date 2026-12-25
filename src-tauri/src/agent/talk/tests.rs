@@ -246,6 +246,95 @@ fn reusable_invite_is_atomic_rotatable_and_never_a_personal_credential() {
 }
 
 #[test]
+fn cross_room_same_member_id_cannot_look_busy() {
+    let mut d = Data::new("Team", "Host").unwrap();
+    let id = d.join_agent(0, &json!({"name":"Dev"})).unwrap()["me"].as_u64().unwrap();
+    let leases = json!([{"owner":id,"path":"other.rs","otherRoom":true}]);
+    let mut member = json!({"id":id});
+    d.member_status(&d.members[1], &leases, &mut member);
+    assert_eq!(member["leaseCount"], 0);
+    assert_eq!(member["workState"], "idle");
+    let counts = d.work_summary(&[member], &leases);
+    assert_eq!(counts["activeLeases"], 0);
+    assert_eq!(counts["idle"], 1);
+}
+
+#[test]
+fn work_summary_is_host_only_and_distinguishes_completed_from_waiting() {
+    let mut d = Data::new("Team", "Host").unwrap();
+    let join = d.join_agent(0, &json!({"name":"Dev"})).unwrap();
+    let id = join["me"].as_u64().unwrap();
+    let key = field(&join, "endpoint").rsplit('/').next().unwrap();
+    d.bindings.get_mut(key).unwrap().waiting = true;
+    let v = d.view(true, 0);
+    assert_eq!(v["summary"]["idle"], 1);
+    assert_eq!(v["members"][1]["status"], "waiting");
+    assert_eq!(v["members"][1]["workState"], "idle");
+    assert!(v["members"][1]["lastTaskId"].is_null());
+    d.publish("Inspect", &[json!(id)]).unwrap();
+    let job = d.assignment(id)["id"].as_u64().unwrap();
+    let v = d.view(true, 0);
+    assert_eq!(v["summary"]["activeTasks"], 1);
+    assert_eq!(v["members"][1]["workState"], "working");
+    d.task_update(id, job, "working", "").unwrap();
+    d.task_update(id, job, "done", "finished").unwrap();
+    let v = d.view(true, 0);
+    assert_eq!(v["summary"]["done"], 1);
+    let m = &v["members"][1];
+    assert_eq!(m["lastTaskId"], job);
+    assert_eq!(m["lastTaskBrief"], "Inspect");
+    assert_eq!(m["lastTaskStatus"], "done");
+    assert!(m.get("blockedReason").is_none());
+    d.file_action(id, "lock", &json!(["work.rs"])).unwrap();
+    let v = d.view(true, 0);
+    assert_eq!(v["leases"][0]["ownerName"], "Dev");
+    assert_eq!(v["summary"]["working"], 1);
+    assert_eq!(v["summary"]["activeLeases"], 1);
+    assert_eq!(v["summary"]["done"], 0);
+    let guest = d.view(false, 0);
+    assert!(guest.get("summary").is_none() && guest.get("leases").is_none());
+    for field in [
+        "workState",
+        "lastTaskId",
+        "lastTaskStatus",
+        "lastTaskBrief",
+        "blockedReason",
+    ] {
+        assert!(guest["members"][1].get(field).is_none());
+    }
+}
+
+#[test]
+fn blocked_reasons_and_job_ids_share_a_single_host_snapshot() {
+    let mut d = Data::new("Team", "Host").unwrap();
+    let id = d.join_agent(0, &json!({"name":"Dev"})).unwrap()["me"]
+        .as_u64()
+        .unwrap();
+    d.authorization_required = true;
+    assert_eq!(d.view(true, 0)["members"][1]["blockedReason"], "grant");
+    d.members[1].worker_auth_error = true;
+    assert_eq!(d.view(true, 0)["members"][1]["blockedReason"], "auth");
+    d.members[1].worker_auth_error = false;
+    d.authorization_required = false;
+    d.publish("Inspect", &[json!(id)]).unwrap();
+    let job = d.assignment(id)["id"].as_u64().unwrap();
+    d.task_update(id, job, "working", "").unwrap();
+    d.task_update(id, job, "blocked", "needs input").unwrap();
+    let v = d.view(true, 0);
+    assert_eq!(v["members"][1]["blockedReason"], "task");
+    assert_eq!(v["summary"]["blockedMemberIds"], json!([id]));
+    assert_eq!(v["summary"]["blockedJobIds"], json!([job]));
+    assert_eq!(v["summary"]["blockedTasks"], 1);
+    assert_eq!(v["summary"]["blocked"], 1);
+    assert_eq!(v["summary"]["activeTasks"], 0);
+    d.members[1].online = false;
+    let v = d.view(true, 0);
+    assert_eq!(v["summary"]["offline"], 1);
+    assert_eq!(v["summary"]["blocked"], 0);
+    assert!(v["members"][1].get("blockedReason").is_none());
+}
+
+#[test]
 fn host_status_uses_current_room_leases_and_active_jobs_only() {
     let mut d = Data::new("Team", "Host").unwrap();
     let reply = d.join_agent(0, &json!({"name":"Developer"})).unwrap();
