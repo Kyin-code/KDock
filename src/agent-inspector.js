@@ -1,15 +1,23 @@
 import {bindMonitor} from "./agent-monitor.js";
 import {bindPreview} from "./agent-preview.js";
 import {bindConsole} from "./agent-console.js";
+import {createPanelRegistry, createPanelInstancePool, createSplitPaneHost} from "./workbench-dock.js";
 
 // Session-owned tools. Only the browser is deliberately shared between sessions.
 const byId = id => document.getElementById(id);
 const shellTools = new Set(["local_run","workspace_run","workspace_test","workspace_check","ssh_run","adb_shell"]);
 const gitTools = new Set(["workspace_diff","workspace_edit","workspace_write","workspace_patch","workspace_apply_patch"]);
 
-const WORKBENCH_VIEWS = new Set(["skills", "terminal", "browser", "editor", "git", "preview", "monitor"]);
-const PRIMARY_WS_VIEWS = new Set(["git", "terminal", "browser"]);
-const CONTEXT_WS_VIEWS = new Set(["preview", "editor", "monitor"]);
+const PEER_COMPONENTS = [
+  { id: "skills", zh: "Agent 信息", en: "Agent info", descZh: "上下文、模型指纹与单币种计费", descEn: "Context, fingerprint & cost" },
+  { id: "git", zh: "文件 / Git", en: "Files & Git", descZh: "工作区差异与未跟踪文件", descEn: "Workspace diff & files" },
+  { id: "terminal", zh: "终端", en: "Terminal", descZh: "会话命令与交互终端", descEn: "Commands & interactive shell" },
+  { id: "browser", zh: "浏览器", en: "Browser", descZh: "内置共享网页视图", descEn: "Embedded shared browser" },
+  { id: "preview", zh: "预览", en: "Preview", descZh: "文档、图表与源码预览", descEn: "Docs, diagrams & files" },
+  { id: "editor", zh: "编辑器", en: "Editor", descZh: "快速编辑与大纲检查", descEn: "Scratch editor & outline" },
+  { id: "monitor", zh: "信号", en: "Signals", descZh: "串口实时日志与示波器片段", descEn: "Serial & waveform inspector" },
+];
+const WORKBENCH_VIEWS = new Set(PEER_COMPONENTS.map(c => c.id));
 
 /**
  * Browser-style workbench tab state:
@@ -55,8 +63,30 @@ export function createWorkbenchTabState(pinnedView = "skills") {
   };
 }
 
-function fresh() {
-  return {view:"skills", lastWorkspaceView:"git", tabs:createWorkbenchTabState("skills"), pinned:false, alerts:new Set(), draft:"", name:"", dirty:false,
+function createInspectorSplitHost(sessionId = "") {
+  const registry = createPanelRegistry();
+  for (const c of PEER_COMPONENTS) {
+    registry.register(c.id, { label: c.zh, defaultSlot: "right", singleton: true });
+  }
+  const pool = createPanelInstancePool(registry);
+  const host = createSplitPaneHost({
+    id: `agent-inspector:${sessionId || "default"}`,
+    registry,
+    pool,
+    storage: null,
+    storageKey: "",
+    defaultSlot: "right",
+  });
+  if (!host.getState().panels.length) {
+    host.addComponent("skills", { panelId: "skills", activate: true, fromUser: false });
+  }
+  return host;
+}
+
+function fresh(sessionId = "") {
+  const tabs = createWorkbenchTabState("skills");
+  const splitHost = createInspectorSplitHost(sessionId);
+  return {view:"skills", lastWorkspaceView:"git", tabs, splitHost, pinned:false, alerts:new Set(), draft:"", name:"", dirty:false,
     pending:[], log:"", command:"", history:[], cursor:0, running:false, agent:false, staged:false};
 }
 
@@ -64,14 +94,19 @@ export function bindInspector(api) {
   const {invoke, toast} = api;
   const tr = (zh,en) => api.english() ? en : zh;
   const panel = document.querySelector(".agentpane");
-  const topTabs = [...panel.querySelectorAll(".agptabs [data-agp]")];
-  const wsTabs = [...panel.querySelectorAll(".ag-ws-tabs [data-agp]")];
+  const tabsBar = byId("ag-split-tabs");
+  const addBtn = byId("ag-split-add");
+  const pickerPop = byId("ag-split-picker");
+  const wsShell = byId("ag-ws-shell");
   const wsMenuBtn = byId("ag-ws-more");
   const wsMenuPop = byId("ag-ws-menu");
   const sessions = new Map();
   const get = id => {
-    if (!sessions.has(id)) sessions.set(id,fresh());
-    return sessions.get(id);
+    const key = String(id || "");
+    if (!sessions.has(key)) {
+      sessions.set(key, fresh(key));
+    }
+    return sessions.get(key);
   };
   let sid = "", current = get(""), gitRev = 0;
   const editor = byId("ag-tx-body"), filename = byId("ag-tx-name");
@@ -84,26 +119,48 @@ export function bindInspector(api) {
     wsMenuPop.hidden = !open;
     wsMenuBtn.setAttribute("aria-expanded", String(open));
   }
+  function setPickerOpen(open) {
+    if (!pickerPop || !addBtn) return;
+    pickerPop.hidden = !open;
+    addBtn.setAttribute("aria-expanded", String(open));
+    if (open) renderPicker();
+  }
   if (wsMenuBtn && wsMenuPop) {
     wsMenuBtn.onclick = (e) => {
       e.stopPropagation();
+      setPickerOpen(false);
       setWsMenuOpen(wsMenuPop.hidden);
     };
     wsMenuPop.addEventListener("click", (e) => {
       if (e.target.closest("button")) setWsMenuOpen(false);
     });
-    document.addEventListener("pointerdown", (e) => {
-      if (wsMenuPop.hidden) return;
-      if (e.target instanceof Element && (wsMenuPop.contains(e.target) || wsMenuBtn.contains(e.target))) return;
-      setWsMenuOpen(false);
-    }, true);
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !wsMenuPop.hidden) {
-        setWsMenuOpen(false);
-        wsMenuBtn.focus({ preventScroll: true });
-      }
-    });
   }
+  if (addBtn && pickerPop) {
+    addBtn.onclick = (e) => {
+      e.stopPropagation();
+      setWsMenuOpen(false);
+      setPickerOpen(pickerPop.hidden);
+    };
+  }
+  document.addEventListener("pointerdown", (e) => {
+    if (!(e.target instanceof Element)) return;
+    if (wsMenuPop && !wsMenuPop.hidden && !wsMenuPop.contains(e.target) && !wsMenuBtn?.contains(e.target)) {
+      setWsMenuOpen(false);
+    }
+    if (pickerPop && !pickerPop.hidden && !pickerPop.contains(e.target) && !addBtn?.contains(e.target)) {
+      setPickerOpen(false);
+    }
+  }, true);
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (wsMenuPop && !wsMenuPop.hidden) {
+      setWsMenuOpen(false);
+      wsMenuBtn?.focus({ preventScroll: true });
+    } else if (pickerPop && !pickerPop.hidden) {
+      setPickerOpen(false);
+      addBtn?.focus({ preventScroll: true });
+    }
+  });
 
   const crumbs = document.createElement("div"), codeToggle = document.createElement("button");
   crumbs.className = "code-breadcrumb";
@@ -145,92 +202,127 @@ export function bindInspector(api) {
     }};
   const monitor=bindMonitor(hooks), preview=bindPreview(hooks), consolePane=bindConsole(hooks);
 
-  // Bind non-nested sibling close buttons for closeable contextual workspace tabs (#30).
-  const wsWraps = new Map();
-  for (const tab of wsTabs) {
-    const view = tab.dataset.agp;
-    if (!CONTEXT_WS_VIEWS.has(view)) {
-      tab.classList.add("is-pinned");
-      continue;
-    }
-    const wrap = tab.closest(".ag-ws-tabwrap");
-    if (wrap) wsWraps.set(view, wrap);
-    const closeBtn = (wrap || panel).querySelector(`.agptab-close[data-agp-close="${view}"]`);
-    if (closeBtn) {
-      closeBtn.onclick = (e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        closeTab(view);
-      };
-    }
-  }
-
   function closeTab(view) {
-    const res = current.tabs.close(view);
-    if (!res.closed) return false;
+    const host = current.splitHost;
+    const panels = host.getState().panels;
+    if (panels.length <= 1 && panels[0]?.id === view) return false;
+    host.removeComponent(view, { byUser: true });
+    current.tabs.close(view);
     current.alerts.delete(view);
     if (view === "preview") preview.clear();
+    const nextState = host.getState();
+    const nextActive = nextState.activeId && WORKBENCH_VIEWS.has(nextState.activeId)
+      ? nextState.activeId
+      : (nextState.panels[0]?.id || "skills");
+    if (!nextState.panels.length) {
+      host.addComponent("skills", { panelId: "skills", activate: true, fromUser: false });
+    }
     if (current.lastWorkspaceView === view) {
-      current.lastWorkspaceView = res.active !== "skills" ? res.active : "git";
+      current.lastWorkspaceView = nextActive !== "skills" ? nextActive : "git";
     }
-    if (current.view !== res.active) {
-      select(res.active);
-    } else {
-      labels();
-    }
+    select(nextActive, { fromUser: false });
     return true;
   }
 
-  function labels() {
-    const labelMap = {
-      skills: ["Agent 信息", "Agent info"],
-      workspace: ["工作区", "Workspace"],
-      git: ["文件 / Git", "Files & Git"],
-      terminal: ["终端", "Terminal"],
-      browser: ["浏览器", "Browser"],
-      preview: ["预览", "Preview"],
-      editor: ["编辑器", "Editor"],
-      monitor: ["信号", "Signals"],
-    };
-    const wsHasAlert = [...current.alerts].some(v => v !== "skills");
-    for (const tab of topTabs) {
-      const view = tab.dataset.agp;
-      const txt = tab.querySelector("span");
-      const [zh, enText] = labelMap[view] || [view, view];
-      if (txt) txt.textContent = tr(zh, enText);
-      tab.title = view === "workspace"
-        ? tr("工作区（文件 / Git · 终端 · 浏览器）", "Workspace (Files & Git · Terminal · Browser)")
-        : tr(zh, enText);
-      tab.setAttribute("aria-label", tab.title);
-      tab.classList.toggle("has-update", view === "workspace" ? wsHasAlert : current.alerts.has(view));
-      tab.classList.toggle("has-draft", view === "workspace" && current.dirty);
+  function renderPicker() {
+    if (!pickerPop) return;
+    const openIds = new Set(current.splitHost.getState().panels.map(p => p.id));
+    pickerPop.replaceChildren(...PEER_COMPONENTS.map(comp => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "ag-split-pick-item" + (openIds.has(comp.id) ? " is-open" : "") + (current.view === comp.id ? " is-active" : "");
+      btn.dataset.pickView = comp.id;
+      btn.setAttribute("role", "menuitem");
+      const name = document.createElement("span");
+      name.className = "ag-split-pick-name";
+      name.textContent = tr(comp.zh, comp.en);
+      const desc = document.createElement("small");
+      desc.textContent = tr(comp.descZh, comp.descEn);
+      const mark = document.createElement("span");
+      mark.className = "ag-split-pick-mark";
+      mark.textContent = openIds.has(comp.id) ? "●" : "＋";
+      const copy = document.createElement("span");
+      copy.className = "ag-split-pick-copy";
+      copy.append(name, desc);
+      btn.append(copy, mark);
+      btn.onclick = () => {
+        setPickerOpen(false);
+        select(comp.id, { fromUser: true });
+      };
+      return btn;
+    }));
+  }
+
+  function renderFlatTabs() {
+    if (!tabsBar) return;
+    const host = current.splitHost;
+    let panels = host.getState().panels;
+    if (!panels.length) {
+      host.addComponent("skills", { panelId: "skills", activate: true, fromUser: false });
+      panels = host.getState().panels;
     }
-    for (const tab of wsTabs) {
-      const view = tab.dataset.agp;
-      const txt = tab.querySelector("span");
-      const [zh, enText] = labelMap[view] || [view, view];
-      if (txt) txt.textContent = tr(zh, enText);
-      tab.title = tr(zh, enText);
-      tab.setAttribute("aria-label", tab.title);
-      const isContextual = CONTEXT_WS_VIEWS.has(view);
-      const isHidden = isContextual && !current.tabs.isOpen(view) && current.view !== view;
-      const wrap = wsWraps.get(view);
-      if (wrap) wrap.hidden = isHidden;
-      else tab.hidden = isHidden;
-      tab.classList.toggle("is-open", PRIMARY_WS_VIEWS.has(view) || current.tabs.isOpen(view));
-      tab.classList.toggle("has-update", current.alerts.has(view));
-      tab.classList.toggle("has-draft", view === "editor" && current.dirty);
-      const closeBtn = (wrap || tab).querySelector(".agptab-close");
-      if (closeBtn) {
-        const closeLabel = tr("关闭 ", "Close ") + tab.title;
+    const canClose = panels.length > 1;
+    const byIdComp = new Map(PEER_COMPONENTS.map(c => [c.id, c]));
+    tabsBar.replaceChildren(...panels.map(p => {
+      const comp = byIdComp.get(p.id) || { id: p.id, zh: p.id, en: p.id };
+      const label = tr(comp.zh, comp.en);
+      const active = current.view === comp.id;
+      const wrap = document.createElement("div");
+      wrap.className = "ag-split-tabwrap" + (active ? " active" : "");
+      wrap.dataset.agpWrap = comp.id;
+
+      const tab = document.createElement("button");
+      tab.type = "button";
+      tab.className = "ag-split-tab" + (active ? " active" : "");
+      tab.dataset.agp = comp.id;
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-selected", String(active));
+      tab.setAttribute("aria-pressed", String(active));
+      tab.title = label;
+      tab.setAttribute("aria-label", label);
+      tab.classList.toggle("has-update", current.alerts.has(comp.id));
+      tab.classList.toggle("has-draft", comp.id === "editor" && current.dirty);
+      const span = document.createElement("span");
+      span.textContent = label;
+      tab.append(span);
+      tab.onclick = () => select(comp.id, { fromUser: true });
+      wrap.append(tab);
+
+      if (canClose) {
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "agptab-close";
+        closeBtn.dataset.agpClose = comp.id;
+        closeBtn.textContent = "×";
+        const closeLabel = tr("关闭 ", "Close ") + label;
         closeBtn.title = closeLabel;
         closeBtn.setAttribute("aria-label", closeLabel);
+        closeBtn.onclick = (e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          closeTab(comp.id);
+        };
+        wrap.append(closeBtn);
       }
-    }
+      return wrap;
+    }));
+    tabsBar.querySelector(".ag-split-tabwrap.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  function labels() {
+    renderFlatTabs();
+    if (pickerPop && !pickerPop.hidden) renderPicker();
     pin.setAttribute("aria-pressed", String(current.pinned));
     pin.title = current.pinned ? tr("取消固定，跟随 Agent", "Unpin and follow Agent") : tr("固定当前视图", "Pin this view");
     pin.setAttribute("aria-label", pin.title);
+    if (addBtn) {
+      addBtn.title = tr("添加组件", "Add panel");
+      addBtn.setAttribute("aria-label", addBtn.title);
+      const hasHiddenAlert = [...current.alerts].some(v => !current.splitHost.getState().panels.some(p => p.id === v));
+      addBtn.classList.toggle("has-update", hasHiddenAlert);
+    }
     if (wsMenuBtn) {
+      wsMenuBtn.hidden = current.view === "skills";
       wsMenuBtn.title = tr("更多操作", "More actions");
       wsMenuBtn.setAttribute("aria-label", wsMenuBtn.title);
     }
@@ -246,24 +338,17 @@ export function bindInspector(api) {
     paintEditor();
     paintTerm();
   }
-  function select(view) {
+  function select(view, { fromUser = true } = {}) {
     const resolved = view === "workspace" ? (current.lastWorkspaceView || "git") : view;
+    if (!WORKBENCH_VIEWS.has(resolved)) return;
+    current.splitHost.addComponent(resolved, { panelId: resolved, activate: true, fromUser });
     current.view = current.tabs.open(resolved);
     if (current.view !== "skills") current.lastWorkspaceView = current.view;
     current.alerts.delete(current.view);
     setWsMenuOpen(false);
-    const inWorkspace = current.view !== "skills";
-    for (const b of topTabs) {
-      const on = b.dataset.agp === (inWorkspace ? "workspace" : "skills");
-      b.classList.toggle("active", on);
-      b.setAttribute("aria-pressed", String(on));
-    }
-    for (const b of wsTabs) {
-      const on = b.dataset.agp === current.view;
-      b.classList.toggle("active", on);
-      b.setAttribute("aria-pressed", String(on));
-    }
+    setPickerOpen(false);
     for (const p of panel.querySelectorAll(".agppane")) p.hidden = p.dataset.agpane !== current.view;
+    if (wsShell) wsShell.hidden = current.view === "skills";
     for (const sec of panel.querySelectorAll("[data-ws-menu]")) sec.hidden = sec.dataset.wsMenu !== current.view;
     if (current.view === "git") void refreshDiff();
     if (current.view === "terminal" && !current.interactive) output.scrollTop = output.scrollHeight;
@@ -274,25 +359,40 @@ export function bindInspector(api) {
     api.sync();
   }
   function follow(state, view) {
+    if (!WORKBENCH_VIEWS.has(view)) return;
+    const host = state.splitHost;
     state.tabs.markOpen(view);
     if (view !== "skills") state.lastWorkspaceView = view;
-    if (state !== current || !shown() || (state.view !== view &&
-        (state.pinned || (state.view === "editor" && state.dirty) ||
-          (state.view === "terminal" && (state.command || state.running || state.interactive || !byId("dock-wait").hidden)) ||
-          document.activeElement === byId("kb-url")))) {
+    const composerFocused = document.activeElement === byId("ag-input");
+    const suppressed = state !== current || !shown() || (state.view !== view &&
+      (state.pinned || host.wasUserClosed(view) ||
+        (state.view === "editor" && state.dirty) ||
+        (state.view === "terminal" && (state.command || state.running || state.interactive || !byId("dock-wait").hidden)) ||
+        document.activeElement === byId("kb-url")));
+    if (suppressed) {
+      if (!host.wasUserClosed(view)) {
+        host.addComponent(view, { panelId: view, activate: false, fromUser: false });
+      }
       state.alerts.add(view);
       if (state === current) labels();
       return;
     }
-    if (view !== state.view || view === "git") select(view);
+    const auto = host.autoOpen(view, { panelId: view });
+    if (!auto.opened) {
+      state.alerts.add(view);
+      if (state === current) labels();
+      return;
+    }
+    if (view !== state.view || view === "git") select(view, { fromUser: false });
+    if (composerFocused && document.activeElement !== byId("ag-input")) {
+      byId("ag-input")?.focus({ preventScroll: true });
+    }
   }
-  topTabs.forEach(b => { b.onclick = () => select(b.dataset.agp); });
-  wsTabs.forEach(b => { b.onclick = () => select(b.dataset.agp); });
-  if (byId("ag-ws-open-preview")) byId("ag-ws-open-preview").onclick = () => select("preview");
-  if (byId("ag-ws-open-editor")) byId("ag-ws-open-editor").onclick = () => select("editor");
+  if (byId("ag-ws-open-preview")) byId("ag-ws-open-preview").onclick = () => select("preview", { fromUser: true });
+  if (byId("ag-ws-open-editor")) byId("ag-ws-open-editor").onclick = () => select("editor", { fromUser: true });
   pin.onclick = () => { current.pinned = !current.pinned; labels(); };
   byId("ag-info").addEventListener("click",e => {
-    if (e.target.closest(".dock-git-link")) select("git");
+    if (e.target.closest(".dock-git-link")) select("git", { fromUser: true });
   });
 
   // Render the real native page by default. Snapshots are plain text, never injected markup.
@@ -535,7 +635,7 @@ export function bindInspector(api) {
     filename.value = current.name;
     cmd.value = current.command;
     gitMode.value = current.staged ? "index" : "work";
-    select(current.view);
+    select(current.view, { fromUser: false });
     void consolePane.refresh();
   }
   session();

@@ -476,13 +476,14 @@ let suites = 0;
   );
 
   const talkSrc = fs.readFileSync(path.join(ROOT, "src", "agent-talk.js"), "utf8");
+  const inviteDlgIdx = talkSrc.indexOf('<dialog id="talk-invite-dialog"');
+  const directIdx = talkSrc.indexOf('id="talk-direct"', inviteDlgIdx);
   const sideIdx = talkSrc.indexOf('<aside id="talk-side">');
-  const directIdx = talkSrc.indexOf('id="talk-direct"', sideIdx);
   const listIdx = talkSrc.indexOf('id="talk-list"', sideIdx);
   const authIdx = talkSrc.indexOf('id="talk-auth-section"', sideIdx);
   const scopeIdx = talkSrc.indexOf('id="talk-scopes"', sideIdx);
-  assert.ok(sideIdx > 0 && directIdx > sideIdx && directIdx < listIdx, "#talk-direct must be placed at the top of #talk-side above #talk-list");
-  assert.ok(authIdx > listIdx && scopeIdx > authIdx, "#talk-auth-section must be clearly separated from #talk-scopes");
+  assert.ok(inviteDlgIdx > 0 && directIdx > inviteDlgIdx && directIdx < sideIdx, "V5 REQ-06: #talk-direct must live inside #talk-invite-dialog outside #talk-side");
+  assert.ok(sideIdx > 0 && listIdx > sideIdx && authIdx > listIdx && scopeIdx > authIdx, "#talk-auth-section must be clearly separated from #talk-scopes");
   assert.match(talkSrc, /class="talk-locks-slot"[\s\S]*?id="talk-locks-empty"/);
   assert.match(talkSrc, /class="talk-auth-slot"[\s\S]*?id="talk-auth-empty"/);
   suites += 1;

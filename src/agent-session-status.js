@@ -1,67 +1,200 @@
 // Selection is a property of the visible page. Activity and unread replies
 // belong to the session even when the user is looking at another workspace.
-export function createSessionStatus() {
-  const key = "kdock_unread_sessions_v1";
+// V5 REQ-04/05: Persist per-session `lastReadTurnId`, never resurrect a green
+// checkmark when switching away from an already-read session, and use a
+// restrained semantic dot for genuinely unread completions.
+let statusBootSeq = 0;
+
+export function createSessionStatus(storage = () => localStorage) {
+  const unreadKey = "kdock_unread_sessions_v1";
+  const readTurnsKey = "kdock_read_turns_v1";
+  const bootId = `${++statusBootSeq}-${Date.now().toString(36)}`;
   const unread = new Set();
+  const lastReadTurn = new Map();
+
   try {
-    const ids = JSON.parse(localStorage.getItem(key) || "[]");
+    const ids = JSON.parse(storage()?.getItem?.(unreadKey) || "[]");
     if (Array.isArray(ids)) for (const id of ids) if (typeof id === "string" && id) unread.add(id);
   } catch { /* corrupt or unavailable storage */ }
-  function persist() {
+
+  try {
+    const stored = JSON.parse(storage()?.getItem?.(readTurnsKey) || "{}");
+    if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+      for (const [id, turnId] of Object.entries(stored)) {
+        if (typeof id === "string" && id && (typeof turnId === "string" || typeof turnId === "number")) {
+          lastReadTurn.set(id, String(turnId));
+        }
+      }
+    }
+  } catch { /* corrupt or unavailable storage */ }
+
+  function persistUnread() {
     try {
-      if (unread.size) localStorage.setItem(key, JSON.stringify([...unread]));
-      else localStorage.removeItem(key);
+      const store = storage();
+      if (!store) return;
+      if (unread.size) store.setItem(unreadKey, JSON.stringify([...unread]));
+      else store.removeItem(unreadKey);
     } catch { /* Continue tracking this window even if storage is full. */ }
   }
+
+  function persistReadTurns() {
+    try {
+      const store = storage();
+      if (!store) return;
+      if (lastReadTurn.size) store.setItem(readTurnsKey, JSON.stringify(Object.fromEntries(lastReadTurn)));
+      else store.removeItem(readTurnsKey);
+    } catch { /* Continue tracking this window even if storage is full. */ }
+  }
+
   function notify(id) {
+    if (!id) return;
     if (!unread.has(id)) {
       unread.add(id);
-      persist();
+      persistUnread();
     }
   }
+
   const terminal = new Set();
   const result = new Map();
-  let lastViewed = null;
+  const inFlight = new Set();
+  const runSeq = new Map();
+  const lastFinishedTurn = new Map();
+  const readTokens = new Map();
+
+  function addReadToken(id, raw) {
+    if (!id || raw == null || raw === "") return "";
+    const tok = String(raw);
+    let set = readTokens.get(id);
+    if (!set) {
+      set = new Set();
+      readTokens.set(id, set);
+    }
+    set.add(tok);
+    if (set.size > 16) {
+      const oldest = set.values().next().value;
+      if (oldest !== undefined) set.delete(oldest);
+    }
+    return tok;
+  }
+
+  for (const [id, turnId] of lastReadTurn.entries()) {
+    addReadToken(id, turnId);
+  }
+
+  function isTurnRead(id, token) {
+    if (!id || !token) return false;
+    return lastReadTurn.get(id) === token || Boolean(readTokens.get(id)?.has(token));
+  }
+
+  function recordRead(id, primaryToken, ...extraTokens) {
+    for (const raw of extraTokens) addReadToken(id, raw);
+    const primary = addReadToken(id, primaryToken);
+    if (primary && lastReadTurn.get(id) !== primary) {
+      lastReadTurn.set(id, primary);
+      persistReadTurns();
+    }
+  }
+
   return {
-    unread, terminal,
+    unread,
+    terminal,
+    lastReadTurn,
     reconcile(sessions) {
-      if (!unread.size) return;
-      const ids = new Set(sessions.map(s => s.id));
-      const size = unread.size;
-      for (const id of unread) if (!ids.has(id)) unread.delete(id);
-      if (size !== unread.size) persist();
-    },
-    viewed(id) {
-      if (!id) return;
-      lastViewed = id;
-      if (unread.delete(id)) {
-        if (!result.has(id)) result.set(id, "complete");
-        persist();
+      const ids = new Set((sessions || []).map(s => s.id));
+      let unreadChanged = false;
+      for (const id of unread) {
+        if (!ids.has(id)) { unread.delete(id); unreadChanged = true; }
+      }
+      if (unreadChanged) persistUnread();
+      let turnsChanged = false;
+      for (const id of lastReadTurn.keys()) {
+        if (!ids.has(id)) { lastReadTurn.delete(id); turnsChanged = true; }
+      }
+      if (turnsChanged) persistReadTurns();
+      for (const map of [runSeq, lastFinishedTurn, readTokens, result]) {
+        for (const id of map.keys()) if (!ids.has(id)) map.delete(id);
+      }
+      for (const set of [inFlight, terminal]) {
+        for (const id of set) if (!ids.has(id)) set.delete(id);
       }
     },
+    viewed(id, turnId = null) {
+      if (!id) return;
+      const finishedToken = lastFinishedTurn.get(id) || "";
+      const explicitToken = turnId != null && turnId !== "" ? String(turnId) : "";
+      const primary = explicitToken || finishedToken;
+      if (primary || finishedToken) {
+        recordRead(id, primary, finishedToken, explicitToken);
+      }
+      if (unread.delete(id)) persistUnread();
+      // Reading a completed session clears its transient completion state so
+      // switching to another page never resurrects a stale indicator.
+      if (result.get(id) === "complete") result.delete(id);
+    },
     start(id) {
+      if (!id) return;
       result.delete(id);
       terminal.delete(id);
+      inFlight.add(id);
+      runSeq.set(id, (runSeq.get(id) || 0) + 1);
     },
-    error(id, watching) {
+    error(id, watching, turnId = null) {
+      inFlight.delete(id);
       result.set(id, "error");
-      if (!watching) notify(id);
+      const token = turnId != null && turnId !== ""
+        ? String(turnId)
+        : (runSeq.has(id) ? `run:${bootId}:${runSeq.get(id)}` : `done:${id}:0`);
+      lastFinishedTurn.set(id, token);
+      if (watching) {
+        recordRead(id, token);
+      } else {
+        notify(id);
+      }
     },
-    finish(id, stopped, watching) {
+    finish(id, stopped, watching, turnId = null) {
       terminal.delete(id);
-      if (stopped) result.set(id, "stopped");
-      else if (result.get(id) !== "error") {
-        result.set(id, "complete");
-        if (!watching) notify(id);
+      const wasRunning = inFlight.delete(id);
+      if (stopped) {
+        result.set(id, "stopped");
+        return;
+      }
+      if (result.get(id) === "error") return;
+      const explicitTurn = turnId != null && turnId !== "" ? String(turnId) : "";
+      let token;
+      if (explicitTurn) {
+        token = explicitTurn;
+      } else if (wasRunning) {
+        token = `run:${bootId}:${runSeq.get(id) || 1}`;
+      } else if (lastFinishedTurn.has(id)) {
+        token = lastFinishedTurn.get(id);
+      } else if (lastReadTurn.has(id) && !unread.has(id)) {
+        token = lastReadTurn.get(id);
+      } else {
+        token = `done:${id}:0`;
+      }
+      lastFinishedTurn.set(id, token);
+      if (watching) {
+        result.delete(id);
+        if (unread.delete(id)) persistUnread();
+        recordRead(id, token);
+        return;
+      }
+      // Only raise unread when this finished turn has not already been read.
+      if (!isTurnRead(id, token)) {
+        notify(id);
       }
     },
     forget(id) {
-      if (id === lastViewed) lastViewed = null;
-      if (unread.delete(id)) persist();
+      if (unread.delete(id)) persistUnread();
+      if (lastReadTurn.delete(id)) persistReadTurns();
       terminal.delete(id);
+      inFlight.delete(id);
+      runSeq.delete(id);
+      lastFinishedTurn.delete(id);
+      readTokens.delete(id);
       result.delete(id);
     },
-    indicator(id, { active, running, stopping, approval, manualTerminal }) {
+    indicator(id, { running, stopping, approval, manualTerminal }) {
       if (stopping) return "stopping";
       if (approval) return "approval";
       if (manualTerminal || terminal.has(id)) return "terminal";
@@ -69,13 +202,13 @@ export function createSessionStatus() {
       const outcome = result.get(id);
       if (outcome === "stopped" || outcome === "error") return outcome;
       if (unread.has(id)) return "unread";
-      if (id === lastViewed && !active) return outcome === "complete" ? "complete" : "recent";
       return "";
     },
   };
 }
 
 // Shapes distinguish states even with reduced motion or limited color vision.
+// Unread completions use a restrained dot (`<i></i>`) rather than a green checkmark.
 const icons = {
   running:  ["运行中", "M12 7.5A5 5 0 1 1 8 3"],
   stopping: ["正在停止…", "M5 4v8m6-8v8"],
@@ -83,8 +216,6 @@ const icons = {
   approval: ["等你批准…", "M8 1.5 14.5 8 8 14.5 1.5 8Z M8 5.3v3 M8 10.7v.1"],
   terminal: ["终端命令执行中", "m2.5 4 4 4-4 4 M8.5 12H14"],
   error:    ["出错", "M4 4l8 8 M4 12l8-8"],
-  complete: ["已完成 · 上次查看", "m2.5 8.5 3.5 3.4 7.5-8"],
-  recent:   ["上次查看", "M4 2.5h8v11L8 11l-4 2.5Z"],
   unread:   ["有未读回复", ""],
 };
 

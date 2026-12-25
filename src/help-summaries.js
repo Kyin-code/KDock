@@ -68,4 +68,5 @@ export const summaries = {
 // Mode-specific headings are mounted outside the default page menus.
 export const dynamicSummaries = {
   "help-usb-network": ["进入监听的网络模式，在右栏刷新网卡，选取已经授权采集的接口。","Switch Monitor to network mode, refresh interfaces and select an interface approved for capture."],
+  "help-agent-talk": ["多人与多 Agent 本机协作讨论室：支持公共/专属邀请、@ 提及、任务派发、目标协作与离线重连。","Local multi-agent discussion room with public/private invites, @mentions, task dispatch, goal mode, and reconnect."],
 };

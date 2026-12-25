@@ -352,18 +352,18 @@ try {
     }
   }
 
-  // ── 4) #30 & #31: Right panel 292/293/294px zero squeeze/overlap + Workspace A/B isolation ──
+  // ── 4) #30 & #31 (V5 REQ-04 OpenCode flat '+'): Right panel 292/293/294px zero squeeze/overlap + Session A/B isolation ──
   {
     await gotoTab("agent");
     if (await page.locator(".agentpane").isHidden()) await page.click("#tb-params");
     await page.evaluate(() => {
       window.__agHost?.ui_show_text({ title: "alpha.txt", text: "alpha content" }, { session: "v4-a" });
     });
-    await page.waitForSelector('.ag-ws-tabwrap[data-agp-wrap="editor"]:not([hidden])');
+    await page.waitForSelector('.ag-split-tabwrap[data-agp-wrap="editor"]');
     await page.evaluate(() => {
       window.__agHost?.inspector_open({ view: "preview", path: "readme.md" }, { session: "v4-a" });
     });
-    await page.waitForSelector('.ag-ws-tabwrap[data-agp-wrap="preview"]:not([hidden])');
+    await page.waitForSelector('.ag-split-tabwrap[data-agp-wrap="preview"]');
 
     for (const pw of [292, 293, 294]) {
       await page.evaluate((w) => document.documentElement.style.setProperty("--param-w", w + "px"), pw);
@@ -371,13 +371,15 @@ try {
       const metrics = await page.evaluate(() => {
         const pane = document.querySelector(".agentpane");
         const nested = pane.querySelectorAll("button button, button [role='button']").length;
-        const overflow = [pane, pane.querySelector(".agptabs"), pane.querySelector(".ag-ws-bar"), pane.querySelector(".agppane:not([hidden])")]
+        const overflow = [pane, pane.querySelector(".ag-split-bar"), pane.querySelector(".agppane:not([hidden])")]
           .filter(Boolean).map((el) => el.scrollWidth - el.clientWidth);
         const badClose = [];
-        for (const wrap of pane.querySelectorAll(".ag-ws-tabwrap:not([hidden])")) {
+        for (const wrap of pane.querySelectorAll(".ag-split-tabwrap")) {
+          const clEl = wrap.querySelector(".agptab-close");
+          if (!clEl) continue;
           const wr = wrap.getBoundingClientRect();
-          const sp = wrap.querySelector(".ag-ws-tab > span").getBoundingClientRect();
-          const cl = wrap.querySelector(".agptab-close").getBoundingClientRect();
+          const sp = wrap.querySelector(".ag-split-tab > span").getBoundingClientRect();
+          const cl = clEl.getBoundingClientRect();
           if (cl.right > wr.right + 1 || cl.left < wr.left - 1 || cl.left < sp.right - 1) {
             badClose.push({ wrap: wrap.dataset.agpWrap, wr, sp, cl });
           }
@@ -390,14 +392,13 @@ try {
     }
     await page.evaluate(() => document.documentElement.style.removeProperty("--param-w"));
 
-    await page.click('.ag-ws-tabs [data-agp="editor"]');
+    await page.click('#ag-split-tabs [data-agp="editor"]');
     await page.fill("#ag-tx-body", "draft only for alpha");
     await page.locator("#ag-nav-tree .sess").filter({ hasText: "Session Beta" }).click();
-    await page.waitForSelector('.agptabs [data-agp="skills"].active');
-    await page.click('.agptabs [data-agp="workspace"]');
-    await page.click('.ag-ws-tabs [data-agp="git"]');
-    await page.click("#ag-ws-more");
-    await page.click("#ag-ws-open-editor");
+    await page.waitForSelector('#ag-split-tabs [data-agp="skills"].active');
+    assert.equal(await page.locator('#ag-split-tabs [data-agp="editor"]').count(), 0, "Session Beta must not inherit Session Alpha open editor tab");
+    await page.click("#ag-split-add");
+    await page.click('#ag-split-picker [data-pick-view="editor"]');
     assert.equal(await page.inputValue("#ag-tx-body"), "", "Session Beta must not inherit Session Alpha editor draft");
     await page.locator("#ag-nav-tree .sess").filter({ hasText: "Session Alpha" }).click();
     await page.waitForFunction(() => document.getElementById("ag-tx-body")?.value === "draft only for alpha");

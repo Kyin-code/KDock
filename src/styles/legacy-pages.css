@@ -883,14 +883,16 @@ select.list option { padding: 4px 8px; border-radius: 6px; font-family: Consolas
 #ag-usage:empty { display: none; }
 .aginputwrap { position: relative; display: flex; flex: 1 1 auto; min-height: 0; }
 #ag-input {
-  flex: 1 1 auto; min-height: 84px; padding: 12px 14px; resize: none;
-  font-family: var(--ui-font, var(--font-ui)); font-size: 14px; line-height: 1.65; letter-spacing: .05px;
-  background: var(--surface-0); border-radius: 12px; caret-color: hsl(var(--primary));
+  flex: 1 1 auto; min-height: 36px; padding: 3px 4px; resize: none;
+  font-family: var(--ui-font, var(--font-ui)); font-size: 14px; line-height: 1.55; letter-spacing: .05px;
+  background: transparent; border: 0; border-radius: 8px; box-shadow: none; outline: none;
+  caret-color: hsl(var(--primary));
 }
 #ag-input::placeholder { color: hsl(var(--muted-foreground) / 0.78); }
 #ag-input:focus {
-  border-color: hsl(var(--ring) / 0.72);
-  box-shadow: 0 0 0 3px hsl(var(--ring) / 0.12);
+  border-color: transparent;
+  box-shadow: none;
+  outline: none;
 }
 .agpending { display: flex; flex-direction: column; gap: 6px; }
 .agpending[hidden] { display: none; }
@@ -1431,20 +1433,44 @@ html.noparam[data-tab="agent"] .split {
   border-radius: 10px; border: 1px solid var(--surface-line); background: var(--surface-1);
   overflow: hidden;
 }
-.kbhost > .kbempty {
+.kbchrome { display: flex; flex-direction: column; flex: 0 0 auto; min-width: 0; }
+.kbtoolbar-minimal { flex: 0 0 34px; gap: 4px; padding: 2px 1px; margin: 0; align-items: center; }
+.kbaddress-inline {
+  display: flex; align-items: center; gap: 4px; flex: 1 1 auto; min-width: 0; height: 30px;
+  padding-left: 8px; border: 1px solid var(--surface-line); border-radius: 9px;
+  background: var(--surface-0);
+}
+.kbaddress-inline:focus-within {
+  border-color: hsl(var(--primary) / .72);
+  box-shadow: inset 0 0 0 1px hsl(var(--primary) / .24);
+}
+.kbaddress-inline .kblocationicon { opacity: .72; }
+.kbtabstoggle {
+  flex: 0 0 auto; height: 26px; padding: 0 8px; border-radius: 7px; font-size: 11px;
+}
+.kbtabs-drawer { overflow: hidden; padding-top: 2px; }
+.kbtabs-drawer[hidden] { display: none; }
+.kb-expand-pill {
+  position: absolute; top: 6px; right: 10px; z-index: 5;
+  margin: 0; padding: 2px 10px; height: 22px;
+  border: 1px solid var(--surface-line); border-radius: 999px;
+  background: color-mix(in srgb, var(--surface-1) 94%, hsl(var(--background)));
+  color: hsl(var(--foreground)); box-shadow: var(--shadow-1);
+  font: inherit; font-size: 11px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+}
+.kb-expand-pill:hover { color: hsl(var(--primary)); border-color: hsl(var(--primary) / .5); }
+.kb-expand-pill[hidden] { display: none; }
+.kbempty-expand { cursor: pointer; }
+.kbhost > .kbempty.kbempty-minimal {
   position: absolute; inset: 0; margin: 0; border-radius: 0;
-  display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center;
-  padding: 18px; text-align: center; line-height: 1.7; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  padding: 12px 16px; text-align: center; cursor: pointer;
+  background: transparent;
 }
-.kbhost > .kbempty:hover { background: var(--surface-2); }
-.kbemptyicon {
-  display: grid; place-items: center; width: 42px; height: 42px; border-radius: 12px;
-  background: hsl(var(--foreground) / .05); color: hsl(var(--muted-foreground));
+.kbhost > .kbempty.kbempty-minimal:hover { background: hsl(var(--foreground) / .02); }
+.kbhost > .kbempty.kbempty-minimal .kbemptysub {
+  max-width: 440px; margin: 0; color: hsl(var(--muted-foreground)); font-size: 12px;
 }
-.kbemptyicon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.55; }
-.kbemptytitle { color: hsl(var(--foreground)); font-size: 13px; font-weight: 600; }
-.kbemptysub { max-width: 420px; margin-top: -4px; color: hsl(var(--muted-foreground)); font-size: 11px; line-height: 1.55; }
-.kbmanual { margin-top: 2px; }
 /* One browser surface, moved between the main workspace and Agent inspector. */
 #kb-surface, #ag-browser-slot { display:flex; flex-direction:column; flex:1 1 0; min-height:0; min-width:0; overflow:hidden; }
 #kb-surface { --kb-gap:3px; --kb-icon:30px; position:relative; }
@@ -1905,6 +1931,7 @@ html.noparam[data-tab="agent"] .split {
   box-shadow: 0 -6px 18px rgba(0, 0, 0, 0.16);
 }
 .bottombar .status, .bottombar .toast { color: var(--bottombar-fg); font-size: 12px; white-space: nowrap; }
+.bottombar .status:empty { display: none; }
 .bottombar .stats-inline {
   margin-left: 12px; padding-left: 12px; border-left: 1px solid color-mix(in srgb, var(--bar-line) 75%, transparent);
   color: color-mix(in srgb, var(--bottombar-fg) 84%, transparent);
@@ -3191,11 +3218,48 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .work { padding: 0; }
 .workpane:not(.shell) { padding: 10px 12px; }
 /* Agent：中间把手改变输入区基线；对话区吃掉剩余高度，不能再产生空挡。 */
+.workpane[data-work="agent"] {
+  --ag-axis-max: 900px;
+  --ag-rail-gutter: 32px;
+}
 .workpane[data-work="agent"] > #ag-box {
   flex: 1 1 0; min-height: 140px;
 }
+.workpane[data-work="agent"] > #ag-chat-grip {
+  position: relative;
+  width: min(calc(100% - var(--ag-rail-gutter) * 2), var(--ag-axis-max));
+  margin-inline: auto;
+}
+.aginput-reset {
+  position: absolute; right: 6px; top: -18px; z-index: 4;
+  height: 20px; padding: 0 7px; border-radius: 999px;
+  border: 1px solid var(--surface-line); background: var(--surface-1);
+  color: hsl(var(--muted-foreground)); font: 550 10.5px/1 var(--font-ui);
+  cursor: pointer; white-space: nowrap;
+}
+.aginput-reset:hover { color: hsl(var(--primary)); border-color: hsl(var(--primary) / .45); }
+.aginput-reset[hidden] { display: none; }
 .workpane[data-work="agent"] > .inpane {
-  flex: 0 1 320px; min-height: 180px; overflow: auto;
+  flex: 0 1 96px; min-height: 88px; overflow: auto;
+  width: min(calc(100% - var(--ag-rail-gutter) * 2), var(--ag-axis-max));
+  margin-inline: auto;
+  padding: 7px 10px 6px; gap: 4px;
+  border: 1px solid var(--surface-line); border-radius: 14px;
+  background: var(--surface-1);
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+.workpane[data-work="agent"] > .inpane:focus-within {
+  border-color: hsl(var(--ring) / 0.72);
+  box-shadow: 0 0 0 2px hsl(var(--ring) / 0.14);
+}
+:root[data-glass="1"] .workpane[data-work="agent"] > .inpane:has(#ag-input) {
+  background: color-mix(in srgb, var(--solid-surface-1, hsl(var(--card))) 92%, transparent);
+  border-color: var(--surface-line);
+}
+:root[data-glass="1"] .workpane[data-work="agent"] > .inpane #ag-input,
+:root[data-glass="1"] .workpane[data-work="agent"] > .inpane #ag-input:focus {
+  background-color: transparent;
+  border-color: transparent;
 }
 /* 左栏变宽/变窄时，Agent 顶栏和底栏不能改变行数：
    一旦 flex-wrap 重新折行，整个对话区会跟着上下跳。窄了就横向滚动。 */
@@ -3415,7 +3479,15 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   flex: 1 1 auto; min-height: 0; overflow: auto;
   display: flex; flex-direction: column; gap: 12px; padding: 10px 12px;
   scrollbar-gutter: stable both-edges;
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
 }
+.agentchat:hover { scrollbar-color: hsl(var(--muted-foreground) / .35) transparent; }
+.agentchat::-webkit-scrollbar { width: 6px; height: 6px; }
+.agentchat::-webkit-scrollbar-track { background: transparent; }
+.agentchat::-webkit-scrollbar-thumb { background: transparent; border-radius: 999px; }
+.agentchat:hover::-webkit-scrollbar-thumb { background: hsl(var(--muted-foreground) / .35); }
+.agentchat::-webkit-scrollbar-thumb:hover { background: hsl(var(--muted-foreground) / .55); }
 /* 关键：聊天区是 flex 纵向容器，内容超高时 flex 项默认**会被压缩**；而 .agtool 带 overflow:hidden，
    它的自动最小尺寸就成了 0 —— 整张工具卡会被压成一条 2px 高、100 多像素宽的横线
    （就是"左侧那条异常横线"，实测 126x2 / 151x2）。这里统一禁止收缩，超高交给容器滚动。 */
@@ -3433,18 +3505,37 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .agmsg { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .agmsg > .head { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: hsl(var(--muted-foreground)); }
 .agmsg > .head .who { font-weight: 650; letter-spacing: .3px; }
-.agmsg.user > .head .who { color: hsl(var(--primary)); }
+.agmsg.user > .head .who { color: hsl(var(--muted-foreground)); }
 .agmsg > .bubble {
   border-radius: 10px; padding: 8px 11px;
-  font-size: 12.5px; line-height: 1.65;
+  font-size: 13px; line-height: 1.7;
+  color: hsl(var(--foreground));
   white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
 }
 .agmsg.user > .bubble {
-  background: hsl(var(--primary) / 0.12); border: 1px solid hsl(var(--primary) / 0.32);
+  background: var(--surface-2); border: 1px solid var(--surface-line);
+  color: hsl(var(--foreground));
 }
 .agmsg.assistant > .bubble {
   padding: 0; border: 0; border-radius: 0; background: transparent;
-  min-width: 0; width: 100%;
+  min-width: 0; width: 100%; color: hsl(var(--foreground));
+}
+.agmsg.assistant > .bubble a { color: hsl(var(--primary)); text-decoration: underline; text-underline-offset: 2px; }
+.agmsg.assistant > .bubble p { margin: 0 0 14px; }
+.agmsg.assistant > .bubble p:last-child { margin-bottom: 0; }
+.agmsg.assistant > .bubble :is(h1, h2, h3, h4) {
+  margin: 22px 0 10px; font-weight: 700; line-height: 1.4; color: hsl(var(--foreground));
+}
+.agmsg.assistant > .bubble :is(h1, h2, h3, h4):first-child { margin-top: 0; }
+.agmsg.assistant > .bubble :is(ul, ol) { margin: 8px 0 14px; padding-left: 1.4em; }
+.agmsg.assistant > .bubble li + li { margin-top: 8px; }
+.agpoll-fold {
+  margin: 4px 0; padding: 4px 8px; border-radius: 8px;
+  border: 1px dashed var(--surface-line-soft); background: var(--surface-2);
+}
+.agpoll-sum {
+  cursor: pointer; font-size: 11.5px; color: hsl(var(--muted-foreground));
+  user-select: none;
 }
 .agmsg.note > .bubble {
   background: transparent; border: 1px dashed var(--surface-line);
@@ -3485,7 +3576,9 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .agcodecopy.copied { color: hsl(var(--success)); border-color: hsl(var(--success) / .42); }
 .agcodecopy.failed { color: hsl(var(--destructive)); border-color: hsl(var(--destructive) / .42); }
 .agvizmount {
-  width: 100%; min-width: 0; margin: 10px 0;
+  width: 100%; min-width: 0; margin: 12px 0; padding: 10px 12px;
+  border-radius: 12px; border: 1px solid var(--surface-line);
+  background: var(--surface-1);
   white-space: normal; color: hsl(var(--foreground));
 }
 .agentchat .agmsg.assistant:has(.agvizmount) > .bubble {
@@ -3524,9 +3617,20 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 }
 .agviz-btn.copied { color: hsl(var(--success)); border-color: hsl(var(--success) / .45); }
 .agviz-btn.failed { color: hsl(var(--destructive)); border-color: hsl(var(--destructive) / .45); }
-.agviz-canvas { position: relative; width: 100%; min-width: 0; }
+.agviz-canvas {
+  position: relative; width: 100%; min-width: 0;
+  background-color: hsl(var(--background));
+  border: 1px solid var(--surface-line-soft);
+  border-radius: 10px; padding: 10px; box-sizing: border-box;
+}
 .agviz-stage { width: 100%; max-width: 100%; overflow: visible; }
 .agviz-stage.is-zoomed { overflow-x: auto; padding-bottom: 4px; }
+.agviz-stage.is-fit { overflow: hidden; display: flex; justify-content: center; align-items: center; }
+.agviz-stage.is-fit svg {
+  width: auto !important; min-width: 0 !important;
+  max-width: 100% !important; max-height: min(460px, 52vh) !important;
+  height: auto !important; margin-inline: auto;
+}
 .agviz-stage svg { display: block; width: 100%; height: auto; overflow: visible; }
 .agviz-svg-root {
   margin: 0 auto; color: hsl(var(--foreground)); font-family: var(--font-ui);
@@ -3675,8 +3779,9 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   background: var(--surface-0); border: 1px solid var(--surface-line); border-radius: 8px;
 }
 .agmsg .bubble th, .agmsg .bubble td {
-  border: 1px solid var(--surface-line); padding: 3px 8px; vertical-align: top; text-align: left;
+  border: 1px solid var(--surface-line); padding: 6px 10px; vertical-align: top; text-align: left;
 }
+.agmsg .bubble th:first-child, .agmsg .bubble td:first-child { min-width: 112px; white-space: nowrap; }
 .agmsg .bubble th { background: hsl(var(--accent)); font-weight: 650; white-space: nowrap; }
 /* 对齐：GFM 的 :--- 左 / :---: 中 / ---: 右 */
 .agmsg .bubble th.md-c, .agmsg .bubble td.md-c { text-align: center; }
@@ -3805,11 +3910,11 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .agentlist .row .del:hover { opacity: 1; }
 .agentlist .empty { color: hsl(var(--muted-foreground)); font-size: 11.5px; }
 
-/* Agent 信息面板：上下文占用 / 工作区 git / token 与花费（参考 opencode 的状态栏信息） */
-.aginfo { display: flex; flex-direction: column; gap: 7px; margin: 2px 0 10px; }
+/* Agent 信息面板：上下文占用 / 工作区 git / token 与花费（#42 防右侧裁切 + 完整折行） */
+.aginfo { display: flex; flex-direction: column; gap: 7px; margin: 2px 0 10px; min-width: 0; }
 .aginfo .row {
-  display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
-  align-items: baseline; gap: 10px; font-size: 13px; line-height: 1.6;
+  display: grid; grid-template-columns: minmax(76px, max-content) minmax(0, 1fr);
+  align-items: baseline; gap: 8px; font-size: 13px; line-height: 1.6; min-width: 0;
 }
 .aginfo .k {
   min-width: 0; color: hsl(var(--muted-foreground)); font-size: 12px; letter-spacing: .1px;
@@ -3817,7 +3922,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 }
 .aginfo .v {
   flex: 1; min-width: 0; font-family: inherit; font-variant-numeric: tabular-nums;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  text-align: right; white-space: normal; overflow-wrap: anywhere; word-break: break-word;
 }
 .aginfo .v.ok { color: hsl(var(--success)); }
 .aginfo .v.warn { color: hsl(var(--warning)); }
@@ -3988,88 +4093,101 @@ html:not([data-tab="upgrade"]) #upg-bottom-dock { display: none !important; }
 #ag-cmd-hint code { background: hsl(var(--accent)); padding: 0 3px; border-radius: 4px; }
 #ag-p-key { font-family: Consolas, "Cascadia Mono", monospace; }
 /* ==========================================================================
-   Agent 右侧栏：极简等高 2 级结构（Agent 信息 | 合一工作区：文件&Git / 终端 / 浏览器）
-   修复 #30（× 不挤压不溢出）与 #31（去冗合一）
+   Agent 右侧栏：OpenCode 风格单层扁平 + 号平级组件宿主（REQ-04）
    ========================================================================== */
 .agentpane {
   display: flex; flex-direction: column; gap: 8px; height: 100%; min-height: 0; min-width: 0;
   container: inspector / inline-size;
 }
-.agptabs {
-  display: flex; flex-wrap: nowrap; gap: 4px; align-items: center; flex: none;
-  padding: 3px; border-radius: var(--radius-md); background: var(--surface-3);
-  border: 1px solid var(--surface-line-soft); overflow: hidden;
+.ag-split-bar {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 4px; flex: none; min-width: 0;
+  padding: 3px 4px; border-radius: var(--radius-md); background: var(--surface-3);
+  border: 1px solid var(--surface-line-soft);
 }
-.agptab, #ag-pin {
-  display: inline-flex; align-items: center; justify-content: center; gap: 5px; position: relative;
-  height: 28px; padding: 0 8px; border: 1px solid transparent; border-radius: var(--radius-sm);
-  background: transparent; flex: 1 1 0; min-width: 0; overflow: hidden;
-  color: hsl(var(--muted-foreground)); cursor: pointer; font: inherit; font-size: 12px; white-space: nowrap;
+.ag-split-tabs {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 3px; flex: 1 1 auto; min-width: 0;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
+}
+.ag-split-tabs::-webkit-scrollbar { display: none; }
+.ag-split-tabwrap {
+  position: relative; display: inline-flex; align-items: center; flex: 0 1 auto; min-width: 56px; max-width: 148px;
+}
+.ag-split-tab {
+  position: relative; display: inline-flex; align-items: center; justify-content: center;
+  width: 100%; min-width: 0; height: 26px; padding: 0 8px;
+  border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent;
+  color: color-mix(in srgb, hsl(var(--foreground)) 78%, hsl(var(--muted-foreground)));
+  cursor: pointer; font: inherit; font-size: 11.5px; white-space: nowrap; overflow: hidden;
   transition: background .12s ease, color .12s ease, border-color .12s ease;
 }
-.agptab span { display: inline; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-:is(.agptabs,.dock-actions) svg {
-  width: 14px; height: 14px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.7;
-  stroke-linecap: round; stroke-linejoin: round;
-}
-.agptab.active {
+.ag-split-tabwrap:has(.agptab-close) > .ag-split-tab { padding-right: 22px; }
+.ag-split-tab > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ag-split-tab:hover { color: hsl(var(--foreground)); background: hsl(var(--foreground) / .06); }
+.ag-split-tab.active {
   color: hsl(var(--primary)); font-weight: 600; background: var(--surface-1);
   border-color: var(--surface-line); box-shadow: 0 1px 2px hsl(var(--foreground) / .05);
 }
-.agptabs > button:hover, #ag-pin[aria-pressed="true"] { background: hsl(var(--primary) / .12); color: hsl(var(--primary)); }
-#ag-pin { flex: 0 0 26px; width: 26px; padding: 0; margin-left: 2px; border-radius: var(--radius-sm); }
-#ag-pin::before { content:""; position:absolute; left:-3px; height:14px; border-left:1px solid var(--surface-line); }
-.agptab:is(.has-update,.has-draft)::after,
-.ag-ws-tab:is(.has-update,.has-draft)::after {
-  content:""; position:absolute; top:3px; right:3px; width:5px; height:5px; border-radius:50%; background:hsl(var(--primary));
+.ag-split-tabwrap > .agptab-close {
+  position: absolute; right: 3px; top: 50%; transform: translateY(-50%);
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 15px; height: 15px; padding: 0; border: 0; border-radius: 4px; background: transparent;
+  font: 600 12px/1 var(--font-ui, inherit); cursor: pointer;
+  color: color-mix(in srgb, hsl(var(--foreground)) 72%, hsl(var(--muted-foreground)));
 }
-.agptab.has-draft::after, .ag-ws-tab.has-draft::after { background:hsl(var(--warning)); }
+.ag-split-tabwrap > .agptab-close:hover { background: hsl(var(--destructive) / .16); color: hsl(var(--destructive)); }
+.ag-split-add-wrap { position: relative; flex: 0 0 auto; }
+.ag-split-add {
+  position: relative; width: 26px; min-width: 26px; height: 26px; padding: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-sm); border-color: transparent; background: transparent;
+  font-size: 15px; font-weight: 600; color: hsl(var(--muted-foreground));
+}
+.ag-split-add:hover, .ag-split-add[aria-expanded="true"] {
+  background: hsl(var(--primary) / .12); color: hsl(var(--primary));
+}
+.ag-split-add.has-update::after,
+.ag-split-tab:is(.has-update,.has-draft)::after {
+  content: ""; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%;
+  background: hsl(var(--primary));
+}
+.ag-split-tab.has-draft::after { background: hsl(var(--warning)); }
+.ag-split-picker {
+  position: absolute; right: 0; top: calc(100% + 5px); z-index: 48;
+  width: min(236px, 88cqi); padding: 5px; display: flex; flex-direction: column; gap: 2px;
+  border: 1px solid var(--surface-line); border-radius: 10px;
+  background: var(--surface-overlay); box-shadow: var(--shadow-2);
+}
+.ag-split-picker[hidden] { display: none; }
+.ag-split-pick-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px;
+  border: 0; border-radius: 7px; background: transparent; color: hsl(var(--foreground));
+  font: inherit; text-align: left; cursor: pointer;
+}
+.ag-split-pick-item:hover { background: hsl(var(--primary) / .09); }
+.ag-split-pick-item.is-active { background: hsl(var(--primary) / .14); color: hsl(var(--primary)); }
+.ag-split-pick-copy { display: flex; flex-direction: column; gap: 1px; flex: 1 1 auto; min-width: 0; }
+.ag-split-pick-name { font-size: 12px; font-weight: 600; }
+.ag-split-pick-copy small { font-size: 10.5px; color: hsl(var(--muted-foreground)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ag-split-pick-mark { flex: none; font-size: 11px; color: hsl(var(--muted-foreground)); }
+.ag-split-pick-item.is-open .ag-split-pick-mark { color: hsl(var(--primary)); }
+#ag-pin {
+  display: inline-flex; align-items: center; justify-content: center; position: relative;
+  flex: 0 0 26px; width: 26px; height: 26px; padding: 0; border: 1px solid transparent;
+  border-radius: var(--radius-sm); background: transparent; color: hsl(var(--muted-foreground)); cursor: pointer;
+}
+#ag-pin svg, .dock-actions svg {
+  width: 14px; height: 14px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+#ag-pin:hover, #ag-pin[aria-pressed="true"] { background: hsl(var(--primary) / .12); color: hsl(var(--primary)); }
 
-/* Unified single workspace shell (#31): Files & Git · Terminal · Browser in one clean equal-height surface */
 .ag-ws-shell {
   display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; min-width: 0;
   border: 1px solid var(--surface-line); border-radius: var(--panel-radius);
   background: var(--surface-1); overflow: hidden;
 }
+.ag-ws-shell[hidden],
 .ag-ws-shell:not(:has(> .agppane:not([hidden]))) { display: none; }
-.ag-ws-bar {
-  display: flex; align-items: center; gap: 4px; flex: none; min-width: 0;
-  min-height: 32px; padding: 3px 6px;
-  background: var(--surface-2); border-bottom: 1px solid var(--surface-line-soft);
-}
-.ag-ws-tabs {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0;
-  padding: 2px; border-radius: var(--radius-sm); background: var(--surface-3);
-}
-.ag-ws-tab {
-  position: relative; display: inline-flex; align-items: center; justify-content: center;
-  flex: 1 1 auto; min-width: 0; height: 24px; padding: 0 8px;
-  border: 1px solid transparent; border-radius: 5px; background: transparent;
-  color: color-mix(in srgb, hsl(var(--foreground)) 80%, hsl(var(--muted-foreground))); cursor: pointer; font: inherit; font-size: 11.5px;
-  white-space: nowrap; overflow: hidden;
-  transition: background .12s ease, color .12s ease, border-color .12s ease;
-}
-.ag-ws-tab > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ag-ws-tab:hover { color: hsl(var(--foreground)); background: hsl(var(--foreground) / .06); }
-.ag-ws-tab.active {
-  color: hsl(var(--primary)); font-weight: 600; background: var(--surface-1);
-  border-color: var(--surface-line-soft);
-}
-/* Non-nested sibling close (×) button with reserved right padding — ZERO squeeze, overlap, or overflow at 292/293/294px (#30) */
-.ag-ws-tabwrap {
-  position: relative; display: inline-flex; align-items: center;
-  flex: 1 1 auto; min-width: 58px; max-width: 100%;
-}
-.ag-ws-tabwrap[hidden] { display: none; }
-.ag-ws-tabwrap > .ag-ws-tab { width: 100%; padding-right: 22px; }
-.ag-ws-tabwrap > .agptab-close {
-  position: absolute; right: 3px; top: 50%; transform: translateY(-50%);
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 15px; height: 15px; padding: 0; border: 0; border-radius: 4px; background: transparent;
-  font: 600 12px/1 var(--font-ui, inherit); cursor: pointer;
-  color: color-mix(in srgb, hsl(var(--foreground)) 74%, hsl(var(--muted-foreground)));
-}
-.ag-ws-tabwrap > .agptab-close:hover { background: hsl(var(--destructive) / .16); color: hsl(var(--destructive)); }
 
 .ag-ws-menu-wrap { position: relative; flex: 0 0 auto; }
 .ag-ws-more {
@@ -4096,7 +4214,7 @@ html:not([data-tab="upgrade"]) #upg-bottom-dock { display: none !important; }
 .ag-ws-shell > .agppane { padding: 6px; }
 .ag-ws-shell > .agppane[data-agpane="browser"],
 .ag-ws-shell > .agppane[data-agpane="terminal"] { padding: 0; gap: 0; }
-.agppane[data-agpane="skills"] { overflow-y:auto; padding:0 2px 6px; }
+.agppane[data-agpane="skills"] { overflow-y:auto; overflow-x:hidden; scrollbar-gutter:stable; padding:0 8px 6px 2px; }
 .agppane[data-agpane="skills"] > * { flex:none; }
 .aginfo button.dock-git-link {
   width:100%; font:inherit; background:none; border:0; text-align:left; color:inherit; cursor:pointer; padding-inline:0;
@@ -4473,12 +4591,82 @@ input.num.ag-token-input,
 .agcomposer .agattach:hover:not(:disabled), .agcomposer .agselect-trigger:hover, .agcomposer .agctl:not(.agselect-ready):hover {
   background: hsl(var(--foreground) / .06); border-color: transparent;
 }
-.agcomposer .agctl { flex: 0 1 auto; min-width: 80px; }
+.agcomposer .agctl { flex: 0 1 auto; min-width: 72px; }
 .agcomposer .agctl.agselect-ready { flex: none; min-width: 0; }
-.agcomposer .agctl-model { flex: 0 1 240px; min-width: 105px; }
-.agcomposer #ag-reasoning-wrap { flex: 0 0 auto; }
-#ag-reasoning-trigger::before { background: transparent; }
-#ag-reasoning-trigger:disabled { opacity: .6; cursor: default; }
+.agcomposer .agctl-model { flex: 0 1 240px; min-width: 96px; }
+.agcomposer .agctl-model-unified.agselect-ready { flex: 0 1 240px; min-width: 72px; }
+.agcomposer .agctl-model-unified.agselect-ready > :not(.agselect-trigger) { display: none; }
+.agmodel-unified-trigger { max-width: 100%; gap: 6px; }
+.agmodel-unified-trigger::before { display: none; }
+.agselect-effort-pill {
+  flex: 0 0 auto; padding: 1px 6px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 600; line-height: 1.4;
+  background: hsl(var(--primary) / .14); color: hsl(var(--primary));
+  border: 1px solid hsl(var(--primary) / .28);
+}
+.agselect-effort-pill[hidden] { display: none; }
+.agmodel-unified-menu { gap: 6px; padding: 6px; }
+.agunified-section { display: flex; flex-direction: column; gap: 3px; }
+.agunified-sec-title {
+  padding: 2px 8px; font-size: 10.5px; font-weight: 650; letter-spacing: .25px;
+  color: hsl(var(--muted-foreground));
+}
+.agunified-model-list { display: flex; flex-direction: column; gap: 2px; max-height: 210px; overflow-y: auto; }
+.agunified-reason-sec { padding-top: 6px; border-top: 1px solid var(--surface-line-soft); }
+.agunified-effort-list { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 6px 4px; }
+.agunified-effort-opt {
+  flex: 0 0 auto; padding: 3px 9px; border-radius: 999px; font: inherit; font-size: 11.5px;
+  border: 1px solid var(--surface-line); background: var(--surface-2); color: hsl(var(--foreground));
+  cursor: pointer; transition: background .12s ease, border-color .12s ease, color .12s ease;
+}
+.agunified-effort-opt:hover:not(:disabled) { border-color: hsl(var(--primary) / .5); }
+.agunified-effort-opt.selected {
+  background: hsl(var(--primary) / .16); border-color: hsl(var(--primary) / .55);
+  color: hsl(var(--primary)); font-weight: 650;
+}
+.agunified-effort-opt:disabled { opacity: .5; cursor: default; }
+.agunified-sec-note { padding: 0 8px 2px; font-size: 11px; color: hsl(var(--muted-foreground)); }
+/* Live code-parser composer highlighting (Agent + Talk) */
+.kd-hl-host { position: relative; }
+.kd-hl-backdrop {
+  position: absolute; pointer-events: none; overflow: hidden; z-index: 1;
+  border-radius: inherit;
+}
+.kd-hl-content {
+  box-sizing: border-box; width: 100%; min-height: 100%;
+  white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere;
+  color: hsl(var(--foreground));
+}
+.kd-hl-input {
+  position: relative; z-index: 2;
+  background: transparent !important;
+  color: transparent !important;
+  -webkit-text-fill-color: transparent;
+  caret-color: hsl(var(--foreground));
+}
+.kd-hl-input::placeholder {
+  color: hsl(var(--muted-foreground)) !important;
+  -webkit-text-fill-color: hsl(var(--muted-foreground));
+  opacity: 1;
+}
+.kd-hl-input::selection {
+  background: hsl(var(--primary) / .24);
+  -webkit-text-fill-color: hsl(var(--foreground));
+}
+.kd-hl-slash { color: hsl(var(--primary)); font-weight: 650; }
+.kd-hl-mention {
+  color: hsl(var(--primary)); background: hsl(var(--primary) / .13);
+  border-radius: 4px; font-weight: 600;
+}
+.kd-hl-url { color: hsl(var(--primary)); text-decoration: underline; text-decoration-color: hsl(var(--primary) / .45); }
+.kd-hl-path { color: hsl(var(--success)); }
+.kd-hl-code {
+  background: hsl(var(--foreground) / .08); border-radius: 4px;
+  color: color-mix(in srgb, hsl(var(--primary)) 45%, hsl(var(--foreground)));
+}
+.kd-hl-keyword { color: hsl(var(--warning)); font-weight: 600; }
+[data-resolved-theme="light"] .kd-hl-keyword { color: hsl(28 84% 36%); }
+[data-resolved-theme="light"] .kd-hl-path { color: hsl(150 58% 30%); }
 .agcomposer .agctl select {
   width: 100%; min-width: 0; padding: 0 20px; text-align-last: center;
   text-overflow: ellipsis; cursor: pointer; border: 0; box-shadow: none;
@@ -4508,7 +4696,8 @@ input.num.ag-token-input,
   .agcomposer .agctl { min-width: 54px; }
   .agcomposer .agctl-model { min-width: 68px; }
   .agcomposer .agctl select { padding: 0 4px; background-image: none; }
-  .agcomposer .agselect-trigger { max-width: 88px; }
+  .agcomposer .agselect-trigger { max-width: 112px; }
+  .agcomposer .agmodel-unified-trigger { max-width: 160px; }
   .agcomposer .agselect-trigger .agselect-chev { display: none; }
   .agcomposer .agselect-trigger::before { display: none; }
   .agcomposer > .grow { display: none; }
@@ -4636,11 +4825,11 @@ input.num.ag-token-input,
 }
 .reasonrow.bad b, .reasonrow.bad span { color: hsl(var(--destructive)); }
 
-/* 左栏会话列表（像 codex） */
-.navsub { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 8px; }
+/* 左栏会话列表（REQ-05 ⑤：工作区与会话名称整体略左对齐） */
+.navsub { display: flex; flex-direction: column; gap: 1px; margin: 2px 0 6px 2px; }
 .navsub .sess {
   display: flex; align-items: center; gap: 6px;
-  height: 26px; padding: 0 10px 0 12px; font-size: 12px; cursor: pointer;
+  height: 26px; padding: 0 8px 0 10px; font-size: 12px; cursor: pointer;
   border: 1px solid transparent; border-radius: var(--row-radius); color: hsl(var(--muted-foreground));
   background: none; text-align: left; width: 100%;
 }
@@ -4672,11 +4861,10 @@ input.num.ag-token-input,
   stroke-linecap: round; stroke-linejoin: round; fill: none;
 }
 .session-mark i {
-  width: 8px; height: 8px; border-radius: 50%; background: hsl(var(--primary));
-  box-shadow: 0 0 0 3px hsl(var(--primary) / .18);
+  width: 6px; height: 6px; border-radius: 50%; background: hsl(var(--primary) / .85);
+  box-shadow: 0 0 0 2px hsl(var(--primary) / .14);
 }
 .sess[data-state="running"] .session-mark { color: hsl(var(--success)); }
-.sess[data-state="complete"] .session-mark { color: hsl(var(--success) / .85); }
 .sess[data-state="approval"] .session-mark { color: hsl(var(--warning)); }
 .sess[data-state="approval"] .session-mark svg { width: 17px; height: 17px; }
 .sess[data-state="terminal"] .session-mark {
@@ -4725,15 +4913,15 @@ input.num.ag-token-input,
 /* 工作区树 */
 .navsub .wsrow {
   display: flex; align-items: center; gap: 5px; width: 100%;
-  height: 28px; padding: 0 8px 0 10px; font-size: 12px; cursor: pointer;
+  height: 28px; padding: 0 6px 0 6px; font-size: 12px; cursor: pointer;
   border: 1px solid transparent; border-radius: var(--row-radius); background: none;
   color: hsl(var(--muted-foreground)); text-align: left;
 }
 .navsub .wsrow:hover { background: var(--surface-2); color: hsl(var(--foreground)); }
 .navsub .wsrow.open { color: hsl(var(--foreground)); }
-/* 当前会话所在的工作区：跟 Agent 那一行同色系，明确"这是同一个东西" */
-.navsub .wsrow.current { background: hsl(var(--primary) / 0.16); color: hsl(var(--foreground)); }
-.navsub .wsrow.current .t { font-weight: 650; }
+/* 当前会话所在的工作区：克制中性底色，强调色留给当前叶子会话项（#403/#416） */
+.navsub .wsrow.current { background: hsl(var(--foreground) / 0.05); color: hsl(var(--foreground)); }
+.navsub .wsrow.current .t { font-weight: 600; }
 /* 相邻高亮行共用一条边。中间隔有普通行时，各自恢复完整圆角。 */
 .navsub .wsrow.current:has(+ .sess.active),
 .navsec .navitem.active:has(+ .navitem:hover),
@@ -4764,7 +4952,7 @@ input.num.ag-token-input,
 .navsub .wsrow .plus:hover { background: var(--surface-3); color: hsl(var(--primary)); }
 .navsub .wsrow .del:hover { background: var(--surface-3); color: hsl(var(--destructive)); }
 .navsub .wsrow .p { flex: 0 1 auto; min-width: 0; font-size: 10px; opacity: .55; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.navsub .sess { padding-left: 24px; }
+.navsub .sess { padding-left: 12px; }
 
 /* Workspace context menu (right-click / Shift+F10). */
 .wsctxmenu {
@@ -4945,18 +5133,25 @@ input.num.ag-token-input,
 .agrail .tick { right: 4px; width: 6px; height: 3px; }
 .agrail .tick:hover, .agrail .tick.hot { right: 0; width: 13px; height: 5px; }
 
-/* 连续工具调用：折叠成一张"工具调用"总结卡 */
+/* 连续工具调用与本轮过程（REQ-03：思考与中间步骤非气泡化，自然融入正文流） */
 .agtoolgroup { min-width: 0; }
 .agtoolgroup > .ghead {
   display: flex; align-items: center; gap: 8px; cursor: pointer;
-  padding: 6px 10px; border: 1px solid var(--surface-line); border-radius: 10px;
-  background: var(--surface-2); font-size: 11.5px;
+  padding: 3px 0; border: 0; border-radius: 0;
+  background: transparent; font-size: 12px; color: hsl(var(--muted-foreground));
+  transition: color .14s ease;
 }
-.agtoolgroup > .ghead .gname { font-weight: 600; }
+.agtoolgroup > .ghead::before {
+  content: "▸"; flex: 0 0 auto; font-size: 10px; opacity: .75;
+  transition: transform .14s ease;
+}
+.agtoolgroup.open > .ghead::before { transform: rotate(90deg); }
+.agtoolgroup > .ghead:hover { color: hsl(var(--foreground)); }
+.agtoolgroup > .ghead .gname { font-weight: 550; }
 .agtoolgroup > .ghead .glist { color: hsl(var(--muted-foreground)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.agtoolgroup > .ghead .gst { margin-left: auto; font-size: 11px; color: hsl(var(--success)); }
+.agtoolgroup > .ghead .gst { margin-left: auto; font-size: 11px; color: hsl(var(--muted-foreground)); }
 .agtoolgroup > .ghead .gst.bad { color: hsl(var(--destructive)); }
-.agtoolgroup > .gbody { display: none; flex-direction: column; gap: 6px; padding: 6px 0 0 10px; border-left: 2px solid var(--surface-line); margin: 6px 0 0 6px; }
+.agtoolgroup > .gbody { display: none; flex-direction: column; gap: 6px; padding: 4px 0 4px 12px; border-left: 2px solid var(--surface-line); margin: 3px 0 4px 4px; }
 .agtoolgroup.open > .gbody { display: flex; }
 /* ==========================================================================
    导航条微调：上下居中、悬浮放大 1.5 倍、感应区也放大（原来 6×3 几乎点不到）
@@ -5072,12 +5267,10 @@ input.num.ag-token-input,
   background: hsl(var(--primary) / 0.5);
 }
 .agrailpreview {
-  position: absolute;
-  right: 52px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: min(320px, calc(100% - 90px));
-  max-height: min(68%, 480px);
+  position: fixed;
+  margin: 0;
+  width: min(320px, calc(100vw - 80px));
+  max-height: min(68vh, 480px);
   padding: 6px;
   display: flex;
   flex-direction: column;
@@ -5086,7 +5279,7 @@ input.num.ag-token-input,
   border-radius: 14px;
   background: var(--surface-overlay);
   box-shadow: var(--shadow-2);
-  z-index: 40;
+  z-index: 90;
 }
 .agrailpreview[hidden] { display: none; }
 .agrailpreview-list {
@@ -5119,24 +5312,27 @@ input.num.ag-token-input,
 }
 .agrail .tip { right: 46px; }
 
-/* 流式消息和历史轮次共用列宽。左右偏移只应用于顶层，嵌套的工具和步骤随父卡片排版。 */
+/* V5 R2 (#403/#416): 正文、工具摘要与输入区共享同一中轴（常规宽度 900px），
+   宽日志/表格/工程图局部扩展并居中；玻璃模式下正文区提供连续稳定阅读底色。 */
 .workpane[data-work="agent"] > .framebox.agentbox {
-  background: transparent;
-  border: 0;
-  border-radius: 0;
+  background: var(--surface-1);
+  border: 1px solid var(--surface-line-soft);
+  border-radius: var(--radius-lg, 12px);
   box-shadow: none;
-  padding: 4px 10px;
+  padding: 4px 0;
+}
+:root[data-glass="1"] .workpane[data-work="agent"] > #ag-box.framebox.agentbox {
+  background: color-mix(in srgb, var(--solid-surface-0, hsl(var(--background))) 88%, transparent);
+  border-color: color-mix(in srgb, var(--surface-line) 72%, transparent);
 }
 .agentbox {
   container: conversation / inline-size;
-  --ag-column-max: 860px;
-  --ag-rail-gutter: 54px;
+  --ag-column-max: var(--ag-axis-max, 900px);
 }
 .agentchat {
-  padding-inline: var(--ag-rail-gutter);
+  padding-inline: var(--ag-rail-gutter, 32px);
   --ag-column-width: min(100%, var(--ag-column-max));
-  /* 小窗口至少给侧边导航留出 22px。 */
-  --ag-outset: clamp(0px, 5cqw, 50cqw - var(--ag-column-width) / 2 - 22px);
+  --ag-outset: 0px;
 }
 .agentchat > :not(.agwelcome) {
   width: var(--ag-column-width);
@@ -5144,11 +5340,14 @@ input.num.ag-token-input,
 }
 :is(.agentchat, .agturnblock) > :is(.agmsg.assistant, .agmsg.err, .agtoolgroup, .agtool, .agthink) {
   position: relative;
-  right: var(--ag-outset);
+  right: 0;
 }
 :is(.agentchat, .agturnblock) > .agmsg.user {
   position: relative;
-  left: var(--ag-outset);
+  left: 0;
+}
+@container conversation (max-width: 820px) {
+  .workpane[data-work="agent"] { --ag-rail-gutter: 16px; }
 }
 @container conversation (max-width: 1080px) {
   .agrail { width: 24px; right: 2px; }
@@ -9651,13 +9850,13 @@ html[data-tab="upgrade"] .outhead #out-dir { display:none; }
 .mon-empty .hint { margin: 0; }
 .provempty-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 6px; }
 @container app (max-height: 760px) {
-  .workpane[data-work="agent"] > .inpane { flex: 0 1 180px; }
+  .workpane[data-work="agent"] > .inpane { flex: 0 1 96px; }
 }
 @container app (max-height: 510px) {
   .workpane[data-work="agent"] { gap: 4px; padding-block: 5px; }
   .workpane[data-work="agent"] > #ag-box { min-height: 64px; }
-  .workpane[data-work="agent"] > .inpane { min-height: 92px; max-height: 44%; gap: 4px; padding: 5px; }
-  .workpane[data-work="agent"] #ag-input { min-height: 40px; padding-block: 6px; }
+  .workpane[data-work="agent"] > .inpane { min-height: 84px; max-height: 44%; gap: 4px; padding: 5px 8px; }
+  .workpane[data-work="agent"] #ag-input { min-height: 32px; padding-block: 3px; }
 }
 
 /* ── Wave 2: Files structured listbox, TFTP security notice, Flash ROM guide, Env optional badge, Theme fold, ADB compact 480p ── */

@@ -1,3 +1,5 @@
+import { positionViewportOverlay } from "./viewport-overlay.js";
+
 /**
  * Build the Agent message rail and its hover preview.
  * Kept out of the initial bundle because it is only needed on the Agent page.
@@ -225,11 +227,26 @@ export function buildAgentRail({ rail, box, users, userEvents }) {
     return panel;
   };
 
+  const positionPanel = (index) => {
+    if (!panel) return;
+    const anchor = ticks[index] || rail;
+    const maxHeight = Math.min(320, Math.max(160, Math.floor((box.clientHeight || 480) * 0.72)));
+    positionViewportOverlay(panel, anchor, {
+      preferredSide: "left",
+      preferredAlign: "center",
+      gap: 10,
+      margin: 8,
+      maxHeight,
+      preserveOverflow: true,
+    });
+  };
+
   const show = (index) => {
     clearTimers();
     const node = ensurePanel();
     select(index);
     node.hidden = false;
+    positionPanel(index);
   };
 
   const scheduleShow = (index) => {

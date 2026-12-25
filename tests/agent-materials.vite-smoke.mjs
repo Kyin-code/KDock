@@ -77,7 +77,10 @@ try {
   await page.waitForFunction(()=>document.querySelector(".ag-paper-log")?.textContent.includes("版本"));
   if(process.env.KDOCK_SCREEN) await page.screenshot({path:process.env.KDOCK_SCREEN+"/editor.png"});
   await click(".ag-paper","关闭");
-  await page.click("#ag-artifacts");
+  // V5 REQ-03: #ag-artifacts button removed from composer; artifacts library lives in #ag-more overflow menu.
+  assert.equal(await page.locator("#ag-artifacts").count(), 0);
+  await page.click("#ag-more");
+  await page.click("#ag-m-artifacts");
   await page.waitForSelector(".ag-paper-list strong");
   assert.equal(await page.locator(".ag-paper-list strong").count(),3);
   await click(".ag-paper-list","PDF");

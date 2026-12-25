@@ -26,8 +26,13 @@ for (const file of ["../index.html", "../src/live-chart.js"]) {
 assert.equal(topics.size, 62);
 assert.deepEqual(new Set(Object.keys(summaries)), topics, "summaries must match the page menus exactly");
 const usb = await readFile(new URL("../src/usb-page.js", import.meta.url), "utf8");
-const dynamic = new Set([...usb.matchAll(/\.dataset\.helpTopic\s*=\s*"([^"]+)"/g)].map(m => m[1]));
+const talk = await readFile(new URL("../src/agent-talk.js", import.meta.url), "utf8");
+const dynamic = new Set([
+  ...[...usb.matchAll(/\.dataset\.helpTopic\s*=\s*"([^"]+)"/g)].map(m => m[1]),
+  ...[...talk.matchAll(/data-help-topic="([^"]+)"/g)].map(m => m[1]),
+]);
 assert.ok(dynamic.has("help-usb-network") && !topics.has("help-usb-network"));
+assert.ok(dynamic.has("help-agent-talk") && !topics.has("help-agent-talk"));
 assert.deepEqual(new Set(Object.keys(dynamicSummaries)), dynamic);
 for (const id of [...topics, ...dynamic]) {
   assert.ok(ids.has(id), id);

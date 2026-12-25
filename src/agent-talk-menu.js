@@ -1,4 +1,5 @@
 import { showNativeDialog } from "./dialog-focus.js";
+import { computeOverlayRect, measureLogicalViewport, positionViewportOverlay } from "./viewport-overlay.js";
 
 /**
  * Pure builder for the unified Agent Talk member context menu items.
@@ -14,6 +15,8 @@ export function buildMemberMenuItems({
   canRevoke = false,
   canRename = false,
   canRemove = false,
+  showAsk = false,
+  canAsk = false,
   t = (zh) => zh,
 } = {}) {
   if (!member) return [];
@@ -52,8 +55,15 @@ export function buildMemberMenuItems({
       disabled: false,
     });
   }
+  if (isHostView && present && isHost && canRename) {
+    items.push({ separator: true });
+    items.push({ id: "rename", label: t("重命名", "Rename"), disabled: false });
+  }
   if (isHostView && present && !isHost) {
     const hostItems = [];
+    if (showAsk && member.kind === "model") {
+      hostItems.push({ id: "ask", label: t("请其发言", "Ask to speak"), disabled: !canAsk });
+    }
     if (canGrant) {
       hostItems.push({ id: "grant", label: t("项目授权…", "Project authorization…"), disabled: false });
       hostItems.push({ id: "grantBatch", label: t("批量授权…", "Batch authorize…"), disabled: false });
@@ -90,10 +100,32 @@ export function mountMemberMenu({ root, t, node, onSelect }) {
   }
   let currentMember = null;
   let currentOpener = null;
+  let currentOpts = null;
+  let pendingSelection = null;
+
+  const HANDS_OFF_FOCUS = new Set(["rename", "mention", "group", "inspect", "grant", "grantBatch", "remove"]);
 
   const close = () => {
     if (dialog.open) dialog.close();
   };
+
+  const onViewportChange = () => {
+    if (!dialog.open || !currentOpts) return;
+    if (currentOpts.anchorEl && (!currentOpts.anchorEl.isConnected || currentOpts.anchorEl.getClientRects().length === 0)) {
+      close();
+      return;
+    }
+    positionMenu(currentOpts);
+  };
+
+  dialog.addEventListener("close", () => {
+    window.removeEventListener("resize", onViewportChange);
+    currentOpts = null;
+    if (!pendingSelection) return;
+    const chosen = pendingSelection;
+    pendingSelection = null;
+    setTimeout(() => onSelect?.(chosen.id, chosen.target, chosen.opts), 0);
+  });
 
   dialog.addEventListener("click", (e) => {
     if (e.target === dialog) close();
@@ -119,17 +151,49 @@ export function mountMemberMenu({ root, t, node, onSelect }) {
     }
   });
 
-  function positionMenu(clientX, clientY) {
-    dialog.style.left = "0px";
+  function positionMenu(opts) {
+    dialog.dataset.overlayEngine = "viewport-overlay";
+    if (opts.anchorEl && typeof opts.anchorEl.getBoundingClientRect === "function") {
+      positionViewportOverlay(dialog, opts.anchorEl, {
+        preferredSide: "bottom",
+        preferredAlign: "end",
+        gap: 4,
+        margin: 8,
+        respectTitlebar: true,
+      });
+      return;
+    }
+    const vp = measureLogicalViewport(document, { respectTitlebar: true });
+    const scale = vp.scale || 1;
+    dialog.style.position = "fixed";
     dialog.style.top = "0px";
-    const rect = dialog.getBoundingClientRect();
-    const vw = window.innerWidth || document.documentElement.clientWidth || 1024;
-    const vh = window.innerHeight || document.documentElement.clientHeight || 768;
-    const pad = 8;
-    const left = Math.max(pad, Math.min(vw - rect.width - pad, Number(clientX) || pad));
-    const top = Math.max(pad, Math.min(vh - rect.height - pad, Number(clientY) || pad));
-    dialog.style.left = `${Math.round(left)}px`;
-    dialog.style.top = `${Math.round(top)}px`;
+    dialog.style.left = "0px";
+    dialog.style.right = "auto";
+    dialog.style.bottom = "auto";
+    dialog.style.maxHeight = "";
+    dialog.style.maxWidth = `${Math.max(160, Math.floor(vp.width - 16))}px`;
+    const rawBox = dialog.getBoundingClientRect();
+    const cbLeft = rawBox.left / scale;
+    const cbTop = rawBox.top / scale;
+    const x = (Number(opts.x) || 8) / scale;
+    const y = (Number(opts.y) || 8) / scale;
+    const placed = computeOverlayRect({
+      anchorRect: { left: x, right: x, top: y, bottom: y, width: 0, height: 0 },
+      overlaySize: {
+        width: Math.max(dialog.offsetWidth || 0, rawBox.width / scale),
+        height: Math.max(dialog.offsetHeight || 0, rawBox.height / scale),
+      },
+      viewport: vp,
+      preferredSide: "bottom",
+      preferredAlign: "start",
+      gap: 2,
+      margin: 8,
+    });
+    dialog.style.left = `${Math.round(placed.left - cbLeft)}px`;
+    dialog.style.top = `${Math.round(placed.top - cbTop)}px`;
+    dialog.style.maxHeight = `${placed.maxHeight}px`;
+    dialog.style.overflowY = placed.scrollable ? "auto" : "";
+    dialog.dataset.overlaySide = placed.side;
   }
 
   function open(opts) {
@@ -137,6 +201,7 @@ export function mountMemberMenu({ root, t, node, onSelect }) {
     if (!items.length) return;
     currentMember = opts.member;
     currentOpener = opts.opener || null;
+    currentOpts = opts;
     const header = node("div", "talk-ctxmenu-head", opts.member.name);
     const list = node("div", "talk-ctxmenu-list", "");
     list.setAttribute("role", "menu");
@@ -151,16 +216,18 @@ export function mountMemberMenu({ root, t, node, onSelect }) {
       btn.dataset.action = item.id;
       btn.disabled = !!item.disabled;
       btn.onclick = () => {
-        const target = currentMember;
+        if (HANDS_OFF_FOCUS.has(item.id)) dialog.__kdOpener = null;
+        pendingSelection = { id: item.id, target: currentMember, opts };
         close();
-        onSelect?.(item.id, target, opts);
       };
       list.append(btn);
     }
     dialog.replaceChildren(header, list);
     const first = dialog.querySelector("button.talk-ctxmenu-item:not(:disabled)");
     showNativeDialog(dialog, { opener: currentOpener, initialFocus: first });
-    positionMenu(opts.x, opts.y);
+    positionMenu(opts);
+    window.removeEventListener("resize", onViewportChange);
+    window.addEventListener("resize", onViewportChange);
   }
 
   return { open, close, dialog };

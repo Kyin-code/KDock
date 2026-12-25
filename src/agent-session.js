@@ -1,8 +1,101 @@
-/** 只把同一会话的新 meta 合进当前视图，避免迟到事件把用户切到的另一个会话覆盖掉。 */
+/**
+ * 只把同一会话的新 meta 合进当前视图，避免迟到事件把用户切到的另一个会话覆盖掉，
+ * 同时对 `title_version` / `title_manual` 做单调保护，防止旧列表或迟到自动标题回退新标题。
+ */
 export function mergeSessionMeta(current, incoming) {
   if (!current || !incoming || typeof incoming !== "object") return current;
   if (!incoming.id || incoming.id !== current.id) return current;
-  return { ...current, ...incoming };
+  const merged = { ...current, ...incoming };
+
+  const curVer = Number.isFinite(Number(current.title_version)) ? Number(current.title_version) : 0;
+  const hasIncVer = incoming.title_version != null && Number.isFinite(Number(incoming.title_version));
+  const incVer = hasIncVer ? Number(incoming.title_version) : curVer;
+  const curManual = Boolean(current.title_manual);
+  const incManual = Boolean(incoming.title_manual);
+
+  if (hasIncVer && incVer < curVer) {
+    merged.title = current.title;
+    merged.title_version = curVer;
+    merged.title_manual = curManual;
+  } else if (incVer === curVer && curManual && !incManual) {
+    merged.title = current.title;
+    merged.title_version = curVer;
+    merged.title_manual = true;
+  } else if (!incoming.title && current.title) {
+    merged.title = current.title;
+    merged.title_version = Math.max(curVer, incVer);
+    merged.title_manual = curManual || incManual;
+  } else {
+    merged.title_version = Math.max(curVer, incVer);
+    merged.title_manual = incManual || (curManual && incVer === curVer);
+  }
+  return merged;
+}
+
+/**
+ * 合并后端拉回的会话列表与本地已知会话，防止旧快照覆盖更新的 `title_version` / 手动标题。
+ */
+export function mergeSessionList(existingList, incomingList, activeMeta = null) {
+  if (!Array.isArray(incomingList)) return [];
+  const byId = new Map();
+  if (Array.isArray(existingList)) {
+    for (const item of existingList) {
+      if (item && item.id) byId.set(item.id, item);
+    }
+  }
+  if (activeMeta && activeMeta.id) {
+    const prev = byId.get(activeMeta.id);
+    byId.set(activeMeta.id, prev ? mergeSessionMeta(prev, activeMeta) : activeMeta);
+  }
+  return incomingList.map((item) => {
+    if (!item || !item.id) return item;
+    const prev = byId.get(item.id);
+    return prev ? mergeSessionMeta(prev, item) : item;
+  });
+}
+
+/**
+ * Apply an asynchronous session rename result strictly to `targetId` using monotonic
+ * `title_version` / `title_manual` merging, so switching to another session while
+ * a rename request is in flight never pollutes the newly active session and
+ * out-of-order responses for the same session never overwrite a newer version.
+ */
+export function applySessionRenameResult({
+  sessions = [],
+  activeMeta = null,
+  targetId = "",
+  title = "",
+  response = null,
+  manual = true,
+} = {}) {
+  const sid = String(targetId || "");
+  if (!sid) return { sessions, activeMeta, changedActive: false };
+  const existing = (Array.isArray(sessions) ? sessions.find((s) => s && s.id === sid) : null)
+    || (activeMeta && activeMeta.id === sid ? activeMeta : null);
+  const existingVer = Number.isFinite(Number(existing?.title_version)) ? Number(existing.title_version) : 0;
+  const respVer = response && response.title_version != null && Number.isFinite(Number(response.title_version))
+    ? Number(response.title_version)
+    : existingVer + 1;
+  const incoming = {
+    ...(response && typeof response === "object" ? response : {}),
+    id: sid,
+    title: String(response?.title || title || existing?.title || ""),
+    title_manual: response?.title_manual != null ? Boolean(response.title_manual) : Boolean(manual),
+    title_version: respVer,
+  };
+  let found = false;
+  const nextSessions = (Array.isArray(sessions) ? sessions : []).map((item) => {
+    if (!item || item.id !== sid) return item;
+    found = true;
+    return mergeSessionMeta(item, incoming);
+  });
+  if (!found && existing) nextSessions.push(mergeSessionMeta(existing, incoming));
+  const nextActive = activeMeta && activeMeta.id === sid
+    ? mergeSessionMeta(activeMeta, incoming)
+    : activeMeta;
+  const changedActive = Boolean(activeMeta && nextActive && activeMeta.id === sid &&
+    (activeMeta.title !== nextActive.title || activeMeta.title_version !== nextActive.title_version));
+  return { sessions: nextSessions, activeMeta: nextActive, changedActive };
 }
 
 /** 会话标题或两个称呼变化时，当前对话需要立即重画。 */

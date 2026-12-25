@@ -123,11 +123,45 @@ export function formatNumber(value) {
   return `${+n.toFixed(2)}`;
 }
 
+export function parseVisualizePayload(raw) {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+  let text = String(raw ?? "").replace(/^\uFEFF/, "").trim();
+  // Unwrap nested fenced code blocks (e.g. ```json ... ``` inside ```visualize)
+  for (let i = 0; i < 2; i++) {
+    const fenced = /^`{3,}(?:[ \t]*(?:jsonc?|visualize|kdock-viz|svg))?[ \t]*\r?\n([\s\S]*?)\r?\n`{3,}[ \t]*$/i.exec(text);
+    if (fenced) text = fenced[1].trim();
+    else break;
+  }
+  // Strip accidental leading language tag lines emitted by models ("JSON\n{...}" or "json\n{...}")
+  text = text.replace(/^(?:jsonc?|visualize|kdock-viz)[ \t]*\r?\n(?=\s*[\[{])/i, "");
+  text = text.replace(/^jsonc?[ \t]+(?=\{)/i, "");
+  text = text.trim();
+  if (!text) {
+    throw new Error(isEnglish() ? "Empty visualize configuration" : "可视化配置为空");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    const detail = err?.message ? ` (${err.message})` : "";
+    throw new Error(
+      isEnglish()
+        ? `Invalid visualize JSON payload${detail}`
+        : `可视化配置 JSON 解析失败${detail}`,
+    );
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(isEnglish() ? "Visualize payload must be a JSON object" : "visualize 配置必须是 JSON 对象");
+  }
+  return parsed;
+}
+
 export function normalize(config) {
   if (!config || typeof config !== "object") throw new Error("visualize 配置必须是 JSON 对象");
   const rawType = String(config.type || "").toLowerCase();
   const inferredSvg = !rawType && typeof (config.svg ?? config.markup) === "string";
-  const type = inferredSvg ? "svg" : (CHART_TYPES.has(rawType) ? rawType : "line");
+  const inferredPinout = !rawType && !inferredSvg && Boolean(config.package || config.pkg);
+  const type = inferredSvg ? "svg" : inferredPinout ? "pinout" : (CHART_TYPES.has(rawType) ? rawType : "line");
   const hasExplicitHeight = Number.isFinite(Number(config.height)) && Number(config.height) > 0;
   if (type === "svg") {
     const svg = String(config.svg ?? config.markup ?? config.content ?? "").trim();
@@ -499,8 +533,21 @@ function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
   stage.tabIndex = 0;
   stage.setAttribute("aria-label", config.title || (en ? "Chart" : "图表"));
 
+  let fitActive = false;
+  const applyFit = (on) => {
+    fitActive = Boolean(on);
+    stage.classList.toggle("is-fit", fitActive);
+    fitBtn.classList.toggle("active", fitActive);
+    fitBtn.setAttribute("aria-pressed", String(fitActive));
+    if (fitActive) {
+      stage.classList.remove("is-zoomed");
+      stage.scrollLeft = stage.scrollTop = 0;
+    }
+  };
+
   const applyZoom = (nextScale) => {
     const clamped = Math.max(ZOOM_STEPS[0], Math.min(ZOOM_STEPS[ZOOM_STEPS.length - 1], nextScale));
+    if (fitActive) applyFit(false);
     zoomCache.set(mount, clamped);
     resetBtn.textContent = `${Math.round(clamped * 100)}%`;
     svgEl.style.width = `${Math.round(clamped * 100)}%`;
@@ -513,10 +560,16 @@ function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
     if (clamped === 1) stage.scrollLeft = stage.scrollTop = 0;
   };
 
+  const fitBtn = makeToolButton(en ? "Fit" : "适配", en ? "Fit entire diagram in view" : "适配整图到当前视野", "agviz-btn-fit");
+  fitBtn.setAttribute("aria-pressed", "false");
   const outBtn = makeToolButton("−", en ? "Zoom out" : "缩小", "agviz-btn-icon");
   const resetBtn = makeToolButton("100%", en ? "Reset zoom" : "重置缩放", "agviz-btn-zoom");
   const inBtn = makeToolButton("+", en ? "Zoom in" : "放大", "agviz-btn-icon");
 
+  fitBtn.onclick = () => {
+    if (fitActive) applyZoom(1);
+    else applyFit(true);
+  };
   outBtn.onclick = () => {
     const cur = zoomCache.get(mount) ?? 1;
     const prev = [...ZOOM_STEPS].reverse().find((s) => s < cur - 1e-3) ?? ZOOM_STEPS[0];
@@ -528,7 +581,7 @@ function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
     const next = ZOOM_STEPS.find((s) => s > cur + 1e-3) ?? ZOOM_STEPS[ZOOM_STEPS.length - 1];
     applyZoom(next);
   };
-  tools.append(outBtn, resetBtn, inBtn);
+  tools.append(outBtn, resetBtn, inBtn, fitBtn);
 
   if (sourceCode) {
     let showingSource = false;
@@ -1130,10 +1183,13 @@ export function renderVisualization(mount, configOverride) {
   let config;
   try {
     const raw = configOverride ?? decodeURIComponent(mount.dataset.viz || "");
-    config = normalize(typeof raw === "string" ? JSON.parse(raw) : raw);
+    config = normalize(typeof raw === "string" ? parseVisualizePayload(raw) : raw);
   } catch (error) {
     mount.innerHTML = "";
-    mount.appendChild(html("div", "agviz-error", error?.message || String(error)));
+    mount.classList.add("agviz");
+    const errNode = html("div", "agviz-error", error?.message || String(error));
+    errNode.setAttribute("role", "alert");
+    mount.appendChild(errNode);
     return;
   }
   const width = Math.max(300, Math.min(3840, Math.round(mount.clientWidth || 720)));
@@ -1181,7 +1237,10 @@ export function renderVisualization(mount, configOverride) {
     }
   } catch (error) {
     mount.innerHTML = "";
-    mount.appendChild(html("div", "agviz-error", error?.message || String(error)));
+    mount.classList.add("agviz");
+    const errNode = html("div", "agviz-error", error?.message || String(error));
+    errNode.setAttribute("role", "alert");
+    mount.appendChild(errNode);
     return;
   }
 

@@ -70,36 +70,30 @@ export async function testInspector(browser, url) {
     await page.waitForSelector("#ag-pin[aria-label]",{state:"attached"});
     const show = tab => page.locator('.navitem[data-tab="'+tab+'"]').evaluate(el=>el.click());
     const choose = async view => {
-      if (view === "skills") return page.click('.agptabs [data-agp="skills"]');
-      await page.click('.agptabs [data-agp="workspace"]');
-      const btn = page.locator('.ag-ws-tabs [data-agp="'+view+'"]');
-      if (await btn.isVisible()) return btn.click();
-      if (view === "preview" || view === "editor") {
-        await page.click('.ag-ws-tabs [data-agp="git"]');
-        await page.click('#ag-ws-more');
-        await page.click(view === "preview" ? '#ag-ws-open-preview' : '#ag-ws-open-editor');
-      }
+      const existing = page.locator('#ag-split-tabs [data-agp="' + view + '"]');
+      if (await existing.count() > 0) return existing.click();
+      await page.click("#ag-split-add");
+      await page.waitForSelector("#ag-split-picker:not([hidden])");
+      await page.click('#ag-split-picker [data-pick-view="' + view + '"]');
     };
     const openWsMenu = async () => {
       if (await page.locator('#ag-ws-menu').isHidden()) await page.click('#ag-ws-more');
     };
     const active = () => page.evaluate(() => {
-      const top = document.querySelector(".agptabs .agptab.active")?.dataset.agp;
-      if (top === "skills") return "skills";
-      return document.querySelector(".ag-ws-tabs .ag-ws-tab.active")?.dataset.agp || top;
+      return document.querySelector("#ag-split-tabs .ag-split-tab.active")?.dataset.agp;
     });
     const emit = (name,payload) => page.evaluate(([name,payload])=>window.emitInspector("agent://"+name,{session:"demo0", ...payload}),[name,payload]);
     const checkChrome = async () => {
-      await page.click(".kbtabnew");
-      await page.waitForSelector("#kb-url:focus");
-      await page.waitForTimeout(200);
-      const result = await page.evaluate(()=>{
-        const rect = s=>document.querySelector(s).getBoundingClientRect();
-        const tab = rect(".kbtab.active"), editor=rect("#kb-address-editor");
-        return [Math.abs(tab.left-editor.left)<=1, Math.abs(tab.right-editor.right)<=1,
-          getComputedStyle(document.getElementById("kb-url")).boxShadow];
+      await page.waitForSelector("#kb-url:visible");
+      const result = await page.evaluate(() => {
+        const editor = document.querySelector("#kb-address-editor").getBoundingClientRect();
+        const urlRect = document.querySelector("#kb-url").getBoundingClientRect();
+        return [
+          urlRect.left >= editor.left && urlRect.right <= editor.right + 1,
+          getComputedStyle(document.getElementById("kb-url")).boxShadow,
+        ];
       });
-      assert.deepEqual(result,[true,true,"none"]);
+      assert.deepEqual(result, [true, "none"]);
     };
     await show("agent");
     assert.equal(await active(),"skills");
@@ -130,7 +124,7 @@ export async function testInspector(browser, url) {
     await page.waitForSelector("#dock-wake");
     assert.equal(await page.textContent("#dock-task"),"Check command status");
     await page.locator("#ag-nav-tree .sess").filter({hasText:"Demo B"}).click();
-    await page.waitForSelector('.agptabs [data-agp="skills"].active');
+    await page.waitForSelector('#ag-split-tabs [data-agp="skills"].active');
     assert.ok(await page.locator("#dock-wake").isHidden());
     await page.locator("#ag-nav-tree .sess").filter({hasText:"Demo A"}).click();
     await page.waitForSelector("#dock-wake");
@@ -168,13 +162,9 @@ export async function testInspector(browser, url) {
     await page.click("#ag-br-show");
     await page.waitForFunction(()=>window.calls.some(([name,p])=>name==="kb_show" && p.w>600));
     assert.equal(await page.locator("#kb-host").count(),1);
-    assert.equal(await page.locator("#kb-location-text").textContent(),"example.com");
-    await page.click(".kbtabnew");
-    assert.equal(await page.locator(".kbtab").count(),2);
+    assert.match(await page.inputValue("#kb-url"),/example\.com/);
     await show("agent");
-    assert.equal(await page.locator("#ag-browser-slot .kbtab").count(),2);
-    await page.locator(".kbtab.active .kbtabclose").click();
-    await page.waitForFunction(()=>document.querySelectorAll(".kbtab").length===1);
+    assert.equal(await page.locator("#ag-browser-slot #kb-url").count(),1);
     await choose("skills");
     await emit("tool_call",{id:"c1",name:"local_run",args:{cmd:"echo test"}});
     await emit("terminal",{});
@@ -213,7 +203,7 @@ export async function testInspector(browser, url) {
     await emit("tool_result",{id:"c4",name:"workspace_diff",ok:true});
     assert.equal(await active(),"editor");
     await page.locator("#ag-nav-tree .sess").filter({hasText:"Demo B"}).click();
-    await page.waitForSelector('.agptabs [data-agp="skills"].active');
+    await page.waitForSelector('#ag-split-tabs [data-agp="skills"].active');
     await emit("terminal",{});
     await emit("tool_result",{id:"bg",name:"local_run",ok:true,text:"background output"});
     await emit("tool_result",{id:"bg2",name:"workspace_edit",ok:true,text:"changed"});
@@ -229,7 +219,7 @@ export async function testInspector(browser, url) {
     await page.locator("#ag-nav-tree .sess").filter({hasText:"Demo A"}).click();
     await page.waitForFunction(()=>document.getElementById("ag-tx-body").value==="private draft");
     await show("kb");
-    await page.locator(".kbtabclose").click();
+    assert.equal(await page.locator("#kb-tabs-drawer").isVisible(), false, "V5 REQ-12: single page hides #kb-tabs-drawer");
     await checkChrome();
     await page.setViewportSize({width:900,height:600});
     await show("agent");
@@ -238,7 +228,7 @@ export async function testInspector(browser, url) {
     await checkChrome();
     for (const view of ["monitor","terminal","preview","editor","git"]) {
       await choose(view);
-      const sizes=await page.locator(".agentpane").evaluate(p=>[p,p.querySelector(".agptabs"),p.querySelector(".ag-ws-bar"),p.querySelector(".agppane:not([hidden])")].filter(Boolean).map(el=>el.scrollWidth-el.clientWidth));
+      const sizes=await page.locator(".agentpane").evaluate(p=>[p,p.querySelector(".ag-split-bar"),p.querySelector(".agppane:not([hidden])")].filter(Boolean).map(el=>el.scrollWidth-el.clientWidth));
       assert.ok(sizes.every(n=>n<=1), view+" overflow at 900x600: "+sizes);
     }
     // #30 narrow-width guard: zero nested buttons, zero close-button squeeze/overlap at 292/293/294px.
@@ -250,13 +240,15 @@ export async function testInspector(browser, url) {
       const narrowCheck = await page.evaluate(() => {
         const pane = document.querySelector(".agentpane");
         const nested = pane.querySelectorAll("button button, button [role='button']").length;
-        const overflow = [pane, pane.querySelector(".agptabs"), pane.querySelector(".ag-ws-bar"), pane.querySelector(".agppane:not([hidden])")]
+        const overflow = [pane, pane.querySelector(".ag-split-bar"), pane.querySelector(".agppane:not([hidden])")]
           .filter(Boolean).map(el => el.scrollWidth - el.clientWidth);
         const overlaps = [];
-        for (const wrap of pane.querySelectorAll(".ag-ws-tabwrap:not([hidden])")) {
+        for (const wrap of pane.querySelectorAll(".ag-split-tabwrap:not([hidden])")) {
+          const clEl = wrap.querySelector(".agptab-close");
+          if (!clEl) continue;
           const wr = wrap.getBoundingClientRect();
-          const sp = wrap.querySelector(".ag-ws-tab > span")?.getBoundingClientRect();
-          const cl = wrap.querySelector(".agptab-close")?.getBoundingClientRect();
+          const sp = wrap.querySelector(".ag-split-tab > span")?.getBoundingClientRect();
+          const cl = clEl.getBoundingClientRect();
           if (!sp || !cl || cl.right > wr.right + 1 || cl.left < wr.left - 1 || cl.left < sp.right - 1) {
             overlaps.push({ wrap: wrap.dataset.agpWrap, wr, sp, cl });
           }
