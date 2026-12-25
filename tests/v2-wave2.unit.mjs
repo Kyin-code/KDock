@@ -683,8 +683,9 @@ const read = (p) => readFile(resolve(root, p), "utf8");
 
 // 7. Source & markup wiring checks (Wave 2 R2/R3 contracts; Files page lazy-loaded via src/files-page.js in Wave 3)
 {
-  const [mainSrc, filesPageSrc, html, css, talkCss, searchCss, inspectorSrc] = await Promise.all([
+  const [mainSrc, actionRegSrc, filesPageSrc, html, css, talkCss, searchCss, inspectorSrc] = await Promise.all([
     read("src/main.js"),
+    read("src/action-registry.js"),
     read("src/files-page.js"),
     read("index.html"),
     read("src/styles/legacy-pages.css"),
@@ -695,7 +696,6 @@ const read = (p) => readFile(resolve(root, p), "utf8");
 
   assert.match(mainSrc, /ctrl\.beginPending\([\s\S]{0,240}ctrl\.onAuthReady\(sid,\s*openedEpoch\)/);
   assert.match(mainSrc, /listen\("timed-send-state"/);
-  assert.match(html, /id="loop-ms"[^>]*min="1"/);
   assert.equal(/\$\("adb-run"\)\.onclick\s*=/.test(mainSrc), false);
   assert.match(mainSrc, /const targetSerial = adbSerial\(\);[\s\S]{0,360}await dlgSave[\s\S]{0,300}adbSerial\(\) !== targetSerial/);
   assert.match(mainSrc, /assertAdbResult\(await invoke\("adb_push"/);
@@ -703,7 +703,7 @@ const read = (p) => readFile(resolve(root, p), "utf8");
   assert.match(mainSrc, /assertAdbResult\(await invoke\("adb_install"/);
   assert.match(mainSrc, /ensureAdb\.invalidate\(\)/);
   assert.match(html, /data-tab="debug"[\s\S]{0,160}>GDB 调试</);
-  assert.match(mainSrc, /\["debug",\s*"GDB 调试"\]/);
+  assert.match(actionRegSrc, /\["debug",\s*"GDB 调试"/);
   assert.match(html, /<div id="fl-items"[^>]*role="listbox"/);
   assert.match(filesPageSrc, /aria-activedescendant/);
   assert.match(filesPageSrc, /scrollIntoView\(\{\s*block:\s*"nearest"\s*\}\)/);

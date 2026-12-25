@@ -33,6 +33,8 @@ import {
 } from "./agent-activity.js";
 import { createLazyHostBinder } from "./agent-host-bridge.js";
 import { isWebBrowserUrl, normalizeBrowserUrl } from "./browser-url.js";
+import { positionViewportOverlay } from "./viewport-overlay.js";
+import { TB_PAGES, buildTopbarMenuSections } from "./action-registry.js";
 import { bindAgentResize, captureAgentChatAnchor, restoreAgentChatAnchor } from "./agent-layout.js";
 import { agentRunPresentation, pendingBatchText } from "./agent-pending.js";
 import { bindAdbControls, showAdbPage } from "./adb-pages.js";
@@ -1201,14 +1203,106 @@ async function refreshNetIfaces(force) {
   });
 }
 
-/** 顶栏那个连接状态：文字 / 颜色 / 悬停提示一起更新。
- *  窄窗口（≤720px）它只剩一个点，全靠在 title 上挂全文。 */
-function chipSet(text, ok) {
+/** 顶栏连接状态药丸：支持单行防折行与多连接状态汇总（REQ-01/02）。 */
+function chipSet(text, ok, titleText) {
   const c = $("status-chip");
   if (!c) return;
   c.textContent = text;
-  c.className = "chip" + (ok ? " ok" : "");
-  c.title = text;
+  c.className = "chip status-chip-btn" + (ok ? " ok" : "");
+  c.title = titleText || text;
+}
+
+let statusPopCtrl = null;
+function closeStatusPopover() {
+  if (statusPopCtrl) {
+    const ctrl = statusPopCtrl;
+    statusPopCtrl = null;
+    ctrl.close({ restoreFocus: false });
+  }
+}
+
+async function openStatusPopover(anchor) {
+  if (!anchor) return;
+  if (statusPopCtrl) {
+    closeStatusPopover();
+    return;
+  }
+  closeTransientPopovers();
+  const { openMultiConnPopover } = await import("./xfer-connect-dialog.js");
+  statusPopCtrl = openMultiConnPopover({
+    anchor,
+    doc: document,
+    en,
+    slots: xferTabs?.listWorkflowSlots?.() || [],
+    onSelectSlot: async (slot) => {
+      if (!["link", "upgrade", "cmds"].includes(document.documentElement.dataset.tab || "")) {
+        showPane("link");
+      }
+      await xferTabs?.switchTo?.(`link:${slot.id}`);
+    },
+    onOpenConnect: (opener) => { void openXferConnectDialog({ opener }); },
+    onNewConnection: () => {
+      triggerNewConnection({ opener: $("status-chip") });
+    },
+    onClosed: () => { statusPopCtrl = null; },
+  });
+}
+
+let xferConnectDlgApi = null;
+let xferConnectDlgPromise = null;
+let xferConnectReqGen = 0;
+async function ensureXferConnectDialog() {
+  if (xferConnectDlgApi) return xferConnectDlgApi;
+  if (!xferConnectDlgPromise) {
+    xferConnectDlgPromise = import("./xfer-connect-dialog.js").then(({ createXferConnectDialog }) => {
+      xferConnectDlgApi = createXferConnectDialog({
+        doc: document,
+        en,
+        onOpen: () => {
+          void refreshPorts();
+          refreshNetIfaces();
+        },
+        onClose: () => {
+          if (kbWasCreated) void kbSync(false);
+        },
+      });
+      return xferConnectDlgApi;
+    }).catch((err) => {
+      xferConnectDlgPromise = null;
+      throw err;
+    });
+  }
+  return xferConnectDlgPromise;
+}
+
+async function openXferConnectDialog({ opener = null, isNewTab = false, expectedSlotId = null, expectedTab = null } = {}) {
+  const reqGen = ++xferConnectReqGen;
+  const wantSlot = expectedSlotId ?? activeMainSlotId();
+  const wantTab = expectedTab ?? (document.documentElement.dataset.tab || "link");
+  const dlg = await ensureXferConnectDialog();
+  if (reqGen !== xferConnectReqGen) return null;
+  if (activeMainSlotId() !== wantSlot) return null;
+  if ((document.documentElement.dataset.tab || "link") !== wantTab) return null;
+  const sid = activeMainSlotId();
+  const disp = xferTabs?.formatSlotDisplay?.(sid) || `${en("主连接")}#${sid}`;
+  dlg.open({
+    opener: opener && opener.isConnected ? opener : ($("xfer-conn-btn") || document.activeElement),
+    title: isNewTab ? en("新建连接") : en("连接配置"),
+    subtitle: disp,
+  });
+  return dlg;
+}
+
+function triggerNewConnection({ opener = null } = {}) {
+  const curTab = document.documentElement.dataset.tab || "link";
+  if (!["link", "upgrade", "cmds"].includes(curTab)) showPane("link");
+  const fallback = $("xfer-tab-add") || $("xfer-conn-btn");
+  const focusTarget = opener && opener.isConnected && opener.getClientRects?.().length ? opener : fallback;
+  if (xferTabs?.addNewTab) {
+    void xferTabs.addNewTab({ opener: focusTarget });
+  } else {
+    void openXferConnectDialog({ opener: focusTarget, isNewTab: true, expectedTab: document.documentElement.dataset.tab || "link" });
+  }
 }
 
 /* ── 公网 IP 归属地：后端只回国家/地区，顶栏绝不显示或保存公网 IP ── */
@@ -1369,19 +1463,27 @@ async function refreshStats() {
       : s.reconnecting ? reconnectLabel
         : s.listening ? en("监听中") : en("未连接");
     const multiPrefix = xferTabs && xferTabs.manager.linkTabs().length > 1 ? `#${sid} · ` : "";
-    const chip = hasAlias
+    const allLinkTabs = xferTabs?.manager?.linkTabs?.() || [];
+    const connectedTabs = allLinkTabs.filter((t) => t.stats?.connected);
+    const baseChip = hasAlias
       ? (s.connected ? namedDisplay : `${namedDisplay} · ${state}`)
       : (multiPrefix + (s.connected ? (s.label || en("已连接")) : state));
-    chipSet(chip, s.connected);
+    const chip = connectedTabs.length > 1
+      ? `${(s.connected ? (hasAlias ? curTab.alias : (s.label || `#${sid}`)) : `${connectedTabs.length} ${en("已连接")}`)} +${connectedTabs.length - 1} ▾`
+      : baseChip;
+    const chipTip = connectedTabs.length > 1
+      ? connectedTabs.map((t) => xferTabs.formatSlotDisplay(t.id)).join(" / ")
+      : baseChip;
+    chipSet(chip, s.connected || connectedTabs.length > 0, chipTip);
     syncUpgradeSummary();
     $("status").textContent = hasAlias
       ? (s.connected ? `${namedDisplay} · ${state} · ${s.label || ""}` : `${namedDisplay} · ${state}`)
       : (multiPrefix + (s.connected ? `${state} · ${s.label || ""}` : state));
-    /* 只看收/发字符数(和字节数)，不要时长/速率 */
-    $("stats").textContent =
-      `${en("接收")} ${s.rx_chars ?? 0} ${en("字符")} / ${s.rx_bytes} B\n` +
-      `${en("发送")} ${s.tx_chars ?? 0} ${en("字符")} / ${s.tx_bytes} B\n` +
-      `${en("日志")} ${s.log_lines}${en(" 行")}`;
+    /* REQ-01: 统计精简至底栏单行显示，释放右侧工作区 */
+    if ($("stats")) {
+      $("stats").textContent =
+        `RX ${s.rx_chars ?? 0}/${s.rx_bytes}B · TX ${s.tx_chars ?? 0}/${s.tx_bytes}B · ${s.log_lines}${en("行")}`;
+    }
     // 升级页也看一眼"升级会挂在哪条连接上"
     const linkDesc = s.connected
       ? (hasAlias ? `${namedDisplay} · ${s.label || ""}` : `${s.label || ""}`)
@@ -1449,6 +1551,7 @@ async function doOpen() {
     const shown = window.kdockTranslateText ? window.kdockTranslateText(msg) : msg;
     toast(shown, false);
     void notify({ level: "success", title: en("已连接"), message: shown, duration: 3200, dedupeKey: "main-link" });
+    xferConnectDlgApi?.close?.({ restoreFocus: false });
     chartOnSlotReconnected(sid);
     if (sid === activeMainSlotId()) saveTransferPrefs();
     if (endpoint.mode === "ssh") {
@@ -1514,7 +1617,6 @@ function syncEolControls(nextVal) {
   if ($("line-ending") && $("line-ending").value !== val) $("line-ending").value = val;
   try { localStorage.setItem("kdock_le", val); } catch (_) {}
   refreshTxMeta();
-  notifyLoopDraftChanged();
   refreshTransferPills();
 }
 function syncTxModeUi(nextMode) {
@@ -1528,7 +1630,6 @@ function syncTxModeUi(nextMode) {
   }
   if ($("line-ending")) $("line-ending").disabled = txModeVal === "hex";
   refreshTxMeta();
-  notifyLoopDraftChanged();
   refreshTransferPills();
 }
 function refreshTxMeta() {
@@ -1536,64 +1637,25 @@ function refreshTxMeta() {
   if (!el) return;
   const payload = $("tx")?.value || "";
   const txm = txMode();
-  const le = txm === "hex" ? "none" : ($("line-ending")?.value || "crlf");
-  if (!payload) {
+  // REQ-02 标注④: 去除发送框上方无意义的 16 进制字节预览，仅在 HEX 模式输入非法字节时提示错误
+  if (!payload || txm !== "hex" || !xferUx) {
     el.textContent = "";
     el.hidden = true;
-    return el.classList.remove("is-err");
-  }
-  el.hidden = false;
-  if (!xferUx) {
-    el.textContent = `${payload.length} B`;
     el.classList.remove("is-err");
     return;
   }
-  const info = xferUx.computeTxPreview({ payload, txMode: txm, lineEnding: le });
+  const info = xferUx.computeTxPreview({ payload, txMode: txm, lineEnding: "none" });
   if (!info.valid) {
+    el.hidden = false;
     el.textContent = `${en("HEX 格式有误：")}${info.error}`;
     el.classList.add("is-err");
   } else {
-    el.textContent = info.preview ? `${info.bytes} B · ${info.preview}` : `${info.bytes} B`;
+    el.textContent = "";
+    el.hidden = true;
     el.classList.remove("is-err");
   }
 }
-function currentLoopDraft() {
-  return {
-    payload: $("tx")?.value || "",
-    txMode: txMode(),
-    lineEnding: $("line-ending")?.value || "crlf",
-    intervalMs: $("loop-ms")?.value ?? "",
-  };
-}
-function notifyLoopDraftChanged() {
-  xferLoopCtrl?.onDraftEdited(currentLoopDraft());
-}
-function paintLoopBar(st) {
-  const bar = $("tx-loop-bar");
-  const txt = $("tx-loop-txt");
-  const applyBtn = $("tx-loop-apply");
-  const stopBtn = $("tx-loop-stop");
-  const stopFailed = !!st?.stopFailed;
-  if ($("loop")) $("loop").checked = !!st?.active;
-  if (bar) bar.hidden = !st?.active && !stopFailed;
-  if (txt) {
-    if (stopFailed) {
-      txt.textContent = `${en("定时发送停止失败，请重试停止")}${st?.error ? `：${st.error}` : ""}`;
-      txt.title = st?.error || "";
-    } else if (st?.active) {
-      const modeTag = st.txMode === "hex" ? "HEX" : "TXT";
-      const engineTag = st.engine === "native" ? ` · ${en("高精度")}` : "";
-      const countTag = st.sent > 0 ? ` · ${st.sent} ${en("次")}` : "";
-      txt.textContent = st.dirty
-        ? `${en("循环发送中（已锁定原报文）")} · ${st.intervalMs}ms · ${modeTag}${engineTag}${countTag}`
-        : `${en("循环中")} ${st.intervalMs}ms · ${modeTag}${engineTag}${countTag}`;
-      txt.title = st.skippedIntervals > 0
-        ? `${en("已跳过超时周期")} ${st.skippedIntervals}`
-        : "";
-    }
-  }
-  if (stopBtn) stopBtn.textContent = en(stopFailed ? "重试停止" : "停止");
-  if (applyBtn) applyBtn.hidden = !st?.active || !st?.dirty;
+function paintLoopBar() {
   refreshTransferPills();
 }
 function refreshTransferPills() {
@@ -1755,84 +1817,26 @@ async function doSend() {
 }
 
 function stopLoop() {
-  if (xferLoopCtrl) {
-    xferLoopCtrl.stop("manual");
-  }
+  if (xferLoopCtrl) xferLoopCtrl.stop("manual");
   if (loopTimer) {
     clearInterval(loopTimer);
     loopTimer = null;
   }
-  if ($("loop")) $("loop").checked = false;
   paintLoopBar(xferLoopCtrl ? xferLoopCtrl.state() : { active: false, dirty: false });
-}
-function toggleLoop() {
-  const want = !!$("loop")?.checked;
-  if (!want) {
-    stopLoop();
-    return;
-  }
-  if (xferTabs?.isCompareActive?.()) {
-    if ($("loop")) $("loop").checked = false;
-    toast(en("比对视图下不能开启循环发送"), true);
-    return;
-  }
-  const sid = activeMainSlotId();
-  const draft = currentLoopDraft();
-  if (xferLoopCtrl) {
-    const res = xferLoopCtrl.start({
-      slotId: sid,
-      epoch: asciiRawQueue.generation(sid),
-      ...draft,
-    });
-    if (!res.ok) {
-      if ($("loop")) $("loop").checked = false;
-      if (res.reason === "invalid-hex") toast(`${en("HEX 格式有误：")}${res.error || draft.payload}`, true);
-      else if (res.reason === "invalid-interval") toast(en(res.error || "循环间隔必须为 1–3600000 的正整数（毫秒）"), true);
-      else if (res.reason === "disconnected") toast(en("请先连接后再开启循环发送"), true);
-      else if (res.reason === "stop-failed") toast(en("上一轮定时发送停止失败，请先重试停止"), true);
-      else toast(en("没有可发送的内容"));
-      return;
-    }
-  }
-}
-function applyLoopDraft() {
-  if (!xferLoopCtrl?.isActive()) return;
-  const sid = activeMainSlotId();
-  const draft = currentLoopDraft();
-  const res = xferLoopCtrl.applyDraft({
-    slotId: sid,
-    epoch: asciiRawQueue.generation(sid),
-    ...draft,
-  });
-  if (!res.ok) {
-    if (res.reason === "invalid-hex") toast(`${en("HEX 格式有误：")}${res.error || draft.payload}`, true);
-    else if (res.reason === "invalid-interval") toast(en(res.error || "循环间隔必须为 1–3600000 的正整数（毫秒）"), true);
-    else if (res.reason === "stop-failed") toast(en("上一轮定时发送停止失败，请先重试停止"), true);
-    else if (res.reason === "empty") toast(en("没有可发送的内容"));
-    return;
-  }
-  toast(en("已应用新的循环发送报文"), false);
 }
 
 async function reloadFromBackend() {
-  const lines = await invoke("get_log", { slotId: activeMainSlotId() });
+  const [lines, { decodeBackendLogLines }] = await Promise.all([
+    invoke("get_log", { slotId: activeMainSlotId() }),
+    import("./transfer-tabs.js"),
+  ]);
   stopReplay();
   if (rxTimer !== null) { clearTimeout(rxTimer); rxTimer = null; }
   rxPending = [];
   termRenderer?.reset();
   tailEntry = null;
   rxEntryNo = 0;
-  const dec = new TextDecoder();
-  const decoded = lines.map((l) => {
-    const bytes = (l.data.match(/[0-9A-Fa-f]{2}/g) || []).map((h) => parseInt(h, 16));
-    return {
-      dir: l.dir,
-      ts_ms: l.ts_ms,
-      text: dec.decode(new Uint8Array(bytes)),
-      hex: bytes.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" "),
-      ascii: bytes.map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".")).join(""),
-    };
-  });
+  const decoded = decodeBackendLogLines(lines);
   const slice = decoded.length > MAX_RX ? decoded.slice(-MAX_RX) : decoded;
   rxBuffer = slice.map((e) => ({ ...e, no: ++rxEntryNo }));
   redrawRx();
@@ -1855,26 +1859,19 @@ function doReplay() {
   const snapshot = visibleEntries(rxBuffer).slice();
   if (!snapshot.length) return;
   const gen = replayGen;
-  const box = $("rx");
-  let i = 0;
-  box.innerHTML = "";
-  const step = () => {
+  void import("./transfer-tabs.js").then(({ startLogReplay }) => {
     if (gen !== replayGen) return;
-    if (i >= snapshot.length) {
-      replayTimer = null;
-      toast("回放结束");
-      return;
-    }
-    box.insertAdjacentHTML("beforeend", lineRows(snapshot[i]));
-    if (stickBottom && $("autoscroll").checked) box.scrollTop = box.scrollHeight;
-    const curTs = Number(snapshot[i].ts_ms) || 0;
-    const nextTs = i + 1 < snapshot.length ? (Number(snapshot[i + 1].ts_ms) || curTs) : curTs;
-    const delay = i + 1 < snapshot.length ? Math.min(3000, Math.max(0, nextTs - curTs)) / speed : 0;
-    i += 1;
-    replayTimer = setTimeout(step, delay);
-  };
-  toast(`回放 ${snapshot.length} 行，速度 x${speed}`);
-  step();
+    startLogReplay({
+      snapshot,
+      speed,
+      box: $("rx"),
+      lineRows,
+      shouldScroll: () => stickBottom && $("autoscroll").checked,
+      isCurrent: () => gen === replayGen,
+      setTimer: (t) => { replayTimer = t; },
+      toast,
+    });
+  });
 }
 
 
@@ -1939,24 +1936,23 @@ function syncPaneCtl(pfx) {
   }
 }
 function wirePaneLink(pfx) {
-  $(`${pfx}-mode`).onchange = () => switchPaneMode(pfx, $(`${pfx}-mode`).value);
+  const val = (id) => $(id)?.value;
+  $(`${pfx}-mode`).onchange = () => switchPaneMode(pfx, val(`${pfx}-mode`));
   if ($(`${pfx}-refresh`)) $(`${pfx}-refresh`).onclick = refreshPorts;
   $(`${pfx}-open`).onclick = async () => {
-    const m = $(`${pfx}-mode`).value;
+    const m = val(`${pfx}-mode`);
     $("mode").value = m;
     switchMode(m);
     if (m === "serial") {
-      if ($(`${pfx}-ports`).value) $("ports").value = $(`${pfx}-ports`).value;
-      if ($(`${pfx}-baud`).value) { $("baud").value = $(`${pfx}-baud`).value; currentBaud = Number($(`${pfx}-baud`).value); }
-    } else if (m === "udp") {
-      $("udp-local-port").value = "0";
-      $("udp-remote-host").value = $(`${pfx}-host`).value.trim();
-      $("udp-remote-port").value = $(`${pfx}-port`).value;
-      if ($(`${pfx}-iface`) && $("udp-iface")) $("udp-iface").value = $(`${pfx}-iface`).value;
+      if (val(`${pfx}-ports`)) $("ports").value = val(`${pfx}-ports`);
+      if (val(`${pfx}-baud`)) { $("baud").value = val(`${pfx}-baud`); currentBaud = Number(val(`${pfx}-baud`)); }
     } else {
-      $("tcp-client-host").value = $(`${pfx}-host`).value.trim();
-      $("tcp-client-port").value = $(`${pfx}-port`).value;
-      if ($(`${pfx}-iface`) && $("tcp-client-iface")) $("tcp-client-iface").value = $(`${pfx}-iface`).value;
+      const pre = m === "udp" ? "udp-remote" : "tcp-client";
+      if (m === "udp") $("udp-local-port").value = "0";
+      $(`${pre}-host`).value = val(`${pfx}-host`).trim();
+      $(`${pre}-port`).value = val(`${pfx}-port`);
+      const ifTarget = m === "udp" ? "udp-iface" : "tcp-client-iface";
+      if ($(`${pfx}-iface`) && $(ifTarget)) $(ifTarget).value = val(`${pfx}-iface`);
     }
     await doOpen();
   };
@@ -1976,14 +1972,14 @@ function syncUpgProtocol() {
 $("upg-mode").addEventListener("change", syncUpgProtocol);
 function syncUpgCtl() { syncPaneCtl("upg"); syncUpgProtocol(); }
 
-// ── 版本下拉框 / 读版本 ──
+// ── 版本下拉框 / 读版本（重逻辑下沉至懒加载 upgrade-binding.js，保持首包轻量化） ──
 function fillVersions(items) {
   upgItems = items || [];
   const sel = $("upg-version");
   sel.innerHTML = "";
   if (!upgItems.length) {
     sel.innerHTML = '<option value="">（还没有读版本）</option>';
-    return;
+    return upgItems;
   }
   upgItems.forEach((it) => {
     const o = document.createElement("option");
@@ -1993,53 +1989,35 @@ function fillVersions(items) {
   });
   sel.selectedIndex = 0;
   syncUpgradeSummary();
+  return upgItems;
 }
 
-/** 版本内容也打到右边输出框 */
-function printItems(src, items) {
-  pushSys(`[升级] 读版本: ${src}`);
-  if (!items.length) { pushSys("[升级]   没有可用固件"); return; }
-  pushSys(`[升级]   共 ${items.length} 个（新的在上）:`);
-  items.forEach((it) => {
-    let s = `[升级]     v${it.version}   ${it.name}`;
-    if (it.size) s += `   ${it.size} B`;
-    if (it.crc32 != null) s += `   crc32=${hex8(it.crc32)}`;
-    if (it.payload_crc32 != null) s += `   payload=${hex8(it.payload_crc32)}`;
-    if (it.board) s += `   board=${it.board}`;
-    pushSys(s);
-  });
-}
+let upgReqGen = 0;
 
 async function readVersions() {
-  if (upgSource === "local") {
-    if (!upgLocal) { toast("先选一个 .fw 文件"); return; }
-    const it = {
-      version: upgLocal.info.version, name: upgLocal.name, url: "", size: upgLocal.bytes.length,
-      crc32: upgLocal.info.file_crc32, payload_crc32: upgLocal.info.payload_crc32, board: upgLocal.info.board,
-    };
-    fillVersions([it]);
-    printItems(`本地文件 ${upgLocal.name}`, [it]);
-    upgState(`${upgLocal.name}   v${it.version}`, "ok");
-    return;
-  }
-  const url = $("upg-url").value.trim();
-  if (!url) { toast("先填服务器地址"); return; }
-  upgState("读取服务器 ...");
-  try {
-    const items = await invoke("server_fw_list", { url });
-    fillVersions(items);
-    printItems(url, items);
-    upgState(`读到 ${items.length} 个版本`);
-  } catch (e) {
-    fillVersions([]);
-    upgState("读版本失败: " + e, "err");
-    pushSys(`[升级] 读版本失败: ${e}`);
-  }
+  const gen = ++upgReqGen;
+  const frozenSource = upgSource;
+  const frozenLocal = upgLocal;
+  const frozenUrl = $("upg-url").value;
+  const { fetchUpgradeVersions } = await import("./upgrade-binding.js");
+  if (gen !== upgReqGen || upgSource !== frozenSource) return;
+  await fetchUpgradeVersions({
+    source: frozenSource,
+    local: frozenLocal,
+    url: frozenUrl,
+    invoke,
+    fillVersions,
+    pushSys,
+    upgState,
+    toast,
+    isCurrent: () => gen === upgReqGen && upgSource === frozenSource,
+  });
 }
 $("upg-read").onclick = readVersions;
 
 // ── 来源：本地文件 / 服务器 ──
 function switchUpgSource(v) {
+  upgReqGen += 1;
   upgSource = v;
   $("upg-local-row").hidden = v !== "local";
   $("upg-url-row").hidden = v !== "server";
@@ -2048,34 +2026,28 @@ function switchUpgSource(v) {
   if (v === "local") {
     upgState("未选择固件");
   } else if ($("upg-url").value.trim()) {
-    readVersions();                 // 地址已经填好了就直接读，不用再点一下
+    readVersions();
   } else {
     upgState("填服务器地址后点【读版本】");
   }
 }
 $("upg-source").onchange = (e) => switchUpgSource(e.target.value);
 $("upg-pick").onclick = async () => {
-  try {
-    const p = await dlgOpen({ title: "选择固件包", multiple: false, directory: false,
-                              filters: [{ name: "固件包", extensions: ["fw"] }] });
-    if (!p) return;
-    const path0 = typeof p === "string" ? p : p.path;
-    const name = path0.replace(/^.*[\\/]/, "");
-    const buf = await readFile(path0);
-    const bytes = Array.from(buf);
-    const info = await invoke("fw_info_local", { name, data: bytes });
-    upgLocal = { name, bytes, info };
-    fillVersions([{
-      version: info.version, name, url: "", size: bytes.length,
-      crc32: info.file_crc32, payload_crc32: info.payload_crc32, board: info.board,
-    }]);
-    printItems(`本地文件 ${name}`, upgItems);
-    upgState(`${name}   v${info.version}`, "ok");
-  } catch (err) {
-    upgLocal = null;
-    fillVersions([]);
-    upgState("这个文件不能用: " + err, "err");
-  }
+  const gen = ++upgReqGen;
+  const frozenSource = upgSource;
+  const { pickLocalFirmware } = await import("./upgrade-binding.js");
+  if (gen !== upgReqGen || upgSource !== frozenSource) return;
+  const next = await pickLocalFirmware({
+    dlgOpen,
+    readFile,
+    invoke,
+    fillVersions,
+    pushSys,
+    upgState,
+    isCurrent: () => gen === upgReqGen && upgSource === frozenSource,
+  });
+  if (gen !== upgReqGen || upgSource !== frozenSource) return;
+  if (next !== null) upgLocal = next || null;
 };
 
 // 固件服务器地址直接填：给「目录」「manifest.json」或「单个 .fw 的 URL」都行
@@ -2306,9 +2278,13 @@ function appLayoutWidth() {
   return document.getElementById("ui-root")?.clientWidth || window.innerWidth;
 }
 
+const NO_PARAM_TABS = new Set(["link", "upgrade"]);
+
 function paintParamToggle() {
   const btn = document.getElementById("tb-params");
   if (!btn) return;
+  const tab = document.documentElement.dataset.tab || "link";
+  btn.hidden = NO_PARAM_TABS.has(tab);
   const off = document.documentElement.classList.contains("noparam");
   btn.classList.toggle("on", off);
   btn.title = off ? en("显示参数区") : en("收起参数区");
@@ -2371,6 +2347,7 @@ function syncBrowserParamsAuto(tab) {
 function closeTransientPopovers() {
   contextHelp?.dismiss();
   tbCloseMenus();
+  closeStatusPopover();
   document.querySelectorAll("details[data-popover][open]").forEach((d) => { d.open = false; });
   document.querySelectorAll(".agselect-menu").forEach((el) => { el.hidden = true; });
   document.querySelectorAll(".agselect-trigger[aria-expanded='true']").forEach((el) => el.setAttribute("aria-expanded", "false"));
@@ -2397,6 +2374,7 @@ function showPane(tab, markRead = true) {
     adbMirrorCtrl.onLeaveTab();
   }
   if (tab !== shortcutCurrentTab()) pageFind?.retarget();
+  if (prevTab !== tab) cancelWorkModeAnimations(true);
   closeTransientPopovers();
   const btn = document.querySelector(`.navitem[data-tab="${tab}"]`);
   if (btn) document.querySelectorAll(".navitem").forEach((b) => b.classList.toggle("active", b === btn));
@@ -2408,6 +2386,9 @@ function showPane(tab, markRead = true) {
   agPaintSessionStatus(markRead);
   document.querySelectorAll("[data-param]").forEach((p) => { p.hidden = p.dataset.param !== tab; });
   document.documentElement.dataset.tab = tab;      // 窄窗样式要按"当前这一页"决定收不收那条参数带（如计算器）
+  paintParamToggle();
+  if ($("upg-bottom-dock")) $("upg-bottom-dock").hidden = tab !== "upgrade";
+  if (prevTab !== tab && (tab === "link" || tab === "cmds")) syncWorkModeUi(asciiMode, { animate: false });
   syncUpgradeSummary();
   syncBrowserParamsAuto(tab);
   syncAgentParamsAuto(tab);
@@ -3991,7 +3972,7 @@ function outHeadRefresh() {
   const box = $("out-crumbs");
   if (!box) return;
   const resolved = xferTabs ? xferTabs.resolvePath() : { dir: "" };
-  const p = outLogPath || resolved.dir || $("sess-dir").value.trim() || $("fl-save-dir").value.trim();
+  const p = outLogPath || resolved.dir || $("sess-dir")?.value.trim() || $("fl-save-dir")?.value.trim();
   box.innerHTML = "";
   const push = (txt2, cls) => {
     const sp = document.createElement("span");
@@ -4012,32 +3993,32 @@ function outHeadRefresh() {
 }
 function outPathSet(p) { if (p) outLogPath = String(p); outHeadRefresh(); }
 function outClockTick() {
-  const el = $("out-clock");
-  if (!el) return;
-  const p2 = (n) => String(n).padStart(2, "0");
-  const d = new Date();
-  el.textContent = p2(d.getHours()) + ":" + p2(d.getMinutes()) + ":" + p2(d.getSeconds());
-  const s0 = new Date(SESSION_T0);
-  const sec = Math.floor((Date.now() - SESSION_T0) / 1000);
-  const up = p2(Math.floor(sec / 3600)) + ":" + p2(Math.floor(sec / 60) % 60) + ":" + p2(sec % 60);
-  el.title = en("会话开始") + " " + p2(s0.getHours()) + ":" + p2(s0.getMinutes()) + ":" + p2(s0.getSeconds())
-    + " · " + en("已运行") + " " + up;
+  /* REQ-01 标注④: 顶部信息条已移除突兀时钟胶囊，保留空操作兼容旧调用 */
 }
 function bindOutHead() {
   if ($("out-dir")) {
     $("out-dir").onclick = async () => {
       const p = outLogPath
         ? dirOfPath(outLogPath)
-        : ((xferTabs && xferTabs.resolvePath().dir) || $("sess-dir").value.trim() || $("fl-save-dir").value.trim());
-      if (!p) return toast(LANG === "en" ? "Pick a folder first (Options \u2192 Session)" : "先设一个目录（⋯ \u2192 会话）");
+        : ((xferTabs && xferTabs.resolvePath().dir) || $("fl-save-dir")?.value.trim());
+      if (!p) return toast(LANG === "en" ? "Pick a folder first (Settings → General)" : "先在「设置 → 通用」设置输出目录");
       try { await invoke("open_folder", { path: p }); }
       catch (e) { toast(String(e)); }
     };
   }
-  if ($("sess-dir")) $("sess-dir").addEventListener("input", outHeadRefresh);
+  if ($("xfer-conn-btn")) {
+    $("xfer-conn-btn").onclick = (ev) => { void openXferConnectDialog({ opener: ev.currentTarget }); };
+  }
+  if ($("upg-conn-cfg")) {
+    $("upg-conn-cfg").onclick = (ev) => { void openXferConnectDialog({ opener: ev.currentTarget }); };
+  }
+  if ($("status-chip")) {
+    $("status-chip").onclick = (ev) => {
+      ev.stopPropagation();
+      openStatusPopover(ev.currentTarget);
+    };
+  }
   outHeadRefresh();
-  outClockTick();
-  setInterval(outClockTick, 1000);
 }
 
 // ---------------- 中控编排：步骤节点画布 ----------------
@@ -5184,14 +5165,8 @@ async function loadCmdsData() {
 }
 
 const cmdDefaults = async () => {
-  const { CSHELL_CMDS } = await loadCmdsData();
-  const groups = [];
-  for (const [name, args, desc, grp] of CSHELL_CMDS) {
-    let g = groups.find((x) => x.name === grp);
-    if (!g) { g = { name: grp, items: [] }; groups.push(g); }
-    g.items.push({ name, args, desc });
-  }
-  return { groups };
+  const { buildDefaultCommandTable } = await import("./cmds-groups.js");
+  return buildDefaultCommandTable(loadCmdsData);
 };
 
 function sanitizeCommandTable(raw) {
@@ -5214,29 +5189,17 @@ function sanitizeCommandTable(raw) {
 }
 
 async function cmdTableLoad() {
-  let t = null;
-  let loadFailed = false;
-  try {
-    t = await invoke("command_table_get");
-  } catch (err) {
-    loadFailed = true;
-    toast(`${en("读取指令表失败，已暂用默认指令表（未覆盖磁盘文件）：")}${err}`, true);
-  }
-  if (loadFailed) {
-    CMD_TABLE = await cmdDefaults();
-  } else if (t === null || t === undefined) {
-    CMD_TABLE = await cmdDefaults();
-    await cmdTableSave();          // 首次运行（文件不存在）：把默认指令集落盘
-  } else {
-    const clean = sanitizeCommandTable(t);
-    if (!clean) {
-      toast(en("指令表格式损坏，已暂用默认指令表（未覆盖磁盘文件）"), true);
-      CMD_TABLE = await cmdDefaults();
-    } else {
-      CMD_TABLE = clean;           // 合法空组 { groups: [] } 也完整保留，绝不覆写
-    }
-  }
-  buildCmdTable();
+  const { loadCommandTable } = await import("./cmds-groups.js");
+  return loadCommandTable({
+    invoke,
+    sanitizeCommandTable,
+    loadCmdsData,
+    toast,
+    en,
+    setTable: (next) => { CMD_TABLE = next; },
+    saveTable: cmdTableSave,
+    buildCmdTable,
+  });
 }
 
 async function cmdTableSave() {
@@ -5283,394 +5246,51 @@ async function fillCmdIntoTx(text, toastMsg = "") {
   return true;
 }
 
-function buildCmdTable() {
-  const box = $("cmd-table");
-  const kw = ($("cmd-filter").value || "").trim().toLowerCase();
-  box.innerHTML = "";
-  for (const g of CMD_TABLE.groups) {
-    const items = (g.items || []).filter((it) => {
-      if (!kw) return true;
-      const line = `${it.name} ${it.args || ""}`.toLowerCase();
-      return line.includes(kw) || String(it.desc || "").toLowerCase().includes(kw);
+let cmdCtrl = null;
+let cmdCtrlPromise = null;
+function ensureCmdCtrl() {
+  if (cmdCtrl) return Promise.resolve(cmdCtrl);
+  if (!cmdCtrlPromise) {
+    cmdCtrlPromise = import("./cmds-groups.js").then(({ createCmdTableController }) => {
+      cmdCtrl = createCmdTableController({
+        $,
+        en,
+        escapeHtml,
+        getTable: () => CMD_TABLE,
+        setTable: (next) => { CMD_TABLE = next; },
+        saveTable: cmdTableSave,
+        getDefaults: cmdDefaults,
+        kdForm,
+        agConfirm,
+        toast,
+        fillCmdIntoTx,
+        sendPayload,
+      });
+      return cmdCtrl;
+    }).catch((err) => {
+      cmdCtrlPromise = null;
+      throw err;
     });
-    if (!items.length && kw) continue;
-    const h = document.createElement("div");
-    h.className = "navgroup cmdgrp";
-    const gt = document.createElement("span");
-    gt.textContent = en(g.name) + `（${(g.items || []).length}）`;
-    h.append(gt);
-    box.appendChild(h);
-
-    for (const it of items) {
-      const row = document.createElement("div");
-      row.className = "cmdrow";
-      const btn = document.createElement("button");
-      btn.className = "cname";
-      btn.textContent = it.name;
-      btn.title = en("填进输入框");
-      btn.onclick = () => {
-        void fillCmdIntoTx(it.args ? `${it.name} ${it.args}` : it.name);
-      };
-      const d2 = document.createElement("div");
-      d2.className = "cdesc";
-      const descShow = en(it.desc || "");
-      d2.title = [it.args, descShow].filter(Boolean).join(" — ");
-      d2.innerHTML = it.args ? `<code>${escapeHtml(it.args)}</code> — ${escapeHtml(descShow)}` : escapeHtml(descShow);
-      const go = document.createElement("button");
-      go.className = "btn small cgo";
-      go.textContent = "▶";
-      go.title = en("直接发送");
-      go.onclick = async () => {
-        if (it.args) {                 // 带参数的不直接发，先可撤销填入输入框让用户修改
-          await fillCmdIntoTx(`${it.name} ${it.args}`, en("这条要带参数，已填进输入框"));
-          return;
-        }
-        await sendPayload(it.name, false);
-      };
-      row.append(btn, d2, go);
-      box.appendChild(row);
-    }
   }
-  if (!box.children.length) box.innerHTML = '<p class="hint">' + en("没匹配的命令") + '</p>';
+  return cmdCtrlPromise;
 }
 
-/* ── 指令表编辑器：加组 / 加指令 / 改名 / 删除 / 恢复默认，全在这个弹窗里 ── */
-/** 新增一条指令（选组 + 填名字/参数/说明） */
-async function cmdEditCommand(presetGroup) {
-  if (!CMD_TABLE.groups.length) CMD_TABLE.groups.push({ name: en("自定义"), items: [] });
-  const v = await kdForm({
-    title: en("新增指令"),
-    fields: [
-      { id: "group", label: en("指令组"), value: presetGroup || CMD_TABLE.groups[0].name, ph: en("可以填新组名，会自动创建") },
-      { id: "name", label: en("名字"), ph: "reboot" },
-      { id: "args", label: en("参数模板"), ph: "[-f]" },
-      { id: "desc", label: en("说明"), ph: en("这条是干什么的") },
-    ],
-  });
-  if (!v || !v.name.trim()) return false;
-  const gname = v.group.trim() || en("自定义");
-  let g = CMD_TABLE.groups.find((x) => x.name === gname);
-  const createdGroup = !g;
-  if (!g) { g = { name: gname, items: [] }; CMD_TABLE.groups.push(g); }
-  g.items.push({ name: v.name.trim(), args: v.args.trim(), desc: v.desc.trim() });
-  if (!(await cmdTableSave())) {
-    g.items.pop();
-    if (createdGroup) CMD_TABLE.groups.pop();
-    return false;
-  }
-  buildCmdTable();
-  toast(en("已加入指令表：") + v.name.trim());
-  return true;
-}
-
-/** 改一条已有指令 */
-async function cmdEditOne(g, it) {
-  const v = await kdForm({
-    title: en("编辑指令"),
-    fields: [
-      { id: "name", label: en("名字"), value: it.name },
-      { id: "args", label: en("参数模板"), value: it.args || "", ph: "[-l] [dir]" },
-      { id: "desc", label: en("说明"), value: it.desc || "", ph: "(optional)" },
-    ],
-  });
-  if (!v) return false;
-  const prev = { name: it.name, args: it.args, desc: it.desc };
-  it.name = v.name.trim() || it.name;
-  it.args = v.args.trim();
-  it.desc = v.desc.trim();
-  if (!(await cmdTableSave())) {
-    Object.assign(it, prev);
-    return false;
-  }
-  buildCmdTable();
-  return true;
-}
-
-/** 主页面那个「✎ 编辑指令表」打开的弹窗：所有增删改都在这儿 */
-function cmdOpenEditor() {
-  const mask = document.createElement("div");
-  mask.className = "kdmodal";
-  const box = document.createElement("div");
-  box.className = "kdbox wide cmdedit";
-  const head = document.createElement("div");
-  head.className = "kdttl";
-  head.textContent = en("指令表编辑器");
-  const hint = document.createElement("p");
-  hint.className = "hint";
-  hint.textContent = en("主页面只管用：点名字填进输入框、▶ 直接发。加 / 改 / 删都在这里做，改完立刻存进 agent/commands.json。");
-
-  const mkBtn = (label, cls, title) => {
-    const b = document.createElement("button");
-    b.className = "btn small" + (cls ? " " + cls : "");
-    b.textContent = label;
-    if (title) b.title = title;
-    return b;
-  };
-  const bar = document.createElement("div");
-  bar.className = "trow cmdbar";
-  const addGrp = mkBtn(en("+ 新增指令组"), "");
-  const addCmd = mkBtn(en("+ 新增指令"), "primary");
-  const sp = document.createElement("span");
-  sp.className = "grow";
-  const reset = mkBtn(en("恢复默认"), "danger", en("回到内置的标准 Linux 指令集"));
-  const close = mkBtn(en("关闭"), "");
-  bar.append(addGrp, addCmd, sp, reset, close);
-
-  const list = document.createElement("div");
-  list.className = "cmdlistscroll scrollable";
-
-  // ── 拖动排序（HTML5 DnD）：指令组之间能拖动排顺序，组内的指令也能 ──
-  // 只在行首的抓手「⋮⋮」上起拖：整行可拖会和"点名字填进输入框 / 选中代码"打架。
-  let drag = null;                      // { kind: "group", g } | { kind: "item", g, it }
-  const clearDrop = () => list.querySelectorAll(".dropb,.dropa").forEach((e) => e.classList.remove("dropb", "dropa"));
-  const mkGrip = (title, target, onStart) => {
-    const el = document.createElement("span");
-    el.className = "grip";
-    el.textContent = "⋮⋮";
-    el.title = title;
-    el.draggable = true;
-    el.ondragstart = (e) => {
-      onStart();
-      e.dataTransfer.effectAllowed = "move";
-      try { e.dataTransfer.setDragImage(target, 10, 10); } catch (_) { /* 某些环境不给设拖影 */ }
-      target.classList.add("dragging");
-    };
-    el.ondragend = () => { drag = null; target.classList.remove("dragging"); clearDrop(); };
-    return el;
-  };
-  /** 只接"同类"的拖动：拖组时高亮组头，拖指令时只高亮同组的指令行 */
-  const dragOver = (e, node, kind, g) => {
-    if (!drag || drag.kind !== kind) return;
-    if (kind === "item" && drag.g !== g) return;
-    e.preventDefault();
-    const r = node.getBoundingClientRect();
-    const after = e.clientY > r.top + r.height / 2;
-    node.classList.toggle("dropb", !after);
-    node.classList.toggle("dropa", after);
-  };
-  const dropOn = async (e, node, kind, g, it) => {
-    if (!drag || drag.kind !== kind) return;
-    if (kind === "item" && drag.g !== g) return;
-    e.preventDefault();
-    const r = node.getBoundingClientRect();
-    const after = e.clientY > r.top + r.height / 2;
-    let prevGroups = null;
-    let prevItems = null;
-    if (kind === "group") {
-      const from = CMD_TABLE.groups.indexOf(drag.g);
-      if (from < 0 || drag.g === g) { clearDrop(); return; }
-      prevGroups = CMD_TABLE.groups.slice();
-      CMD_TABLE.groups.splice(from, 1);
-      const to = CMD_TABLE.groups.indexOf(g) + (after ? 1 : 0);
-      CMD_TABLE.groups.splice(to, 0, drag.g);
-    } else {
-      const items = g.items || (g.items = []);
-      const from = items.indexOf(drag.it);
-      if (from < 0 || drag.it === it) { clearDrop(); return; }
-      prevItems = items.slice();
-      items.splice(from, 1);
-      const to = items.indexOf(it) + (after ? 1 : 0);
-      items.splice(to, 0, drag.it);
-    }
-    drag = null; clearDrop();
-    if (!(await cmdTableSave())) {
-      if (prevGroups) CMD_TABLE.groups = prevGroups;
-      if (prevItems) g.items = prevItems;
-      buildCmdTable(); redraw();
-      return;
-    }
-    buildCmdTable(); redraw();
-  };
-
-  const closeMask = () => { mask.remove(); document.removeEventListener("keydown", onKey); };
-  const onKey = (e) => {
-    const modals = document.querySelectorAll(".kdmodal");
-    if (e.key === "Escape" && modals[modals.length - 1] === mask) {
-      e.preventDefault(); e.stopPropagation(); closeMask();
-    }
-  };
-  document.addEventListener("keydown", onKey);
-  close.onclick = closeMask;
-  mask.onclick = (e) => { if (e.target === mask) closeMask(); };
-
-  const redraw = () => {
-    list.innerHTML = "";
-    if (!CMD_TABLE.groups.length) {
-      list.innerHTML = '<p class="hint">' + en("（空的：点「+ 新增指令组」或者「恢复默认」）") + '</p>';
-      return;
-    }
-    for (const g of CMD_TABLE.groups) {
-      const gh = document.createElement("div");
-      gh.className = "cmdeditgrp";
-      const gt = document.createElement("b");
-      gt.textContent = en(g.name);
-      const gn = document.createElement("span");
-      gn.className = "lb";
-      gn.textContent = `${(g.items || []).length} ${en("条")}`;
-      const gSp = document.createElement("span");
-      gSp.className = "grow";
-      const gRen = mkBtn("✎", "", en("改组名"));
-      const gDel = mkBtn("✕", "danger", en("删掉这个组（连同组里的指令）"));
-      const addHere = mkBtn(en("+ 加一条到本组"), "", en("往这个组里加一条指令"));
-      const gGrip = mkGrip(en("拖动排序（整个指令组）"), gh, () => { drag = { kind: "group", g }; });
-      gh.ondragover = (e) => dragOver(e, gh, "group", null);
-      gh.ondragleave = () => gh.classList.remove("dropb", "dropa");
-      gh.ondrop = (e) => dropOn(e, gh, "group", g, null);
-      gh.append(gGrip, gt, gn, gSp, addHere, gRen, gDel);
-      list.appendChild(gh);
-      gRen.onclick = async () => {
-        const v = await kdForm({ title: en("改指令组名"), fields: [{ id: "name", label: en("组名"), value: g.name }] });
-        if (!v) return;
-        const prevName = g.name;
-        const nextName = v.name.trim() || prevName;
-        if (nextName === prevName) return;
-        g.name = nextName;
-        if (!(await cmdTableSave())) {
-          g.name = prevName;
-          return;
-        }
-        buildCmdTable(); redraw();
-      };
-      gDel.onclick = async () => {
-        if (!(await agConfirm(`${en("删掉指令组")}「${g.name}」${en("连同里面的")} ${(g.items || []).length} ${en("条指令？")}`, en("删除指令组"), true))) return;
-        const prevGroups = CMD_TABLE.groups.slice();
-        CMD_TABLE.groups = CMD_TABLE.groups.filter((x) => x !== g);
-        if (!(await cmdTableSave())) {
-          CMD_TABLE.groups = prevGroups;
-          return;
-        }
-        buildCmdTable(); redraw();
-      };
-      addHere.onclick = async () => { if (await cmdEditCommand(g.name)) redraw(); };
-
-      for (const it of g.items || []) {
-        const row = document.createElement("div");
-        row.className = "cmdrow ed";
-        const nm = document.createElement("button");
-        nm.className = "cname";
-        nm.textContent = it.name;
-        nm.title = en("点一下填进输入框并关掉这个弹窗");
-        nm.onclick = () => {
-          void fillCmdIntoTx(it.args ? `${it.name} ${it.args}` : it.name);
-          closeMask();
-        };
-        const d2 = document.createElement("div");
-        d2.className = "cdesc";
-        d2.innerHTML = it.args
-          ? `<code>${escapeHtml(it.args)}</code> — ${escapeHtml(en(it.desc || ""))}`
-          : escapeHtml(en(it.desc || ""));
-        const ed = mkBtn("✎", "", en("编辑这条指令"));
-        ed.onclick = async () => { if (await cmdEditOne(g, it)) redraw(); };
-        const del = mkBtn("✕", "danger", en("删掉这条指令"));
-        del.onclick = async () => {
-          const prevItems = (g.items || []).slice();
-          g.items = prevItems.filter((x) => x !== it);
-          if (!(await cmdTableSave())) {
-            g.items = prevItems;
-            return;
-          }
-          buildCmdTable(); redraw();
-        };
-        const grip = mkGrip(en("拖动排序（同一组内）"), row, () => { drag = { kind: "item", g, it }; });
-        row.ondragover = (e) => dragOver(e, row, "item", g);
-        row.ondragleave = () => row.classList.remove("dropb", "dropa");
-        row.ondrop = (e) => dropOn(e, row, "item", g, it);
-        row.append(grip, nm, d2, ed, del);
-        list.appendChild(row);
-      }
-      const hr = document.createElement("div");
-      hr.className = "cmdedithr";
-      list.appendChild(hr);
-    }
-  };
-
-  addGrp.onclick = async () => {
-    const v = await kdForm({ title: en("新增指令组"), fields: [{ id: "name", label: en("组名"), ph: en("例：我的板子专用") }] });
-    if (!v || !v.name.trim()) return;
-    if (CMD_TABLE.groups.some((x) => x.name === v.name.trim())) return toast(en("这个组已经存在"));
-    const nextGrp = { name: v.name.trim(), items: [] };
-    CMD_TABLE.groups.push(nextGrp);
-    if (!(await cmdTableSave())) {
-      CMD_TABLE.groups.pop();
-      return;
-    }
-    buildCmdTable(); redraw();
-  };
-  addCmd.onclick = async () => { if (await cmdEditCommand()) redraw(); };
-  reset.onclick = async () => {
-    if (!(await agConfirm(en("恢复成内置的标准 Linux 指令集？你自己加的组和指令会丢掉。"), en("恢复默认指令表"), true, en("恢复")))) return;
-    const prev = CMD_TABLE;
-    CMD_TABLE = await cmdDefaults();
-    if (!(await cmdTableSave())) {
-      CMD_TABLE = prev;
-      return;
-    }
-    buildCmdTable(); redraw();
-    toast(en("已恢复默认指令表"));
-  };
-
-  box.append(head, hint, bar, list);
-  mask.appendChild(box);
-  document.body.appendChild(mask);
-  redraw();
+function buildCmdTable() {
+  if (!$("cmd-table")) return;
+  void ensureCmdCtrl().then((c) => c.render());
 }
 
 function bindCmdTable() {
   cmdTableLoad();                  // 后端那份为准（没有就写默认）
-  $("cmd-filter").oninput = buildCmdTable;
-  if ($("cmd-edit")) $("cmd-edit").onclick = () => cmdOpenEditor();
+  if ($("cmd-filter")) $("cmd-filter").oninput = () => buildCmdTable();
+  if ($("cmd-edit")) $("cmd-edit").onclick = () => { void ensureCmdCtrl().then((c) => c.openEditor()); };
+  if ($("cmd-group-add")) $("cmd-group-add").onclick = () => { void ensureCmdCtrl().then((c) => c.addGroupInteractive()); };
+  if ($("cmd-item-add")) $("cmd-item-add").onclick = () => { void ensureCmdCtrl().then((c) => c.addItemInteractive()); };
+  if ($("cmd-group-rename")) $("cmd-group-rename").onclick = () => { void ensureCmdCtrl().then((c) => c.renameActiveGroup()); };
+  if ($("cmd-group-del")) $("cmd-group-del").onclick = () => { void ensureCmdCtrl().then((c) => c.deleteActiveGroup()); };
 }
 
-// ---------------- 快捷发送：常用命令一键发 ----------------
-// 默认给几条最常敲的通用命令；用户可以在右边自己改（存在 localStorage 里）
-const QS_DEFAULT = [
-  { label: "ls", payload: "ls", hex: false },
-  { label: "pwd", payload: "pwd", hex: false },
-  { label: "空间", payload: "df -h", hex: false },
-  { label: "内存", payload: "free -h", hex: false },
-  { label: "时间", payload: "date", hex: false },
-  { label: "进程", payload: "ps aux", hex: false },
-];
-function sanitizeQuickSendItems(raw, defaults = QS_DEFAULT) {
-  const fallback = () => defaults.map((x) => ({ ...x }));
-  if (raw === null || raw === undefined) return fallback();
-  let parsed = raw;
-  if (typeof raw === "string") {
-    if (!raw.trim()) return fallback();
-    try { parsed = JSON.parse(raw); } catch (_) { return fallback(); }
-  }
-  if (!Array.isArray(parsed)) return fallback();
-  if (parsed.length === 0) return [];
-  const clean = [];
-  for (const it of parsed) {
-    if (!it || typeof it !== "object" || Array.isArray(it)) continue;
-    if (typeof it.payload !== "string" || !it.payload.trim()) continue;
-    const payload = it.payload;
-    const label = typeof it.label === "string" && it.label.trim()
-      ? it.label.trim()
-      : payload.trim().slice(0, 12);
-    clean.push({ label, payload, hex: Boolean(it.hex) });
-  }
-  return clean.length ? clean : fallback();
-}
-function qsLoad() {
-  try {
-    return sanitizeQuickSendItems(localStorage.getItem("kdock_quick"), QS_DEFAULT);
-  } catch (_) {
-    return QS_DEFAULT.map((x) => ({ ...x }));
-  }
-}
-let qsItems = qsLoad();
-function qsSave() {
-  try {
-    localStorage.setItem("kdock_quick", JSON.stringify(qsItems));
-    return true;
-  } catch (e) {
-    toast(`${en("快捷发送保存失败：")}${e}`, true);
-    return false;
-  }
-}
-
+/* REQ-01: 快捷发送模块已从传输页移除，仅保留 sendPayload 与 refreshHistory 供指令表与历史记录复用 */
 async function sendPayload(payload, hex) {
   if (!payload) return false;
   if (xferTabs?.isCompareActive?.()) return false;
@@ -5694,7 +5314,7 @@ async function sendPayload(payload, hex) {
     return false;
   }
   const txm = hex ? "hex" : "text";
-  const le = hex ? "none" : $("line-ending").value;
+  const le = hex ? "none" : ($("line-ending")?.value || "crlf");
   return sendFrozenPacket({ payload: finalPayload, txMode: txm, lineEnding: le, slotId: sid, source: "quick", silentToast: true });
 }
 
@@ -5713,205 +5333,6 @@ function refreshHistory() {
     }
     sel.appendChild(o);
   });
-}
-
-/* ── 快捷发送：主页面只管"点一下发"，增 / 改 / 删都在弹窗里（跟指令表一个路子） ── */
-function qsCell(cls, text, tip) {
-  const e = document.createElement("span");
-  e.className = "c " + cls;
-  e.textContent = text;
-  if (tip) e.title = tip;
-  return e;
-}
-const QS_ICONS = { play: "ni-play", edit: "ni-edit", del: "ni-x" };
-function qsActBtn(icon, tip, fn, cls) {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = "qsic" + (cls ? " " + cls : "");
-  const sym = QS_ICONS[icon];
-  if (sym) b.innerHTML = `<svg class="qsico" aria-hidden="true"><use href="#${sym}"></use></svg>`;
-  else b.textContent = icon;
-  b.title = en(tip);
-  b.setAttribute("aria-label", b.title);
-  b.onclick = (ev) => { ev.stopPropagation(); fn(); };
-  return b;
-}
-
-/** 一条快捷项的编辑器（新增传 -1，改传下标）：名称 / 内容 / HEX */
-async function qsEditEntry(i) {
-  const cur = i >= 0 ? qsItems[i] : null;
-  const v = await kdForm({
-    title: en(cur ? "编辑快捷发送" : "新增快捷发送"),
-    okText: en(cur ? "保存" : "添加"),
-    fields: [
-      { id: "label", label: en("名称"), value: cur ? cur.label || "" : "", ph: en("列表里显示的名字（留空就用内容前几个字）") },
-      { id: "payload", label: en("内容"), value: cur ? cur.payload || "" : "", ph: en("文本直接写；HEX 形如 41 54 0D 0A"), mono: true },
-      { id: "hex", label: en("HEX"), type: "checkbox", value: !!(cur && cur.hex) },
-    ],
-  });
-  if (!v) return false;
-  let payload = String(v.payload == null ? "" : v.payload).trim();
-  if (!payload) { toast(en("先填要发送的内容")); return false; }
-  const isHex = !!v.hex;
-  if (isHex) {
-    const { normalizeQuickHex } = await loadCmdsData();
-    try {
-      payload = normalizeQuickHex(payload);
-    } catch (err) {
-      toast(`${en("HEX 格式有误：")}${err?.message || payload}`, true);
-      return false;
-    }
-  }
-  const one = { label: String(v.label == null ? "" : v.label).trim() || payload.slice(0, 12), payload, hex: isHex };
-  const prev = i >= 0 ? qsItems[i] : null;
-  if (i >= 0) qsItems[i] = one;
-  else qsItems.push(one);
-  if (!qsSave()) {
-    if (i >= 0) qsItems[i] = prev;
-    else qsItems.pop();
-    return false;
-  }
-  toast(en(i >= 0 ? "已保存" : "已加入快捷发送"));
-  qsRender();
-  return true;
-}
-
-/** 「✎ 编辑」打开的弹窗：整张表都能在这儿增删改（样式借指令表编辑器那套） */
-function qsOpenEditor() {
-  closeTransientPopovers();
-  const mask = document.createElement("div");
-  mask.className = "kdmodal";
-  const box = document.createElement("div");
-  box.className = "kdbox cmdedit";
-  box.style.width = "min(620px, 94vw)";
-  box.style.maxWidth = "min(620px, 94vw)";
-  const head = document.createElement("div");
-  head.className = "dlghead";
-  const t = document.createElement("div");
-  t.className = "kdttl";
-  t.textContent = en("快捷发送编辑器");
-  const xbtn = document.createElement("button");
-  xbtn.type = "button";
-  xbtn.className = "dlgclose";
-  xbtn.textContent = "×";
-  xbtn.title = en("关闭");
-  head.append(t, xbtn);
-  const hint = document.createElement("p");
-  hint.className = "hint";
-  hint.textContent = en("主页面点一行就直接发出去；加 / 改 / 删都在这里做，改完立刻存到本地。");
-  const bar = document.createElement("div");
-  bar.className = "trow cmdbar";
-  const add = document.createElement("button");
-  add.className = "btn small primary";
-  add.textContent = en("＋ 新增一条");
-  const sp = document.createElement("span");
-  sp.className = "grow";
-  const close = document.createElement("button");
-  close.className = "btn small";
-  close.textContent = en("关闭");
-  bar.append(add, sp, close);
-  const list = document.createElement("div");
-  list.className = "cmdlistscroll scrollable";
-  const redraw = () => {
-    list.innerHTML = "";
-    if (!qsItems.length) {
-      const p = document.createElement("p");
-      p.className = "hint";
-      p.textContent = en("（还没有快捷项，点上面「＋ 新增一条」）");
-      list.appendChild(p);
-      return;
-    }
-    qsItems.forEach((it, i) => {
-      const row = document.createElement("div");
-      row.className = "qsrow";
-      row.append(qsCell("lab", it.label || it.payload), qsCell("pay", it.payload), qsCell("kind", it.hex ? "HEX" : en("文本")));
-      const acts = document.createElement("span");
-      acts.className = "acts";
-      acts.append(
-        qsActBtn("play", "直接发送", () => sendPayload(it.payload, it.hex)),
-        qsActBtn("edit", "改这一条", async () => { if (await qsEditEntry(i)) redraw(); }),
-        qsActBtn("del", "删除这一条", async () => {
-          if (await qsDelItem(i)) redraw();
-        }, "del"),
-      );
-      row.appendChild(acts);
-      list.appendChild(row);
-    });
-  };
-  redraw();
-  const closeMask = () => { mask.remove(); document.removeEventListener("keydown", onKey); };
-  const onKey = (e) => {
-    const modals = document.querySelectorAll(".kdmodal");
-    if (e.key === "Escape" && modals[modals.length - 1] === mask) {
-      e.preventDefault(); e.stopPropagation(); closeMask();
-    }
-  };
-  document.addEventListener("keydown", onKey);
-  add.onclick = async () => { if (await qsEditEntry(-1)) redraw(); };
-  close.onclick = closeMask;
-  xbtn.onclick = closeMask;
-  mask.onclick = (e) => { if (e.target === mask) closeMask(); };
-  box.append(head, hint, bar, list);
-  mask.appendChild(box);
-  document.body.appendChild(mask);
-  if (LANG === "en") langWalk();
-}
-
-function qsRender() {
-  const box = $("qs-list");
-  if (!box) return;
-  const q = ($("qs-filter").value || "").trim().toLowerCase();
-  const hit = (it) => !q || (it.label + " " + it.payload).toLowerCase().includes(q);
-  const shown = qsItems.map((it, i) => ({ it, i })).filter((x) => hit(x.it));
-  box.innerHTML = "";
-  if (!shown.length) {
-    box.appendChild(qsCell("muted", en(qsItems.length ? "没有匹配的条目" : "（还没有快捷项，点上面的「✎ 编辑」加一条）")));
-  }
-  for (const { it, i } of shown) {
-    const row = document.createElement("div");
-    row.className = "qsrow";
-    row.title = en("点这一行 = 直接发出去");
-    row.append(
-      qsCell("lab", en(it.label || it.payload)),
-      qsCell("pay", it.payload, (it.hex ? "HEX: " : "") + it.payload),
-      qsCell("kind", it.hex ? "HEX" : en("文本")),
-    );
-    const acts = document.createElement("span");
-    acts.className = "acts";
-    acts.append(
-      qsActBtn("play", "直接发送", () => sendPayload(it.payload, it.hex)),
-      qsActBtn("edit", "改这一条", () => qsEditEntry(i)),
-      qsActBtn("del", "删除这一条", () => { void qsDelItem(i); }, "del"),
-    );
-    acts.onclick = (e) => e.stopPropagation();
-    row.appendChild(acts);
-    row.onclick = () => sendPayload(it.payload, it.hex);
-    box.appendChild(row);
-  }
-  if ($("qs-count")) {
-    $("qs-count").textContent = q ? shown.length + " / " + qsItems.length : (qsItems.length ? String(qsItems.length) : "");
-  }
-  if (LANG === "en") langWalk();       // 行是现拼的，英文界面下补翻一次
-}
-async function qsDelItem(i) {
-  const it = qsItems[i];
-  if (!it) return false;
-  const label = it.label || it.payload || "";
-  if (!(await agConfirm(`${en("确定删除快捷发送")}「${label}」？`, en("删除快捷发送"), true, en("删除")))) return false;
-  if (qsItems[i] !== it) return false;
-  qsItems.splice(i, 1);
-  if (!qsSave()) {
-    qsItems.splice(i, 0, it);
-    return false;
-  }
-  qsRender();
-  return true;
-}
-
-function bindQuickSend() {
-  qsRender();
-  if ($("qs-edit")) $("qs-edit").onclick = () => qsOpenEditor();
-  if ($("qs-filter")) $("qs-filter").oninput = () => qsRender();
 }
 
 /* ══════════ USB 诊断与网络抓包（懒加载 src/usb-page.js） ══════════ */
@@ -6761,19 +6182,20 @@ function applyThemeStudioFast(st, persistLocal = false) {
   root.dataset.glass = scene.id || (glassVal > 0 && hasBackdrop) ? "1" : "0";
   const g = glassVal / 100;
   r.setProperty("--atm-intensity", String((themeStudioState.atmIntensity || 68) / 100));
-  // 面板通透度（0% 实心 → 100% 晶透玻璃）与磨砂模糊度（0px–24px）解耦控制，并联动饱和度增强玻璃质感
-  r.setProperty("--glass-chrome", `${Math.round(98 - g * 80)}%`);
-  r.setProperty("--glass-surf", `${Math.round(96 - g * 84)}%`);
-  r.setProperty("--glass-work", `${Math.round(96 - g * 88)}%`);
-  r.setProperty("--glass-card", `${Math.round(96 - g * 84)}%`);
-  r.setProperty("--glass-content", `${Math.round(96 - g * 90)}%`);
-  r.setProperty("--glass-input", `${Math.round(96 - g * 60)}%`);
-  r.setProperty("--glass-input-focus", `${Math.round(98 - g * 46)}%`);
+  // #40 / REQ-23 单通道分层真通透玻璃曲线：满格时让底图清晰可见，同时保留面板/卡片/弹层的纵深边界与高光描边
+  r.setProperty("--glass-chrome", `${Math.round(98 - g * 76)}%`);
+  r.setProperty("--glass-surf", `${Math.round(94 - g * 78)}%`);
+  r.setProperty("--glass-work", `${Math.round(94 - g * 84)}%`);
+  r.setProperty("--glass-card", `${Math.round(94 - g * 72)}%`);
+  r.setProperty("--glass-content", `${Math.round(96 - g * 88)}%`);
+  r.setProperty("--glass-input", `${Math.round(96 - g * 64)}%`);
+  r.setProperty("--glass-input-focus", `${Math.round(98 - g * 48)}%`);
   // Keep raised surfaces legible over text, even at maximum transparency.
-  r.setProperty("--glass-modal", `${Math.round(100 - g * 34)}%`);
+  r.setProperty("--glass-modal", `${Math.round(96 - g * 28)}%`);
   r.setProperty("--glass-blur", `${glassVal > 0 ? blurVal : 0}px`);
-  r.setProperty("--glass-sat", (1 + g * 0.75).toFixed(2));
-  r.setProperty("--glass-edge-a", (0.06 + g * 0.16).toFixed(2));
+  r.setProperty("--glass-sat", (1 + g * 0.85).toFixed(2));
+  r.setProperty("--glass-edge-a", (0.08 + g * 0.26).toFixed(2));
+  r.setProperty("--glass-shadow-a", (0.06 + g * 0.16).toFixed(2));
   const v = accentToken(view, resolvedLight);
   if (v) {
     r.setProperty("--primary", v); r.setProperty("--ring", v);
@@ -7040,11 +6462,79 @@ function syncAsciiScopeLabels() {
   const customOpt = sel.querySelector('option[value="custom"]');
   if (customOpt) customOpt.textContent = en("自定义（此连接）");
 }
-function syncWorkModeUi(on) {
+let workModeAnimGen = 0;
+let workModeDockMod = null;
+function cancelWorkModeAnimations(syncFinal = true) {
+  workModeAnimGen += 1;
+  const host = $("xfer-terminal-host");
+  const txPane = host?.querySelector(".inpane.txpane");
+  const termBar = $("xfer-term-bar");
+  for (const el of [txPane, termBar]) {
+    if (!el) continue;
+    if (workModeDockMod?.cancelCollapse) {
+      workModeDockMod.cancelCollapse(el);
+    } else {
+      el.style.removeProperty("height");
+      el.style.removeProperty("min-height");
+      el.style.removeProperty("opacity");
+      el.style.removeProperty("overflow");
+      el.style.removeProperty("transition");
+      delete el.dataset.collapsing;
+    }
+  }
+  if (syncFinal) {
+    const direct = !!asciiMode;
+    if (host) host.classList.toggle("term-direct", direct);
+    if (termBar) termBar.hidden = !direct;
+    if (txPane) txPane.dataset.collapsed = direct ? "1" : "0";
+    if (termBar) termBar.dataset.collapsed = direct ? "0" : "1";
+  }
+}
+function syncWorkModeUi(on, { animate = false } = {}) {
   const direct = !!on;
   const host = $("xfer-terminal-host");
-  if (host) host.classList.toggle("term-direct", direct);
-  if ($("xfer-term-bar")) $("xfer-term-bar").hidden = !direct;
+  const txPane = host?.querySelector(".inpane.txpane");
+  const termBar = $("xfer-term-bar");
+  const wasDirect = !!host?.classList.contains("term-direct");
+  const gen = ++workModeAnimGen;
+  const canAnimate = animate && wasDirect !== direct && document.documentElement.dataset.tab !== "upgrade";
+
+  if (canAnimate) {
+    // Measure start heights BEFORE toggling `.term-direct` so CSS display:none never collapses startH to 0.
+    const txStartH = txPane ? txPane.getBoundingClientRect().height : 0;
+    const barStartH = termBar && !termBar.hidden ? termBar.getBoundingClientRect().height : 0;
+    if (txPane) {
+      if (!("prevMinHeight" in txPane.dataset)) {
+        txPane.dataset.prevMinHeight = txPane.style.getPropertyValue("min-height") || "";
+      }
+      txPane.dataset.collapsing = direct ? "collapsing" : "expanding";
+      txPane.style.minHeight = "0px";
+      txPane.style.height = `${txStartH}px`;
+      txPane.style.overflow = "hidden";
+    }
+    if (host) host.classList.toggle("term-direct", direct);
+    const modP = workModeDockMod
+      ? Promise.resolve(workModeDockMod)
+      : import("./workbench-dock.js").then((m) => (workModeDockMod = m));
+    void modP.then(({ animateCollapse }) => {
+      if (gen !== workModeAnimGen) return;
+      if (document.documentElement.dataset.tab === "upgrade") {
+        cancelWorkModeAnimations(true);
+        return;
+      }
+      if (txPane) void animateCollapse(txPane, !direct, { durationMs: 200, hiddenAttr: false, startHeight: txStartH });
+      if (termBar) void animateCollapse(termBar, direct, { durationMs: 180, hiddenAttr: true, startHeight: barStartH });
+    }).catch(() => {
+      if (gen !== workModeAnimGen) return;
+      cancelWorkModeAnimations(true);
+    });
+  } else {
+    cancelWorkModeAnimations(false);
+    if (host) host.classList.toggle("term-direct", direct);
+    if (termBar) termBar.hidden = !direct;
+    if (txPane) txPane.dataset.collapsed = direct ? "1" : "0";
+    if (termBar) termBar.dataset.collapsed = direct ? "0" : "1";
+  }
   if ($("ascii-mode")) $("ascii-mode").checked = direct;
   const r = document.querySelector(`input[name="xfer-work-mode"][value="${direct ? "terminal" : "debug"}"]`);
   if (r) r.checked = true;
@@ -7256,6 +6746,23 @@ async function initTransferTabs() {
     },
     onUiPrefsSave: uiPrefsSave,
     onNamesChanged: () => { sqRender(); liveChartApi?.refreshSources(); void refreshStats(); },
+    getPageContext: () => document.documentElement.dataset.tab || "link",
+    onAddTabOpened: (tab, opts = {}) => {
+      void openXferConnectDialog({
+        opener: opts?.opener || $("xfer-tab-add"),
+        isNewTab: true,
+        expectedSlotId: tab?.id,
+        expectedTab: opts?.expectedTab || document.documentElement.dataset.tab || "link",
+      });
+    },
+    onConfigureTab: (tab, opts = {}) => {
+      void openXferConnectDialog({
+        opener: $("xfer-conn-btn"),
+        isNewTab: false,
+        expectedSlotId: tab?.id,
+        expectedTab: opts?.expectedTab || document.documentElement.dataset.tab || "link",
+      });
+    },
   });
   prefsMod.bindTransferPrefListeners(saveTransferPrefs, document);
   refreshTxMeta();
@@ -7546,7 +7053,7 @@ function bindAsciiMode() {
   $("ascii-mode").onchange = async (e) => {
     asciiMode = e.target.checked;
     if ($("ascii-scope")) $("ascii-scope").value = "custom";
-    syncWorkModeUi(asciiMode);
+    syncWorkModeUi(asciiMode, { animate: true });
     void invoke("set_ascii_mode", { enabled: asciiMode, slotId: activeMainSlotId() }).catch(() => {});
     saveTransferPrefs();
     if (asciiMode) {
@@ -8206,6 +7713,9 @@ function syncShortcutHints() {
   const fullscreen = shortcutManager.labelFor("capture.fullscreen");
   setTip("tb-settings", `${en("设置")} (${settingsKey})`);
   setTip("tb-search", `${en("全局搜索")} (${shortcutManager.labelFor("app.search")})`);
+  setTip("xfer-conn-btn", `${en("连接配置")} (${shortcutManager.labelFor("transfer.newConn")})`);
+  if ($("more-kbd-rx")) $("more-kbd-rx").textContent = shortcutManager.labelFor("transfer.toggleRxHex");
+  if ($("more-kbd-tx")) $("more-kbd-tx").textContent = shortcutManager.labelFor("transfer.toggleTxHex");
   setTip("bt-diff-open", en("跟 IDE 一样把左右两份文本并排比对") + ` (${nextDiff} / ${prevDiff})`);
   setTip("bt-diff-prev", `${en("上一处")} (${prevDiff})`);
   setTip("bt-diff-next", `${en("下一处")} (${nextDiff})`);
@@ -8234,11 +7744,16 @@ function bindShortcuts() {
       "nav.runtime": () => showPane("runtime"),
       "nav.env": () => showPane("env"),
       "nav.upgrade": () => showPane("upgrade"),
-      "transfer.clear": () => $("clear").click(),
+      "transfer.clear": () => $("clear")?.click(),
       "transfer.focus": () => {
         showPane("link");
-        setTimeout(() => $("tx").focus(), 0);
+        setTimeout(() => $("tx")?.focus(), 0);
       },
+      "transfer.newConn": () => {
+        triggerNewConnection({ opener: document.activeElement });
+      },
+      "transfer.toggleRxHex": () => tbSetRadio("rx-mode", rxMode === "hex" ? "text" : "hex"),
+      "transfer.toggleTxHex": () => syncTxModeUi(txMode() === "hex" ? "text" : "hex"),
       "agent.new": () => {
         showPane("agent");
         agNewSession().catch((e) => toast(String(e)));
@@ -8264,7 +7779,10 @@ function bindShortcuts() {
       // 任何模态弹窗打开时禁止背后触发全局快捷键
       if (document.querySelector("dialog[open], .modal:not([hidden]), .kdmodal")) return false;
       const tab = shortcutCurrentTab();
-      if (id === "transfer.clear") return tab === "link" && !xferTabs?.isCompareActive?.();
+      if (id === "transfer.clear") return (tab === "link" || tab === "cmds") && !xferTabs?.isCompareActive?.();
+      if (id === "transfer.toggleRxHex" || id === "transfer.toggleTxHex") {
+        return (tab === "link" || tab === "cmds") && !xferTabs?.isCompareActive?.();
+      }
       if (id === "transfer.focus") return !xferTabs?.isCompareActive?.();
       if (id === "batch.nextDiff" || id === "batch.prevDiff") {
         return tab === "batch" && !!$("bt-diff") && !$("bt-diff").hidden;
@@ -13717,14 +13235,30 @@ function applyLang(lang) {
 }
 
 // ---------------- 自绘标题栏：菜单栏 + 窗口按钮 ----------------
-const TB_CORE_PAGES = [["link", "传输"], ["usb", "监听"], ["agent", "Agent"], ["talk", "讨论室"],
-  ["upgrade", "固件升级"], ["flash", "烧录"], ["files", "文件管理"], ["runtime", "运行结构"], ["env", "环境配置"]];
-const TB_ADV_PAGES = [["cmds", "命令表"], ["kb", "浏览器"], ["adb", "安卓 ADB"], ["debug", "GDB 调试"],
-  ["scope", "示波器"], ["logic", "逻辑分析仪"], ["capture", "屏幕共享"],
-  ["chart", "实时图表"], ["seq", "中控编排"], ["batch", "批量文本"], ["calc", "计算器"], ["datacalc", "数据计算"], ["ocr", "文字识别"]];
-const TB_PAGES = [...TB_CORE_PAGES, ...TB_ADV_PAGES];
 const TB_THEME_NAME = { dark: "暗色", light: "亮色", auto: "跟随系统" };
-function tbCmd(action) { return invoke("win_ctl", { action }).catch((e) => toast("窗口操作失败: " + e)); }
+let winMaxSeq = 0;
+function paintWinMax(maximized) {
+  winMaxSeq += 1;
+  const btn = $("win-max");
+  if (!btn) return;
+  const max = !!maximized;
+  btn.dataset.maximized = max ? "1" : "0";
+  btn.textContent = max ? "❐" : "□";
+  btn.title = en(max ? "还原窗口" : "最大化");
+  btn.setAttribute("aria-pressed", String(max));
+}
+async function tbCmd(action) {
+  try {
+    const res = await invoke("win_ctl", { action });
+    if (res && typeof res === "object" && typeof res.maximized === "boolean") {
+      paintWinMax(res.maximized);
+    }
+    return res;
+  } catch (e) {
+    toast("窗口操作失败: " + e);
+    return null;
+  }
+}
 async function tbRequestClose() {
   if (agRunning || agRunSessions.size > 0) {
     const r = await agDialog({
@@ -13737,10 +13271,17 @@ async function tbRequestClose() {
   }
   tbCmd("close");
 }
-function tbCloseMenus() {
+let tbMenuLastOpener = null;
+function tbCloseMenus({ restoreFocus = false } = {}) {
   const had = document.querySelectorAll(".tb-menu-pop").length > 0;
   document.querySelectorAll(".tb-menu-pop").forEach((p) => p.remove());
-  document.querySelectorAll(".tb-menu-btn").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".tb-menu-btn").forEach((b) => {
+    b.classList.remove("active");
+    b.setAttribute("aria-expanded", "false");
+  });
+  const opener = tbMenuLastOpener;
+  tbMenuLastOpener = null;
+  if (restoreFocus && opener && opener.isConnected) opener.focus({ preventScroll: true });
   if (had && kbWasCreated) void kbSync(false);
 }
 function tbShow(page) { const b = document.querySelector(`.navitem[data-tab="${page}"]`); if (b) b.click(); }
@@ -13749,7 +13290,7 @@ function tbToggle(id) {
   if (e) { e.checked = !e.checked; e.dispatchEvent(new Event("change", { bubbles: true })); }
 }
 
-/** 切一组单选（显示 / 发送的 文本↔HEX）。窄窗下那两行工具收起来了，菜单里得能切。 */
+/** 切一组单选（显示 / 发送的 文本↔HEX）。 */
 function tbSetRadio(name, value) {
   const r = document.querySelector(`input[name="${name}"][value="${value}"]`);
   if (r && !r.checked) { r.checked = true; r.dispatchEvent(new Event("change", { bubbles: true })); }
@@ -13760,72 +13301,56 @@ function tbCopyRx() {
   navigator.clipboard.writeText(t).then(() => toast(`已复制 ${t.length} 字符`)).catch(() => toast("复制失败"));
 }
 function tbSyncTheme() {
-  // 右上角主题按钮已撤掉；设置 → 主题与配色仍是唯一入口。
   void (document.documentElement.dataset.theme || "dark");
 }
 function tbSetTheme(m) { applyTheme(m); tbSyncTheme(); toast("主题：" + (TB_THEME_NAME[m] || m)); }
 function tbMenuDefs() {
-  return [
-    { label: "文件", items: [
-      { t: "保存会话日志…", run: () => $("save").click() },
-      { t: "加载会话日志…", run: () => $("load").click() },
-      { t: "导出 CSV…", run: () => $("export").click() },
-      { t: "回放会话", run: () => $("replay").click() },
-      { sep: 1 },
-      { t: "导入编排 JSON…", run: () => $("sq-load").click() },
-      { t: "导出编排 JSON…", run: () => $("sq-save").click() },
-      { sep: 1 },
-      { t: "退出 KDock", k: "Alt+F4", run: () => tbRequestClose() },
-    ]},
-    { label: "编辑", items: [
-      { t: "页内查找", get k() { return shortcutManager?.labelFor("app.find"); }, run: findInPage },
-      { t: "全局搜索", get k() { return shortcutManager?.labelFor("app.search"); }, run: openGlobalSearch },
-      { sep: 1 },
-      { t: "清空输出", run: () => $("clear").click() },
-      { t: "复制全部输出", run: tbCopyRx },
-      { t: "清空发送区", run: () => { $("tx").value = ""; } },
-      { sep: 1 },
-      { t: "暂停显示", chk: () => $("pause") && $("pause").checked, run: () => tbToggle("pause") },
-      { t: "自动滚动", chk: () => $("autoscroll") && $("autoscroll").checked, run: () => tbToggle("autoscroll") },
-      { t: "ASCII 交互", chk: () => $("ascii-mode") && $("ascii-mode").checked, run: () => tbToggle("ascii-mode") },
-    ]},
-    { label: "视图", viewList: true, items: [
-      ...TB_CORE_PAGES.map((p) => ({ t: p[1], run: () => tbShow(p[0]) })),
-      { sep: 1 },
-      ...TB_ADV_PAGES.map((p) => ({ t: p[1], run: () => tbShow(p[0]) })),
-      { sep: 1 },
-      // 窄窗口下显示工具条收起，视图菜单保留开关入口
-      { t: "时间戳", chk: () => $("show-ts") && $("show-ts").checked, run: () => tbToggle("show-ts") },
-      { t: "序号", chk: () => $("show-no") && $("show-no").checked, run: () => tbToggle("show-no") },
-      { t: "方向标记", chk: () => $("show-dir") && $("show-dir").checked, run: () => tbToggle("show-dir") },
-      { t: "显示 / 发送用 HEX", chk: () => rxMode === "hex", run: () => tbSetRadio("rx-mode", rxMode === "hex" ? "text" : "hex") },
-      { sep: 1 },
-      { t: "暗色主题", chk: () => (document.documentElement.dataset.theme || "dark") === "dark", run: () => tbSetTheme("dark") },
-      { t: "亮色主题", chk: () => document.documentElement.dataset.theme === "light", run: () => tbSetTheme("light") },
-      { t: "跟随系统", chk: () => document.documentElement.dataset.theme === "auto", run: () => tbSetTheme("auto") },
-      { sep: 1 },
-      { t: "设置…", k: "Ctrl+,", run: () => openSettings("general") },
-    ]},
-    { label: "窗口", items: [
-      { t: "最小化", run: () => tbCmd("min") },
-      { t: "最大化 / 还原", run: () => tbCmd("toggle_max") },
-      { sep: 1 },
-      { t: "关闭到托盘", chk: () => $("opt-tray").checked, run: () => tbToggle("opt-tray") },
-      { t: "开机自启", chk: () => $("opt-autostart").checked, run: () => tbToggle("opt-autostart") },
-      { t: "断线自动重连", chk: () => $("opt-reconnect").checked, run: () => tbToggle("opt-reconnect") },
-    ]},
-    { label: "帮助", get items() {
-      const topics = pageHelpTopics();
-      return [
-        { t: "本页帮助", pageHelp: true, k: helpShortcut(), run: () => openHelp(HELP_PAGE_ROOT[helpCurrentPage()]) },
-        ...(topics.length ? [{ section: "本页主题" }] : []),
-        ...topics.map(([id, title]) => ({ t: title, topic: id, run: () => openHelp(id) })),
-        { sep: 1 },
-        { t: "快捷键", k: shortcutManager?.bindingFor("app.shortcuts"), run: () => openSettings("shortcuts") },
-        { t: "关于 KDock", run: () => openSettings("about") },
-      ];
-    } },
-  ];
+  return buildTopbarMenuSections({
+    getShortcutManager: () => shortcutManager,
+    openConnectDialog: (opener) => { triggerNewConnection({ opener }); },
+    loadSession: () => $("load")?.click(),
+    exportCsv: () => $("export")?.click(),
+    replaySession: () => $("replay")?.click(),
+    importSeq: () => $("sq-load")?.click(),
+    exportSeq: () => $("sq-save")?.click(),
+    requestClose: tbRequestClose,
+    findInPage,
+    openGlobalSearch,
+    clearTransferLog: () => $("clear")?.click(),
+    copyTransferOutput: tbCopyRx,
+    clearSendInput: () => { if ($("tx")) { $("tx").value = ""; refreshTxMeta(); } },
+    isPaused: () => !!$("pause")?.checked,
+    togglePause: () => tbToggle("pause"),
+    isAutoscroll: () => !!$("autoscroll")?.checked,
+    toggleAutoscroll: () => tbToggle("autoscroll"),
+    isAsciiMode: () => !!$("ascii-mode")?.checked,
+    toggleAsciiMode: () => tbToggle("ascii-mode"),
+    showPage: tbShow,
+    currentPage: () => document.documentElement.dataset.tab || "link",
+    isShowTs: () => !!$("show-ts")?.checked,
+    toggleShowTs: () => tbToggle("show-ts"),
+    isShowNo: () => !!$("show-no")?.checked,
+    toggleShowNo: () => tbToggle("show-no"),
+    isShowDir: () => !!$("show-dir")?.checked,
+    toggleShowDir: () => tbToggle("show-dir"),
+    isRxHex: () => rxMode === "hex",
+    toggleRxHex: () => tbSetRadio("rx-mode", rxMode === "hex" ? "text" : "hex"),
+    isTxHex: () => txMode() === "hex",
+    toggleTxHex: () => syncTxModeUi(txMode() === "hex" ? "text" : "hex"),
+    currentTheme: () => document.documentElement.dataset.theme || "dark",
+    setTheme: tbSetTheme,
+    openSettings,
+    windowCmd: tbCmd,
+    isTray: () => !!$("opt-tray")?.checked,
+    toggleTray: () => tbToggle("opt-tray"),
+    isAutostart: () => !!$("opt-autostart")?.checked,
+    toggleAutostart: () => tbToggle("opt-autostart"),
+    isReconnect: () => !!$("opt-reconnect")?.checked,
+    toggleReconnect: () => tbToggle("opt-reconnect"),
+    openPageHelp: () => openHelp(HELP_PAGE_ROOT[helpCurrentPage()]),
+    pageHelpTopics,
+    openHelpTopic: (id) => openHelp(id),
+  });
 }
 function bindTitleBar() {
   const bar = $("titlebar");
@@ -13881,15 +13406,36 @@ function bindTitleBar() {
   $("win-min").onclick = () => tbCmd("min");
   $("win-max").onclick = () => tbCmd("toggle_max");
   $("win-close").onclick = tbRequestClose;
+  // Mount window://maximized-changed listener FIRST, then query initial is_maximized with sequence guard
+  // so no maximize event is missed between query and subscribe and stale query results never clobber live events.
+  const syncInitialWinMax = () => {
+    const seq = winMaxSeq;
+    void invoke("win_ctl", { action: "is_maximized" }).then((r) => {
+      if (seq !== winMaxSeq) return;
+      if (r && typeof r === "object" && typeof r.maximized === "boolean") paintWinMax(r.maximized);
+    }).catch(() => {});
+  };
+  void listen("window://maximized-changed", (ev) => {
+    const m = ev?.payload?.maximized;
+    if (typeof m === "boolean") paintWinMax(m);
+  }).then(syncInitialWinMax, syncInitialWinMax);
   if ($("tb-settings")) $("tb-settings").onclick = () => openSettings("general");
   $("tb-search").onclick = openGlobalSearch;
-  // 主题 / 翻译 / 帮助改由设置页和 F1 提供，右上角留给连接状态和 IP 归属地。
   tbSyncTheme();
-  // 菜单栏
+  // 菜单栏（同步由 ActionRegistry + ViewportOverlay 驱动，支持防裁切定位与 Esc 归还焦点）
   const wrap = $("tb-menu");
   let openIdx = -1;
   const menu = tbMenuDefs();
-  /** 把一批菜单项填进弹层（单个菜单和窄窗那个「☰」合集都用它） */
+  const positionMenuPop = (pop, anchor) => {
+    if (!pop.isConnected) return;
+    positionViewportOverlay(pop, anchor, {
+      preferredSide: "bottom",
+      preferredAlign: "start",
+      gap: 5,
+      margin: 8,
+      respectTitlebar: true,
+    });
+  };
   const fillItems = (pop, items) => {
     const hasChk = items.some((x) => x.chk);
     for (const it of items) {
@@ -13903,6 +13449,7 @@ function bindTitleBar() {
       if (it.sep) { const sp = document.createElement("div"); sp.className = "tb-menu-sep"; pop.appendChild(sp); continue; }
       const b = document.createElement("button");
       b.className = "tb-menu-item";
+      if (it.id) b.dataset.actionId = it.id;
       if (it.topic) {
         b.dataset.topic = it.topic;
         b.title = it.t;
@@ -13923,19 +13470,26 @@ function bindTitleBar() {
       b.onclick = (ev) => {
         ev.stopPropagation();
         const opener = b.closest(".tb-menu-root")?.querySelector(".tb-menu-btn");
-        tbCloseMenus();
+        tbCloseMenus({ restoreFocus: false });
         openIdx = -1;
         if (it.topic || it.pageHelp) opener?.focus({ preventScroll: true });
-        try { it.run(); } catch (e) { toast(String(e)); }
+        try { it.run(opener); } catch (e) { toast(String(e)); }
       };
       pop.appendChild(b);
     }
   };
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && openIdx >= 0) {
-      tbCloseMenus();
+      e.preventDefault();
+      e.stopPropagation();
+      tbCloseMenus({ restoreFocus: true });
       openIdx = -1;
     }
+  }, true);
+  window.addEventListener("resize", () => {
+    const activePop = document.querySelector(".tb-menu-pop");
+    const activeBtn = activePop?.closest(".tb-menu-root")?.querySelector(".tb-menu-btn");
+    if (activePop && activeBtn) positionMenuPop(activePop, activeBtn);
   });
   const modalOpen = () => !!document.querySelector(".modal:not([hidden]), .kdmodal");
   menu.forEach((sec, idx) => {
@@ -13943,15 +13497,21 @@ function bindTitleBar() {
     root.className = "tb-menu-root";
     const btn = document.createElement("button");
     btn.className = "tb-menu-btn";
+    btn.setAttribute("aria-haspopup", "menu");
+    btn.setAttribute("aria-expanded", "false");
     btn.textContent = en(sec.label);
     const open = () => {
       if (modalOpen()) return;
       tbCloseMenus();
       btn.classList.add("active");
+      btn.setAttribute("aria-expanded", "true");
+      tbMenuLastOpener = btn;
       const pop = document.createElement("div");
       pop.className = "tb-menu-pop";
+      pop.setAttribute("role", "menu");
       fillItems(pop, sec.items);
       root.appendChild(pop);
+      positionMenuPop(pop, btn);
       if (kbWasCreated) void kbSync(false);
       openIdx = idx;
     };
@@ -13966,14 +13526,19 @@ function bindTitleBar() {
     root.className = "tb-menu-root tb-menu-more";
     const btn = document.createElement("button");
     btn.className = "tb-menu-btn";
+    btn.setAttribute("aria-haspopup", "menu");
+    btn.setAttribute("aria-expanded", "false");
     btn.textContent = "☰";
     btn.title = en("应用菜单");
     const open = () => {
       if (modalOpen()) return;
       tbCloseMenus();
       btn.classList.add("active");
+      btn.setAttribute("aria-expanded", "true");
+      tbMenuLastOpener = btn;
       const pop = document.createElement("div");
       pop.className = "tb-menu-pop";
+      pop.setAttribute("role", "menu");
       menu.forEach((sec) => {
         const g = document.createElement("div");
         g.className = sec.viewList ? "tb-menu-group tb-menu-group-view" : "tb-menu-group";
@@ -13985,6 +13550,7 @@ function bindTitleBar() {
         pop.appendChild(g);
       });
       root.appendChild(pop);
+      positionMenuPop(pop, btn);
       if (kbWasCreated) void kbSync(false);
       openIdx = menu.length;
     };
@@ -14079,7 +13645,6 @@ async function main() {
   await uiPrefsLoad();          // 后端那份偏好优先（dev / exe 两个 origin 共用）
   await bindToolOptions();
   bindEncoding();
-  bindQuickSend();
   bindCmdTable();
   bindChart();
   bindSeq();
@@ -14158,22 +13723,9 @@ async function main() {
     }
     refreshTransferPills();
   };
-  $("loop").onchange = toggleLoop;
-  $("loop-ms").oninput = () => notifyLoopDraftChanged();
-  $("loop-ms").onchange = () => notifyLoopDraftChanged();
-  if ($("tx-loop-apply")) $("tx-loop-apply").onclick = applyLoopDraft;
-  if ($("tx-loop-stop")) $("tx-loop-stop").onclick = () => {
-    if (xferLoopCtrl?.hasStopFailure?.()) {
-      xferLoopCtrl.retryStop();
-      return;
-    }
-    stopLoop();
-    toast(en("循环发送已停止"));
-  };
   if ($("tx")) $("tx").addEventListener("input", () => {
     txDraftSeq += 1;
     refreshTxMeta();
-    notifyLoopDraftChanged();
   });
   document.querySelectorAll('input[name="tx-mode"]').forEach((r) =>
     r.addEventListener("change", () => syncTxModeUi(r.value)),
@@ -14279,12 +13831,12 @@ async function main() {
       refreshTransferPills();
     };
   }
-  // 会话：保存/加载/导出 —— 默认按总文件夹 KDock-Sessions/<设备分类> 自动归类，并附带时间戳文件名便于追溯
+  // 会话：加载/导出 —— 自动归档按总文件夹 KDock-Sessions/<设备分类> 归类，不再保留冗余手动保存按钮
   const sessCtx = { dlgSave, dlgOpen, toast, pushSys, outPathSet, reloadFromBackend, onSessionLoaded: chartSyncSessionHistory };
-  $("save").onclick = () => xferTabs?.saveSession(sessCtx);
-  $("load").onclick = () => xferTabs?.loadSession(sessCtx);
-  $("export").onclick = () => xferTabs?.exportCsv(sessCtx);
-  $("replay").onclick = doReplay;
+  if ($("save")) $("save").onclick = () => xferTabs?.saveSession(sessCtx);
+  if ($("load")) $("load").onclick = () => xferTabs?.loadSession(sessCtx);
+  if ($("export")) $("export").onclick = () => xferTabs?.exportCsv(sessCtx);
+  if ($("replay")) $("replay").onclick = doReplay;
 
   // 设备的日志是**一个字节一个事件**抛上来的，直接一行一条会刷屏；
   // 这里攒到换行为止(或 80ms)再落一行。
@@ -14519,8 +14071,8 @@ async function main() {
   if (!defDir) {
     try { defDir = await invoke("default_save_dir"); } catch (_) { defDir = ""; }
   }
-  $("fl-save-dir").value = defDir;
-  $("sess-dir").value = localStorage.getItem("kdock_sess_dir") || defDir;
+  if ($("fl-save-dir")) $("fl-save-dir").value = defDir;
+  if ($("sess-dir")) $("sess-dir").value = localStorage.getItem("kdock_sess_dir") || defDir;
   bindOutHead();
 
   syncUpgCtl();

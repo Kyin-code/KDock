@@ -5,8 +5,6 @@ export const summaries = {
   "help-transfer-start": ["先选择连接方式。串口需要端口和波特率，网络连接需要地址和端口。","Choose a connection type first. Serial uses a port and baud rate. Network connections use an address and port."],
   "help-transfer-receive": ["输出区显示收发记录。检查原始字节时切换到 HEX，阅读日志时使用文本模式。","Switch to HEX to inspect raw bytes or use text mode to read the traffic log."],
   "help-transfer-ascii": ["ASCII 交互会把在输出区键入的字符直接发给设备。出现双字时检查本地回显。","ASCII mode sends keystrokes directly to the device. Check local echo if characters appear twice."],
-  "help-transfer-stats": ["比较当前连接的收发字节数，确认设备是否有响应。","Compare sent and received byte counts to check whether the device is responding."],
-  "help-transfer-quick": ["点一行即可发送。通过「编辑」管理常用命令及其文本或 HEX 格式。","Select a row to send it. Use Edit to manage commands and choose text or HEX."],
   "help-transfer-session": ["保存为 JSONL 可以重新加载和回放记录。需要用表格分析时导出 CSV。","Save JSONL to reload and replay traffic. Export CSV for spreadsheet analysis."],
   "help-cmds": ["点命令名填入发送框。点 ▶ 直接发送，需要补参数时会先填入发送框。","Select a command name to insert it. ▶ sends it immediately unless you need to fill in arguments."],
   "help-agent-info": ["查看当前会话使用的模型、上下文占用和预估费用。余额显示取决于供应商。","Check model, context usage and estimated cost. Balance reporting depends on the provider."],

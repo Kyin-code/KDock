@@ -1,7 +1,10 @@
 /**
- * Shared dismissal behavior for popover-like <details> elements.
- * Clicking outside or pressing Escape closes them; clicks inside are untouched.
+ * Shared dismissal & viewport-clamped positioning behavior for popover-like <details> elements.
+ * Powered by `ViewportOverlay` so popovers never clip above the titlebar or outside the viewport,
+ * and Escape always restores keyboard focus to the triggering `<summary>`.
  */
+import { positionViewportOverlay } from "./viewport-overlay.js";
+
 export function bindPopoverDismissal(root = document, selector = "details.more[open]") {
   const openPopovers = () => [...root.querySelectorAll(selector)];
   const visiblePopovers = () => {
@@ -11,40 +14,75 @@ export function bindPopoverDismissal(root = document, selector = "details.more[o
       return !topModal || topModal.contains(p);
     });
   };
-  const closeAll = () => {
+  const resetBox = (popover) => {
+    const box = popover?.querySelector(".morebox");
+    if (!box) return;
+    box.scrollTop = 0;
+    box.scrollLeft = 0;
+    box.style.removeProperty("position");
+    box.style.removeProperty("top");
+    box.style.removeProperty("left");
+    box.style.removeProperty("right");
+    box.style.removeProperty("bottom");
+    box.style.removeProperty("max-height");
+    box.style.removeProperty("max-width");
+    box.style.removeProperty("overflow-y");
+    delete box.dataset.overlaySide;
+  };
+  const closeAll = ({ restoreFocus = false } = {}) => {
     let closed = false;
+    let triggerToFocus = null;
     for (const popover of visiblePopovers()) {
+      if (!triggerToFocus) triggerToFocus = popover.querySelector("summary");
       popover.open = false;
+      resetBox(popover);
       closed = true;
     }
+    if (restoreFocus && triggerToFocus?.isConnected) triggerToFocus.focus({ preventScroll: true });
     return closed;
   };
-  const clampUpward = (popover) => {
-    if (!popover?.open) return;
+  const clampOverlay = (popover, { resetScroll = false } = {}) => {
+    if (!popover?.open) {
+      resetBox(popover);
+      return;
+    }
     const box = popover.querySelector(".morebox");
-    if (!box) return;
-    if (getComputedStyle(box).bottom === "auto") return;
-    const scale = Number(getComputedStyle(document.documentElement).getPropertyValue("--ui-scale")) || 1;
-    const top = popover.getBoundingClientRect().top / scale;
-    const tb = root.querySelector(".titlebar")?.getBoundingClientRect();
-    const minTop = tb ? tb.bottom / scale : 0;
-    const avail = Math.max(120, Math.floor(top - minTop - 12));
-    box.style.maxHeight = `${avail}px`;
+    const trigger = popover.querySelector("summary") || popover;
+    if (!box || !trigger) return;
+    const preferTop = popover.id === "more-panel" || popover.dataset.overlaySide === "top";
+    positionViewportOverlay(box, trigger, {
+      root,
+      preferredSide: preferTop ? "top" : "bottom",
+      preferredAlign: "end",
+      gap: 6,
+      margin: 8,
+      respectTitlebar: true,
+    });
+    if (resetScroll) {
+      box.scrollTop = 0;
+      box.scrollLeft = 0;
+    }
   };
   const onToggle = (event) => {
-    if (event.target instanceof Element && event.target.matches(selector)) clampUpward(event.target);
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.matches(selector)) clampOverlay(target, { resetScroll: true });
+    else if (target.matches("details.more") && !target.open) resetBox(target);
   };
   const onResize = () => {
-    for (const popover of openPopovers()) clampUpward(popover);
+    for (const popover of openPopovers()) clampOverlay(popover, { resetScroll: false });
   };
   const onPointerDown = (event) => {
     for (const popover of openPopovers()) {
-      if (!(event.target instanceof Node) || !popover.contains(event.target)) popover.open = false;
+      if (!(event.target instanceof Node) || !popover.contains(event.target)) {
+        popover.open = false;
+        resetBox(popover);
+      }
     }
   };
   const onKeyDown = (event) => {
     if (event.key !== "Escape") return;
-    if (closeAll()) {
+    if (closeAll({ restoreFocus: true })) {
       event.preventDefault();
       event.stopPropagation();
       event.stopImmediatePropagation();

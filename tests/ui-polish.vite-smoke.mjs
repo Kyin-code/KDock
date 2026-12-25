@@ -174,6 +174,13 @@ try {
   await mockDesktop(app);
   await app.goto("http://127.0.0.1:" + port + "/");
   await app.waitForFunction(() => window.__xferTabs && window.__agMeta?.length);
+  // Transfer/Upgrade hide the right sidebar in V5 Wave 1 (REQ-01/07); switch to Commands which keeps .workpane.shell + .params + #gutter-r.
+  await app.evaluate(() => {
+    const adv = document.getElementById("nav-advanced");
+    if (adv?.hidden) document.getElementById("nav-advanced-toggle")?.click();
+    document.querySelector('.navitem[data-tab="cmds"]')?.click();
+  });
+  await app.waitForFunction(() => document.documentElement.dataset.tab === "cmds");
   const box = sel => app.locator(sel).boundingBox();
   const near = (a, b) => assert.ok(Math.abs(a - b) < 1, a + " should align with " + b);
   async function checkEdges() {

@@ -56,7 +56,29 @@
   background: hsl(var(--primary) / .85);
 }
 
-/* Let manual widths grow past the compact defaults, leaving room for the terminal. */
+/* Transfer & Upgrade have no right parameter sidebar (REQ-01 / REQ-07); collapse right column cleanly. */
+html:is([data-tab="link"], [data-tab="upgrade"]) .split {
+  grid-template-columns: var(--nav-track) 0px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+html:is([data-tab="link"], [data-tab="upgrade"]) .split > .params,
+html:is([data-tab="link"], [data-tab="upgrade"]) .split > #gutter-r,
+html:is([data-tab="link"], [data-tab="upgrade"]) .split > #xfer-params-grip {
+  display: none !important;
+}
+
+/* Firmware Upgrade page (REQ-07): remove manual debug send bar & splitter, show compact bottom upgrade dock. */
+html[data-tab="upgrade"] #xfer-terminal-host > :is(.toolbar, .inpane.txpane, #rx-grip, #term-ghost-bar, #xfer-term-bar) {
+  display: none !important;
+}
+html[data-tab="upgrade"] #upg-bottom-dock {
+  display: flex;
+}
+html:not([data-tab="upgrade"]) #upg-bottom-dock {
+  display: none !important;
+}
+
+/* Let manual widths grow past the compact defaults, leaving room for the terminal (Commands page). */
 @container app (min-width: 981px) {
   .split:has(.workpane.shell:not([hidden])) {
     --nav-track: min(var(--nav-w, 176px), 100% - 680px);
@@ -72,13 +94,14 @@
   }
 }
 @container app (max-width: 980px) {
-  html:not(.noparam):not([data-fs="1"]) .split:has(.workpane.shell:not([hidden])) {
+  html[data-tab="cmds"]:not(.noparam):not([data-fs="1"]) .split:has(.workpane.shell:not([hidden])) {
     grid-template-rows: minmax(0, 1fr) var(--xfer-params-height, auto);
   }
-  .split:has(.workpane.shell:not([hidden])) > .params {
-    max-height: var(--xfer-params-height, min(45cqh, var(--param-max, 30cqh)));
+  html[data-tab="cmds"] .split:has(.workpane.shell:not([hidden])) > .params {
+    height: var(--xfer-params-height, auto);
+    max-height: var(--xfer-params-max, min(34cqh, var(--param-max, 30cqh)));
   }
-  html:not(.noparam):not([data-fs="1"]) .split:has(.workpane.shell:not([hidden])) > #xfer-params-grip {
+  html[data-tab="cmds"]:not(.noparam):not([data-fs="1"]) .split:has(.workpane.shell:not([hidden])) > #xfer-params-grip {
     display: block;
     position: relative;
     grid-column: 1 / -1;
