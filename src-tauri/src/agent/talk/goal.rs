@@ -110,6 +110,7 @@ impl Data {
         }
         self.errors.clear();
         self.speaker = Some(team[0]);
+        self.wait_event.notify_all();
         let stop = Arc::new(AtomicBool::new(false));
         self.stop = Some(stop.clone());
         self.revision += 1;
@@ -165,6 +166,7 @@ impl Data {
         }
         self.drop_reviewer(id, "left");
         self.members.retain(|m| m.id != id);
+        self.wait_event.notify_all();
         self.revision += 1;
     }
 

@@ -104,6 +104,7 @@ struct Data {
     jobs: Vec<tasks::Job>,
     reporter: Option<u64>,
     policy_revision: u64,
+    wait_event: Arc<std::sync::Condvar>,
     authorization_required: bool,
     leases: leases::Leases,
     bindings: std::collections::HashMap<String, mcp::Binding>,
@@ -134,6 +135,7 @@ impl Data {
             jobs: vec![],
             reporter: None,
             policy_revision: 0,
+            wait_event: Default::default(),
             authorization_required: false,
             leases: Default::default(),
             bindings: Default::default(),
@@ -188,6 +190,7 @@ impl Data {
             online: true,
         });
         self.revision += 1;
+        self.wait_event.notify_all();
         Ok(id)
     }
     fn rename(&mut self, id: u64, name: &str) -> Result<()> {
@@ -209,6 +212,7 @@ impl Data {
             }
         }
         self.revision += 1;
+        self.wait_event.notify_all();
         Ok(())
     }
     fn post(&mut self, id: u64, text: &str) -> Result<()> {
@@ -229,6 +233,7 @@ impl Data {
             msg["reportTo"] = json!(self.reporter);
         }
         self.messages.push_back(msg);
+        self.wait_event.notify_all();
         if self.messages.len() > 500 {
             self.messages.pop_front();
         }
@@ -399,6 +404,7 @@ impl Data {
             stop.store(true, Ordering::Release);
         }
         self.speaker = None;
+        self.wait_event.notify_all();
         self.revision += 1;
     }
     fn prompt(&self, agent: &Member) -> Vec<Value> {
