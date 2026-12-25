@@ -35,6 +35,8 @@ pub mod usb;
 pub mod usbcapture;
 mod upgrade;
 mod webview2;
+#[cfg(windows)]
+mod window_frame;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -830,46 +832,30 @@ fn install_frame_proc(window: &tauri::WebviewWindow) {
 /// （任务栏还在但点不动）。启动时被 window-state 恢复成最大化的情况也靠它兜住。
 #[cfg(windows)]
 fn spawn_frame_watcher(window: tauri::WebviewWindow) {
-    #[link(name = "user32")]
-    extern "system" {
-        fn IsZoomed(h: isize) -> i32;
-    }
+    let Some(w) = window.app_handle().get_window("main") else { return };
+    let Some(h) = w.native_hwnd() else { return };
     std::thread::spawn(move || {
-        let hwnd = match window.hwnd() {
-            Ok(h) => h.0 as isize,
-            Err(_) => return,
-        };
-        // 启动瞬间可能已经被 window-state 直接恢复成最大化了：前几秒补几次，
-        // 别等 30 秒的周期 —— 那段时间里窗口是盖着任务栏的。
-        // 这里**只管主窗口**：启动画面不归 window-state 管（见 denylist），尺寸是定死的，
-        // 不会再被"恢复"成别的尺寸。以前每 100ms 去清一次 splash 的样式，反而是在一个
-        // 已经显示出来的窗口上反复发 WM_FRAMECHANGED —— 那一下会让右边/底边闪出一条边框。
-        for i in 0..40 {
-            std::thread::sleep(std::time::Duration::from_millis(100));
-            if i % 3 == 0 {
-                strip_native_frame(&window);
-                if unsafe { IsZoomed(hwnd) } != 0 {
-                    fit_work_area(&window);
-                }
-            }
-        }
-        let mut last_max = unsafe { IsZoomed(hwnd) } != 0;
-        let mut last_fix = std::time::Instant::now();
+        let mut last_max = window_frame::zoomed(h);
+        let mut last_fix = Instant::now();
+        let mut startup = 40;
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(1200));
-            let now_max = unsafe { IsZoomed(hwnd) } != 0;
-            // 状态变了就修；另外隔 30 秒兜一次（DWM/系统有时会把样式自己改回去）
-            let periodic = last_fix.elapsed() > std::time::Duration::from_secs(30);
-            if now_max != last_max || periodic {
+            let warming = startup > 0;
+            std::thread::sleep(Duration::from_millis(if warming { 100 } else { 1200 }));
+            if warming {
+                startup -= 1;
+            }
+            let queued = window_frame::epoch();
+            let now_max = window_frame::zoomed(h);
+            let changed = now_max != last_max;
+            let periodic = last_fix.elapsed() >= Duration::from_secs(30);
+            if changed || periodic || (warming && startup % 3 == 0) {
                 last_max = now_max;
-                last_fix = std::time::Instant::now();
-                strip_native_frame(&window);
-                if now_max {
-                    fit_work_area(&window);
-                } else if !periodic {
-                    // 刚从最大化"还原"回来：那个还原矩形可能是历史遗留的越界值（-8,-8 那套，
-                    // 老配置里存的），夹回工作区，别让窗口左下角挂到屏幕外
-                    clamp_to_work_area(&window);
+                last_fix = Instant::now();
+                let target = w.clone();
+                if w.run_on_main_thread(move || {
+                    window_frame::refit(&target, queued, now_max, changed && !now_max);
+                }).is_err() {
+                    break;
                 }
             }
         }
@@ -922,6 +908,7 @@ fn fit_work_area(w: &impl NativeWindowHandle) {
     #[repr(C)]
     struct MONITORINFO { cb: u32, rc: RECT, work: RECT, flags: u32 }
     if let Some(hwnd) = w.native_hwnd() {
+        if !window_frame::zoomed(hwnd) { return; }
         unsafe {
             let mon = MonitorFromWindow(hwnd, 2);   // NEAREST
             let mut mi = MONITORINFO { cb: std::mem::size_of::<MONITORINFO>() as u32,
@@ -956,6 +943,8 @@ fn win_move(app: tauri::AppHandle, dx: i32, dy: i32) -> Result<(), String> {
         }
         let w = app.get_window("main").ok_or("找不到主窗口")?;
         let h = w.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        if dx == 0 && dy == 0 { return Ok(()); }
+        window_frame::set_zoom(&w, h, false)?;
         unsafe {
             let mut r = RECT { l: 0, t: 0, r: 0, b: 0 };
             if GetWindowRect(h, &mut r) == 0 { return Err("GetWindowRect 失败".into()); }
@@ -974,8 +963,10 @@ fn win_resize(app: tauri::AppHandle, edge: String, dx: i32, dy: i32) -> Result<(
     {
         const SWP_NOZORDER: u32 = 0x0004;
         const SWP_NOACTIVATE: u32 = 0x0010;
-        const MIN_W: i32 = 640;
-        const MIN_H: i32 = 420;
+        if !matches!(edge.as_str(), "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw") {
+            return Err("无效的缩放方向".into());
+        }
+        if dx == 0 && dy == 0 { return Ok(()); }
         #[repr(C)]
         struct RECT { l: i32, t: i32, r: i32, b: i32 }
         #[link(name = "user32")]
@@ -985,6 +976,8 @@ fn win_resize(app: tauri::AppHandle, edge: String, dx: i32, dy: i32) -> Result<(
         }
         let w = app.get_window("main").ok_or("找不到主窗口")?;
         let h = w.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        window_frame::set_zoom(&w, h, false)?;
+        let (min_w, min_h) = window_frame::minimum(w.scale_factor().map_err(|e| e.to_string())?);
         unsafe {
             let mut r = RECT { l: 0, t: 0, r: 0, b: 0 };
             if GetWindowRect(h, &mut r) == 0 { return Err("GetWindowRect 失败".into()); }
@@ -993,8 +986,8 @@ fn win_resize(app: tauri::AppHandle, edge: String, dx: i32, dy: i32) -> Result<(
             if edge.contains('e') { rr += dx; }
             if edge.contains('n') { t += dy; }
             if edge.contains('s') { b += dy; }
-            if rr - l < MIN_W { if edge.contains('w') { l = rr - MIN_W; } else { rr = l + MIN_W; } }
-            if b - t < MIN_H { if edge.contains('n') { t = b - MIN_H; } else { b = t + MIN_H; } }
+            if rr - l < min_w { if edge.contains('w') { l = rr - min_w; } else { rr = l + min_w; } }
+            if b - t < min_h { if edge.contains('n') { t = b - min_h; } else { b = t + min_h; } }
             SetWindowPos(h, 0, l, t, rr - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         Ok(())
@@ -1044,13 +1037,17 @@ fn win_frame_info(app: tauri::AppHandle) -> serde_json::Value {
 
 /// 无边框标题栏的窗口控制：min / toggle_max / close / drag。
 #[tauri::command]
-fn win_ctl(app: tauri::AppHandle, action: String) -> Result<(), String> {
+fn win_ctl(app: tauri::AppHandle, action: String) -> Result<serde_json::Value, String> {
     let w = app.get_window("main").ok_or("找不到主窗口")?;
     // Windows 在最大化/还原/最小化后会把原生 caption 样式加回来，所以每次操作后都再去一遍
     #[cfg(windows)]
     let again = |w: &tauri::Window| {
         strip_native_frame(w);
     };
+    #[cfg(windows)]
+    if matches!(action.as_str(), "min" | "drag" | "fullscreen" | "unfullscreen") {
+        window_frame::invalidate();
+    }
     match action.as_str() {
         "min" => {
             w.minimize().map_err(|e| e.to_string())?;
@@ -1058,30 +1055,27 @@ fn win_ctl(app: tauri::AppHandle, action: String) -> Result<(), String> {
             again(&w);
             Ok(())
         }
-        // 这个 Tauri 版本没有 toggle_maximize；is_maximized 在无边框窗口上不一定准，
-        // 所以自己记一个状态位（双击/按钮都走这里，能同步）
-        "toggle_max" => {
-            let cur = w.is_maximized().unwrap_or(false) || WINDOW_MAXED.load(Ordering::Relaxed);
-            let want = !cur;
-            if want {
-                w.maximize().map_err(|e| e.to_string())?;
-                // 无边框窗口最大化时 Windows 会留 8px 边框（会把标题栏顶掉一截）。
-                // maximize 是异步生效的，等它落定再贴齐工作区（保存/恢复用的 restore rect 不受影响）
-                #[cfg(windows)]
-                {
-                    let w2 = w.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(std::time::Duration::from_millis(80));
-                        fit_work_area(&w2);
-                    });
-                }
-            } else {
-                w.unmaximize().map_err(|e| e.to_string())?;
-            }
-            WINDOW_MAXED.store(want, Ordering::Relaxed);
+        "toggle_max" | "is_maximized" => {
             #[cfg(windows)]
-            again(&w);
-            Ok(())
+            let maximized = {
+                let h = w.native_hwnd().ok_or("找不到主窗口句柄")?;
+                if action == "toggle_max" {
+                    window_frame::set_zoom(&w, h, !window_frame::zoomed(h))?;
+                }
+                window_frame::zoomed(h)
+            };
+            #[cfg(not(windows))]
+            let maximized = {
+                if action == "toggle_max" {
+                    if w.is_maximized().map_err(|e| e.to_string())? {
+                        w.unmaximize().map_err(|e| e.to_string())?;
+                    } else {
+                        w.maximize().map_err(|e| e.to_string())?;
+                    }
+                }
+                w.is_maximized().map_err(|e| e.to_string())?
+            };
+            return Ok(serde_json::json!({ "maximized": maximized }));
         }
         "close" => w.close().map_err(|e| e.to_string()),
         "drag" => w.start_dragging().map_err(|e| e.to_string()),
@@ -1105,7 +1099,7 @@ fn win_ctl(app: tauri::AppHandle, action: String) -> Result<(), String> {
             Ok(())
         }
         _ => Err(format!("未知动作 {action}")),
-    }
+    }.map(|()| serde_json::Value::Null)
 }
 
 /// 跑个命令抓输出（带超时、不弹黑框）；用来取工具版本。
@@ -2038,7 +2032,6 @@ async fn extra_write(
 /// 「关闭到托盘」开关：关窗时不退出，只把窗口藏起来（前端把这个偏好放到 localStorage 里，
 /// 启动时通过命令同步过来）
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
-static WINDOW_MAXED: AtomicBool = AtomicBool::new(false);
 
 #[tauri::command]
 fn set_close_to_tray(v: bool) {
@@ -6464,13 +6457,15 @@ fn ui_ready_impl(app: &AppHandle) {
                     fit_work_area(&w);   // 立刻补一次（多半能贴上）
                 }
                 let w2 = w.clone();
+                let queued = window_frame::epoch();
                 std::thread::spawn(move || {
-                    // 显示之后系统还会再排一次版：补几次，越快贴上越好（任务栏不能被压住）
                     for ms in [60u64, 200, 500, 1200] {
-                        std::thread::sleep(std::time::Duration::from_millis(ms));
-                        strip_native_frame(&w2);
-                        if w2.is_maximized().unwrap_or(false) {
-                            fit_work_area(&w2);
+                        std::thread::sleep(Duration::from_millis(ms));
+                        let target = w2.clone();
+                        if w2.run_on_main_thread(move || {
+                            window_frame::refit(&target, queued, true, false);
+                        }).is_err() {
+                            break;
                         }
                     }
                 });
@@ -6658,6 +6653,10 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
+            #[cfg(windows)]
+            if matches!(event, tauri::WindowEvent::Resized(_)) {
+                window_frame::notify(window);
+            }
             // Never leave a secondary window holding the process open or
             // displaying results after the main window is sent to the tray.
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -6839,6 +6838,7 @@ pub fn run() {
             file_read_text,
             file_read_bytes,
             ocr_file,
+            ocr::clipboard::ocr_clipboard_image,
             ocr_bytes,
             bg_list_images,
             bg_load_image,
@@ -7001,6 +7001,7 @@ pub fn run() {
             agent::search::agent_search_messages,
             agent::agent_session_delete,
             agent::agent_session_rename,
+            agent::model_manifest::agent_model_summary,
             agent::agent_session_set_workspace,
                 agent::agent_session_set_provider,
             agent::agent_session_set_reasoning,

@@ -8,6 +8,8 @@ use std::time::Instant;
 
 pub(crate) const MAX_IMAGE: usize = 20 * 1024 * 1024;
 
+pub(crate) mod clipboard;
+
 #[derive(Debug, Serialize)]
 pub struct OcrOutput {
     pub text: String,
