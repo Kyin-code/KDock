@@ -70,6 +70,16 @@ export function classifyPinGroup(name) {
   return "gpio";
 }
 
+function isNoExposedPad(val) {
+  if (val === false || val === 0) return true;
+  if (typeof val === "string") {
+    const s = val.trim().toLowerCase();
+    return s === "" || s === "none";
+  }
+  if (Array.isArray(val) && val.length === 2 && val[0] === 0 && val[1] === 0) return true;
+  return false;
+}
+
 function parsePair(val, fallback) {
   if (Array.isArray(val) && val.length >= 2) {
     const a = Number(val[0]);
@@ -93,7 +103,7 @@ export function resolvePackageSpec(config) {
     throw Error("Top view, upper-left Pin 1, CCW only / 仅支持顶视图、左上角 Pin 1、逆时针编号");
   }
   for (const k of ["pitch_mm","lead_span_mm","lead_width_mm","lead_length_mm","ball_mm","body_mm","ep_mm"]) {
-    if (config[k]==null || (k==="ep_mm" && config[k]===false)) continue;
+    if (config[k]==null || (k==="ep_mm" && isNoExposedPad(config[k]))) continue;
     const values = Array.isArray(config[k]) ? config[k] : [config[k]];
     if ((Array.isArray(config[k]) && (!["ep_mm","body_mm"].includes(k) || values.length!==2)) ||
         values.some(v=>typeof v!=="number" || v<0.001 || v>500)) throw Error("Invalid dimension / 无效尺寸 " + k);
@@ -165,6 +175,9 @@ export function resolvePackageSpec(config) {
     leadL = Number(config.lead_length_mm) > 0
       ? Number(config.lead_length_mm)
       : (preset?.leadL ?? Math.max(0.4, Number(((leadSpan - body[0]) / 2).toFixed(2))));
+    if (config.ep_mm != null && !isNoExposedPad(config.ep_mm)) {
+      ep = parsePair(config.ep_mm, null);
+    }
   } else if (family === "qfn") {
     const preset = QFN_PRESETS[pinCount];
     const perSide = pinCount / 4;
@@ -174,7 +187,7 @@ export function resolvePackageSpec(config) {
     leadSpan = Number(config.lead_span_mm) > 0 ? Number(config.lead_span_mm) : Math.max(body[0], body[1]);
     leadW = Number(config.lead_width_mm) > 0 ? Number(config.lead_width_mm) : (preset?.leadW ?? 0.25);
     leadL = Number(config.lead_length_mm) > 0 ? Number(config.lead_length_mm) : (preset?.leadL ?? 0.4);
-    ep = config.ep_mm === false
+    ep = isNoExposedPad(config.ep_mm)
       ? null
       : parsePair(config.ep_mm, preset?.ep ? [...preset.ep] : [Number((body[0] * 0.62).toFixed(2)), Number((body[1] * 0.62).toFixed(2))]);
   } else {
@@ -195,7 +208,7 @@ export function resolvePackageSpec(config) {
     leadSpan = Number(config.lead_span_mm) > 0 ? Number(config.lead_span_mm) : defaultSpan;
     leadW = Number(config.lead_width_mm) > 0 ? Number(config.lead_width_mm) : (family === "dip" ? 0.65 : isNarrowTssop ? 0.25 : family === "dfn" ? 0.25 : 0.42);
     leadL = Number(config.lead_length_mm) > 0 ? Number(config.lead_length_mm) : (family === "dip" ? 1.1 : family === "dfn" ? 0.4 : 0.7);
-    if (family === "dfn" && config.ep_mm !== false) {
+    if (family === "dfn" && !isNoExposedPad(config.ep_mm)) {
       ep = parsePair(config.ep_mm, [Number((body[0] * 0.52).toFixed(2)), Number((body[1] * 0.72).toFixed(2))]);
     }
   }

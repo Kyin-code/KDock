@@ -375,6 +375,28 @@ for (const width of [300, 480, 3840]) {
   assert.ok(reg.svg.querySelectorAll("[data-tip]").some(el => el.getAttribute("data-tip").includes("Reset=0")));
   assert.ok(parseInt(reg.svg.style.minWidth, 10) >= 352);
 }
+// Live-LLM regression: LLMs frequently emit ep_mm: 0 / [0, 0] / "none" for non-EP packages like LQFP-100.
+for (const noEp of [0, [0, 0], false, "", "none", "None"]) {
+  const lqfp = draw({
+    type: "pinout",
+    package: "LQFP-100",
+    body_mm: 14,
+    lead_span_mm: 16,
+    pitch_mm: 0.5,
+    ep_mm: noEp,
+    land_pattern: true,
+    pins: { "1": { name: "PE2", group: "gpio" } },
+  }, 680);
+  assert.equal(lqfp.mount.querySelectorAll(".agviz-error").length, 0);
+  assert.equal(lqfp.svg.querySelectorAll(".agviz-pin-lead").length, 100);
+  assert.equal(lqfp.svg.querySelectorAll(".agviz-ep-pad").length, 0);
+}
+for (const badEp of [-1, [0, 3], [3, 0], "bad"]) {
+  const badMount = new Element("div");
+  badMount.clientWidth = 680;
+  renderVisualization(badMount, { type: "pinout", package: "LQFP-100", ep_mm: badEp });
+  assert.ok(badMount.querySelectorAll(".agviz-error").length > 0, `ep_mm=${JSON.stringify(badEp)} must fail`);
+}
 delete globalThis.document;
 delete globalThis.DOMPoint;
 delete globalThis.XMLSerializer;
