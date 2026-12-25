@@ -120,6 +120,7 @@ mod tests {
                 main["minHeight"].as_i64().unwrap() as i32
             )
         );
+        assert_eq!(minimum(1.0), (900, 600));
         assert_eq!(minimum(1.25), (1125, 750));
         assert_eq!(minimum(1.5), (1350, 900));
     }

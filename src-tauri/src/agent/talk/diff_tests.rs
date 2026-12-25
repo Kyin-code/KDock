@@ -249,20 +249,45 @@ fn diff_disposable_repository_status_rename_delete_limits_and_allowlist() {
     )
     .is_err());
     assert!(invoke(&repo, json!({"op":"diffFile","path":"../outside"})).is_err());
-    let granted = Scope {
-        project: String::new(),
-        project_key: String::new(),
-        grants: vec![repo.canonicalize().unwrap().to_str().unwrap().into()],
-    };
-    assert_eq!(
+    // Exercise the actual room serialization, including Windows verbatim paths.
+    // No project is bound, so only an active host grant can authorize this root.
+    let mut room = Data::new("Diff", "Host").unwrap();
+    let join = room.join_agent(0, &json!({"name":"Reviewer"})).unwrap();
+    let member = join["me"].as_u64().unwrap();
+    let requested = repo.join(".");
+    let query = |room: &Data, root: &Path| {
         run(
             Deadline::start(),
-            granted,
-            &json!({"op":"diffList","root":repo})
+            Scope::snapshot(room),
+            &json!({"op":"diffList","root":root}),
         )
-        .unwrap()["git"],
-        true
-    );
+    };
+    assert_eq!(query(&room, &repo).unwrap_err(), "diffRoot");
+    room.manage_authorization(&json!({
+        "op":"grant","memberId":member,"version":0,"mode":"read",
+        "worktreeRoot":requested,"paths":["edit.txt"],"ttlSeconds":600
+    }))
+    .unwrap();
+    let canonical = repo.canonicalize().unwrap();
+    let table = room.authorization_table();
+    assert_eq!(table[0]["authorization"]["worktreeRoot"], json!(canonical));
+    let ui_path = display(&canonical);
+    for root in [
+        canonical.as_path(),
+        requested.as_path(),
+        Path::new(&ui_path),
+    ] {
+        let allowed = query(&room, root).unwrap();
+        assert_eq!(allowed["git"], true);
+        assert_eq!(allowed["root"], ui_path);
+    }
+    assert_eq!(query(&room, temp.path()).unwrap_err(), "diffRoot");
+    let nested = repo.join("child");
+    fs::create_dir(&nested).unwrap();
+    assert_eq!(query(&room, &nested).unwrap_err(), "diffRoot");
+    room.manage_authorization(&json!({"op":"revoke","memberId":member,"version":1}))
+        .unwrap();
+    assert_eq!(query(&room, &repo).unwrap_err(), "diffRoot");
     assert_eq!(fs::read(&index).unwrap(), before);
     // An existing tree entry whose blob is unreadable must fail closed.
     let id = git(
