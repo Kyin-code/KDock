@@ -98,6 +98,7 @@ impl Data {
     pub(super) fn policy_changed(&mut self) {
         self.revision += 1;
         self.policy_revision = self.revision;
+        self.wait_event.notify_all();
     }
 
     pub(super) fn full_context(&self, id: u64) -> bool {

@@ -40,6 +40,240 @@ impl Client {
     }
 }
 
+fn waiting_room(room: &Room) -> std::sync::MutexGuard<'_, Data> {
+    let start = Instant::now();
+    loop {
+        let data = room.data.lock().unwrap();
+        if data.bindings.values().any(|b| b.waiting) {
+            return data;
+        }
+        drop(data);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "wait never suspended"
+        );
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+#[test]
+fn online_flaps_and_unrelated_posts_do_not_wake_a_focused_wait() {
+    let mut data = Data::new("Demo", "Host").unwrap();
+    let peer = data.add("Peer", "agent", None, "", "").unwrap();
+    let room = http::start(data).unwrap();
+    let client = Client::new(&room, true, "Dev");
+    let initial = client.send(&room, "join", json!({}));
+    let args = json!({"after":0,"seconds":1,"contextTag":initial["contextTag"]});
+    let start = Instant::now();
+    let idle = std::thread::scope(|s| {
+        let waiter = s.spawn(|| client.send(&room, "wait", args.clone()));
+        for i in 0..5 {
+            let mut d = waiting_room(&room);
+            if i % 2 == 0 {
+                d.members[1].seen -= Duration::from_secs(91);
+                d.maintenance();
+            } else {
+                d.touch(peer);
+            }
+            assert_eq!(d.members[1].online, i % 2 != 0);
+            d.post(peer, "unrelated").unwrap();
+            drop(d);
+            std::thread::sleep(Duration::from_millis(35));
+            assert!(!waiter.is_finished());
+        }
+        waiter.join().unwrap()
+    });
+    assert!(start.elapsed() >= Duration::from_millis(900));
+    assert_eq!(
+        idle,
+        json!({"me":initial["me"],"contextTag":initial["contextTag"],"contextUnchanged":true,
+        "messages":[],"last":5,"hasMore":false,"assignment":null})
+    );
+    let refresh = client.send(&room, "read", json!({"after":5}));
+    assert_eq!(initial["members"][1]["online"], true);
+    assert_eq!(refresh["members"][1]["online"], false);
+    assert_eq!(refresh["contextTag"], initial["contextTag"]);
+}
+
+#[test]
+fn group_chatter_does_not_wake_or_consume_cross_page_mentions() {
+    let room = http::start(Data::new("Demo", "Host").unwrap()).unwrap();
+    let client = Client::new(&room, false, "Dev");
+    let joined = client.send(&room, "join", json!({"name":"Dev","groups":true}));
+    let me = joined["me"].as_u64().unwrap();
+    let peer = {
+        let mut d = room.data.lock().unwrap();
+        let peer = d.add("Peer", "agent", None, "", "").unwrap();
+        d.manage_group(&json!({"op":"createGroup","name":"Pair","targets":[me,peer]}))
+            .unwrap();
+        peer
+    };
+    let full = client.send(&room, "read", json!({"after":0,"groups":true}));
+    let args = json!({"after":0,"groups":true,"omitSelf":true,"seconds":30,"contextTag":full["contextTag"]});
+    let (page, history) = std::thread::scope(|s| {
+        let waiter = s.spawn(|| client.send(&room, "wait", args.clone()));
+        let mut d = waiting_room(&room);
+        d.post(peer, "unrelated").unwrap();
+        for _ in 0..15 {
+            d.send_in_group(peer, 1, "group context").unwrap();
+        }
+        drop(d);
+        std::thread::sleep(Duration::from_millis(220));
+        assert!(!waiter.is_finished());
+        let mut d = room.data.lock().unwrap();
+        d.send_in_group(peer, 1, "@Dev private").unwrap();
+        d.post(peer, "@Dev public").unwrap();
+        let history = d.view(true, 0)["messages"].clone();
+        drop(d);
+        (waiter.join().unwrap(), history)
+    });
+    assert_eq!(page["hasMore"], true);
+    assert_eq!(page["last"], 17);
+    assert_eq!(page["messages"][15]["groupId"], 1);
+    assert_eq!(page["messages"][15]["mentionedMe"], true);
+    // A fresh HTTP request can replay from the last acknowledged page.
+    assert_eq!(client.send(&room, "wait", args.clone()), page);
+    let mut next = args;
+    next["after"] = page["last"].clone();
+    let tail = client.send(&room, "read", next);
+    assert_eq!(tail["hasMore"], false);
+    assert_eq!(tail["last"], 18);
+    let notices: Vec<_> = [&page, &tail]
+        .into_iter()
+        .flat_map(|v| v["messages"].as_array().unwrap())
+        .filter(|m| m["mentionedMe"] == true)
+        .map(|m| (m["id"].as_u64().unwrap(), m["groupId"].as_u64()))
+        .collect();
+    assert_eq!(notices, [(17, Some(1)), (18, None)]);
+    let outside = client.send(&room, "read", json!({"after":0}));
+    assert_eq!(outside["messages"], tail["messages"]);
+    assert_eq!(room.data.lock().unwrap().view(true, 0)["messages"], history);
+}
+
+fn wake_with(
+    room: &Room,
+    client: &Client,
+    previous: &Value,
+    seconds: u64,
+    change: impl FnOnce(&mut Data),
+) -> Value {
+    let args = json!({"after":previous["last"],"seconds":seconds,"groups":true,"omitSelf":true,"contextTag":previous["contextTag"]});
+    std::thread::scope(|s| {
+        let waiter = s.spawn(|| client.send(room, "wait", args));
+        let mut d = waiting_room(room);
+        let start = Instant::now();
+        change(&mut d);
+        drop(d);
+        let result = waiter.join().unwrap();
+        let elapsed = start.elapsed();
+        eprintln!("wait {seconds}s woke in {elapsed:?}");
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "wake took {elapsed:?}"
+        );
+        result
+    })
+}
+
+#[test]
+fn long_waits_wake_for_mentions_host_authorization_and_removal() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (seconds, direct) in [(30, true), (60, false)] {
+        let room = http::start(Data::new("Demo", "Host").unwrap()).unwrap();
+        let peer = room
+            .data
+            .lock()
+            .unwrap()
+            .add("Peer", "agent", None, "", "")
+            .unwrap();
+        let c = Client::new(&room, direct, "Dev");
+        let initial = c.send(&room, "join", json!({"name":"Dev","groups":true}));
+        let me = initial["me"].as_u64().unwrap();
+        let mention = wake_with(&room, &c, &initial, seconds, |d| {
+            d.post(peer, "@Dev hello").unwrap()
+        });
+        assert_eq!(mention["messages"][0]["mentionedMe"], true);
+        let host = wake_with(&room, &c, &mention, seconds, |d| {
+            d.post(1, "question").unwrap()
+        });
+        assert_eq!(host["messages"][0]["kind"], "host");
+        assert!(host["messages"][0].get("mentionedMe").is_none());
+        let granted = wake_with(&room, &c, &host, seconds, |d| {
+            d.manage_authorization(&json!({"op":"grant","memberId":me,"version":0,
+                "worktreeRoot":tmp.path(),"mode":"read","paths":["sample.txt"],"ttlSeconds":600}))
+                .unwrap();
+        });
+        assert_ne!(granted["contextTag"], host["contextTag"]);
+        assert_eq!(granted["policy"]["authorizationVersion"], 1);
+        let revoked = wake_with(&room, &c, &granted, seconds, |d| {
+            d.manage_authorization(&json!({"op":"revoke","memberId":me,"version":1}))
+                .unwrap();
+        });
+        assert_ne!(revoked["contextTag"], granted["contextTag"]);
+        assert_eq!(revoked["policy"]["authorizationVersion"], 2);
+        assert!(revoked["policy"]["authorization"].is_null());
+        let removed = wake_with(&room, &c, &revoked, seconds, |d| {
+            d.post(1, "must not arrive after removal").unwrap();
+            d.remove_by_host(me).unwrap();
+        });
+        assert_eq!(removed["stop"], true);
+        assert_eq!(removed["reason"], "removed_by_host");
+        assert_eq!(removed["messages"], json!([]));
+        assert_eq!(removed["hasMore"], false);
+    }
+}
+
+#[test]
+fn long_wait_refreshes_roster_and_policy_even_without_new_posts() {
+    let room = http::start(Data::new("Demo", "Host").unwrap()).unwrap();
+    let c = Client::new(&room, true, "Dev");
+    let initial = c.send(&room, "join", json!({"groups":true}));
+    let me = initial["me"].as_u64().unwrap();
+    let added = wake_with(&room, &c, &initial, 60, |d| {
+        d.add("Peer", "agent", None, "", "").unwrap();
+    });
+    let peer = added["members"][2]["id"].as_u64().unwrap();
+    let renamed = wake_with(&room, &c, &added, 60, |d| {
+        d.rename(peer, "Renamed").unwrap()
+    });
+    assert_eq!(renamed["members"][2]["name"], "Renamed");
+    let left = wake_with(&room, &c, &renamed, 60, |d| d.leave(peer));
+    assert_eq!(left["members"].as_array().unwrap().len(), 2);
+    let role = wake_with(&room, &c, &left, 60, |d| {
+        d.set_access(me, "review").unwrap()
+    });
+    assert_eq!(role["policy"]["access"], "review");
+    let updated = wake_with(&room, &c, &role, 60, |d| d.policy_changed());
+    for pair in [&initial, &added, &renamed, &left, &role, &updated].windows(2) {
+        assert_ne!(pair[0]["contextTag"], pair[1]["contextTag"]);
+        assert_eq!(pair[1]["messages"], json!([]));
+    }
+}
+
+#[test]
+fn wait_limits_and_expired_cursor_do_not_depend_on_visible_posts() {
+    assert_eq!(wait_seconds(&json!({})), 20);
+    for (input, expected) in [(0, 1), (20, 20), (30, 30), (60, 60), (61, 60)] {
+        assert_eq!(wait_seconds(&json!({"seconds":input})), expected);
+    }
+    let mut data = Data::new("Demo", "Host").unwrap();
+    let me = data.add("Dev", "agent", None, "", "").unwrap();
+    let peer = data.add("Peer", "agent", None, "", "").unwrap();
+    let args = json!({"after":0,"omitSelf":true});
+    let mut cursor = WaitCursor::new(&args, 0);
+    for _ in 0..500 {
+        data.post(peer, "unrelated").unwrap();
+    }
+    assert!(!cursor.ready(&mut data, me));
+    data.post(peer, "unrelated").unwrap();
+    assert!(cursor.ready(&mut data, me));
+    let page = data.snapshot(me, Some(0), ReadOptions::from_args(&args));
+    assert_eq!(page["historyGap"], true);
+    assert_eq!(page["earliest"], 2);
+    assert_eq!(page["last"], 501);
+    assert_eq!(page["messages"], json!([]));
+}
+
 #[test]
 fn full_room_mixed_waiters_receive_only_matching_posts() {
     let tmp = tempfile::tempdir().unwrap();
