@@ -300,6 +300,110 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
   const t = (zh,en) => english() ? en : zh;
   const {request,draft}=session;
   let picker,coordination,notebook,restoreAgent,views,resources,memberMenu,auth,talkHighlight;
+  let diffDrawer=null, diffObserver=null, diffLoading=false, diffEpoch=0;
+  function syncDiffUi(forceOpen=null){
+    if(!root.isConnected)return;
+    const btn=$("diff-btn"), host=$("diff-host");
+    const hasProject=Boolean(state?.project && String(state.project).trim());
+    if(btn)btn.hidden=!hasProject;
+    const open=hasProject && (forceOpen!==null ? Boolean(forceOpen) : Boolean(diffDrawer?.isOpen()));
+    if(host)host.hidden=!open;
+    if(btn){
+      btn.setAttribute("aria-expanded",String(open));
+      btn.classList.toggle("is-active",open);
+    }
+  }
+  function destroyDiffDrawer(){
+    diffEpoch++;
+    diffLoading=false;
+    diffObserver?.disconnect();
+    diffObserver=null;
+    diffDrawer?.destroy();
+    diffDrawer=null;
+    syncDiffUi(false);
+  }
+  function insertLineComment(snippet){
+    const text=String(snippet||"");
+    const input=$("message");
+    if(!text||!input||!root.isConnected)return;
+    if($("room")?.classList.contains("talk-show-side"))$("members")?.click();
+    const val=input.value||"";
+    const hasSel=typeof input.selectionStart==="number" && typeof input.selectionEnd==="number";
+    const start=hasSel?input.selectionStart:val.length;
+    const end=hasSel?input.selectionEnd:val.length;
+    const before=val.slice(0,start), after=val.slice(end);
+    const sep=before && !/[\s\n]$/.test(before) ? " " : "";
+    const inserted=sep+text;
+    input.value=before+inserted+after;
+    const caret=before.length+inserted.length;
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+    try{
+      input.focus({preventScroll:true});
+      input.setSelectionRange(caret,caret);
+    }catch{input.focus();}
+  }
+  async function toggleDiffDrawer(){
+    const hasProject=Boolean(state?.project && String(state.project).trim());
+    if(!hasProject||!root.isConnected){destroyDiffDrawer();return;}
+    if(diffDrawer?.isOpen()){
+      diffEpoch++;
+      diffDrawer.close();
+      syncDiffUi(false);
+      return;
+    }
+    if(diffLoading)return;
+    const host=$("diff-host");
+    const targetRoomId=state?.roomId||"";
+    if(!host||!targetRoomId)return;
+    const epoch=++diffEpoch;
+    const isStale=()=>epoch!==diffEpoch || !root.isConnected || !host.isConnected || $("diff-host")!==host || !state?.project || state.roomId!==targetRoomId;
+    if(!diffDrawer){
+      diffLoading=true;
+      try{
+        const mod=await import("./agent-talk-diff.js");
+        if(isStale())return;
+        const created=mod.createTalkDiffDrawer({
+          mountEl:host,
+          getRoomId:()=>state?.roomId||"",
+          getMembers:()=>state?.members||[],
+          onInsertLineComment:insertLineComment,
+          invoke,
+          isEnglish:()=>Boolean(english()),
+        });
+        if(isStale()){
+          created.destroy();
+          return;
+        }
+        diffDrawer=created;
+        const drawerEl=host.querySelector(".atd-drawer");
+        if(drawerEl && typeof MutationObserver==="function"){
+          diffObserver=new MutationObserver(()=>{
+            if(!root.isConnected || $("diff-host")!==host)return;
+            syncDiffUi();
+          });
+          diffObserver.observe(drawerEl,{attributes:true,attributeFilter:["hidden"]});
+        }
+      }catch{
+        if(!isStale()){
+          toast(t("无法加载代码变更视图，请重试。","Failed to load Git changes view."));
+          syncDiffUi(false);
+        }
+        return;
+      }finally{
+        if(epoch===diffEpoch)diffLoading=false;
+      }
+    }
+    if(isStale())return;
+    const activeDrawer=diffDrawer;
+    syncDiffUi(true);
+    await activeDrawer.open({roomId:targetRoomId});
+    if(epoch!==diffEpoch || diffDrawer!==activeDrawer)return;
+    if(isStale()){
+      activeDrawer.close();
+      return;
+    }
+    syncDiffUi();
+  }
   let streamFilter = draft?.streamFilter || "all";
   let sideTab = draft?.sideTab || "members";
   let leaseTickTimer = null;
@@ -484,6 +588,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
             <button type="button" id="talk-sum-locks" class="talk-sum-chip is-locks"></button>
           </div>
           <button type="button" id="talk-approvals" class="btn small" hidden></button>
+          <button type="button" id="talk-diff-btn" class="btn small talk-diff-btn" aria-expanded="false" aria-controls="talk-diff-host" title="${t("只读查看项目 Git 变更，点击行号插入评论（不自动发送）","Inspect project Git changes read-only; click line numbers to comment")}" hidden>${t("代码变更","Changes")}</button>
           <button type="button" id="talk-open-invite" class="btn small primary" aria-haspopup="dialog" aria-controls="talk-invite-dialog">${t("邀请 Agent","Invite Agent")}</button>
           <button id="talk-members" class="btn small" aria-expanded="false">${t("成员","People")}</button>
           <button id="talk-close" class="btn small">${t("归档","Archive")}</button>
@@ -799,6 +904,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
             </section>
           </div>
         </aside>
+        <div id="talk-diff-host" class="talk-diff-host" hidden></div>
       </div>`;
     $("name").value = localStorage.getItem("kdock_talk_name") || t("主持人","Host");
     const syncMessageHeight=()=>{
@@ -986,6 +1092,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     };
     $("config").onclick=configure;
     $("rooms-back").onclick=()=>session.openRooms?.();
+    $("diff-btn").onclick=()=>{void toggleDiffDrawer();};
     const setSideTab=(next)=>{
       sideTab=next==="tasks"?"tasks":"members";
       for(const btn of root.querySelectorAll(".talk-side-tab")){
@@ -2079,6 +2186,16 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     const project=data.project?.split(/[\\/]/).filter(Boolean).at(-1);
     $("project-label").textContent=t("讨论室","Talk")+" · "+(project||t("独立房间","Independent room"));
     $("project-label").title=data.project||"";
+    const hasProject=Boolean(data.project && String(data.project).trim());
+    if(!hasProject){
+      if(diffDrawer?.isOpen())diffDrawer.close();
+      syncDiffUi(false);
+    }else{
+      if(diffDrawer && (peopleChanged || diffDrawer.getState().roomId!==data.roomId)){
+        diffDrawer.setRoom(data.roomId);
+      }
+      syncDiffUi();
+    }
     roster();
     if(newlyJoined.length){
       const inviteDlg=$("invite-dialog");
@@ -2193,11 +2310,12 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
   }
   return {
     drain:()=>queue,
-    clearInvites:()=>{stopLeaseTicker();clearInvites();},
+    clearInvites:()=>{stopLeaseTicker();destroyDiffDrawer();clearInvites();},
     read:()=>state?act("read"):Promise.resolve(),
     show:()=>state?Promise.all([refreshProfiles(),act("read")]):Promise.resolve(),
     capture(){
       stopLeaseTicker();
+      destroyDiffDrawer();
       if(!state)return {name:$("name").value,topic:$("topic").value,project:$("project").value};
       return {
         ...notebook.capture(),...views.capture(),streamFilter,sideTab,resource:resources.take(),reserved,inviteName:$("invite-name").value,assignments:$("assignments").open,
