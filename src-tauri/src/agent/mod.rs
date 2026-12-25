@@ -15,6 +15,7 @@ mod approval;
 mod builtin;
 mod diagnostics;
 pub mod fingerprint;
+pub(crate) mod model_manifest;
 pub mod inspector;
 pub mod llm;
 pub mod materials;
@@ -1116,12 +1117,13 @@ pub fn agent_session_delete(app: AppHandle, id: String) -> Result<Value, String>
 
 #[tauri::command]
 pub fn agent_session_rename(app: AppHandle, id: String, title: String) -> Result<Value, String> {
-    store::session_edit(&app, &id, |meta| {
-        meta.title = title;
+    let saved = store::session_edit(&app, &id, |meta| {
+        meta.rename_manual(title);
         meta.updated = now_ms();
         Ok(())
     })?;
-    Ok(json!({ "ok": true }))
+    emit(&app, "agent://session", json!(saved));
+    Ok(json!({ "ok": true, "title_version": saved.title_version }))
 }
 
 /// 会话中途换模型：把"这个会话用哪个 profile"也一起改掉。
@@ -2699,12 +2701,11 @@ fn drain_pending(
 }
 
 /// 第一轮聊完，把"新会话"改成一句像样的标题
-fn maybe_auto_title(app: &AppHandle, session_id: &str, provider: &Provider, key: &str) {
+fn maybe_auto_title(app: &AppHandle, session_id: &str, provider: &Provider, key: &str, stop: &AtomicBool) {
     let Some(meta) = store::session_meta_of(app, session_id) else {
         return;
     };
-    let looks_new = meta.title.trim().is_empty() || meta.title == "新会话";
-    if !looks_new || meta.turns > 1 {
+    if meta.title_manual || meta.title_version != 0 || !store::placeholder_title(&meta.title) {
         return;
     }
     let events = store::session_read(app, session_id);
@@ -2717,6 +2718,19 @@ fn maybe_auto_title(app: &AppHandle, session_id: &str, provider: &Provider, key:
         let one_line = first.split_whitespace().collect::<Vec<_>>().join(" ");
         one_line.chars().take(18).collect()
     };
+    // A queued user message increments turns before the first response. Reserve
+    // the auto-title once under the session lock instead of counting messages.
+    // Publish a useful local fallback even if the title request times out.
+    if fallback.is_empty() || stop.load(Ordering::Relaxed) {
+        return;
+    }
+    let Ok(snapshot) = store::session_edit(app, session_id, |meta| {
+        meta.try_auto_title(session_id, 0, &fallback, stop.load(Ordering::Relaxed))?;
+        meta.updated = now_ms();
+        Ok(())
+    }) else { return };
+    let version = snapshot.title_version;
+    emit(app, "agent://session", json!(snapshot));
     // 一次调用顺便把"会话内怎么称呼用户 / 怎么自称"也定下来（多要两行，几乎不加钱）。
     // 依据只有用户自称与技能里的身份；明确要求**不要编造或使用真实姓名**。
     let skills = store::skills_index(app);
@@ -2733,8 +2747,9 @@ fn maybe_auto_title(app: &AppHandle, session_id: &str, provider: &Provider, key:
     for budget in [512u32, 2048u32] {
         let mut tiny = provider.clone();
         tiny.max_output_tokens = budget;
-        let stop = AtomicBool::new(false);
-        match llm::chat(&tiny, key, &msgs, &[], &stop, &mut llm::NullSink) {
+        if stop.load(Ordering::Relaxed) { return; }
+        match llm::chat(&tiny, key, &msgs, &[], stop, &mut llm::NullSink) {
+            Ok(o) if o.stopped => return,
             Ok(o) => {
                 // 三行：标题 / 用户称呼 / agent 称呼。模型可能不按格式来（实测首轮
                 // 就调工具时会回一段 <tool_call> XML），所以先做形状校验，坏的回退。
@@ -2749,14 +2764,11 @@ fn maybe_auto_title(app: &AppHandle, session_id: &str, provider: &Provider, key:
         }
     }
     if title.is_empty() {
-        title = fallback;
+        return;
     }
     // 命名返回时，在同一把锁内判断标题是否已被手动修改。
     if let Ok(meta) = store::session_edit(app, session_id, |meta| {
-        if !(meta.title.trim().is_empty() || meta.title == "新会话") {
-            return Err("标题已修改".into());
-        }
-        meta.title = title.clone();
+        meta.try_auto_title(session_id, version, &title, stop.load(Ordering::Relaxed))?;
         if user_name_supported_by_message(&user_name, &first) {
             meta.user_name = user_name.trim().to_string();
         }
@@ -3021,6 +3033,7 @@ fn run_turn(
     // goal / 称呼这类"会话状态"走注记（见 Event::State），不再进系统提示
     let _ = append_state_note(&app, &session_id);
     let vision_turn = messages.first().cloned().unwrap_or_default();
+    let mut completed_response = false;
     let result: Result<(), String> = (|| {
         for text in &messages {
             store::session_append(
@@ -3171,11 +3184,13 @@ fn run_turn(
                     secrets.learn(&call.name, args);
                 }
             }
-            let fp = fingerprint::compute(
+            let manifest = model_manifest::load(&app);
+            let resolved = manifest.resolve(
                 &provider,
                 &out.response_model,
                 &out.system_fingerprint,
             );
+            let fp = &resolved.fp;
 
             // 有思考也要落盘：带工具调用的那一轮，下一轮必须把 reasoning_content 带回去
             if !out.content.trim().is_empty() || !out.reasoning.trim().is_empty() {
@@ -3190,34 +3205,14 @@ fn run_turn(
                     },
                 )?;
             }
-            if out.usage.prompt_tokens > 0 || out.usage.completion_tokens > 0 {
+            {
+                let has_usage = out.usage.prompt_tokens > 0 || out.usage.completion_tokens > 0;
                 let usage_ts = now_ms();
-                let peak = provider
-                    .pricing
-                    .as_ref()
+                let peak = resolved.pricing
                     .map(|p| p.peak_enabled && pricing::is_peak_at(&app, request_started_ms))
                     .unwrap_or(false);
-                let mut cost = 0.0;
-                let mut currency = "CNY".to_string();
-                if let Some(price) = provider.pricing.as_ref() {
-                    cost = price.cost(
-                        peak,
-                        out.usage.cache_hit_tokens,
-                        out.usage.cache_miss_tokens,
-                        out.usage.completion_tokens,
-                    );
-                    if !price.currency.trim().is_empty() {
-                        currency = price.currency.trim().to_ascii_uppercase();
-                    }
-                }
-                let _ = store::session_edit(&app, &session_id, |meta| {
-                    if provider.pricing.is_some() {
-                        meta.cost_prompt_tokens += out.usage.prompt_tokens;
-                        meta.cost_completion_tokens += out.usage.completion_tokens;
-                        if cost.is_finite() && cost > 0.0 {
-                            *meta.cost_total.entry(currency.clone()).or_insert(0.0) += cost;
-                        }
-                    }
+                let mut charge = None;
+                let saved = store::session_edit(&app, &session_id, |meta| {
                     meta.model_fingerprint = fp.name.clone();
                     meta.fingerprint_model = fp.model.clone();
                     meta.fingerprint_system = fp.system.clone();
@@ -3225,6 +3220,9 @@ fn run_turn(
                     meta.fingerprint_family_source = fp.family_source.clone();
                     meta.fingerprint_provider = provider.id.clone();
                     meta.fingerprint_at = usage_ts;
+                    // Some streams report a model and fingerprint but omit usage.
+                    if !has_usage { return Ok(()); }
+                    charge = meta.record_charge(resolved.pricing, peak, &out.usage);
                     meta.last_tokens = out.usage.prompt_tokens;
                     // 会话级账本：Agent 信息面板用它算 token 消费 / 缓存命中率 / 花费
                     meta.total_prompt += out.usage.prompt_tokens;
@@ -3242,9 +3240,11 @@ fn run_turn(
                         "provider": provider.id.clone(),
                         "model": provider.model.clone(),
                         "peak": peak,
-                        "cost": cost,
-                        "currency": currency,
+                        "cost": charge.as_ref().map(|c| c.0),
+                        "currency": charge.as_ref().map(|c| &c.1),
                         "fingerprint": fp.name.clone(),
+                        "matchStatus": resolved.status,
+                        "manifestVersion": manifest.version,
                         "response_model": out.response_model.clone(),
                         "system_fingerprint": out.system_fingerprint.clone(),
                     }));
@@ -3253,19 +3253,11 @@ fn run_turn(
                         meta.usage_recent.drain(..drop);
                     }
                     Ok(())
-                });
+                })?;
+                // Never broadcast a provisional charge if persisting the ledger failed.
+                let event = manifest.usage_event(&saved, &resolved, &out.usage, charge.as_ref())?;
+                emit(&app, "agent://usage", event);
             }
-            // Persist last_tokens/usage first, then notify the UI. The previous
-            // order made the progress UI render the old metadata and jump only
-            // after the turn finished.
-            emit(
-                &app,
-                "agent://usage",
-                json!({ "session": session_id,
-                "prompt": out.usage.prompt_tokens, "completion": out.usage.completion_tokens,
-                "total": out.usage.total_tokens,
-                "cacheHit": out.usage.cache_hit_tokens, "cacheMiss": out.usage.cache_miss_tokens }),
-            );
             // 出字速度只统计实际流出来的正文、思考和工具参数。厂商 usage 可能包含
             // 未暴露的思考 token，和可见流的计时段不是同一个口径，不能直接相除。
             if out.gen_ms > 0 {
@@ -3341,6 +3333,8 @@ fn run_turn(
                         ),
                         ts: 0,
                     })?;
+                } else {
+                    completed_response = true;
                 }
                 return Ok(());
             }
@@ -3527,7 +3521,10 @@ fn run_turn(
                     json!({ "session": session_id,
                     "id": call.id, "name": call.name, "args": args, "ok": ok, "text": text }),
                 );
-                if ok && call.name == "agent_wait" { return Ok(()); }
+                if ok && call.name == "agent_wait" {
+                    completed_response = true;
+                    return Ok(());
+                }
                 // A killed tool returns immediately. Do not append later calls from
                 // the same model response and pretend the stopped turn continued.
                 if stop.load(Ordering::Relaxed) {
@@ -3563,12 +3560,13 @@ fn run_turn(
         );
     }
     // 起会话名放在最后、另开线程：失败或被停止的轮次不白花额外请求。
-    if !turn_failed && !stop.load(Ordering::Relaxed) {
+    if completed_response && !turn_failed && !stop.load(Ordering::Relaxed) {
         let app2 = app.clone();
         let sid = session_id.clone();
         let prov = provider.clone();
         let k = key.clone();
-        std::thread::spawn(move || maybe_auto_title(&app2, &sid, &prov, &k));
+        let cancelled = stop.clone();
+        std::thread::spawn(move || maybe_auto_title(&app2, &sid, &prov, &k, &cancelled));
     }
     if stop.load(Ordering::Relaxed) {
         // Stop must not erase text the user already queued. Persist those

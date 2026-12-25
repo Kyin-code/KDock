@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "version": 1,
+  "models": [
+    {"provider": "deepseek", "family": "deepseek", "id": "deepseek-flash", "familyFallback": true},
+    {"provider": "deepseek", "family": "deepseek", "id": "deepseek-chat"},
+    {"provider": "deepseek", "family": "deepseek", "id": "deepseek-reasoner"},
+    {"provider": "deepseek", "family": "deepseek", "id": "*-1214"},
+    {"provider": "moonshot", "family": "kimi", "id": "kimi-*"},
+    {"provider": "moonshot", "family": "moonshotai/kimi", "id": "moonshotai/kimi-*"},
+    {"provider": "openai", "family": "gpt", "id": "gpt-*"},
+    {"provider": "anthropic", "family": "claude", "id": "claude-*"},
+    {"provider": "zhipu", "family": "glm", "id": "glm-*"},
+    {"provider": "xiaomi", "family": "mimo", "id": "mimo-*"},
+    {"provider": "xai", "family": "grok", "id": "grok-*"}
+  ]
+}

@@ -80,6 +80,74 @@ pub struct ModelPricing {
     pub offpeak_out: f64,
 }
 
+// Reject an incomplete profile price before the legacy serde defaults can
+// turn a missing rate into a free one. Retain the rest of the provider.
+fn profile_pricing<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<ModelPricing>, D::Error> {
+    let raw = serde_json::Value::deserialize(deserializer)?;
+    let present = |fields: &[&str]| fields.iter().all(|key| raw[*key].is_number());
+    if !present(&["offpeak_hit", "offpeak_miss", "offpeak_out"])
+        || (raw["peak_enabled"].as_bool().unwrap_or(true)
+            && !present(&["peak_hit", "peak_miss", "peak_out"]))
+    {
+        return Ok(None);
+    }
+    Ok(serde_json::from_value::<ModelPricing>(raw)
+        .ok()
+        .filter(ModelPricing::valid))
+}
+
+impl ModelPricing {
+    pub(super) fn valid(&self) -> bool {
+        let currency = self.currency.trim();
+        currency.len() == 3
+            && currency.bytes().all(|b| b.is_ascii_alphabetic())
+            && [
+                self.peak_hit,
+                self.peak_miss,
+                self.peak_out,
+                self.offpeak_hit,
+                self.offpeak_miss,
+                self.offpeak_out,
+            ]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0)
+    }
+}
+
+impl SessionMeta {
+    /// Count coverage only after validating both the charge and new balance.
+    /// A configured zero price still has a real currency and covers its tokens.
+    pub(super) fn record_charge(
+        &mut self,
+        price: Option<&ModelPricing>,
+        peak: bool,
+        usage: &super::llm::Usage,
+    ) -> Option<(f64, String)> {
+        let price = price.filter(|p| p.valid())?;
+        let cost = price.cost(
+            peak,
+            usage.cache_hit_tokens,
+            usage.cache_miss_tokens,
+            usage.completion_tokens,
+        );
+        let currency = price.currency.trim().to_ascii_uppercase();
+        let balance = self.cost_total.get(&currency).copied().unwrap_or_default() + cost;
+        if !cost.is_finite() || cost < 0.0 || !balance.is_finite() || balance < 0.0 {
+            return None;
+        }
+        let prompt = self.cost_prompt_tokens.checked_add(usage.prompt_tokens)?;
+        let completion = self
+            .cost_completion_tokens
+            .checked_add(usage.completion_tokens)?;
+        self.cost_total.insert(currency.clone(), balance);
+        self.cost_prompt_tokens = prompt;
+        self.cost_completion_tokens = completion;
+        Some((cost, currency))
+    }
+}
+
 impl ModelPricing {
     pub fn cost(&self, peak: bool, hit: u64, miss: u64, out: u64) -> f64 {
         let (h, m, o) = if peak {
@@ -125,7 +193,7 @@ pub struct Provider {
     #[serde(default)]
     pub supports_vision: bool,
     /// 老配置没有这一段；缺省时界面会按模型名给一份默认价格，保存后以这里为准。
-    #[serde(default)]
+    #[serde(default, deserialize_with = "profile_pricing")]
     pub pricing: Option<ModelPricing>,
 }
 
@@ -626,6 +694,10 @@ impl Event {
 pub struct SessionMeta {
     pub id: String,
     pub title: String,
+    #[serde(default)]
+    pub title_version: u64,
+    #[serde(default)]
+    pub title_manual: bool,
     pub created: i64,
     pub updated: i64,
     #[serde(default)]
@@ -926,6 +998,92 @@ pub(super) struct ChildSession<'a> {
     pub summary: String,
 }
 
+/// Older clients used localized, sometimes numbered, placeholders. A rename
+/// action is authoritative even when the user deliberately picks such a name.
+pub(super) fn placeholder_title(title: &str) -> bool {
+    let lower = title.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || ["新会话", "new session"].iter().any(|prefix| {
+            lower.strip_prefix(prefix).is_some_and(|rest| {
+                let rest = rest.trim();
+                let digits = rest.strip_prefix('#').unwrap_or(rest);
+                rest.is_empty()
+                    || (!digits.is_empty() && digits.bytes().all(|d| d.is_ascii_digit()))
+            })
+        })
+}
+
+impl SessionMeta {
+    pub(super) fn rename_manual(&mut self, title: String) {
+        self.title = title;
+        self.title_manual = true;
+        self.title_version = self.title_version.saturating_add(1);
+    }
+
+    pub(super) fn try_auto_title(
+        &mut self,
+        session: &str,
+        expected: u64,
+        title: &str,
+        stopped: bool,
+    ) -> Result<(), String> {
+        if stopped
+            || self.id != session
+            || self.title_manual
+            || self.title_version != expected
+            || expected == u64::MAX
+            || title.trim().is_empty()
+            || (expected == 0 && !placeholder_title(&self.title))
+        {
+            return Err("自动命名已取消或标题已修改".into());
+        }
+        self.title = title.to_string();
+        self.title_version += 1;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::*;
+
+    fn legacy(title: &str) -> SessionMeta {
+        serde_json::from_value(serde_json::json!({
+            "id":"a","title":title,"created":1,"updated":1,"turns":3
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn queued_messages_do_not_disqualify_the_first_success() {
+        for initial in ["新会话", "新会话 2", "New session #3", ""] {
+            let mut m = legacy(initial);
+            m.try_auto_title("a", 0, "临时标题", false).unwrap();
+            assert!(m.try_auto_title("a", 0, "重试", false).is_err());
+            assert!(m.try_auto_title("b", 1, "串会话", false).is_err());
+            assert!(m.try_auto_title("a", 1, "取消", true).is_err());
+            m.try_auto_title("a", 1, "串口调试", false).unwrap();
+            assert!(m.try_auto_title("a", 1, "迟到的回包", false).is_err());
+            assert_eq!(m.title, "串口调试");
+        }
+    }
+
+    #[test]
+    fn manual_title_and_cancel_always_win() {
+        let mut m = legacy("新会话");
+        assert!(m.try_auto_title("a", 0, "cancel", true).is_err());
+        assert_eq!(m.title_version, 0);
+        m.try_auto_title("a", 0, "自动标题", false).unwrap();
+        m.rename_manual("新会话".into());
+        assert!(m.try_auto_title("a", 1, "late", false).is_err());
+        assert!(m.try_auto_title("a", 2, "again", false).is_err());
+        assert_eq!(m.title, "新会话");
+        assert!(legacy("新会话设计")
+            .try_auto_title("a", 0, "bad", false)
+            .is_err());
+    }
+}
+
 pub(super) fn session_new(
     app: &AppHandle,
     title: &str,
@@ -938,6 +1096,8 @@ pub(super) fn session_new(
     let mut meta = SessionMeta {
         id: make_session_id(ts),
         title: if title.trim().is_empty() { "新会话".into() } else { title.trim().to_string() },
+        title_version: 0,
+        title_manual: !placeholder_title(title),
         created: ts,
         updated: ts,
         provider_id: String::new(),
