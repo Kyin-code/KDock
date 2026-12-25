@@ -261,10 +261,10 @@ try {
         bodyOverflow: document.documentElement.scrollWidth - window.innerWidth,
       };
     }, tab);
-    // Talk, Transfer (REQ-01) and Firmware Upgrade (REQ-07) intentionally hide the global right parameter column.
-    const noRightParam = tab === "talk" || tab === "link" || tab === "upgrade";
+    // Talk, Transfer (REQ-01), Firmware Upgrade (REQ-07), ADB (REQ-13) and Env (REQ-10) intentionally hide the global right parameter column.
+    const noRightParam = tab === "talk" || tab === "link" || tab === "upgrade" || tab === "adb" || tab === "env";
     if (noRightParam) {
-      assert.equal(state.work, tab === "talk" ? "talk" : "shell");
+      assert.equal(state.work, tab === "talk" ? "talk" : tab === "adb" ? "adb" : tab === "env" ? "env" : "shell");
       assert.equal(await page.locator(".split > .params").isVisible(), false);
     } else if (!state.work || !state.param) throw new Error(`${tab}: missing work/param pane ${JSON.stringify(state)}`);
     if (state.workSize[0] < 80 || state.workSize[1] < 80) {
@@ -305,17 +305,17 @@ try {
     return {
       ...firstState,
       seen,
-      sidePageLinks: side?.querySelectorAll("[data-adb-open]").length || 0,
-      sidePresets: side?.querySelectorAll("[data-adb-preset]").length || 0,
-      controlsMoved: !side?.querySelector("#adb-dev") && !side?.querySelector("#adb-mir"),
+      sideRemoved: !side,
+      noQuickHeap: !document.getElementById("adb-quick"),
+      hasExplorer: !!document.getElementById("adb-exp-list"),
       connectInputHeight: Math.round(document.getElementById("adb-connect-addr")?.getBoundingClientRect().height || 0),
     };
   });
   if (adbUi.tabCount !== 4 || adbUi.activeTab !== "connect" || adbUi.page !== "connect"
       || adbUi.seen.some((item) => item.page !== item.name || item.active !== item.name)
-      || adbUi.sidePageLinks !== 0 || adbUi.sidePresets !== 4
-      || !adbUi.controlsMoved || adbUi.connectInputHeight < 30) {
-    throw new Error(`ADB page split/preset regression: ${JSON.stringify(adbUi)}`);
+      || !adbUi.sideRemoved || !adbUi.noQuickHeap
+      || !adbUi.hasExplorer || adbUi.connectInputHeight < 30) {
+    throw new Error(`ADB page split/explorer regression: ${JSON.stringify(adbUi)}`);
   }
 
   await page.evaluate(() => window.__showAllPagesPage("agent"));
@@ -1525,12 +1525,20 @@ try {
     nodes:[{id:"n1",type:"start",x:50,y:40},{id:"n2",type:"delay",ms:0,x:320,y:40}],
     edges:[{from:"n1",port:"out",to:"n2"},{from:"n2",port:"out",to:"n2"}],
   })));
+  const ensureSqDockTab = async (tabId, expectedSel) => {
+    await app.waitForSelector(`#sq-logbox [data-dock-tab="${tabId}"]`);
+    if (await app.locator(expectedSel).isHidden()) {
+      await app.click(`#sq-logbox [data-dock-tab="${tabId}"]`);
+    }
+  };
   const reloadSeq = async () => {
     await app.reload();
     await app.waitForFunction(()=>window.__xferTabs);
     await show("seq",".seqnode.k-delay");
+    await app.waitForSelector('#sq-logbox [data-dock-tab="conns"]');
   };
   await reloadSeq();
+  await ensureSqDockTab("conns", "#sq-max-steps");
   const limit = app.locator("#sq-max-steps");
   const toggle = app.locator("#sq-limit-enabled");
   const track = app.locator(".seq-limit .ts-switch-track");
@@ -1546,16 +1554,21 @@ try {
   await app.click("#sq-run");
   await app.waitForFunction(()=>document.querySelector("#sq-progress").textContent === "17 / 17");
   assert.match(await app.locator("#sq-log").innerText(),/达到最大步数.*17/);
+  await ensureSqDockTab("conns", "#sq-limit-enabled");
   await track.click();
   await reloadSeq();
+  await ensureSqDockTab("conns", "#sq-limit-enabled");
   assert.ok(!await toggle.isChecked());
   assert.ok(await app.locator("#sq-unlimited").isVisible());
   await app.click("#sq-run");
   await app.waitForFunction(()=>parseInt(document.querySelector("#sq-progress").textContent,10)>400);
+  await ensureSqDockTab("conns", "#sq-limit-enabled");
   assert.ok(await toggle.isDisabled());
   await app.click("#sq-stop");
   await app.waitForSelector("#sq-run:enabled");
+  await ensureSqDockTab("logs", "#sq-progress");
   assert.match(await app.locator("#sq-progress").textContent(),/∞/);
+  await ensureSqDockTab("conns", "#sq-limit-enabled");
   await track.click();
   assert.equal(await limit.inputValue(),"17");
   assert.ok(await limit.isEnabled());
@@ -1671,7 +1684,7 @@ try {
       if (!state.work || state.workSize[0] < 80 || state.workSize[1] < 80) {
         throw new Error(`${profile.name}/${tab}: work pane collapsed ${JSON.stringify(state)}`);
       }
-      if (tab === "talk" || tab === "link" || tab === "upgrade") assert.equal(state.param, "");
+      if (tab === "talk" || tab === "link" || tab === "upgrade" || tab === "adb" || tab === "env") assert.equal(state.param, "");
       else if (!state.param) throw new Error(`${profile.name}/${tab}: parameter pane missing`);
       if (state.bodyOverflow > 2) {
         throw new Error(`${profile.name}/${tab}: body overflows by ${state.bodyOverflow}px`);

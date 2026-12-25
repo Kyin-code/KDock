@@ -3,7 +3,9 @@ export const ADB_PAGES = ["connect", "mirror", "tools", "logs"];
 export function showAdbPage(name, root = document, storage = localStorage) {
   const page = ADB_PAGES.includes(name) ? name : "connect";
   root.querySelectorAll(".adbtab").forEach((button) => {
-    button.classList.toggle("active", button.dataset.adbp === page);
+    const active = button.dataset.adbp === page;
+    button.classList.toggle("active", active);
+    button.setAttribute?.("aria-selected", String(active));
   });
   root.querySelectorAll(".adbpage").forEach((pane) => {
     pane.hidden = pane.dataset.adbpage !== page;
@@ -135,14 +137,14 @@ function bindMirrorInput({ get, access, serial, getSession, remoteXY, invoke, re
 /** bindAdb 初始化一次，adb_status / adb_devices 完成后调用 update。 */
 export function bindAdbControls({
   root = document, openEnvironment, save, invoke, dialog, log, toast,
-  getSession = () => 0, remoteXY = () => null,
+  getSession = () => 0, remoteXY = () => null, onUninstalled = null,
 }) {
   const get = (name) => root.getElementById("adb-" + name);
   const english = () => root.documentElement.dataset.lang === "en";
   const tr = (zh, en) => english() ? en : zh;
   const serial = () => get("dev").value;
   const pkg = () => get("pkg").value.trim();
-  let available = false, devices = [], revision = 0;
+  let available = false, devices = [], revision = 0, lastSerial = serial();
   const access = () => adbAccess(available, devices, serial(), english());
   const hint = get("hint");
   const setup = root.createElement("button");
@@ -153,11 +155,17 @@ export function bindAdbControls({
 
   const mirror = bindMirrorInput({ get, access, serial, getSession, remoteXY, invoke, report: log, tr });
   const busy = new Set();
+  function clearPkgBinding() {
+    const pkgEl = get("pkg");
+    if (pkgEl && pkgEl.value) pkgEl.value = "";
+  }
   function render() {
     const state = access();
     mirror.refresh();
     for (const id of connectionButtons) get(id).disabled = !state.available;
-    for (const id of deviceButtons) get(id).disabled = !state.ready || busy.has(id);
+    for (const id of deviceButtons) {
+      get(id).disabled = !state.ready || busy.has(id) || (id === "pkg-rm" && !pkg());
+    }
     // “刷新”兼作安装后的重试入口。保留停止投屏、结束进程与本地文件选择。
     setup.hidden = state.available;
     setup.textContent = tr("前往环境配置", "Open Environment");
@@ -236,17 +244,32 @@ export function bindAdbControls({
     if (!valid() || name !== pkg()) return changed();
     const result = assertAdbResult(await invoke("adb_uninstall", { serial: target, pkg: name }));
     if (!/^Success\b/im.test(result.text || "")) throw new Error(result.text || tr("设备未确认卸载", "Uninstall not confirmed"));
+    clearPkgBinding();
     report(name + " · " + result.text);
+    onUninstalled?.(target, name);
   });
 
-  get("dev").addEventListener("change", () => { revision++; mirror.reset(); render(); });
+  get("pkg")?.addEventListener?.("input", render);
+  get("dev").addEventListener("change", () => {
+    const next = serial();
+    if (next !== lastSerial || !access().ready) clearPkgBinding();
+    lastSerial = next;
+    revision++;
+    mirror.reset();
+    render();
+  });
   render();
   return {
     render, mirror,
     update(ok, list = []) {
       available = ok;
       devices = ok ? list : [];
-      if (!access().ready) revision++;
+      const next = serial();
+      if (next !== lastSerial || !access().ready) {
+        clearPkgBinding();
+        revision++;
+      }
+      lastSerial = next;
       render();
     },
   };

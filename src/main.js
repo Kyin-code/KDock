@@ -2286,7 +2286,7 @@ function appLayoutWidth() {
   return document.getElementById("ui-root")?.clientWidth || window.innerWidth;
 }
 
-const NO_PARAM_TABS = new Set(["link", "upgrade"]);
+const NO_PARAM_TABS = new Set(["link", "upgrade", "adb", "env"]);
 
 function paintParamToggle() {
   const btn = document.getElementById("tb-params");
@@ -2432,11 +2432,15 @@ function showPane(tab, markRead = true) {
   if (tab === "logic") void initLogicPage();
   // 切页保持缓存，避免每次进入都重扫整套驱动/工具链；
   // 外部安装或卸载驱动后，用页面上的「扫描本机 / 重新扫描」强制同步。
-  if (tab === "env") envRefresh();
+  if (tab === "env") {
+    void ensureEnvWorkbench();
+    envRefresh();
+  }
   if (tab === "usb") void ensureUsbPage().then((api) => api?.onShow());
   if (tab === "scope") void ensureScopePage().then((api) => api?.onShow());
   if (tab === "debug") void ensureDebugPage().then((api) => api?.ensureListeners());
   if (tab === "seq") void ensureSqLimit().catch((e) => lazyPageError("seq", e));
+  if (tab === "seq") void ensureSqDock().catch((e) => lazyPageError("seq", e));
   if (tab === "ocr") void ensureOcrPage().then((api) => api?.onShow?.()).catch((e) => toast(String(e), true));
   kbSyncSoon();                                 // 浏览器页：进来就贴、离开就收（详见 kbSync）
   if (LANG === "en") langWalk();   // 这一页里"切过来才渲染"的文字（提示语/空态）再扫一遍
@@ -3419,15 +3423,70 @@ function validateAdbEndpoint(raw) {
   return { ok: true, host, port, target: `${host}:${port}` };
 }
 
-function adbState(text, cls) {
+let adbLastState = null;
+function adbFormatDeviceSummary(list, english = LANG === "en") {
+  const items = Array.isArray(list) ? list : [];
+  const ok = items.filter((x) => x && x.state === "device").length;
+  if (!items.length) {
+    return {
+      text: english ? "No devices (enable USB debugging)" : "没有设备（请开启 USB 调试）",
+      title: english
+        ? "No device (turn on USB debugging, then allow this PC)"
+        : "没有设备（打开手机上的 USB 调试，插线后允许本机）",
+    };
+  }
+  const text = english
+    ? `${items.length} ${items.length === 1 ? "device" : "devices"} (${ok} ready)`
+    : `${items.length} 台（${ok} 台可用）`;
+  const title = english
+    ? `${items.length} ${items.length === 1 ? "device" : "devices"} (${ok} ready)`
+    : `${items.length} 台设备（${ok} 台可用）`;
+  return { text, title };
+}
+function adbApplyStateDisplay(displayText, fullTitle, cls) {
   const d = $("adb-state");
+  const stateText = en(cls === "err" ? "需要处理" : adbDevs.length ? "ADB 已连接" : "ADB 未连接");
   if (d) {
-    d.textContent = en(cls === "err" ? "需要处理" : adbDevs.length ? "ADB 已连接" : "ADB 未连接");
+    d.textContent = stateText;
+    d.title = d.dataset.tip = stateText;
   }
   const dot = $("adb-dot");
   if (dot) dot.className = "dot" + (cls === "err" ? " err" : adbDevs.length ? " ok" : "");
   const summary = $("adb-side-summary");
-  if (summary) summary.textContent = en(text);
+  if (summary) {
+    summary.textContent = displayText;
+    summary.title = summary.dataset.tip = fullTitle || displayText;
+  }
+}
+function adbState(text, cls, opts = null) {
+  if (opts && opts.devices) {
+    adbLastState = { kind: "devices", list: opts.devices, cls };
+    const formatted = adbFormatDeviceSummary(opts.devices, LANG === "en");
+    adbApplyStateDisplay(formatted.text, formatted.title, cls);
+    return;
+  }
+  const raw = String(text ?? "");
+  const suffix = opts && opts.suffix != null ? String(opts.suffix) : "";
+  const titleKey = opts && opts.title ? String(opts.title) : "";
+  adbLastState = { kind: "text", text: raw, suffix, title: titleKey, cls };
+  const localized = en(raw) + suffix;
+  const localizedTitle = titleKey ? (en(titleKey) + suffix) : localized;
+  adbApplyStateDisplay(localized, localizedTitle, cls);
+}
+function adbRefreshStateLang() {
+  const sel = $("adb-dev");
+  if (sel && sel.options.length === 1 && sel.options[0].value === "") {
+    sel.options[0].textContent = en(adbAvailable ? "（没有设备：USB 调试开了吗？）" : "（adb 不可用）");
+  }
+  if (!adbLastState) return;
+  if (adbLastState.kind === "devices") {
+    const formatted = adbFormatDeviceSummary(adbLastState.list, LANG === "en");
+    adbApplyStateDisplay(formatted.text, formatted.title, adbLastState.cls);
+    return;
+  }
+  const localized = en(adbLastState.text) + adbLastState.suffix;
+  const localizedTitle = adbLastState.title ? (en(adbLastState.title) + adbLastState.suffix) : localized;
+  adbApplyStateDisplay(localized, localizedTitle, adbLastState.cls);
 }
 function adbLog(text) {
   const box = $("adb-log");
@@ -3693,7 +3752,7 @@ const adbMirrorCtrl = createAdbMirrorCoordinator({
     void notify({ level: "info", title: en("安卓 ADB"), message: en("已停止"), duration: 2400, dedupeKey: "adb-mirror" });
   },
   onError: (e) => {
-    adbState(en("投屏失败: ") + e, "err");
+    adbState("投屏失败: ", "err", { suffix: String(e) });
     toast(String(e));
   },
   onMissingSerial: () => { toast(en("先选一台设备")); },
@@ -3714,15 +3773,16 @@ async function adbRefreshDevices(silent) {
     }
     if (!list.length) {
       sel.innerHTML = '<option value="">' + en("（没有设备：USB 调试开了吗？）") + '</option>';
-      adbState("没有设备（打开手机上的 USB 调试，插线后允许本机）", "err");
+      adbState("", "err", { devices: [] });
     } else {
       const back = list.find((x) => x.serial === keep);
       if (back) sel.value = keep;
       const ok = list.filter((x) => x.state === "device").length;
-      adbState(`${list.length} 台（${ok} 台可用）`, ok ? "ok" : "err");
+      adbState("", ok ? "ok" : "err", { devices: list });
     }
     adbControls?.update(true, adbDevs);
     adbMirrorCtrl.onDevicesUpdated(true, adbDevs);
+    adbWorkbenchApi?.onDeviceChanged();
     renderAdbWireless(adbMdnsLast);
     if (!silent) toast(`ADB: ${list.length}`, false);
   } catch (e) {
@@ -3733,8 +3793,48 @@ async function adbRefreshDevices(silent) {
     adbState(String(e), "err");
     adbControls?.update(false);
     adbMirrorCtrl.onDevicesUpdated(false, []);
+    adbWorkbenchApi?.onDeviceChanged();
     adbLog(String(e));
   }
+}
+let adbWorkbenchApi = null;
+let adbWorkbenchPromise = null;
+function ensureAdbWorkbench() {
+  if (adbWorkbenchApi) return Promise.resolve(adbWorkbenchApi);
+  if (!adbWorkbenchPromise) {
+    adbWorkbenchPromise = import("./adb-explorer.js").then(({ mountAdbWorkbench }) => {
+      adbWorkbenchApi = mountAdbWorkbench({
+        invoke: async (cmd, args) => {
+          if (cmd === "adb_push") return assertAdbResult(await invoke("adb_push", args));
+          if (cmd === "adb_pull") return assertAdbResult(await invoke("adb_pull", args));
+          if (cmd === "adb_install") return assertAdbResult(await invoke("adb_install", args));
+          return invoke(cmd, args);
+        },
+        dlgOpen,
+        dlgSave: async (opts) => {
+          const targetSerial = adbSerial();
+          const save = await dlgSave(opts);
+          if (!save || adbSerial() !== targetSerial) return null;
+          return save;
+        },
+        dialog: agDialog,
+        ask: agAsk,
+        toast,
+        log: adbLog,
+        getSerial: adbSerial,
+        isReady: () => adbAccess(adbAvailable, adbDevs, adbSerial(), LANG === "en").ready,
+        syncControls: () => adbControls?.render(),
+        english: () => LANG === "en",
+      });
+      if (LANG === "en") langWalk();
+      return adbWorkbenchApi;
+    }).catch((error) => {
+      adbWorkbenchPromise = null;
+      lazyPageError("adb", error);
+      return null;
+    });
+  }
+  return adbWorkbenchPromise;
 }
 async function adbMirrorStart() {
   return adbMirrorCtrl.start();
@@ -3744,12 +3844,13 @@ async function adbStopMirror(quiet, opts = {}) {
 }
 function adbOnShow() {
   void ensureAdb().catch(() => {});
+  void ensureAdbWorkbench();
 }
 async function adbInit() {
   const st = await invoke("adb_status").catch((e) => ({ ok: false, path: "", version: String(e) }));
   if (!st.ok) {
     adbAvailable = false;
-    adbState(en("没找到 adb"), "err");
+    adbState("没找到 adb", "err");
     adbLog(en("没找到 adb.exe —— 到「环境配置 → Android Platform Tools（adb）」点一键安装。"));
     adbControls?.update(false);
     adbMirrorCtrl.onDevicesUpdated(false, []);
@@ -3817,10 +3918,16 @@ function bindAdb() {
       toast,
       getSession: () => adbMirrorCtrl.getSession(),
       remoteXY: adbRemoteXY,
+      onUninstalled: () => void adbWorkbenchApi?.loadPackages(),
     });
-    window.kdockOnLang(adbControls.render);
+    window.kdockOnLang(() => {
+      adbRefreshStateLang();
+      adbControls.render();
+      adbWorkbenchApi?.refreshLang();
+    });
     $("adb-dev")?.addEventListener("change", () => {
       adbMirrorCtrl.onDeviceSelectChange();
+      adbWorkbenchApi?.onDeviceChanged();
     });
     const syncAdbCompactDrawers = () => {
       if (window.innerHeight <= 540) {
@@ -3831,20 +3938,25 @@ function bindAdb() {
     window.addEventListener("resize", syncAdbCompactDrawers);
   }
   adbOnShow();
+  const switchAdbPage = (name) => {
+    const page = showAdbPage(name);
+    if (adbWorkbenchApi) adbWorkbenchApi.onPageChanged(page);
+    else void ensureAdbWorkbench().then((api) => api?.onPageChanged(page));
+  };
   document.querySelectorAll(".adbtab").forEach((button) => {
-    button.onclick = () => showAdbPage(button.dataset.adbp);
+    button.onclick = () => switchAdbPage(button.dataset.adbp);
   });
   document.querySelectorAll("[data-adb-open]").forEach((button) => {
-    button.onclick = () => showAdbPage(button.dataset.adbOpen);
+    button.onclick = () => switchAdbPage(button.dataset.adbOpen);
   });
   document.querySelectorAll("[data-adb-preset]").forEach((button) => {
     button.onclick = () => {
       const preset = button.dataset.adbPreset;
       if (preset === "usb") {
-        showAdbPage("connect");
+        switchAdbPage("connect");
         void adbRefreshDevices();
       } else if (preset === "wireless") {
-        showAdbPage("connect");
+        switchAdbPage("connect");
         const pair = $("adb-pair-addr");
         const det = pair?.closest("details");
         if (det) det.open = true;
@@ -3854,16 +3966,16 @@ function bindAdb() {
         $("adb-fps").value = "20";
         $("adb-q").value = "65";
         $("adb-scale").value = "0.6";
-        showAdbPage("mirror");
+        switchAdbPage("mirror");
       } else if (preset === "sharp") {
         $("adb-fps").value = "8";
         $("adb-q").value = "90";
         $("adb-scale").value = "1";
-        showAdbPage("mirror");
+        switchAdbPage("mirror");
       }
     };
   });
-  showAdbPage(localStorage.getItem("kdock_adb_page") || "connect");
+  switchAdbPage(localStorage.getItem("kdock_adb_page") || "connect");
   $("adb-refresh").onclick = () => adbRefreshDevices();
   const wlLog = (t) => {
     const box = $("adb-wl-log");
@@ -3954,99 +4066,6 @@ function bindAdb() {
     } catch (e) { adbLog("输入失败：" + e); }
   };
   $("adb-text").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") $("adb-text-send").click(); };
-  $("adb-pick").onclick = async () => {
-    const p = await dlgOpen({ title: en("选要推到设备的文件"), multiple: false, directory: false });
-    if (!p) return;
-    $("adb-push-to").dataset.local = String(p);
-    $("adb-push-to").value = "/sdcard/Download/" + String(p).replace(/^.*[\\/]/, "");
-    adbLog("选了：" + p);
-  };
-  $("adb-push").onclick = async () => {
-    const targetSerial = requireAdbReadyDevice();
-    if (!targetSerial) return;
-    const local = ($("adb-push-to").dataset.local || "").trim();
-    if (!local) { toast(en("先点「选择本机文件」")); return; }
-    const to = $("adb-push-to").value.trim();
-    adbLog(`push [${targetSerial}] ${local} → ${to}`);
-    try {
-      const r = assertAdbResult(await invoke("adb_push", { serial: targetSerial, local, remote: to }));
-      adbLog(r.text || "ok");
-    } catch (e) { adbLog("推送失败：" + e); toast(String(e), true); }
-  };
-  $("adb-pull").onclick = async () => {
-    const from = $("adb-pull-from").value.trim();
-    if (!from) { toast(en("先填设备上的路径")); return; }
-    const targetSerial = adbSerial();
-    if (!requireAdbReadyDevice()) return;
-    const save = await dlgSave({ title: en("存到本机"), defaultPath: from.replace(/^.*\//, "") });
-    if (!save) return;
-    if (
-      adbSerial() !== targetSerial
-      || $("adb-pull-from").value.trim() !== from
-      || !adbAccess(adbAvailable, adbDevs, targetSerial, LANG === "en").ready
-    ) {
-      const msg = en("目标已变化，操作已取消。");
-      adbLog(msg);
-      toast(msg, true);
-      return;
-    }
-    adbLog(`pull [${targetSerial}] ${from} → ${save}`);
-    try {
-      const r = assertAdbResult(await invoke("adb_pull", { serial: targetSerial, remote: from, saveTo: save }));
-      adbLog(`${r.text || "ok"}（${r.bytes} B）`);
-    } catch (e) { adbLog("取回失败：" + e); toast(String(e), true); }
-  };
-  $("adb-apk-pick").onclick = async () => {
-    const p = await dlgOpen({ title: en("选 APK"), multiple: false, directory: false,
-      filters: [{ name: "APK", extensions: ["apk"] }] });
-    if (p) { $("adb-pkg").dataset.apk = p; adbLog("APK：" + p); }
-  };
-  $("adb-apk-go").onclick = async () => {
-    const targetSerial = requireAdbReadyDevice();
-    if (!targetSerial) return;
-    const apk = ($("adb-pkg").dataset.apk || "").trim();
-    if (!apk) { toast(en("先选一个 APK")); return; }
-    adbLog(`install [${targetSerial}] ${apk}`);
-    try {
-      const r = assertAdbResult(await invoke("adb_install", { serial: targetSerial, apk, reinstall: $("adb-apk-r").checked }));
-      adbLog(r.text || "ok");
-    } catch (e) { adbLog("安装失败：" + e); toast(String(e), true); }
-  };
-  $("adb-pkg-list").onclick = async () => {
-    const targetSerial = requireAdbReadyDevice();
-    if (!targetSerial) return;
-    try {
-      const list = await invoke("adb_packages", { serial: targetSerial, filter: $("adb-pkg").value.trim() });
-      adbLog(`第三方包 ${list.length} 个：\n` + list.join("\n"));
-      if (list.length && !$("adb-pkg").value.trim()) $("adb-pkg").value = list[0];
-    } catch (e) { adbLog("列包失败：" + e); }
-  };
-  const QUICK = [
-    ["型号", "getprop ro.product.model"],
-    ["安卓版本", "getprop ro.build.version.release"],
-    ["分辨率", "wm size"],
-    ["电量", "dumpsys battery | grep -E 'level|status'"],
-    ["存储占用", "df -h /data"],
-    ["CPU 占用", "top -n 1 -b | head -n 12"],
-    ["内存", "cat /proc/meminfo | head -n 3"],
-    ["SD 卡目录", "ls -l /sdcard"],
-    ["日志(最近 60 行)", "logcat -d -t 60"],
-    ["进程列表", "ps -A | head -n 25"],
-    ["IP 地址", "ip addr show | grep -E 'inet '"],
-    ["重启", "reboot"],
-  ];
-  const box = $("adb-quick");
-  box.textContent = "";
-  for (const [name, cmd] of QUICK) {
-    const b = document.createElement("button");
-    b.className = "btn small"; b.textContent = en(name); b.title = cmd;
-    b.onclick = () => {
-      if (!requireAdbReadyDevice()) return;
-      $("adb-cmd").value = cmd;
-      $("adb-run").click();
-    };
-    box.appendChild(b);
-  }
 }
 async function adbKey(code) {
   const targetSerial = requireAdbReadyDevice();
@@ -4616,6 +4635,7 @@ function sqRender() {
   sqApplyView();
   sqRedrawEdges();
   sqRenderCfg();
+  sqDockApi?.refreshSummary();
 }
 
 // ---------- 右侧：选中节点/连线的配置 ----------
@@ -4628,13 +4648,23 @@ function sqRenderCfg() {
 }
 function sqRenderCfgInner() {
   const box = $("sq-node-cfg");
+  const badge = $("sq-node-badge");
   while (box.firstChild) box.removeChild(box.firstChild);
-  if (!sqSel) { box.innerHTML = "<p class=\"hint\">在中间点一下节点或连线，这里改参数。</p>"; return; }
+  delete box.dataset.nodeId;
+  if (badge) { badge.hidden = true; badge.textContent = ""; }
+  if (!sqSel) {
+    const empty = document.createElement("div");
+    empty.className = "sq-empty-state";
+    empty.textContent = en("未选中节点：在画布点选一个节点或连线，这里改参数。");
+    box.appendChild(empty);
+    return;
+  }
   if (sqSel.kind === "edge") {
     const e = sqGraph.edges.find((x) => sqKey(x) === sqSel.id);
     if (!e) { sqSel = null; return sqRenderCfg(); }
     const from = sqNode(e.from), to = sqNode(e.to);
     if (!from || !to) { sqSel = null; return sqRenderCfg(); }
+    if (badge) { badge.hidden = false; badge.textContent = `${e.from}→${e.to}`; }
     const p = document.createElement("p"); p.className = "hint";
     p.textContent = LANG === "en"
       ? "Wire: " + en(SQ_KINDS[from.type].name) + " · " + e.port + " → " + en(SQ_KINDS[to.type].name)
@@ -4666,30 +4696,60 @@ function sqRenderCfgInner() {
   }
   const n = sqNode(sqSel.id);
   if (!n) { sqSel = null; return sqRenderCfg(); }
+  const boundId = n.id;
+  box.dataset.nodeId = boundId;
+  if (badge) { badge.hidden = false; badge.textContent = boundId; }
+  // 严守按节点 ID 绑定写回，防止同名不同 ID 节点切换后串写（REQ-16 F4）
+  const editBound = (mutate) => {
+    if (!sqSel || sqSel.kind !== "node" || sqSel.id !== boundId) return false;
+    const live = sqNode(boundId);
+    if (!live) return false;
+    mutate(live);
+    return true;
+  };
   const K = SQ_KINDS[n.type];
   const t = document.createElement("p");
   t.className = "hint";
-  t.textContent = LANG === "en" ? "Node: " + en(K.name) + " (" + n.id + ")" : "节点：" + K.name + "（" + n.id + "）";
+  t.textContent = LANG === "en" ? "Node: " + en(K.name) + " (" + boundId + ")" : "节点：" + K.name + "（" + boundId + "）";
   box.appendChild(t);
-  const field = (label, el) => {
+  const makeField = (label, el) => {
     const d = document.createElement("div"); d.className = "field";
     const l = document.createElement("label"); l.textContent = label;
-    d.appendChild(l); d.appendChild(el); box.appendChild(d);
+    d.appendChild(l); d.appendChild(el);
+    return d;
   };
-  const txt = (v, ph, on) => {
+  const field = (label, el) => {
+    box.appendChild(makeField(label, el));
+  };
+  const txt = (v, ph, on, key) => {
     const i = document.createElement("input");
     i.value = v == null ? "" : v; i.placeholder = ph || "";
-    i.oninput = () => { on(i.value); sqSave(); sqRefreshNode(n.id); };
+    i.dataset.nodeId = boundId;
+    if (key) i.dataset.field = key;
+    i.oninput = () => {
+      if (!editBound((live) => on(i.value, live))) return;
+      sqSave(); sqRefreshNode(boundId);
+    };
     return i;
   };
-  const num = (v, on) => {
+  const num = (v, on, key) => {
     const i = document.createElement("input"); i.type = "number"; i.value = v;
-    i.oninput = () => { on(Number(i.value) || 0); sqSave(); sqRefreshNode(n.id); };
+    i.dataset.nodeId = boundId;
+    if (key) i.dataset.field = key;
+    i.oninput = () => {
+      if (!editBound((live) => on(Number(i.value) || 0, live))) return;
+      sqSave(); sqRefreshNode(boundId);
+    };
     return i;
   };
-  const chk = (label, val, on) => {
+  const chk = (label, val, on, key) => {
     const c = document.createElement("input"); c.type = "checkbox"; c.checked = !!val;
-    c.onchange = () => { on(c.checked); sqSave(); sqRenderCfg(); sqRefreshNode(n.id); };
+    c.dataset.nodeId = boundId;
+    if (key) c.dataset.field = key;
+    c.onchange = () => {
+      if (!editBound((live) => on(c.checked, live))) return;
+      sqSave(); sqRenderCfg(); sqRefreshNode(boundId);
+    };
     const l = document.createElement("label"); l.className = "chk";
     l.appendChild(c); l.appendChild(document.createTextNode(" " + label));
     box.appendChild(l);
@@ -4698,6 +4758,8 @@ function sqRenderCfgInner() {
   if (n.type === "step") {
     // 1) 连接：每步都绑一个明确编号的传输页，或显式广播 / 中控 / 临时连接（移除无标号「主连接」）
     const sel = document.createElement("select");
+    sel.dataset.nodeId = boundId;
+    sel.dataset.field = "conn";
     const add = (v, t2) => { const o = document.createElement("option"); o.value = v; o.textContent = t2; sel.appendChild(o); };
     const curConn = String(n.conn || "").trim();
     const mainSlots = xferTabs ? xferTabs.listWorkflowSlots() : [{ conn: "main#1", id: 1, label: "" }];
@@ -4718,7 +4780,10 @@ function sqRenderCfgInner() {
     add("ssh", "临时 SSH（本步指定主机/账号）");
     add("local", "本机命令（ping 等）");
     sel.value = curConn || "main";
-    sel.onchange = () => { n.conn = sel.value; sqSave(); sqRenderCfg(); sqRefreshNode(n.id); };
+    sel.onchange = () => {
+      if (!editBound((live) => { live.conn = sel.value; })) return;
+      sqSave(); sqRenderCfg(); sqRefreshNode(boundId);
+    };
     field("连接", sel);
     if (!curConn || curConn === "main") {
       const w = document.createElement("p");
@@ -4738,7 +4803,10 @@ function sqRenderCfgInner() {
       for (const pair of opts) { const o = document.createElement("option"); o.value = pair[0]; o.textContent = pair[1]; psel.appendChild(o); }
       if (!n.comPort) n.comPort = opts[0][0];
       psel.value = n.comPort;
-      psel.onchange = () => { n.comPort = psel.value; sqSave(); sqRefreshNode(n.id); };
+      psel.onchange = () => {
+        if (!editBound((live) => { live.comPort = psel.value; })) return;
+        sqSave(); sqRefreshNode(boundId);
+      };
       field("串口", psel);
       const bsel = document.createElement("select");
       for (const b of BAUDS) { const o = document.createElement("option"); o.value = String(b); o.textContent = String(b); bsel.appendChild(o); }
@@ -4746,12 +4814,17 @@ function sqRenderCfgInner() {
         const o = document.createElement("option"); o.value = String(n.comBaud); o.textContent = String(n.comBaud); bsel.appendChild(o);
       }
       bsel.value = String(n.comBaud || 115200);
-      bsel.onchange = () => { n.comBaud = Number(bsel.value) || 115200; sqSave(); sqRefreshNode(n.id); };
+      bsel.onchange = () => {
+        if (!editBound((live) => { live.comBaud = Number(bsel.value) || 115200; })) return;
+        sqSave(); sqRefreshNode(boundId);
+      };
       field("波特率", bsel);
     }
     if (n.conn === "tcp" || n.conn === "udp") {
-      field("目标 IP", txt(n.host, "192.168.1.100", (v) => (n.host = v)));
-      field("端口", num(n.port || 0, (v) => (n.port = v)));
+      const r2 = document.createElement("div"); r2.className = "sq-row2";
+      r2.appendChild(makeField("目标 IP", txt(n.host, "192.168.1.100", (v, live) => (live.host = v), "host")));
+      r2.appendChild(makeField("端口", num(n.port || 0, (v, live) => (live.port = v), "port")));
+      box.appendChild(r2);
       const nsel = document.createElement("select");
       const a0 = document.createElement("option"); a0.value = ""; a0.textContent = "自动 / 全部网卡"; nsel.appendChild(a0);
       for (const it of NET_IFACES) {
@@ -4760,66 +4833,89 @@ function sqRenderCfgInner() {
         const o = document.createElement("option"); o.value = ip; o.textContent = `${it.InterfaceAlias || "网卡"} — ${ip}`; nsel.appendChild(o);
       }
       nsel.value = n.localAddr || "";
-      nsel.onchange = () => { n.localAddr = nsel.value; sqSave(); sqRefreshNode(n.id); };
+      nsel.onchange = () => {
+        if (!editBound((live) => { live.localAddr = nsel.value; })) return;
+        sqSave(); sqRefreshNode(boundId);
+      };
       field("网卡", nsel);
-      if (n.conn === "udp") field("本地端口", num(n.localPort || 0, (v) => (n.localPort = v)));
+      if (n.conn === "udp") field("本地端口", num(n.localPort || 0, (v, live) => (live.localPort = v), "localPort"));
     }
     if (n.conn === "ssh") {
-      field("主机", txt(n.sshHost, "192.168.1.10", (v) => (n.sshHost = v)));
-      field("端口", num(n.sshPort || 22, (v) => (n.sshPort = v)));
-      field("用户名", txt(n.sshUser, "root", (v) => (n.sshUser = v)));
-      field("密码", txt(n.sshPass, "留空=密钥/自己敲", (v) => (n.sshPass = v)));
-      field("附加参数", txt(n.sshExtra, "-i C:\\keys\\id_ed25519", (v) => (n.sshExtra = v)));
-      field("登录取 Prompt 超时(ms)", num(n.sshReady || 6000, (v) => (n.sshReady = v)));
+      const r2 = document.createElement("div"); r2.className = "sq-row2";
+      r2.appendChild(makeField("主机", txt(n.sshHost, "192.168.1.10", (v, live) => (live.sshHost = v), "sshHost")));
+      r2.appendChild(makeField("端口", num(n.sshPort || 22, (v, live) => (live.sshPort = v), "sshPort")));
+      box.appendChild(r2);
+      field("用户名", txt(n.sshUser, "root", (v, live) => (live.sshUser = v), "sshUser"));
+      field("密码", txt(n.sshPass, "留空=密钥/自己敲", (v, live) => (live.sshPass = v), "sshPass"));
+      field("附加参数", txt(n.sshExtra, "-i C:\\keys\\id_ed25519", (v, live) => (live.sshExtra = v), "sshExtra"));
+      field("登录取 Prompt 超时(ms)", num(n.sshReady || 6000, (v, live) => (live.sshReady = v), "sshReady"));
     }
     if (n.conn === "local") {
-      field("命令（cmd /C）", txt(n.cmd, "ping -n 1 -w 1000 192.168.1.100", (v) => (n.cmd = v)));
-      field("要求输出包含", txt(n.expectOut, "留空=只看退出码 0", (v) => (n.expectOut = v)));
-      field("命令超时(ms)", num(n.cmdTimeout || 4000, (v) => (n.cmdTimeout = v)));
+      field("命令（cmd /C）", txt(n.cmd, "ping -n 1 -w 1000 192.168.1.100", (v, live) => (live.cmd = v), "cmd"));
+      field("要求输出包含", txt(n.expectOut, "留空=只看退出码 0", (v, live) => (live.expectOut = v), "expectOut"));
+      const rTime = document.createElement("div"); rTime.className = "sq-row2";
+      rTime.appendChild(makeField("命令超时(ms)", num(n.cmdTimeout || 4000, (v, live) => (live.cmdTimeout = v), "cmdTimeout")));
+      rTime.appendChild(makeField("发送后延时(ms)", num(n.after || 0, (v, live) => (live.after = v), "after")));
+      box.appendChild(rTime);
     } else {
-      field("发送内容", txt(n.payload, n.hex ? "如 a0000028d000" : "要发出去的文本", (v) => (n.payload = v)));
-      chk("HEX（内容按十六进制解析）", n.hex, (v) => (n.hex = v));
-      chk("发送后等待数据", n.wait, (v) => (n.wait = v));
+      field("发送内容", txt(n.payload, n.hex ? "如 a0000028d000" : "要发出去的文本", (v, live) => (live.payload = v), "payload"));
+      chk("HEX（内容按十六进制解析）", n.hex, (v, live) => (live.hex = v), "hex");
+      chk("发送后等待数据", n.wait, (v, live) => (live.wait = v), "wait");
       if (n.wait) {
         const wm = document.createElement("select");
+        wm.dataset.nodeId = boundId;
+        wm.dataset.field = "waitMode";
         for (const pair of [["contains", "包含文本"], ["regex", "正则表达式"],
                             ["mask", "位判断(HEX)"], ["any", "任意数据"]]) {
           const o = document.createElement("option"); o.value = pair[0]; o.textContent = pair[1]; wm.appendChild(o);
         }
         wm.value = n.waitMode || "contains";
-        wm.onchange = () => { n.waitMode = wm.value; sqSave(); sqRenderCfg(); sqRefreshNode(n.id); };
+        wm.onchange = () => {
+          if (!editBound((live) => { live.waitMode = wm.value; })) return;
+          sqSave(); sqRenderCfg(); sqRefreshNode(boundId);
+        };
         field("期待方式", wm);
         const wmod = n.waitMode || "contains";
         if (wmod === "contains") {
-          field("期待文本", txt(n.expect, "留空=收到任意数据就算成功", (v) => (n.expect = v)));
+          field("期待文本", txt(n.expect, "留空=收到任意数据就算成功", (v, live) => (live.expect = v), "expect"));
         } else if (wmod === "regex") {
-          field("正则表达式", txt(n.expect, "如 ^SVR1 或 Directory", (v) => (n.expect = v)));
-          chk("忽略大小写", n.expectIc, (v) => (n.expectIc = v));
+          field("正则表达式", txt(n.expect, "如 ^SVR1 或 Directory", (v, live) => (live.expect = v), "expect"));
+          chk("忽略大小写", n.expectIc, (v, live) => (live.expectIc = v), "expectIc");
         } else if (wmod === "mask") {
-          field("期望值(HEX)", txt(n.expect, "如 A0000028D000", (v) => (n.expect = v)));
-          field("掩码(HEX)", txt(n.maskMask, "同长度，留空=逐字节比较；如 F00000000000", (v) => (n.maskMask = v)));
+          field("期望值(HEX)", txt(n.expect, "如 A0000028D000", (v, live) => (live.expect = v), "expect"));
+          field("掩码(HEX)", txt(n.maskMask, "同长度，留空=逐字节比较；如 F00000000000", (v, live) => (live.maskMask = v), "maskMask"));
           const h2 = document.createElement("p"); h2.className = "hint";
           h2.textContent = "在收到的字节流里找一段，使 (数据 & 掩码) == (期望值 & 掩码)。";
           box.appendChild(h2);
         }
-        field("超时(ms)", num(n.timeout || 5000, (v) => (n.timeout = v)));
+        // REQ-16: 超时与延时并排两列
+        const rTime = document.createElement("div"); rTime.className = "sq-row2";
+        rTime.appendChild(makeField("超时(ms)", num(n.timeout || 5000, (v, live) => (live.timeout = v), "timeout")));
+        rTime.appendChild(makeField("发送后延时(ms)", num(n.after || 0, (v, live) => (live.after = v), "after")));
+        box.appendChild(rTime);
+      } else {
+        field("发送后延时(ms)", num(n.after || 0, (v, live) => (live.after = v), "after"));
       }
     }
-    field("发送后延时(ms)", num(n.after || 0, (v) => (n.after = v)));
     const p = document.createElement("p"); p.className = "hint";
     p.textContent = n.wait ? "出口：成功 / 失败(发送错) / 超时(等不到)。" : "出口：成功 / 失败。";
     box.appendChild(p);
   } else if (n.type === "delay") {
-    field("延时(ms)", num(n.ms || 0, (v) => (n.ms = v)));
+    field("延时(ms)", num(n.ms || 0, (v, live) => (live.ms = v), "ms"));
   } else if (n.type === "branch") {
     const sel = document.createElement("select");
+    sel.dataset.nodeId = boundId;
+    sel.dataset.field = "mode";
     for (const pair of [["contains", "包含"], ["regex", "正则匹配"], ["nonempty", "不为空"]]) {
       const o = document.createElement("option"); o.value = pair[0]; o.textContent = pair[1]; sel.appendChild(o);
     }
     sel.value = n.mode || "contains";
-    sel.onchange = () => { n.mode = sel.value; sqSave(); sqRenderCfg(); sqRefreshNode(n.id); };
+    sel.onchange = () => {
+      if (!editBound((live) => { live.mode = sel.value; })) return;
+      sqSave(); sqRenderCfg(); sqRefreshNode(boundId);
+    };
     field("判断方式", sel);
-    field("值", txt(n.value, "要匹配的文本 / 正则", (v) => (n.value = v)));
+    field("值", txt(n.value, "要匹配的文本 / 正则", (v, live) => (live.value = v), "value"));
     const p = document.createElement("p"); p.className = "hint";
     p.textContent = "对最近 600 字符的接收内容判断；是 / 否 分别从两个底部圆点引出。";
     box.appendChild(p);
@@ -4833,7 +4929,7 @@ function sqRenderCfgInner() {
     const row = document.createElement("div"); row.className = "btnrow";
     const del = document.createElement("button");
     del.className = "btn danger"; del.textContent = "删除这个节点";
-    del.onclick = () => sqDeleteNode(n.id);
+    del.onclick = () => sqDeleteNode(boundId);
     row.appendChild(del);
     box.appendChild(row);
   }
@@ -5003,6 +5099,32 @@ function sqExpectLabel(n) {
 }
 let sqLimit = null;
 let sqLimitPromise = null;
+let sqDockApi = null;
+let sqDockPromise = null;
+function ensureSqDock() {
+  if (sqDockApi) {
+    sqDockApi.refreshSummary();
+    return Promise.resolve(sqDockApi);
+  }
+  if (!sqDockPromise) {
+    sqDockPromise = import("./seq-dock.js")
+      .then(({ mountSeqDock }) => {
+        sqDockApi = mountSeqDock({
+          english: () => LANG === "en",
+          getSummary: () => ({
+            nodes: sqGraph.nodes.length,
+            edges: sqGraph.edges.length,
+            conns: sqConns.length,
+          }),
+        });
+        window.kdockOnLang(() => sqDockApi?.refreshLang());
+        if (LANG === "en") langWalk();
+        return sqDockApi;
+      })
+      .catch((err) => { sqDockPromise = null; throw err; });
+  }
+  return sqDockPromise;
+}
 function ensureSqLimit() {
   if (sqLimit) return Promise.resolve(sqLimit);
   if (!sqLimitPromise) {
@@ -5021,6 +5143,7 @@ async function sqRunGraph(opts = {}) {
     [runner, lim] = await Promise.all([
       sqRunnerMod ? Promise.resolve(sqRunnerMod) : import("./seq-runner.js"),
       ensureSqLimit(),
+      ensureSqDock(),
     ]);
   } catch (e) {
     sqLastRunResult = String(e?.message || e);
@@ -5036,16 +5159,19 @@ async function sqRunGraph(opts = {}) {
       sqSel = { kind: "node", id: issue.nodeId };
       sqRender();
     }
+    sqDockApi?.openTab("logs");
     sqLog(issue.message, "err");
     return toast(issue.message);
   }
   if (!lim.validate()) {
     sqLastRunResult = en("最大步数必须是有效的正整数");
+    sqDockApi?.openTab("conns");
     lim.focus();
     return toast(sqLastRunResult);
   }
   if (signal?.aborted) return;
   const maxSteps = lim.start();
+  sqDockApi?.openTab("logs");
   sqRunning = true; sqStop = false;
   opts?.onStart?.();
   sqLastRunResult = en("完成");
@@ -5544,17 +5670,88 @@ function envLogLine(line) {
   }
   return en(line);
 }
-function envLog(text) {
-  const box = $("env-log");
-  if (!box) return;
+let envWorkbenchApi = null;
+let envWorkbenchPromise = null;
+const envPendingLogs = [];
+function envActiveTaskId() {
+  if (!envBusy) return null;
+  return envBusy === "analyzer:prepare" ? envBusy : `install:${envBusy}`;
+}
+function ensureEnvWorkbench() {
+  if (envWorkbenchApi) return Promise.resolve(envWorkbenchApi);
+  if (!envWorkbenchPromise) {
+    envWorkbenchPromise = import("./env-page.js").then(({ mountEnvWorkbench }) => {
+      envWorkbenchApi = mountEnvWorkbench({
+        english: () => LANG === "en",
+      });
+      while (envPendingLogs.length) {
+        const entry = envPendingLogs.shift();
+        envWorkbenchApi.appendLog(entry.line, entry.taskId);
+      }
+      envSyncBannerNow();
+      if (LANG === "en") langWalk();
+      return envWorkbenchApi;
+    }).catch((error) => {
+      envWorkbenchPromise = null;
+      lazyPageError("env", error);
+      return null;
+    });
+  }
+  return envWorkbenchPromise;
+}
+function envSyncBannerNow() {
+  if (!envWorkbenchApi) return;
+  if (envScanState === "error") {
+    envWorkbenchApi.syncFirstBanner({
+      hasMissing: false,
+      hasError: true,
+      summaryText: en("环境扫描失败：") + (envScanErr || en("未知错误")),
+    });
+    return;
+  }
+  const all = (envData && envData.items) || [];
+  const miss = all.filter((x) => x.required && !x.installed);
+  if (miss.length) {
+    envWorkbenchApi.syncFirstBanner({
+      hasMissing: true,
+      hasError: false,
+      summaryText: en("首次运行检查：缺必需项 ") + miss.map((x) => en(x.name)).join("、"),
+    });
+  } else {
+    envWorkbenchApi.syncFirstBanner({ hasMissing: false, hasError: false });
+  }
+}
+function envLogTo(text, taskId) {
   const lines = String(text).replace(/\r\n/g, "\n").split("\n");
+  const stamp = new Date().toLocaleTimeString();
+  const formatted = [];
   for (const l of lines) {
     if (!l.trim() && lines.length > 1) continue;
-    box.textContent += `[${new Date().toLocaleTimeString()}] ${envLogLine(l)}\n`;
+    formatted.push(`[${stamp}] ${envLogLine(l)}`);
   }
-  box.scrollTop = box.scrollHeight;
+  if (!formatted.length) return;
+  const resolvedTaskId = taskId || envActiveTaskId() || "system";
+  if (envWorkbenchApi) {
+    envWorkbenchApi.appendLog(formatted.join("\n"), resolvedTaskId);
+    return;
+  }
+  envPendingLogs.push({ line: formatted.join("\n"), taskId: resolvedTaskId });
+  if (envPendingLogs.length > 1200) envPendingLogs.splice(0, envPendingLogs.length - 1200);
+  const box = $("env-log");
+  if (box) {
+    box.textContent += formatted.join("\n") + "\n";
+    box.scrollTop = box.scrollHeight;
+  }
 }
-function envProg(pct, name) {
+function envLog(text, taskId) {
+  return envLogTo(text, taskId);
+}
+function envProg(pct, name, taskId) {
+  const resolvedTaskId = taskId || envActiveTaskId() || "system";
+  if (envWorkbenchApi) {
+    envWorkbenchApi.setProgress(pct, name != null ? en(name) : "", resolvedTaskId);
+    return;
+  }
   const bar = $("env-bar"), nm = $("env-prog-name");
   if (bar) bar.style.width = Math.max(0, Math.min(100, pct)) + "%";
   if (nm && name != null) nm.textContent = en(name);
@@ -5735,15 +5932,31 @@ function envRenderGrid() {
     seg.dataset.built = wantKey;
     seg.textContent = "";
     for (const k of kinds) {
-      const label = envEl("label");
+      const label = envEl("label", "env-chip" + (k === envKind ? " is-active" : ""));
       const inp = document.createElement("input");
       inp.type = "radio"; inp.name = "env-kind"; inp.value = k;
       inp.checked = k === envKind;
-      inp.onchange = () => { envKind = k; envRenderGrid(); };
+      inp.onchange = () => {
+        envKind = k;
+        envWorkbenchApi?.catGuard.switchCategory(k);
+        seg.querySelectorAll(".env-chip").forEach((chip) => {
+          const r = chip.querySelector("input");
+          chip.classList.toggle("is-active", !!r?.checked);
+        });
+        envRenderGrid();
+      };
       label.appendChild(inp);
-      label.appendChild(document.createTextNode(" " + en(k)));
+      label.appendChild(document.createTextNode(en(k)));
       seg.appendChild(label);
     }
+  } else if (seg) {
+    seg.querySelectorAll(".env-chip").forEach((chip) => {
+      const r = chip.querySelector("input");
+      if (r) {
+        r.checked = r.value === envKind;
+        chip.classList.toggle("is-active", r.checked);
+      }
+    });
   }
   const tokens = envQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const matchQuery = (x) => {
@@ -5830,6 +6043,7 @@ function envRenderGrid() {
 }
 
 function envRenderFirst() {
+  envSyncBannerNow();
   const box = $("env-first");
   if (!box) return;
   box.textContent = "";
@@ -5856,6 +6070,72 @@ function envRenderFirst() {
   row(en("上次扫描"), new Date().toLocaleTimeString(), "");
 }
 
+function evaluateEnvInstallOutcome({ id, item, log, dry, rescanItems, missingRequired }) {
+  const all = Array.isArray(rescanItems) ? rescanItems : [];
+  const miss = Array.isArray(missingRequired) ? missingRequired : [];
+  const now = all.find((x) => x.id === id) || null;
+  const rawLog = log ? String(log) : "";
+  const rebootRequired = !dry && rawLog.includes("KDOCK_REBOOT_REQUIRED");
+  const driverStillPending = !dry && !!item && /驱动/.test(String(item.kind || "")) && (!now || !now.installed);
+  const wchPending = !dry && id === "wchlink" && !!now && !now.driverReady;
+  const verifiedReady = !!dry || (!!now && !!now.installed && !now.warning && !rebootRequired && !wchPending);
+  const name = item ? item.name : id;
+  const rescanLine = `重扫：已装 ${all.filter((x) => x.installed).length}/${all.length}；` +
+    (miss.length ? `仍缺必需项 ${miss.join(", ")}` : "必需项齐了");
+  if (rebootRequired) {
+    return {
+      status: "pending",
+      reason: "reboot",
+      now,
+      rescanLine,
+      summary: `${name}：pending（需重启 Windows）${rawLog ? "\n" + rawLog : ""}\n${rescanLine}`,
+    };
+  }
+  if (wchPending) {
+    return {
+      status: "pending",
+      reason: "wch",
+      now,
+      rescanLine,
+      summary: `${name}：pending（WCH-Link 驱动待确认）${rawLog ? "\n" + rawLog : ""}\n${rescanLine}`,
+    };
+  }
+  if (driverStillPending) {
+    return {
+      status: "pending",
+      reason: "driver",
+      now,
+      rescanLine,
+      summary: `${name}：pending（驱动待重启加载）${rawLog ? "\n" + rawLog : ""}\n${rescanLine}`,
+    };
+  }
+  if (!verifiedReady) {
+    return {
+      status: "error",
+      reason: "not_ready",
+      now,
+      rescanLine,
+      summary: null,
+    };
+  }
+  if (dry) {
+    return {
+      status: "ok",
+      reason: "dry",
+      now,
+      rescanLine,
+      summary: `${name}：dry-run（模拟，未实际安装）${rawLog ? "\n" + rawLog : ""}\n${rescanLine}`,
+    };
+  }
+  return {
+    status: "ok",
+    reason: "ready",
+    now,
+    rescanLine,
+    summary: `${name}：${rawLog || "ok"}\n${rescanLine}`,
+  };
+}
+
 /** 装 / 更新一项。opts.throw = 出错时抛出（agent 走这条路，好让它知道失败原因）；
     返回值是给 agent 看的文本小结（界面上的日志/进度照旧画）。 */
 async function envInstall(id, opts) {
@@ -5867,9 +6147,14 @@ async function envInstall(id, opts) {
   }
   const it = envData && (envData.items || []).find((x) => x.id === id);
   const dry = localStorage.getItem("kdock_env_dry") === "1";
+  const label = it ? en(it.name) : id;
+  const taskId = `install:${id}`;
   envBusy = id;
-  envProg(2, it ? en(it.name) : id);
-  envLog(`=== ${en("开始")} ${it ? en(it.name) : id}${dry ? en("（模拟，不真装）") : ""} ===`);
+  const wb = await ensureEnvWorkbench();
+  wb?.beginTask(taskId, label);
+  envProg(2, label, taskId);
+  envLog(`=== ${en("开始")} ${label}${dry ? en("（模拟，不真装）") : ""} ===`, taskId);
+  let taskOk = false;
   try {
     const log = await invoke("env_install", {
       id,
@@ -5878,9 +6163,8 @@ async function envInstall(id, opts) {
       // USBPcap 永远先检测；只有“未安装”时后端才允许真正拉起安装器。
       force: id !== "usbpcap" && !!(it && it.installed && !it.warning),
     });
-    if (log) envLog(String(log));
-    const rebootRequired = String(log || "").includes("KDOCK_REBOOT_REQUIRED");
-    envLog(en("完成，重新扫描…"));
+    if (log) envLog(String(log), taskId);
+    envLog(en("完成，重新扫描…"), taskId);
     envScanCtrl.clearData();
     syncEnvScanVars();
     let rescanRes = await envRefresh(true);
@@ -5890,49 +6174,75 @@ async function envInstall(id, opts) {
     }
     if (rescanRes.status !== "ok" || !envData) {
       const errMsg = en("安装后重新扫描失败：") + (rescanRes.error || envScanErr || en("未知错误"));
-      envLog(errMsg);
+      envLog(errMsg, taskId);
+      wb?.finishTask(taskId, { ok: false });
       toast(errMsg, true);
-      if (opts && opts.throw) throw new Error(errMsg);
-      return `${it ? it.name : id}：${log ? String(log) : "ok"}\n${errMsg}`;
+      if (opts && opts.throw) {
+        const err = new Error(errMsg);
+        err.__envLogged = true;
+        throw err;
+      }
+      return null;
     }
-    const all = envData.items || [];
-    const miss = envData.missingRequired || [];
-    const now = all.find((x) => x.id === id);
-    const driverStillPending = !!it && /驱动/.test(String(it.kind || "")) && (!now || !now.installed);
-    const wchPending = id === "wchlink" && now && !now.driverReady;
-    if (rebootRequired) {
+    const outcome = evaluateEnvInstallOutcome({
+      id,
+      item: it,
+      log,
+      dry,
+      rescanItems: envData.items || [],
+      missingRequired: envData.missingRequired || [],
+    });
+    if (outcome.reason === "reboot" || outcome.reason === "driver") {
       const msg = en("驱动安装已完成，但 Windows 需要完整重启后才能加载。") + "\n" +
         en("请使用开始菜单的「重启」；不要关机后再开机，因为快速启动可能不会重新加载驱动。");
-      envLog(msg);
+      envLog(msg, taskId);
+      wb?.finishTask(taskId, { ok: false, status: "pending" });
       toast(en("驱动已安装，请完整重启 Windows"));
       agDialog({ title: en("需要重启"), text: msg, okText: en("知道了") });
-    } else if (wchPending) {
-      const msg = now.detected
+      return outcome.summary;
+    }
+    if (outcome.reason === "wch") {
+      const now = outcome.now;
+      const msg = now && now.detected
         ? en("检测到 WCH-Link，但调试接口仍未就绪。请先拔插一次设备，再点「刷新同步」；不需要为此重启 Windows。")
-        : (now.warning === "未检测到设备"
+        : (now && now.warning === "未检测到设备"
           ? en("WCH 官方驱动已注册，但当前没有检测到调试器。请接上或重新插拔 WCH-Link，再点「刷新同步」。")
           : en("WCH-Link 调试驱动尚未就绪。请检查 UAC 是否允许安装，完成后重新扫描；不需要为此重启 Windows。"));
-      envLog(msg);
+      envLog(msg, taskId);
+      wb?.finishTask(taskId, { ok: false, status: "pending" });
       toast(en("WCH-Link 状态需要确认"));
       agDialog({ title: en("WCH-Link 驱动"), text: msg, okText: en("知道了") });
-    } else if (driverStillPending) {
-      const msg = en("驱动安装已完成，但 Windows 需要完整重启后才能加载。") + "\n" +
-        en("请使用开始菜单的「重启」；不要关机后再开机，因为快速启动可能不会重新加载驱动。");
-      envLog(msg);
-      toast(en("驱动已安装，请完整重启 Windows"));
-      agDialog({ title: en("需要重启"), text: msg, okText: en("知道了") });
+      return outcome.summary;
     }
-    return `${it ? it.name : id}：${log ? String(log) : "ok"}\n` +
-      `重扫：已装 ${all.filter((x) => x.installed).length}/${all.length}；` +
-      (miss.length ? `仍缺必需项 ${miss.join(", ")}` : "必需项齐了");
+    if (outcome.status === "error") {
+      const errMsg = en("安装命令已结束，但重扫后组件仍未就绪");
+      envLog(errMsg, taskId);
+      wb?.finishTask(taskId, { ok: false });
+      toast(errMsg, true);
+      if (opts && opts.throw) {
+        const err = new Error(`${it ? it.name : id}：${errMsg}\n${outcome.rescanLine}`);
+        err.__envLogged = true;
+        throw err;
+      }
+      return null;
+    }
+    taskOk = true;
+    wb?.finishTask(taskId, { ok: true });
+    return outcome.summary;
   } catch (e) {
-    envLog(en("失败：") + String(e));
-    toast(String(e));
+    if (e && e.__envLogged) {
+      if (opts && opts.throw) throw e;
+      return null;
+    }
+    const errText = en("失败：") + String(e);
+    envLog(errText, taskId);
+    wb?.finishTask(taskId, { ok: false });
+    toast(String(e), true);
     if (opts && opts.throw) throw new Error(String(e));
     return null;
   } finally {
     envBusy = null;
-    envProg(0, "");
+    if (!taskOk) envProg(0, label, taskId);
   }
 }
 
@@ -5980,21 +6290,41 @@ async function __envRuntimeRefresh() {
 async function __envRuntimePrepare() {
   const btn = $("env-rt-prepare"), state = $("env-rt-state");
   if (!btn) return;
+  if (envBusy) {
+    toast(en("先等这个装完：") + envBusy);
+    return;
+  }
+  const taskId = "analyzer:prepare";
+  const taskLabel = en("分析器准备");
+  envBusy = taskId;
+  const wb = await ensureEnvWorkbench();
+  wb?.beginTask(taskId, taskLabel);
   const old = btn.textContent;
   btn.disabled = true;
   btn.textContent = en("准备中…（首次需下载 ~500 MB）");
   if (state) { state.textContent = en("准备中…"); state.className = "rtbadge warn"; }
-  envLog(en("开始准备固件运行结构分析器。KDock 会自带 Python 3.13，不使用系统 Python。"));
+  envLog(en("开始准备固件运行结构分析器。KDock 会自带 Python 3.13，不使用系统 Python。"), taskId);
   try {
     const r = await invoke("runtime_prepare");
-    envLog(r.message || "分析器已准备完成");
-    envLog("完成后可以在「运行结构」页选择 ELF/BIN 并直接分析。");
-    await __envRuntimeRefresh();
+    envLog(r.message || "分析器已准备完成", taskId);
+    const status = await __envRuntimeRefresh();
+    if (!status || !status.installed) {
+      const errMsg = en("准备完成后检测分析器仍未就绪");
+      envLog(errMsg, taskId);
+      wb?.finishTask(taskId, { ok: false });
+      toast(errMsg, true);
+      if (state) { state.textContent = en("未准备"); state.className = "rtbadge bad"; }
+    } else {
+      envLog("完成后可以在「运行结构」页选择 ELF/BIN 并直接分析。", taskId);
+      wb?.finishTask(taskId, { ok: true });
+    }
   } catch (e) {
-    envLog("分析器准备失败：" + String(e));
-    toast(String(e));
+    envLog("分析器准备失败：" + String(e), taskId);
+    wb?.finishTask(taskId, { ok: false });
+    toast(String(e), true);
     if (state) { state.textContent = "准备失败"; state.className = "rtbadge bad"; }
   } finally {
+    envBusy = null;
     btn.disabled = false;
     btn.textContent = old;
   }
@@ -6013,6 +6343,8 @@ function bindEnv() {
   envSyncDirInputs();
   const setDir = (v) => { localStorage.setItem("kdock_env_dir", v || ""); envSyncDirInputs(); };
   if ($("env-scan")) $("env-scan").onclick = async () => {
+    envWorkbenchApi?.ensureScanTask();
+    const envLog = (msg) => envLogTo(msg, "scan");
     envLog(en("开始扫描本机…"));
     const res = await envRefresh(true);
     if (res.status === "ok") envLog(en("扫描完成"));
@@ -6059,6 +6391,12 @@ function bindEnv() {
   __envRuntimeBind();
   listen("env://progress", (ev) => {
     const p = ev.payload || {};
+    if (envWorkbenchApi) {
+      const stamp = new Date().toLocaleTimeString();
+      const line = p.text ? `[${stamp}] ${envLogLine(String(p.text))}` : "";
+      envWorkbenchApi.appendProgressEvent(p.pct, line);
+      return;
+    }
     if (p.pct != null) envProg(p.pct, p.text || "");
     if (p.text) envLog(p.text);
   });
@@ -6066,6 +6404,7 @@ function bindEnv() {
   window.kdockOnLang(() => {
     __envRuntimeBind();
     envSyncRequiredBtn();
+    envWorkbenchApi?.refreshLang();
     if (envData) { envRenderGrid(); envRenderFirst(); }
     else envRenderFirst();
   });
@@ -12805,7 +13144,6 @@ async function main() {
       btn.closest(".params").scrollTop = 0;
     };
   }
-  bindLogResize("sq-log-grip", "sq-logbox", "kdock_seq_log_h");
   bindLogResize("fl-log-grip", "fl-logbox", "kdock_flash_log_h");
   bindTheme();
   await uiPrefsLoad();          // 后端那份偏好优先（dev / exe 两个 origin 共用）
@@ -13047,7 +13385,7 @@ async function main() {
     const p = ev.payload || {};
     const curSid = adbMirrorCtrl.getSession();
     if (!curSid || Number(p.session) !== curSid) return;
-    adbState("投屏出错: " + (p.msg != null ? p.msg : p), "err");
+    adbState("投屏出错: ", "err", { suffix: String(p.msg != null ? p.msg : p) });
     adbLog(String(p.msg != null ? p.msg : p));
   });
   await listen("adb://stopped", (ev) => {

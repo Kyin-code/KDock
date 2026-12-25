@@ -707,6 +707,204 @@
   .talk-avatar { width: 36px; height: 36px; }
 }
 
+/* V5 Wave 4A #1 & #4: Header status summary pills, done badge & right sidebar tabs */
+.talk-summary-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.talk-sum-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  min-height: 24px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-2);
+  color: hsl(var(--foreground));
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+button.talk-sum-chip {
+  cursor: pointer;
+}
+button.talk-sum-chip:disabled {
+  cursor: default;
+  opacity: 0.72;
+}
+.talk-sum-chip.is-working {
+  background: color-mix(in srgb, hsl(var(--success)) 14%, var(--surface-1));
+  border-color: color-mix(in srgb, hsl(var(--success)) 38%, var(--surface-line-soft));
+  color: color-mix(in srgb, hsl(var(--success)) 30%, hsl(var(--foreground)));
+}
+.talk-sum-chip.is-blocked[data-has-blocked="1"] {
+  background: color-mix(in srgb, hsl(var(--destructive)) 15%, var(--surface-1));
+  border-color: color-mix(in srgb, hsl(var(--destructive)) 46%, var(--surface-line-soft));
+  color: var(--danger-fg, color-mix(in srgb, hsl(var(--destructive)) 44%, hsl(var(--foreground))));
+}
+.talk-sum-chip.is-blocked[data-has-blocked="1"]:hover {
+  background: color-mix(in srgb, hsl(var(--destructive)) 22%, var(--surface-1));
+}
+.talk-sum-chip.is-locks:hover {
+  border-color: hsl(var(--primary) / 0.55);
+  color: hsl(var(--primary));
+}
+
+.talk-side-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--surface-line-soft);
+}
+.talk-side-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--surface-line-soft);
+}
+.talk-side-tab {
+  flex: 1 1 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  min-height: 26px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  cursor: pointer;
+}
+.talk-side-tab:hover {
+  color: hsl(var(--foreground));
+}
+.talk-side-tab.active {
+  background: var(--surface-1);
+  color: hsl(var(--foreground));
+  font-weight: 650;
+  box-shadow: 0 1px 2px hsl(0 0% 0% / 0.1);
+}
+.talk-side-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, hsl(var(--primary)) 18%, var(--surface-1));
+  color: hsl(var(--primary));
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.talk-side-pane {
+  display: grid;
+  gap: 10px;
+}
+.talk-side-list {
+  display: grid;
+  gap: 7px;
+}
+.talk-side-card {
+  display: grid;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: var(--radius-md, 8px);
+  border: 1px solid var(--surface-line-soft);
+  background: var(--surface-1);
+  min-width: 0;
+}
+.talk-side-card.talk-person-highlight {
+  background: color-mix(in srgb, hsl(var(--primary)) 15%, var(--surface-1));
+  border-color: color-mix(in srgb, hsl(var(--primary)) 55%, var(--surface-line));
+  box-shadow: 0 0 0 2px hsl(var(--primary) / 0.18);
+}
+.talk-side-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.talk-side-card-head b {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.talk-side-card-brief {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: hsl(var(--muted-foreground));
+  overflow-wrap: anywhere;
+}
+.talk-side-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.talk-lease-path {
+  display: block;
+  font-family: var(--mono, Consolas, monospace);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.talk-lease-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+}
+.talk-lease-ttl {
+  font-family: var(--mono, Consolas, monospace);
+  font-size: 11px;
+  font-weight: 650;
+  color: color-mix(in srgb, hsl(var(--primary)) 40%, hsl(var(--foreground)));
+  white-space: nowrap;
+}
+#talk-room.talk-side-collapsed {
+  grid-template-columns: minmax(0, 1fr);
+}
+#talk-room.talk-side-collapsed #talk-side {
+  display: none;
+}
+#talk-room.talk-side-collapsed #talk-members {
+  display: inline-flex;
+}
+.talk-status-dot[data-status="done"] {
+  background: hsl(var(--primary));
+}
+.talk-status-badge[data-status="done"] {
+  background: color-mix(in srgb, hsl(var(--primary)) 12%, var(--surface-1));
+  border-color: color-mix(in srgb, hsl(var(--primary)) 36%, var(--surface-line-soft));
+  color: color-mix(in srgb, hsl(var(--primary)) 38%, hsl(var(--foreground)));
+}
+@container talk (max-width: 780px) {
+  .talk-side-collapse { display: none; }
+  .talk-summary-bar { flex-wrap: wrap; }
+}
+
 #talk-removals:not([hidden]) { display:grid; gap:5px; }
 .talk-removal { display:flex; align-items:center; gap:5px; }
 .talk-removal small { flex:1; overflow-wrap:anywhere; }

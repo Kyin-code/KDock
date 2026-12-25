@@ -5,7 +5,13 @@ import {open as pickFolder} from "@tauri-apps/plugin-dialog";
 import {mountRooms} from "./agent-talk-rooms.js";
 import {mountNotes} from "./agent-talk-notes.js";
 import {departureTarget} from "./agent-talk-departure.js";
-import {mountCoordination} from "./agent-talk-coordination.js";
+import {
+  mountCoordination,
+  sortTalkLeases,
+  computeLeaseRemainingSeconds,
+  formatLeaseRemaining,
+  createLeaseSnapshotGuard,
+} from "./agent-talk-coordination.js";
 import {mentionPicker,recipients,hasUnresolvedMention} from "./agent-talk-mentions.js";
 import {mountMemberMenu} from "./agent-talk-menu.js";
 import {mountProjectAuthorization} from "./agent-talk-auth.js";
@@ -48,9 +54,11 @@ export function buildMultiAgentJoinPrompt(url, {
     .join("\n\n");
 }
 
-const VALID_MEMBER_STATUSES = new Set(["working", "waiting", "idle", "blocked", "offline"]);
+const VALID_MEMBER_STATUSES = new Set(["working", "waiting", "idle", "blocked", "done", "offline"]);
 
 export function resolveMemberStatus(member, state = null) {
+  const workState = String(member?.workState || "").trim().toLowerCase();
+  if (VALID_MEMBER_STATUSES.has(workState)) return workState;
   const raw = String(member?.status || "").trim().toLowerCase();
   if (VALID_MEMBER_STATUSES.has(raw)) return raw;
   if (member?.online === false) return "offline";
@@ -68,12 +76,115 @@ export function memberStatusLabel(status, t = (zh) => zh) {
   const map = {
     working: ["工作中", "WORKING"],
     waiting: ["等待中", "WAITING"],
+    done: ["已完成", "DONE"],
     idle: ["空闲", "IDLE"],
     blocked: ["阻塞", "BLOCKED"],
     offline: ["离线", "OFFLINE"],
   };
   const pair = map[status] || map.idle;
   return t(pair[0], pair[1]);
+}
+
+export function memberBlockedReasonLabel(reason, t = (zh) => zh) {
+  const key = String(reason || "").trim().toLowerCase();
+  if (key === "auth") return t("认证失败", "Auth error");
+  if (key === "task") return t("任务遇阻", "Task blocked");
+  if (key === "grant") return t("待写授权", "Needs write grant");
+  return "";
+}
+
+/**
+ * Build header status summary directly from Track 3B `state.summary` with safe fallback
+ * computation from live `members`/`jobs`/`leases` for older/mock rooms (T1 / T2).
+ */
+export function computeTalkWorkSummary(state) {
+  const members = Array.isArray(state?.members) ? state.members.filter((m) => m && m.id !== 1 && m.kind !== "host") : [];
+  const jobs = Array.isArray(state?.jobs) ? state.jobs : [];
+  const leases = Array.isArray(state?.leases) ? state.leases.filter((l) => l && !l.otherRoom) : [];
+  const liveBlockedMembers = members
+    .filter((m) => resolveMemberStatus(m, state) === "blocked")
+    .map((m) => m.id);
+  const liveBlockedJobs = jobs
+    .filter((j) => j && j.status === "blocked")
+    .map((j) => j.id);
+  const s = state?.summary && typeof state.summary === "object" ? state.summary : null;
+  if (s) {
+    const blockedMemberIds = (Array.isArray(s.blockedMemberIds) ? s.blockedMemberIds : liveBlockedMembers)
+      .filter((id) => {
+        const m = members.find((x) => x.id === id);
+        return m ? resolveMemberStatus(m, state) === "blocked" : false;
+      });
+    const blockedJobIds = (Array.isArray(s.blockedJobIds) ? s.blockedJobIds : liveBlockedJobs)
+      .filter((id) => {
+        const j = jobs.find((x) => x.id === id);
+        return j ? j.status === "blocked" : false;
+      });
+    const finalBlockedMemberIds = blockedMemberIds.length ? blockedMemberIds : liveBlockedMembers;
+    const finalBlockedJobIds = blockedJobIds.length ? blockedJobIds : liveBlockedJobs;
+    return {
+      working: Math.max(0, Number(s.working) || 0),
+      blocked: Math.max(finalBlockedMemberIds.length, Math.min(Math.max(0, Number(s.blocked) || 0), finalBlockedMemberIds.length + finalBlockedJobIds.length)),
+      done: Math.max(0, Number(s.done) || 0),
+      idle: Math.max(0, Number(s.idle) || 0),
+      offline: Math.max(0, Number(s.offline) || 0),
+      activeTasks: Math.max(0, Number(s.activeTasks) || 0),
+      blockedTasks: finalBlockedJobIds.length,
+      activeLeases: leases.length,
+      blockedMemberIds: finalBlockedMemberIds,
+      blockedJobIds: finalBlockedJobIds,
+      totalPeers: members.length,
+    };
+  }
+  const counts = { working: 0, blocked: 0, done: 0, idle: 0, offline: 0 };
+  for (const m of members) {
+    const st = resolveMemberStatus(m, state);
+    if (st === "working") counts.working += 1;
+    else if (st === "blocked") counts.blocked += 1;
+    else if (st === "done") counts.done += 1;
+    else if (st === "offline") counts.offline += 1;
+    else counts.idle += 1;
+  }
+  const activeTasks = jobs.filter((j) => j && (j.status === "queued" || j.status === "working")).length;
+  return {
+    ...counts,
+    activeTasks,
+    blockedTasks: liveBlockedJobs.length,
+    activeLeases: leases.length,
+    blockedMemberIds: liveBlockedMembers,
+    blockedJobIds: liveBlockedJobs,
+    totalPeers: members.length,
+  };
+}
+
+/**
+ * Resolve exact target when clicking header "阻塞 N" button (T2).
+ * Strictly checks live status so clicking after unblock or when blocked=0 NEVER jumps to a completed item.
+ */
+export function resolveBlockedJumpTarget(state) {
+  const sum = computeTalkWorkSummary(state);
+  if (sum.blockedMemberIds.length > 0) {
+    return { kind: "member", id: sum.blockedMemberIds[0] };
+  }
+  if (sum.blockedJobIds.length > 0) {
+    return { kind: "job", id: sum.blockedJobIds[0] };
+  }
+  return null;
+}
+
+/**
+ * Whole-snapshot monotonic revision guard (CR #594-4 / QA1 #599 T3):
+ * Rejects any out-of-order older revision for the same room BEFORE touching state or DOM,
+ * so stale snapshots can never resurrect released locks, member lease counts, or resolved blockers.
+ */
+export function shouldAcceptRoomSnapshot({ currentRoomId, currentRevision, incoming, reload = false } = {}) {
+  if (reload || !incoming || !currentRoomId) return true;
+  if (incoming.roomId !== currentRoomId) return true;
+  const curRev = Number(currentRevision);
+  const nextRev = Number(incoming.revision);
+  if (Number.isFinite(curRev) && Number.isFinite(nextRev) && nextRev < curRev) {
+    return false;
+  }
+  return true;
 }
 
 export function resolveMemberLocks(member, state = null) {
@@ -85,14 +196,15 @@ export function resolveMemberLocks(member, state = null) {
   return { count, paths };
 }
 
-export function resolveMemberWorkHint(member, state = null, authRow = null) {
+export function resolveMemberWorkHint(member, state = null, authRow = null, t = (zh) => zh) {
   const jobs = (state?.jobs || []).filter((j) => j.owner === member?.id);
   const latestFirst = [...jobs].reverse();
   const activeJob = latestFirst.find((j) => j.status === "working")
     || latestFirst.find((j) => j.status === "assigned")
     || latestFirst.find((j) => j.status === "queued")
     || null;
-  const rawStatus = String(member?.status || "").trim().toLowerCase();
+  const resolved = resolveMemberStatus(member, state);
+  const rawStatus = String(member?.workState || member?.status || "").trim().toLowerCase();
   const rawTaskStatus = String(member?.activeTaskStatus || "").trim().toLowerCase();
   const currentlyBlocked = rawStatus || rawTaskStatus
     ? rawStatus === "blocked" || rawTaskStatus === "blocked"
@@ -103,14 +215,23 @@ export function resolveMemberWorkHint(member, state = null, authRow = null) {
   const job = activeJob || blockedJob;
   const rawRoot = String(member?.worktree || member?.worktreeRoot || authRow?.authorization?.worktreeRoot || "").trim();
   const leaf = rawRoot ? rawRoot.split(/[\\/]/).filter(Boolean).at(-1) || rawRoot : "";
+  const reasonLabel = currentlyBlocked ? memberBlockedReasonLabel(member?.blockedReason, t) : "";
   const parts = [];
   if (leaf) parts.push(`wt:${leaf}`);
+  if (reasonLabel && !job) parts.push(reasonLabel);
   if (job) parts.push(`#${job.id} ${job.brief || ""}`.trim());
   else if (rawTaskStatus && (rawTaskStatus !== "blocked" || currentlyBlocked)) parts.push(String(member.activeTaskStatus));
+  else if (resolved === "done" && member?.lastTaskId) {
+    parts.push(`#${member.lastTaskId} ${member.lastTaskBrief || ""}`.trim());
+  }
   const titleParts = [];
   if (rawRoot) titleParts.push(rawRoot);
+  if (reasonLabel) titleParts.push(`${t("阻塞原因", "Blocked reason")}: ${reasonLabel}`);
   if (job) titleParts.push(`#${job.id} (${job.status}): ${job.brief || ""}`.trim());
   else if (rawTaskStatus && (rawTaskStatus !== "blocked" || currentlyBlocked)) titleParts.push(`task: ${member.activeTaskStatus}`);
+  else if (resolved === "done" && member?.lastTaskId) {
+    titleParts.push(`#${member.lastTaskId} (${member.lastTaskStatus || "done"}): ${member.lastTaskBrief || ""}`.trim());
+  }
   return { text: parts.join(" · "), title: titleParts.join("\n") };
 }
 
@@ -180,6 +301,9 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
   const {request,draft}=session;
   let picker,coordination,notebook,restoreAgent,views,resources,memberMenu,auth,talkHighlight;
   let streamFilter = draft?.streamFilter || "all";
+  let sideTab = draft?.sideTab || "members";
+  let leaseTickTimer = null;
+  const leaseGuard = createLeaseSnapshotGuard();
   let filterScrollState = null;
   let inlineRenameId = 0;
   const reserved=draft?.reserved||new Map();
@@ -354,6 +478,11 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         <header class="talk-bar">
           <button type="button" id="talk-rooms-back" class="btn small talk-rooms-back" title="${t("切换或新建讨论室","Switch or create rooms")}" aria-controls="talk-shelf">☰ ${t("讨论室","Rooms")}</button>
           <div class="talk-heading"><small id="talk-project-label"></small><h2 id="talk-heading"></h2></div>
+          <div id="talk-summary-bar" class="talk-summary-bar" role="status" aria-label="${t("成员与锁状态汇总","Work summary")}" hidden>
+            <span id="talk-sum-working" class="talk-sum-chip is-working"></span>
+            <button type="button" id="talk-sum-blocked" class="talk-sum-chip is-blocked" disabled></button>
+            <button type="button" id="talk-sum-locks" class="talk-sum-chip is-locks"></button>
+          </div>
           <button type="button" id="talk-approvals" class="btn small" hidden></button>
           <button type="button" id="talk-open-invite" class="btn small primary" aria-haspopup="dialog" aria-controls="talk-invite-dialog">${t("邀请 Agent","Invite Agent")}</button>
           <button id="talk-members" class="btn small" aria-expanded="false">${t("成员","People")}</button>
@@ -558,6 +687,14 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
           </form>
         </section>
         <aside id="talk-side">
+          <div class="talk-side-bar">
+            <div class="talk-side-tabs" role="tablist" aria-label="${t("右侧栏切换","Sidebar views")}">
+              <button type="button" class="talk-side-tab active" role="tab" aria-selected="true" data-side-tab="members">${t("成员","People")}</button>
+              <button type="button" class="talk-side-tab" role="tab" aria-selected="false" data-side-tab="tasks">${t("任务与锁","Tasks & Locks")}<span id="talk-side-tasks-badge" class="talk-side-badge" hidden>0</span></button>
+            </div>
+            <button type="button" id="talk-side-collapse" class="talk-tool talk-side-collapse" title="${t("收起右侧栏","Collapse sidebar")}" aria-label="${t("收起右侧栏","Collapse sidebar")}">»</button>
+          </div>
+          <div id="talk-side-members" class="talk-side-pane" data-side-pane="members">
           <section class="talk-tier" data-tier="members">
             <h3 id="talk-count"></h3>
             <div id="talk-list"></div>
@@ -644,6 +781,23 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
           </form>
             </details>
           </section>
+          </div>
+          <div id="talk-side-tasks" class="talk-side-pane" data-side-pane="tasks" hidden>
+            <section class="talk-tier" data-tier="side-jobs">
+              <div class="talk-tier-head">
+                <span class="talk-tier-label">${t("任务队列","Task Queue")}</span>
+                <small id="talk-side-jobs-meta"></small>
+              </div>
+              <div id="talk-side-jobs-list" class="talk-side-list"></div>
+            </section>
+            <section class="talk-tier" data-tier="side-leases">
+              <div class="talk-tier-head">
+                <span class="talk-tier-label">${t("活跃写锁","Active Write Locks")}</span>
+                <small id="talk-side-leases-meta"></small>
+              </div>
+              <div id="talk-side-leases-list" class="talk-side-list"></div>
+            </section>
+          </div>
         </aside>
       </div>`;
     $("name").value = localStorage.getItem("kdock_talk_name") || t("主持人","Host");
@@ -832,10 +986,79 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     };
     $("config").onclick=configure;
     $("rooms-back").onclick=()=>session.openRooms?.();
+    const setSideTab=(next)=>{
+      sideTab=next==="tasks"?"tasks":"members";
+      for(const btn of root.querySelectorAll(".talk-side-tab")){
+        const on=btn.dataset.sideTab===sideTab;
+        btn.classList.toggle("active",on);
+        btn.setAttribute("aria-selected",String(on));
+      }
+      const mPane=$("side-members"), tPane=$("side-tasks");
+      if(mPane)mPane.hidden=sideTab!=="members";
+      if(tPane)tPane.hidden=sideTab!=="tasks";
+    };
+    const ensureSideVisible=()=>{
+      const room=$("room");
+      if(!room)return;
+      if(room.classList.contains("talk-side-collapsed")){
+        room.classList.remove("talk-side-collapsed");
+        $("members").setAttribute("aria-expanded","true");
+      }
+      if(getComputedStyle($("side")).display==="none"&&!room.classList.contains("talk-show-side")){
+        $("members").click();
+      }
+    };
+    for(const btn of root.querySelectorAll(".talk-side-tab")){
+      btn.onclick=()=>setSideTab(btn.dataset.sideTab);
+    }
+    setSideTab(sideTab);
+    $("side-collapse").onclick=()=>{
+      const room=$("room");
+      if(!room)return;
+      room.classList.add("talk-side-collapsed");
+      $("members").setAttribute("aria-expanded","false");
+      $("members").textContent=t("成员","People");
+    };
     $("members").onclick=()=>{
-      const open=$("room").classList.toggle("talk-show-side");
+      const room=$("room");
+      if(room.classList.contains("talk-side-collapsed")){
+        room.classList.remove("talk-side-collapsed");
+        $("members").setAttribute("aria-expanded","true");
+        return;
+      }
+      const open=room.classList.toggle("talk-show-side");
       $("members").setAttribute("aria-expanded",String(open));
       $("members").textContent=open?t("讨论","Chat"):t("成员","People");
+    };
+    const pulseHighlight=(el)=>{
+      if(!el)return;
+      el.classList.remove("talk-person-highlight");
+      void el.offsetWidth;
+      el.classList.add("talk-person-highlight");
+      try{el.scrollIntoView({block:"nearest",behavior:"smooth"});}
+      catch{el.scrollIntoView?.();}
+      setTimeout(()=>el.classList.remove("talk-person-highlight"),2200);
+    };
+    $("sum-blocked").onclick=()=>{
+      if(!state)return;
+      const target=resolveBlockedJumpTarget(state);
+      if(!target)return;
+      ensureSideVisible();
+      if(target.kind==="member"){
+        setSideTab("members");
+        const row=$("list")?.querySelector('.talk-person[data-member-id="'+target.id+'"]');
+        pulseHighlight(row);
+      }else if(target.kind==="job"){
+        setSideTab("tasks");
+        const card=$("side-jobs-list")?.querySelector('.talk-side-card[data-job-id="'+target.id+'"]');
+        pulseHighlight(card);
+      }
+    };
+    $("sum-locks").onclick=()=>{
+      ensureSideVisible();
+      setSideTab("tasks");
+      const box=$("side-leases-list");
+      try{box?.scrollIntoView({block:"nearest",behavior:"smooth"});}catch{}
     };
     const inviteDlg=$("invite-dialog");
     const openInviteDialog=()=>{
@@ -1401,6 +1624,163 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     input.select();
   }
 
+  function stopLeaseTicker(){
+    if(leaseTickTimer){
+      clearInterval(leaseTickTimer);
+      leaseTickTimer=null;
+    }
+  }
+  function renderWorkSummary(){
+    const bar=$("summary-bar");
+    if(!bar||!state)return;
+    const sum=computeTalkWorkSummary(state);
+    bar.hidden=sum.totalPeers===0 && sum.activeLeases===0 && sum.activeTasks===0;
+    const wEl=$("sum-working"), bEl=$("sum-blocked"), lEl=$("sum-locks");
+    if(wEl)wEl.textContent=t("工作中 ","Working ")+sum.working;
+    if(bEl){
+      const blkCount=Math.max(sum.blocked,sum.blockedMemberIds.length,sum.blockedJobIds.length);
+      bEl.textContent=t("阻塞 ","Blocked ")+blkCount;
+      bEl.dataset.hasBlocked=blkCount>0?"1":"0";
+      bEl.disabled=blkCount===0;
+      bEl.title=blkCount>0
+        ? t("点击定位当前阻塞成员或任务","Click to jump to blocked member or task")
+        : t("当前无阻塞项","No blocked items");
+    }
+    if(lEl){
+      lEl.textContent=t("写锁 ","Locks ")+sum.activeLeases;
+      lEl.title=t("点击查看活跃写锁与任务队列","Click to open Tasks & Locks");
+    }
+  }
+  let sideJobsKey = "";
+  let sideLeasesKey = "";
+  let liveSideLeaseRefs = [];
+  function renderSideJobs(){
+    if(!state)return;
+    const jobs=state.jobs||[];
+    const activeCount=jobs.filter(activeJob).length;
+    const jobsMeta=$("side-jobs-meta");
+    if(jobsMeta)jobsMeta.textContent=jobs.length
+      ? `${activeCount} ${t("进行中","active")} · ${jobs.length} ${t("总计","total")}`
+      : t("暂无任务","No tasks");
+    const sig=JSON.stringify([jobs,state.speaker,state.members.map(m=>[m.id,m.name]),english()]);
+    if(sig===sideJobsKey)return;
+    sideJobsKey=sig;
+    const jobsBox=$("side-jobs-list");
+    if(!jobsBox)return;
+    if(!jobs.length){
+      jobsBox.replaceChildren(node("small","talk-slot-empty",t("当前无派发任务","No tasks assigned")));
+      return;
+    }
+    jobsBox.replaceChildren(...[...jobs].reverse().map(j=>{
+      const card=node("div","talk-side-card","");
+      card.dataset.jobId=String(j.id);
+      card.dataset.jobStatus=String(j.status||"");
+      const head=node("div","talk-side-card-head","");
+      const owner=state.members.find(m=>m.id===j.owner)?.name||j.name||("#"+j.owner);
+      const title=node("b","","#"+j.id+" · "+owner);
+      title.title=owner;
+      const st=node("span","talk-status-badge",jobLabel(j.status));
+      st.dataset.status=j.status==="working"||j.status==="queued"?"working":j.status==="blocked"?"blocked":j.status==="done"?"done":"idle";
+      head.append(title,st);
+      const brief=node("div","talk-side-card-brief",j.brief||"");
+      const acts=node("div","talk-side-card-actions","");
+      if(activeJob(j)){
+        const cancelBtn=node("button","btn tiny",t("取消任务","Cancel"));
+        cancelBtn.type="button";
+        cancelBtn.onclick=()=>act("cancelTask",{id:j.id});
+        acts.append(cancelBtn);
+      }
+      const reassignBtn=node("button","btn tiny",t("改派","Reassign"));
+      reassignBtn.type="button";
+      reassignBtn.disabled=!!state.speaker;
+      reassignBtn.onclick=()=>dispatch(j.brief,j.files||[],[]);
+      acts.append(reassignBtn);
+      card.append(head,brief,acts);
+      return card;
+    }));
+  }
+  function renderSideLeases(){
+    if(!state)return;
+    const leases=sortTalkLeases(state.leases||[],state.members||[]);
+    const leasesMeta=$("side-leases-meta");
+    if(leasesMeta)leasesMeta.textContent=leases.length
+      ? `${leases.length} ${t("个活跃","active")}`
+      : t("无占用","None");
+    const receivedAt=state.__leasesReceivedAt||Date.now();
+    const sig=JSON.stringify([
+      leases.map(l=>[
+        l.path,l.owner??null,l.ownerName||"",!!l.reserved,!!l.otherRoom,l.remainingSeconds??null,
+        l.otherRoom?"":(l.ownerName||state.members.find(m=>m.id===l.owner)?.name||""),
+      ]),
+      receivedAt,english(),
+    ]);
+    if(sig===sideLeasesKey)return;
+    sideLeasesKey=sig;
+    liveSideLeaseRefs=[];
+    const leasesBox=$("side-leases-list");
+    if(!leasesBox)return;
+    if(!leases.length){
+      leasesBox.replaceChildren(node("small","talk-slot-empty",t("当前无活跃写锁","No active write locks")));
+      return;
+    }
+    const nowMs=Date.now();
+    leasesBox.replaceChildren(...leases.map(lock=>{
+      const card=node("div","talk-side-card","");
+      card.dataset.leasePath=String(lock.path||"");
+      const pathEl=node("code","talk-lease-path",lock.path||"");
+      const meta=node("div","talk-lease-meta","");
+      const ownerName=lock.otherRoom
+        ? t("同项目其他房间","Another room")
+        : (lock.ownerName||state.members.find(m=>m.id===lock.owner)?.name||("#"+lock.owner));
+      const remSec=computeLeaseRemainingSeconds(lock,receivedAt,nowMs);
+      const ttlEl=node("span","talk-lease-ttl",formatLeaseRemaining(lock,receivedAt,nowMs,t));
+      if(remSec!=null){
+        ttlEl.dataset.remaining=String(remSec);
+        liveSideLeaseRefs.push({el:ttlEl,lock});
+      }
+      meta.append(node("span","",ownerName),ttlEl);
+      card.append(pathEl,meta);
+      return card;
+    }));
+  }
+  function renderSideTasksAndLeases(){
+    if(!state)return;
+    const jobs=state.jobs||[];
+    const leases=state.leases||[];
+    const activeCount=jobs.filter(activeJob).length;
+    const blockedCount=jobs.filter(j=>j.status==="blocked").length;
+    const badge=$("side-tasks-badge");
+    const badgeTotal=activeCount+blockedCount+leases.length;
+    if(badge){
+      badge.hidden=badgeTotal===0;
+      badge.textContent=String(badgeTotal);
+    }
+    renderSideJobs();
+    renderSideLeases();
+  }
+  function tickLeaseCountdowns(){
+    if(!root.isConnected||!state){stopLeaseTicker();return;}
+    const receivedAt=state.__leasesReceivedAt||Date.now();
+    const nowMs=Date.now();
+    for(const ref of liveSideLeaseRefs){
+      if(!ref.el.isConnected)continue;
+      const remSec=computeLeaseRemainingSeconds(ref.lock,receivedAt,nowMs);
+      const nextText=formatLeaseRemaining(ref.lock,receivedAt,nowMs,t);
+      if(ref.el.textContent!==nextText)ref.el.textContent=nextText;
+      if(remSec!=null)ref.el.dataset.remaining=String(remSec);
+    }
+    coordination?.tickCountdowns?.();
+  }
+  function syncLeaseTicker(){
+    const hasTimed=Boolean(state?.leases?.some(l=>l&&!l.reserved&&l.remainingSeconds!=null));
+    if(!hasTimed){
+      stopLeaseTicker();
+      return;
+    }
+    if(leaseTickTimer)return;
+    leaseTickTimer=setInterval(tickLeaseCountdowns,1000);
+  }
+
   let rosterKey;
   function roster() {
     if (!state) return;
@@ -1412,6 +1792,9 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     notebook.update();
     progress();
     jobsPanel();
+    renderWorkSummary();
+    renderSideTasksAndLeases();
+    syncLeaseTicker();
     $("count").textContent=t("讨论成员","People")+" · "+members.length;
     removalStatus();
     if(inlineRenameId && !members.some(m=>m.id===inlineRenameId))inlineRenameId=0;
@@ -1445,7 +1828,8 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         const st=resolveMemberStatus(m,state);
         const stBadge=node("span","talk-status-badge","");
         stBadge.dataset.status=st;
-        stBadge.title=caption(m);
+        const reasonText=st==="blocked"?memberBlockedReasonLabel(m.blockedReason,t):"";
+        stBadge.title=[caption(m),reasonText].filter(Boolean).join(" · ");
         const dot=node("span","talk-status-dot","");
         dot.dataset.status=st;
         dot.setAttribute("aria-hidden","true");
@@ -1464,7 +1848,7 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       if(badges.childNodes.length)headLine.append(badges);
       info.append(headLine,node("small","",caption(m)));
       const authRow=m.kind==="agent"?auth?.findRowForMember(m.id):null;
-      const workHint=resolveMemberWorkHint(m,state,authRow);
+      const workHint=resolveMemberWorkHint(m,state,authRow,t);
       if(workHint.text){
         const hintEl=node("small","talk-work-hint",workHint.text);
         hintEl.title=workHint.title||workHint.text;
@@ -1647,6 +2031,10 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       return;
     }
     if(!data || data.roomId!==session.id)throw "missing";
+    // Drop stale same-room revision snapshots completely BEFORE touching state or DOM (CR #594-4).
+    if(!shouldAcceptRoomSnapshot({currentRoomId:state?.roomId,currentRevision:state?.revision,incoming:data,reload})){
+      return;
+    }
     const feed=$("feed"),first=!state;
     const tail=feed.scrollHeight-feed.scrollTop-feed.clientHeight<80;
     const prevMemberIds=state?new Set(state.members.map(m=>m.id)):null;
@@ -1670,7 +2058,8 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     const incoming=(data.messages||[]).filter(m=>reload || m.id>(state?.last||0));
     const posts=first||reload?incoming:[...state.messages,...incoming];
     if(first||reload)historyBefore=data.historyBefore||0;
-    state={...data,messages:posts};
+    const leaseSnap=leaseGuard.accept(data.roomId,data.revision,data.leases||[],Date.now(),{force:first||reload});
+    state={...data,leases:leaseSnap.leases,__leasesReceivedAt:leaseSnap.receivedAtMs,messages:posts};
     // Mark only the main timeline actually read at the bottom.
     if(peopleChanged){
       session.updateCount(data.members.length);
@@ -1804,13 +2193,14 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
   }
   return {
     drain:()=>queue,
-    clearInvites,
+    clearInvites:()=>{stopLeaseTicker();clearInvites();},
     read:()=>state?act("read"):Promise.resolve(),
     show:()=>state?Promise.all([refreshProfiles(),act("read")]):Promise.resolve(),
     capture(){
+      stopLeaseTicker();
       if(!state)return {name:$("name").value,topic:$("topic").value,project:$("project").value};
       return {
-        ...notebook.capture(),...views.capture(),streamFilter,resource:resources.take(),reserved,inviteName:$("invite-name").value,assignments:$("assignments").open,
+        ...notebook.capture(),...views.capture(),streamFilter,sideTab,resource:resources.take(),reserved,inviteName:$("invite-name").value,assignments:$("assignments").open,
         message:$("message").value,objective:$("objective").value,limit:$("limit").value,
         agent:$("agent").value,role:$("role").value,model:$("model").value,
         mode:!$("dispatch").hidden?"dispatch":!$("plan").hidden?"plan":"message",
