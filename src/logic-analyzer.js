@@ -2508,19 +2508,20 @@ function mountLogicDock() {
   const dockBar = el("div", "la-dock-bar");
   dockBar.setAttribute("role", "tablist");
   const tabs = [
-    ["decoders", T("解码器"), "la-dock-dec-badge", "0"],
-    ["results", T("解码结果"), "la-dec-count", "0"],
-    ["search", pick("多重搜索", "Multi-Search"), "la-search-badge", "0"],
-    ["measure", T("测量"), "", ""],
-    ["source", pick("采样与高级", "Capture & Advanced"), "", ""],
+    ["decoders", pick("解码器", "Decoders"), "la-dock-dec-badge", "0", "help-logic-decoder"],
+    ["results", pick("解码结果", "Results"), "la-dec-count", "0", ""],
+    ["search", pick("多重搜索", "Multi-Search"), "la-search-badge", "0", ""],
+    ["measure", pick("测量", "Measure"), "", "", "help-logic-measure"],
+    ["source", pick("采样与高级", "Capture & Advanced"), "", "", "help-logic-source"],
   ];
-  for (const [id, label, badgeId, initVal] of tabs) {
+  for (const [id, label, badgeId, initVal, helpTopic] of tabs) {
     const b = el("button", "la-dock-tab");
     b.type = "button";
     b.setAttribute("role", "tab");
     b.dataset.dockTab = id;
     b.setAttribute("aria-selected", "false");
-    b.appendChild(el("span", "", label));
+    if (helpTopic) b.dataset.helpTopic = helpTopic;
+    b.appendChild(el("span", helpTopic ? "help-label" : "", label));
     if (badgeId) {
       const existing = $id(badgeId);
       const badge = existing || el("span", "la-dock-badge", initVal);
@@ -2548,6 +2549,7 @@ function mountLogicDock() {
   // Panel 1: Decoders
   const pDec = el("div", "la-dock-panel");
   pDec.dataset.dockPanel = "decoders";
+  pDec.dataset.helpContext = "help-logic-decoder";
   const decHead = el("div", "la-panel-head");
   const protoSel = $id("la-proto");
   const addBtn = $id("la-add-dec");
@@ -2671,10 +2673,10 @@ function mountLogicDock() {
 
   const refreshDockLabels = () => {
     const labelMap = {
-      decoders: T("解码器"),
-      results: T("解码结果"),
+      decoders: pick("解码器", "Decoders"),
+      results: pick("解码结果", "Results"),
       search: pick("多重搜索", "Multi-Search"),
-      measure: T("测量"),
+      measure: pick("测量", "Measure"),
       source: pick("采样与高级", "Capture & Advanced"),
     };
     for (const btn of dockBar.querySelectorAll(".la-dock-tab")) {
@@ -2718,6 +2720,7 @@ function mountLogicDock() {
   // Panel 4: Measure
   const pMeas = el("div", "la-dock-panel");
   pMeas.dataset.dockPanel = "measure";
+  pMeas.dataset.helpContext = "help-logic-measure";
   const measBox = measureDet?.querySelector(".aginfo");
   if (measBox) {
     measBox.classList.add("la-measure-grid");
@@ -2727,6 +2730,7 @@ function mountLogicDock() {
   // Panel 5: Source & DSView
   const pSrc = el("div", "la-dock-panel");
   pSrc.dataset.dockPanel = "source";
+  pSrc.dataset.helpContext = "help-logic-source";
   const srcGrid = el("div", "la-source-grid");
   const rateField = sourceDet?.querySelector(".field");
   if (rateField) srcGrid.appendChild(rateField);

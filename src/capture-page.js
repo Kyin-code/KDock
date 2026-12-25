@@ -525,7 +525,19 @@ export function createCapturePage({
     optsToggle.type = "button";
     optsToggle.id = "cap-opts-toggle";
     optsToggle.className = "btn small";
+    optsToggle.dataset.helpTopic = "help-capture-view";
     optsToggle.setAttribute("aria-expanded", "false");
+    const optsToggleText = document.createElement("span");
+    optsToggleText.className = "help-label";
+    optsToggle.appendChild(optsToggleText);
+
+    const srcWrap = document.createElement("span");
+    srcWrap.className = "cap-src-wrap";
+    srcWrap.dataset.helpTopic = "help-capture-source";
+    const srcLabel = document.createElement("span");
+    srcLabel.className = "lb help-label";
+    srcWrap.appendChild(srcLabel);
+    if (srcEl) srcWrap.appendChild(srcEl);
 
     const ctlWrap = $("cap-ctl-wrap");
     const fsBtn = $("cap-fs");
@@ -535,7 +547,7 @@ export function createCapturePage({
 
     capbar.replaceChildren(
       srMeta,
-      ...(srcEl ? [srcEl] : []),
+      srcWrap,
       grpDesktop,
       grpVnc,
       grpRtsp,
@@ -700,8 +712,9 @@ export function createCapturePage({
     };
 
     syncCaptureLabels = () => {
+      srcLabel.textContent = tr("来源", "Source");
       histToggleText.textContent = tr("历史", "History");
-      optsToggle.textContent = tr("画面参数", "Options");
+      optsToggleText.textContent = tr("画面参数", "Options");
       histTitle.textContent = tr("历史连接", "Saved Targets");
       aliasInput.placeholder = tr("备注名（可选）", "Alias (optional)");
       histRefresh.textContent = tr("刷新", "Refresh");

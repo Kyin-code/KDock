@@ -384,6 +384,531 @@
 }
 
 /* ==========================================================================
+   Wave 4B: CLion-Grade Editable Side-by-Side Diff (Batch Text)
+   ========================================================================== */
+.workpane[data-work="batch"] #bt-diff.btdiff {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line);
+  overflow: hidden;
+  --btd-gutter-w: 54px;
+  --btd-add-bg: hsl(var(--success) / 0.14);
+  --btd-del-bg: hsl(var(--destructive) / 0.13);
+  --btd-mod-l-bg: hsl(var(--primary) / 0.11);
+  --btd-mod-r-bg: hsl(var(--primary) / 0.15);
+  --btd-hl-bg: hsl(var(--warning) / 0.36);
+  --btd-ws-only-bg: hsl(var(--warning) / 0.16);
+}
+.workpane[data-work="batch"] #bt-diff[hidden] {
+  display: none !important;
+}
+.workpane[data-work="batch"] #bt-diff .btdiffbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 5px 6px;
+  min-height: 36px;
+  min-width: 0;
+  border-bottom: 1px solid var(--surface-line-soft);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.workpane[data-work="batch"] #bt-diff .btdiffbar::-webkit-scrollbar {
+  display: none;
+}
+.workpane[data-work="batch"] #bt-diff .btdiffbar > * {
+  flex: 0 0 auto;
+}
+.workpane[data-work="batch"] #bt-diff .btdiffbar > .grow {
+  flex: 1 1 2px;
+  min-width: 2px;
+}
+.workpane[data-work="batch"] #bt-diff .btdiffbar #bt-diff-stat {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.workpane[data-work="batch"] #bt-diff .btdiffbar #bt-diff-right {
+  gap: 2px;
+}
+.workpane[data-work="batch"] #bt-diff .btdiffbar #bt-diff-right > button {
+  padding: 2px 7px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.workpane[data-work="batch"] #bt-diff .btd-select {
+  height: 24px;
+  min-height: 24px;
+  font-size: 11.5px;
+  padding: 0 18px 0 6px;
+  border-radius: 6px;
+  text-overflow: ellipsis;
+}
+.workpane[data-work="batch"] #bt-diff .btd-ws-select {
+  width: 132px;
+  max-width: 146px;
+  min-width: 72px;
+  flex: 0 1 132px;
+}
+.workpane[data-work="batch"] #bt-diff .btd-hl-select {
+  width: 92px;
+  max-width: 106px;
+  min-width: 60px;
+  flex: 0 1 92px;
+}
+.workpane[data-work="batch"] #bt-diff .btd-icon-btn {
+  width: 25px;
+  min-width: 25px;
+  height: 24px;
+  padding: 0;
+  justify-content: center;
+}
+.workpane[data-work="batch"] #bt-diff .btd-more-pop {
+  position: relative;
+}
+.workpane[data-work="batch"] #bt-diff .btd-more-pop > summary {
+  list-style: none;
+  cursor: pointer;
+  white-space: nowrap;
+  height: 24px;
+  padding: 0 7px;
+  font-size: 11.5px;
+}
+.workpane[data-work="batch"] #bt-diff .btd-more-pop > summary::-webkit-details-marker {
+  display: none;
+}
+.workpane[data-work="batch"] #bt-diff .btd-more-pop.has-active > summary {
+  border-color: hsl(var(--primary) / 0.55);
+  color: hsl(var(--primary));
+}
+.workpane[data-work="batch"] #bt-diff .btd-more-panel {
+  position: fixed;
+  z-index: var(--z-dropdown, 200);
+  min-width: 204px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-overlay, var(--surface-2));
+  box-shadow: var(--shadow-2);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.workpane[data-work="batch"] #bt-diff .btd-more-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.workpane[data-work="batch"] #bt-diff .btd-more-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--tool-ink);
+  cursor: pointer;
+}
+.workpane[data-work="batch"] #bt-diff .btd-pill.active {
+  color: hsl(var(--primary));
+  border-color: hsl(var(--primary) / 0.55);
+  background: hsl(var(--primary) / 0.14);
+  font-weight: 600;
+}
+.workpane[data-work="batch"] #bt-diff .btd-undo-btn {
+  border-color: hsl(var(--warning) / 0.65);
+  background: hsl(var(--warning) / 0.14);
+  color: var(--tool-ink);
+  font-weight: 600;
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.workpane[data-work="batch"] #bt-diff .btdiffbar #bt-diff-close {
+  height: 24px;
+  padding: 0 9px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.workpane[data-work="batch"] #bt-diff .btd-colheads {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  min-height: 26px;
+  border-bottom: 1px solid var(--surface-line-soft);
+  background: color-mix(in srgb, var(--surface-1) 82%, var(--surface-2));
+}
+.workpane[data-work="batch"] #bt-diff .btd-colhead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  overflow: hidden;
+}
+.workpane[data-work="batch"] #bt-diff .btd-colhead-r {
+  justify-content: space-between;
+}
+.workpane[data-work="batch"] #bt-diff .btd-target-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  color: var(--tool-ink);
+  background: color-mix(in srgb, hsl(var(--primary)) 12%, var(--surface-2));
+  border: 1px solid hsl(var(--primary) / 0.35);
+}
+.workpane[data-work="batch"] #bt-diff .btd-target-badge[data-target-state="pinned"] {
+  background: color-mix(in srgb, hsl(var(--warning)) 18%, var(--surface-2));
+  border-color: hsl(var(--warning) / 0.55);
+}
+.workpane[data-work="batch"] #bt-diff .btd-colhead-r #bt-diff-follow {
+  height: 20px;
+  padding: 0 7px;
+  font-size: 11px;
+  flex: 0 0 auto;
+}
+.workpane[data-work="batch"] #bt-diff .btd-truncated {
+  padding: 8px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: hsl(var(--warning-foreground, var(--foreground)));
+  background: hsl(var(--warning) / 0.14);
+  border-top: 1px solid hsl(var(--warning) / 0.35);
+}
+.workpane[data-work="batch"] #bt-diff .btd-paste-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--surface-line-soft);
+  background: var(--surface-2);
+}
+.workpane[data-work="batch"] #bt-diff .btd-paste-bar[hidden] {
+  display: none !important;
+}
+.workpane[data-work="batch"] #bt-diff .btd-paste-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 120px;
+  resize: vertical;
+  font: 12px/1.45 var(--font-mono);
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-0);
+  color: var(--tool-ink);
+  white-space: pre;
+}
+
+.workpane[data-work="batch"] #bt-diff .btdiffbody {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  display: flex;
+}
+.workpane[data-work="batch"] .btd-split {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: calc(var(--btd-left, 50%) - (var(--btd-gutter-w) / 2)) var(--btd-gutter-w) minmax(0, 1fr);
+  overflow: hidden;
+}
+.workpane[data-work="batch"] .btd-scroll {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface-0);
+  scrollbar-gutter: stable;
+  outline: none;
+}
+.workpane[data-work="batch"] .btd-scroll:focus-visible {
+  box-shadow: inset 0 0 0 1.5px hsl(var(--primary) / 0.55);
+}
+.workpane[data-work="batch"] .btd-content {
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
+}
+.workpane[data-work="batch"] .btd-row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 21px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 21px;
+  border-bottom: 1px solid color-mix(in srgb, var(--surface-line-soft) 45%, transparent);
+}
+.workpane[data-work="batch"] .btd-row:hover {
+  background-color: hsl(var(--foreground) / 0.03);
+}
+.workpane[data-work="batch"] .btd-row.mod.btd-row-l { background: var(--btd-mod-l-bg); }
+.workpane[data-work="batch"] .btd-row.mod.btd-row-r { background: var(--btd-mod-r-bg); }
+.workpane[data-work="batch"] .btd-row.del { background: var(--btd-del-bg); }
+.workpane[data-work="batch"] .btd-row.add { background: var(--btd-add-bg); }
+.workpane[data-work="batch"] .btd-row.btd-ws-only { background: var(--btd-ws-only-bg); }
+.workpane[data-work="batch"] .btd-row.cur {
+  box-shadow: inset 0 1px 0 hsl(var(--primary) / 0.65), inset 0 -1px 0 hsl(var(--primary) / 0.65);
+}
+.workpane[data-work="batch"] .btd-row.btd-target-outline {
+  outline: 1.5px dashed hsl(var(--primary));
+  outline-offset: -1.5px;
+  background-color: color-mix(in srgb, hsl(var(--primary)) 20%, transparent);
+}
+.workpane[data-work="batch"] .btd-row.btd-source-outline {
+  box-shadow: inset 2.5px 0 0 hsl(var(--primary));
+}
+.workpane[data-work="batch"] .btd-ln {
+  flex: 0 0 42px;
+  width: 42px;
+  padding: 0 7px 0 4px;
+  text-align: right;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  color: hsl(var(--muted-foreground));
+  background: color-mix(in srgb, var(--surface-1) 60%, transparent);
+  user-select: none;
+}
+.workpane[data-work="batch"] .btd-row-l .btd-ln {
+  border-left: 1px solid color-mix(in srgb, var(--surface-line-soft) 70%, transparent);
+}
+.workpane[data-work="batch"] .btd-row-r .btd-ln {
+  border-right: 1px solid color-mix(in srgb, var(--surface-line-soft) 70%, transparent);
+}
+.workpane[data-work="batch"] .btd-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 9px;
+  white-space: pre;
+  overflow-x: auto;
+  scrollbar-width: none;
+  color: var(--tool-ink);
+  user-select: text;
+}
+.workpane[data-work="batch"] .btd-code::-webkit-scrollbar {
+  display: none;
+}
+.workpane[data-work="batch"] .btd-split.btd-wrap .btd-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+}
+.workpane[data-work="batch"] .btd-hl {
+  border-radius: 3px;
+  padding: 0 1px;
+  background: var(--btd-hl-bg);
+}
+.workpane[data-work="batch"] .btd-inline-edit {
+  width: 100%;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid hsl(var(--primary));
+  border-radius: 3px;
+  background: var(--surface-0);
+  color: var(--tool-ink);
+  font: inherit;
+  outline: none;
+}
+.workpane[data-work="batch"] .btd-empty-hint {
+  padding: 24px 12px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--tool-muted);
+}
+
+/* Pure insert/delete opposite-side hairline (zero vertical spacer height!) */
+.workpane[data-work="batch"] .btd-hairline {
+  position: relative;
+  height: 0;
+  z-index: 2;
+}
+.workpane[data-work="batch"] .btd-hairline::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -1px;
+  height: 2px;
+  background: hsl(var(--success));
+  opacity: 0.9;
+}
+.workpane[data-work="batch"] .btd-hairline.del::after {
+  background: hsl(var(--destructive));
+}
+.workpane[data-work="batch"] .btd-hairline.btd-target-outline::after {
+  height: 3px;
+  top: -1.5px;
+  background: hsl(var(--primary));
+}
+
+/* Center Ribbon Gutter + Floating ≫ / ≪ Arrows + Column Divider */
+.workpane[data-work="batch"] .btd-gutter {
+  position: relative;
+  width: var(--btd-gutter-w);
+  min-height: 0;
+  background: var(--surface-1);
+  border-left: 1px solid var(--surface-line-soft);
+  border-right: 1px solid var(--surface-line-soft);
+  overflow: hidden;
+}
+.workpane[data-work="batch"] svg.btd-ribbons {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+.workpane[data-work="batch"] svg.btd-ribbons path.btd-ribbon {
+  fill-opacity: 0.22;
+  stroke-width: 1;
+  stroke-opacity: 0.55;
+  pointer-events: auto;
+  cursor: pointer;
+  transition: fill-opacity 0.12s ease;
+}
+.workpane[data-work="batch"] svg.btd-ribbons path.btd-ribbon.replace {
+  fill: hsl(var(--primary));
+  stroke: hsl(var(--primary));
+}
+.workpane[data-work="batch"] svg.btd-ribbons path.btd-ribbon.insert {
+  fill: hsl(var(--success));
+  stroke: hsl(var(--success));
+}
+.workpane[data-work="batch"] svg.btd-ribbons path.btd-ribbon.delete {
+  fill: hsl(var(--destructive));
+  stroke: hsl(var(--destructive));
+}
+.workpane[data-work="batch"] svg.btd-ribbons path.btd-ribbon.ws-only {
+  fill: hsl(var(--warning));
+  stroke: hsl(var(--warning));
+}
+.workpane[data-work="batch"] svg.btd-ribbons path.btd-ribbon.active,
+.workpane[data-work="batch"] svg.btd-ribbons path.btd-ribbon:hover {
+  fill-opacity: 0.46;
+  stroke-opacity: 0.92;
+  stroke-width: 1.5;
+}
+.workpane[data-work="batch"] .btd-actions-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+}
+.workpane[data-work="batch"] .btd-arrow {
+  position: absolute;
+  pointer-events: auto;
+  width: 19px;
+  height: 18px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid var(--surface-line);
+  background: var(--surface-2);
+  color: var(--tool-ink);
+  font: 700 11px/16px var(--font-mono);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.workpane[data-work="batch"] .btd-arrow-r {
+  left: 2px;
+}
+.workpane[data-work="batch"] .btd-arrow-l {
+  right: 2px;
+}
+.workpane[data-work="batch"] .btd-arrow:disabled,
+.workpane[data-work="batch"] .btd-arrow.btd-arrow-disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.workpane[data-work="batch"] .btd-arrow:not(:disabled):hover,
+.workpane[data-work="batch"] .btd-arrow:not(:disabled):focus-visible {
+  border-color: hsl(var(--primary));
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground, 0 0% 100%));
+  outline: none;
+}
+.workpane[data-work="batch"] .btd-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 4px);
+  width: 8px;
+  z-index: 2;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.workpane[data-work="batch"] .btd-divider:hover::after,
+.workpane[data-work="batch"] .btd-divider.dragging::after,
+.workpane[data-work="batch"] .btd-divider:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  background: hsl(var(--primary) / 0.8);
+}
+
+/* Copy-safe whitespace markers & highlight granularity controls */
+.workpane[data-work="batch"] #bt-diff .diff-ws {
+  position: relative;
+  display: inline;
+}
+.workpane[data-work="batch"] #bt-diff.diff-show-ws .diff-ws::before,
+.workpane[data-work="batch"] #bt-diff .btd-row.btd-ws-only .btd-hl .diff-ws::before,
+.workpane[data-work="batch"] #bt-diff .btd-hl .diff-ws::before {
+  content: attr(data-ws);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: hsl(var(--muted-foreground) / 0.72);
+  text-align: center;
+  font-weight: 600;
+}
+.workpane[data-work="batch"] #bt-diff .btd-hl .diff-ws::before {
+  color: var(--tool-ink);
+}
+.workpane[data-work="batch"] #bt-diff[data-diff-hl="none"] .btd-row.mod,
+.workpane[data-work="batch"] #bt-diff[data-diff-hl="none"] .btd-row.add,
+.workpane[data-work="batch"] #bt-diff[data-diff-hl="none"] .btd-row.del,
+.workpane[data-work="batch"] #bt-diff[data-diff-hl="none"] .btd-row.btd-ws-only,
+.workpane[data-work="batch"] #bt-diff[data-diff-hl="none"] .btd-hl {
+  background: transparent !important;
+}
+.workpane[data-work="batch"] #bt-diff[data-diff-hl="line"] .btd-hl {
+  background: transparent;
+}
+
+/* ==========================================================================
    REQ-18: Calculator full-fill responsive proportions across all viewports
    ========================================================================== */
 .workpane[data-work="calc"].calcpane {

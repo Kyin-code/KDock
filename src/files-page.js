@@ -1903,7 +1903,8 @@ export function createFilesPage({
     const remotePane = mk("section", "fz-pane");
     remotePane.id = "fz-remote-pane";
     const remoteHead = mk("div", "fz-pane-head");
-    const remoteTag = bindLabel(mk("span", "fz-pane-tag"), "远端站点", "Remote");
+    remoteHead.dataset.helpTopic = "help-files-dir";
+    const remoteTag = bindLabel(mk("span", "fz-pane-tag help-label"), "远端站点", "Remote");
     remoteHead.append(remoteTag);
     for (const id of ["fl-up", "fl-dir", "fl-list", "fl-mkdir", "fl-del", "fl-reconnect"]) {
       if ($(id)) remoteHead.appendChild($(id));

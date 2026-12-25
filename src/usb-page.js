@@ -2,10 +2,73 @@
  * USB 诊断与抓包 / 网络抓包（懒加载模块 src/usb-page.js）：
  * 仅在首次切换到「监听」页时加载，移出首包预算。
  */
+if (typeof document !== "undefined" && document.head && !document.head.querySelector('link[data-kdock-style="usb-page"]')) {
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.setAttribute("data-kdock-style", "usb-page");
+  link.href = new URL("./styles/usb-page.css", import.meta.url).href;
+  document.head.appendChild(link);
+}
+
 export function captureInterface(value, devices) {
   const key = String(value ?? "").trim();
   if (!key || key.startsWith("-") || /[\x00-\x1f\x7f]/.test(key) || !devices.some(d => d?.device === key)) return null;
   return key;
+}
+
+export function usbPrimaryCategory(d, coms) {
+  if (d && d.problem) return "bad";
+  if (coms && coms.length) return "com";
+  const cls = String(d?.class || "").toLowerCase();
+  const service = String(d?.service || "").toLowerCase();
+  const name = String(d?.name || "").toLowerCase();
+  const inst = String(d?.instance || "").toLowerCase();
+  const all = name + " " + inst;
+  if (name.includes("j-link") || name.includes("st-link") || name.includes("cmsis-dap") || name.includes("debug probe")) return "debug";
+  if (all.includes("hub") || inst.includes("root_hub")) return "hub";
+  if (cls.includes("bluetooth") || name.includes("bluetooth")) return "bt";
+  if (cls.includes("usbstor") || name.includes("mass storage")) return "storage";
+  if (cls.includes("net") || name.includes("ethernet") || name.includes("wi-fi")) return "net";
+  if (cls.includes("audio")) return "audio";
+  if (cls.includes("image") || name.includes("camera")) return "cam";
+  if (cls.includes("hid") || name.includes("input device")) return "hid";
+  if (cls.includes("printer")) return "prn";
+  if (name.includes("host controller")) return "host";
+  if (service === "usbccgp" || name.includes("composite device")) return "composite";
+  return "other";
+}
+
+export function formatUsbBreadcrumbs(rawPath, emptyLabel = "未设置保存目录") {
+  const clean = String(rawPath || "").trim().replace(/[\\/]+$/, "");
+  if (!clean) return [{ text: emptyLabel, last: true }];
+  let parts = clean.split(/[\\/]+/).filter(Boolean);
+  if (!parts.length) return [{ text: clean, last: true }];
+  if (parts.length > 4) parts = ["…", ...parts.slice(-3)];
+  return parts.map((text, idx) => ({ text, last: idx === parts.length - 1 }));
+}
+
+function usbDirOfPath(p) {
+  const s = String(p || "").trim();
+  if (!s) return "";
+  const idx = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/"));
+  if (idx <= 0) return s;
+  if (idx === 2 && /^[a-zA-Z]:/.test(s)) return s.slice(0, 3);
+  return s.slice(0, idx);
+}
+
+function usbJoinPath(dir, name) {
+  const d = String(dir || "").trim();
+  if (!d) return name;
+  const sep = d.includes("\\") ? "\\" : "/";
+  return d.replace(/[\\/]+$/, "") + sep + name;
+}
+
+export function resolveUsbDefaultSavePath({ mode = "local", customPath = "", saveDir = "", fallbackDir = "" } = {}) {
+  const custom = String(customPath || "").trim();
+  if (custom) return custom;
+  const baseName = mode === "net" ? "net-capture.txt" : "usb-capture.txt";
+  const dir = String(saveDir || fallbackDir || "").trim();
+  return usbJoinPath(dir, baseName);
 }
 
 export function createUsbPage({
@@ -83,6 +146,283 @@ export function createUsbPage({
     } finally { usbBusy = false; }
   }
 
+  const pickUsb = (zh, enText) => (document.documentElement?.dataset?.lang === "en" ? enText : zh);
+  const USB_SAVE_DIR_KEY = "kdock_usb_save_dir";
+  const USB_SAVE_PATH_KEYS = {
+    local: "kdock_usb_save_path_local",
+    net: "kdock_usb_save_path_net",
+  };
+  let usbSaveDir = "";
+  const usbSavePaths = { local: "", net: "" };
+  try {
+    usbSaveDir = localStorage.getItem(USB_SAVE_DIR_KEY) || "";
+    usbSavePaths.local = localStorage.getItem(USB_SAVE_PATH_KEYS.local) || "";
+    usbSavePaths.net = localStorage.getItem(USB_SAVE_PATH_KEYS.net) || "";
+  } catch (_) {}
+
+  let usbAdminBarEl = null;
+  let usbAdminHintEl = null;
+  let usbSaveCrumbsEl = null;
+  let usbSaveDirBtn = null;
+  let usbSavePickBtn = null;
+  let usbPktCountEl = null;
+  let usbStatusNoteEl = null;
+
+  function normUsbMode(mode = monMode) {
+    return mode === "net" ? "net" : "local";
+  }
+
+  function getUsbSavePath(mode = monMode) {
+    return usbSavePaths[normUsbMode(mode)] || "";
+  }
+
+  function setUsbSavePath(mode, fullPath) {
+    const m = normUsbMode(mode);
+    const clean = String(fullPath || "").trim();
+    if (!clean) return;
+    usbSavePaths[m] = clean;
+    usbSaveDir = usbDirOfPath(clean);
+    try {
+      localStorage.setItem(USB_SAVE_PATH_KEYS[m], clean);
+      localStorage.setItem(USB_SAVE_DIR_KEY, usbSaveDir);
+    } catch (_) {}
+  }
+
+  function resolveUsbSaveDir(mode = monMode) {
+    const modePath = getUsbSavePath(mode);
+    if (modePath) return usbDirOfPath(modePath);
+    if (usbSaveDir) return usbSaveDir;
+    const globalOut = $("set-output-dir")?.value?.trim?.();
+    return globalOut || "";
+  }
+
+  function getUsbDefaultSavePath(mode = monMode) {
+    const m = normUsbMode(mode);
+    return resolveUsbDefaultSavePath({
+      mode: m,
+      customPath: getUsbSavePath(m),
+      saveDir: usbSaveDir,
+      fallbackDir: $("set-output-dir")?.value?.trim?.() || "",
+    });
+  }
+
+  function renderUsbSavePath() {
+    if (!usbSaveCrumbsEl) return;
+    const shown = getUsbSavePath(monMode) || resolveUsbSaveDir(monMode);
+    const crumbs = formatUsbBreadcrumbs(shown, pickUsb("未设置保存目录", "No save folder"));
+    usbSaveCrumbsEl.textContent = "";
+    crumbs.forEach((seg, idx) => {
+      if (idx > 0) {
+        const sep = document.createElement("span");
+        sep.className = "csep";
+        sep.textContent = "\u203a";
+        usbSaveCrumbsEl.appendChild(sep);
+      }
+      const sp = document.createElement("span");
+      sp.className = "crumb" + (seg.last ? " last" : "");
+      sp.textContent = seg.text;
+      usbSaveCrumbsEl.appendChild(sp);
+    });
+    if (usbSaveDirBtn) {
+      usbSaveDirBtn.title = (shown ? shown + "\n" : "") + pickUsb("打开抓包保存目录（未设置时点击选择路径）", "Open capture folder (click to choose path if unset)");
+    }
+    if (usbSavePickBtn) {
+      usbSavePickBtn.textContent = pickUsb("保存路径…", "Save path…");
+    }
+  }
+
+  function updateUsbPktCount() {
+    if (!usbPktCountEl) return;
+    if (monMode === "net") {
+      usbPktCountEl.textContent = pickUsb(
+        `${netRecords.length} 条记录`,
+        `${netRecords.length} packets`,
+      );
+    } else {
+      usbPktCountEl.textContent = pickUsb(
+        `${usbCapRecords.length} 条记录`,
+        `${usbCapRecords.length} records`,
+      );
+    }
+  }
+
+  function syncUsbAdminFooter() {
+    const isAdmin = Boolean(usbData && usbData.admin);
+    if (usbAdminHintEl) {
+      usbAdminHintEl.textContent = isAdmin
+        ? pickUsb("已获取管理员端口拓扑权限", "Admin port topology enabled")
+        : pickUsb("端口拓扑需管理员权限：点击右侧按钮读取", "Port topology requires admin rights");
+    }
+    if (usbAdminBarEl) {
+      usbAdminBarEl.hidden = false;
+    }
+  }
+
+  async function usbPickSavePath() {
+    if (typeof dlgSave !== "function") return;
+    const modeAtStart = normUsbMode(monMode);
+    const defaultPath = getUsbDefaultSavePath(modeAtStart);
+    const p = await dlgSave({
+      defaultPath,
+      filters: [{ name: T("文本"), extensions: ["txt"] }],
+    });
+    const path = typeof p === "string" ? p : (p && p.path);
+    if (!path) return;
+    setUsbSavePath(modeAtStart, path);
+    renderUsbSavePath();
+    toast(pickUsb("已设置抓包保存路径：", "Capture save path set: ") + path);
+  }
+
+  function mountUsbWorkbench() {
+    if (typeof document === "undefined" || typeof document.querySelector !== "function") return;
+    const work = document.querySelector('.workpane[data-work="usb"]');
+    const param = document.querySelector('.parampane[data-param="usb"]');
+    if (!work || work.dataset.usbMounted === "1") return;
+    work.dataset.usbMounted = "1";
+
+    // 1. Consolidate top bar: mode toggle + active capture controls + compact right options
+    const oldRows = [...work.querySelectorAll(":scope > .trow")];
+    const modeEl = $("mon-mode");
+    const localBar = $("usb-local-bar");
+    const netBar = $("net-bar");
+    const capState = $("usb-cap-state");
+    const capAction = $("usb-cap-action");
+    const netStateEl = $("net-state");
+    const netActionEl = $("net-action");
+    const netHintEl = $("net-hint");
+    const fullChk = $("usb-full-data")?.closest?.("label.chk");
+    const autoChk = $("usb-autoscroll")?.closest?.("label.chk");
+    const ctlChk = $("usb-ctl-only")?.closest?.("label.chk");
+    const clearBtn = $("usb-trace-clear");
+    const saveBtn = $("usb-trace-save");
+    const usbTrace = $("usb-trace");
+    const netTrace = $("net-trace");
+
+    const topbar = document.createElement("div");
+    topbar.className = "usb-topbar";
+    const modeGrp = document.createElement("div");
+    modeGrp.className = "usb-mode-group";
+    if (modeEl) modeGrp.appendChild(modeEl);
+    topbar.appendChild(modeGrp);
+
+    const sep1 = document.createElement("span");
+    sep1.className = "usb-topbar-sep";
+    topbar.appendChild(sep1);
+
+    if (localBar) {
+      localBar.classList.remove("trow");
+      localBar.classList.add("usb-mode-cluster");
+      if (ctlChk) localBar.appendChild(ctlChk);
+      topbar.appendChild(localBar);
+    }
+    if (netBar) {
+      netBar.classList.remove("trow");
+      netBar.classList.add("usb-mode-cluster");
+      topbar.appendChild(netBar);
+    }
+
+    const optsGrp = document.createElement("div");
+    optsGrp.className = "usb-opts-group";
+    if (fullChk) optsGrp.appendChild(fullChk);
+    if (autoChk) optsGrp.appendChild(autoChk);
+    if (clearBtn) optsGrp.appendChild(clearBtn);
+    if (saveBtn) optsGrp.appendChild(saveBtn);
+    topbar.appendChild(optsGrp);
+
+    // 2. Unified Capture Shell Card (Transfer-style save path header + traces + bottom status bar)
+    const card = document.createElement("div");
+    card.className = "usb-capture-card";
+
+    const outhead = document.createElement("div");
+    outhead.className = "outhead usb-outhead";
+    const dirBtn = document.createElement("button");
+    dirBtn.type = "button";
+    dirBtn.id = "usb-save-dir";
+    dirBtn.className = "outdir";
+    dirBtn.innerHTML = '<svg class="ofi" aria-hidden="true"><use href="#ni-files"></use></svg>';
+    const crumbs = document.createElement("span");
+    crumbs.className = "crumbs";
+    crumbs.id = "usb-save-crumbs";
+    dirBtn.appendChild(crumbs);
+    dirBtn.onclick = async () => {
+      const dir = resolveUsbSaveDir();
+      if (!dir) {
+        await usbPickSavePath();
+        return;
+      }
+      try { await invoke("open_folder", { path: dir }); }
+      catch (e) { toast(String(e)); }
+    };
+
+    const pickBtn = document.createElement("button");
+    pickBtn.type = "button";
+    pickBtn.id = "usb-save-dir-pick";
+    pickBtn.className = "btn tiny usb-save-pick";
+    pickBtn.onclick = () => { void usbPickSavePath(); };
+
+    const pktCount = document.createElement("span");
+    pktCount.id = "usb-pkt-count";
+    pktCount.className = "usb-pkt-count";
+
+    outhead.append(dirBtn, pickBtn, pktCount);
+    usbSaveDirBtn = dirBtn;
+    usbSaveCrumbsEl = crumbs;
+    usbSavePickBtn = pickBtn;
+    usbPktCountEl = pktCount;
+
+    // 3. Bottom status bar (moves capture status & elevation/env notices off top bar)
+    const statusBar = document.createElement("div");
+    statusBar.className = "usb-statusbar";
+    statusBar.id = "usb-statusbar";
+    if (capState) statusBar.appendChild(capState);
+    if (capAction) statusBar.appendChild(capAction);
+    if (netStateEl) statusBar.appendChild(netStateEl);
+    if (netActionEl) statusBar.appendChild(netActionEl);
+    if (netHintEl) statusBar.appendChild(netHintEl);
+    const note = document.createElement("span");
+    note.className = "usb-statusbar-note";
+    note.id = "usb-statusbar-note";
+    statusBar.appendChild(note);
+    usbStatusNoteEl = note;
+
+    card.appendChild(outhead);
+    if (usbTrace) card.appendChild(usbTrace);
+    if (netTrace) card.appendChild(netTrace);
+    card.appendChild(statusBar);
+
+    for (const r of oldRows) {
+      if (r !== localBar && r !== netBar) r.remove();
+    }
+    work.append(topbar, card);
+
+    // 4. Right Device Manager sidebar: move summary & admin-elevation notice into bottom footer
+    if (param) {
+      const sumEl = $("usb-sum");
+      const elevBtn = $("usb-elev2");
+      const footer = document.createElement("div");
+      footer.className = "usb-side-footer";
+      footer.id = "usb-side-footer";
+      if (sumEl) footer.appendChild(sumEl);
+      const adminBar = document.createElement("div");
+      adminBar.className = "usb-admin-bar";
+      const adminHint = document.createElement("p");
+      adminHint.className = "usb-admin-hint";
+      adminHint.id = "usb-admin-hint";
+      adminBar.appendChild(adminHint);
+      if (elevBtn) adminBar.appendChild(elevBtn);
+      footer.appendChild(adminBar);
+      usbAdminBarEl = adminBar;
+      usbAdminHintEl = adminHint;
+      const listEl = $("usb-list");
+      if (listEl) listEl.after(footer);
+      else param.appendChild(footer);
+    }
+
+    renderUsbSavePath();
+    syncUsbAdminFooter();
+    updateUsbPktCount();
+  }
+
   function usbRenderSummary() {
     if (!usbData) return;
     const devs = usbData.devices || [];
@@ -96,6 +436,7 @@ export function createUsbPage({
     const warns = (usbData.warnings || []).length;
     if (warns) text += " · " + T("警告 {n}").replace("{n}", warns);
     usbMsg(text);
+    syncUsbAdminFooter();
   }
 
   function usbKindTags(d, coms) {
@@ -170,11 +511,13 @@ export function createUsbPage({
         const row = document.createElement("div");
         const sel = usbSel && usbSel.kind === "com" && usbSel.key === sp.port;
         row.className = "usbrow usbcom" + (sel ? " sel" : "");
+        row.dataset.usbCat = "com";
         row.title = sp.product || sp.port;
         const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = sp.port;
         const id = document.createElement("span"); id.className = "id";
         id.textContent = sp.vid ? sp.vid + ":" + sp.pid : T("非 USB");
-        row.append(nm, id);
+        const tag = document.createElement("span"); tag.className = "tag com"; tag.textContent = "COM";
+        row.append(nm, id, tag);
         row.onclick = () => { usbSel = { kind: "com", key: sp.port }; usbRenderList(); };
         box.appendChild(row);
       }
@@ -189,6 +532,7 @@ export function createUsbPage({
           const key = (h.instance || "") + "#" + p.port;
           const row = document.createElement("div");
           row.className = "usbrow usbport" + (usbSel && usbSel.kind === "port" && usbSel.key === key ? " sel" : "");
+          row.dataset.usbCat = p.isHub ? "hub" : "other";
           row.title = T("端口 {n} · {s}").replace("{n}", p.port).replace("{s}", p.speed);
           const nm = document.createElement("span"); nm.className = "nm";
           nm.textContent = "Port " + p.port + (p.isHub ? " · " + T("Hub") : "");
@@ -199,10 +543,6 @@ export function createUsbPage({
           box.appendChild(row);
         }
       }
-    } else {
-      const d = document.createElement("p"); d.className = "hint";
-      d.textContent = T("端口拓扑要管理员权限：点上面的「以管理员读取端口」。");
-      box.appendChild(d);
     }
     const head2 = document.createElement("div");
     head2.className = "usbhub";
@@ -218,13 +558,14 @@ export function createUsbPage({
       const row = document.createElement("div");
       const sel = usbSel && usbSel.kind === "dev" && usbSel.key === d.instance;
       const bad = !!d.problem;
+      const coms = comMap.get((d.vid || "") + ":" + (d.pid || ""));
       row.className = "usbrow" + (sel ? " sel" : "") + (bad ? " problem" : "");
+      row.dataset.usbCat = usbPrimaryCategory(d, coms);
       row.title = d.instance;
       const nm = document.createElement("span"); nm.className = "nm"; nm.textContent = d.name || d.instance;
       const id = document.createElement("span"); id.className = "id";
       id.textContent = (d.vid || "----") + ":" + (d.pid || "----");
       row.append(nm, id);
-      const coms = comMap.get((d.vid || "") + ":" + (d.pid || ""));
       for (const tagInfo of usbKindTags(d, coms)) {
         const tag = document.createElement("span");
         tag.className = "tag " + tagInfo.cls;
@@ -385,6 +726,7 @@ export function createUsbPage({
     box.appendChild(frag);
     while (box.children.length > 2000) box.firstChild.remove();
     if ($("usb-autoscroll") && $("usb-autoscroll").checked) box.scrollTop = box.scrollHeight;
+    updateUsbPktCount();
   }
 
   function usbCapRedraw() {
@@ -550,12 +892,13 @@ export function createUsbPage({
     usbCapSeq = 0;
     const box = $("usb-trace");
     if (box) box.textContent = "";
+    updateUsbPktCount();
   }
 
   async function usbCapSave() {
     if (!usbCapRecords.length) return toast(T("还没有数据"));
     const p = await dlgSave({
-      defaultPath: "usb-capture.txt",
+      defaultPath: getUsbDefaultSavePath("local"),
       filters: [{ name: T("文本"), extensions: ["txt"] }],
     });
     const path = typeof p === "string" ? p : (p && p.path);
@@ -576,6 +919,8 @@ export function createUsbPage({
     }
     try {
       await invoke("file_write_text", { path, content: out });
+      setUsbSavePath("local", path);
+      renderUsbSavePath();
       toast(T("已保存：") + path);
     } catch (e) { toast(String(e)); }
   }
@@ -654,6 +999,7 @@ export function createUsbPage({
     box.appendChild(netRow(r));
     while (box.children.length > NET_MAX) box.firstChild.remove();
     if ($("usb-autoscroll") && $("usb-autoscroll").checked) box.scrollTop = box.scrollHeight;
+    updateUsbPktCount();
   }
 
   function netClear() {
@@ -662,11 +1008,15 @@ export function createUsbPage({
     netPanel();
     const box = $("net-trace");
     if (box) box.textContent = "";
+    updateUsbPktCount();
   }
 
   function netSave() {
     if (!netRecords.length) return toast(T("还没有数据"));
-    dlgSave({ defaultPath: "net-capture.txt", filters: [{ name: T("文本"), extensions: ["txt"] }] }).then(async (p) => {
+    dlgSave({
+      defaultPath: getUsbDefaultSavePath("net"),
+      filters: [{ name: T("文本"), extensions: ["txt"] }],
+    }).then(async (p) => {
       const path = typeof p === "string" ? p : (p && p.path);
       if (!path) return;
       let out = "KDock network capture — " + new Date().toLocaleString() + "\n";
@@ -677,6 +1027,8 @@ export function createUsbPage({
       }
       try {
         await invoke("file_write_text", { path, content: out });
+        setUsbSavePath("net", path);
+        renderUsbSavePath();
         toast(T("已保存：") + path);
       } catch (e) { toast(String(e)); }
     });
@@ -783,10 +1135,22 @@ export function createUsbPage({
     if ($("net-bar")) $("net-bar").hidden = monMode !== "net";
     if ($("usb-trace")) $("usb-trace").hidden = monMode !== "local";
     if ($("net-trace")) $("net-trace").hidden = monMode !== "net";
+    if ($("usb-cap-state")) $("usb-cap-state").hidden = monMode !== "local";
+    if ($("usb-cap-action") && monMode !== "local") $("usb-cap-action").hidden = true;
+    if ($("net-state")) $("net-state").hidden = monMode !== "net";
+    if ($("net-action") && monMode !== "net") $("net-action").hidden = true;
+    if ($("net-hint")) $("net-hint").hidden = monMode !== "net";
     network.hidden = monMode !== "net";
     if (pane) for (const child of pane.children) {
       if (child !== network) child.hidden = monMode === "net";
     }
+    if (usbStatusNoteEl) {
+      usbStatusNoteEl.textContent = monMode === "net"
+        ? pickUsb("网络抓包（tshark）", "Network capture (tshark)")
+        : pickUsb("本机 USB 抓包（USBPcap）", "Local USB capture (USBPcap)");
+    }
+    updateUsbPktCount();
+    renderUsbSavePath();
     if (monMode === "net") netPanel();
     if (monMode === "net" && !netInit) { netInit = true; netInfo(); }
   }
@@ -834,12 +1198,24 @@ export function createUsbPage({
       else if (e.deltaY > 0 && !chk.checked && el.scrollTop + el.clientHeight >= el.scrollHeight - 40) chk.checked = true;
     }, { passive: true });
   }
+  mountUsbWorkbench();
   monSetMode("local");
 
   return {
-    onShow: usbOnShow,
+    onShow() {
+      renderUsbSavePath();
+      usbOnShow();
+    },
     onLangChange() {
       if (usbData) usbRenderAll();
+      renderUsbSavePath();
+      syncUsbAdminFooter();
+      updateUsbPktCount();
+      if (usbStatusNoteEl) {
+        usbStatusNoteEl.textContent = monMode === "net"
+          ? pickUsb("网络抓包（tshark）", "Network capture (tshark)")
+          : pickUsb("本机 USB 抓包（USBPcap）", "Local USB capture (USBPcap)");
+      }
       netPanel();
     },
     renderAll: usbRenderAll,
