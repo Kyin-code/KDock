@@ -25,7 +25,14 @@ test("invalid video inputs and derived timing never yield a supported interface"
   }
 });
 import { batchSearch, nextBatchHit } from "../src/search-modes.js";
-import { batchDiagnostics, formatBatchJson, calcEval, createBatchLinkMonitor, dcParse, formatToolJson, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
+import { batchDiagnostics, formatBatchJson, formatBatchStatus, calcEval, createBatchLinkMonitor, dcParse, formatToolJson, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
+import {
+  computeLogicCanvasMetrics,
+  logicMinSpan,
+  logicTotalDuration,
+  sampleColumnEnvelope,
+  searchLogicMatches,
+} from "../src/logic-analyzer.js";
 
 function fixture() {
   const target = { slotId: 7, connected: true, epoch: 10, mode: "text", lineEnding: "crlf" };
@@ -517,4 +524,112 @@ test("batch matches, replacements and F3 use the same Unicode offsets and scope"
   assert.equal(batchSearch({text:"FOO\n  bar",query:"foo bar",fuzzy:true,replacement:"x"}).output,"x");
   assert.equal(batchSearch({text:"a123b",query:"(\\d)",scope:"sel",start:2,end:4,regex:true,replacement:"[$1]"}).output,"a1[2][3]b");
   assert.equal(batchSearch({text:"a".repeat(10010),query:"a",replacement:"b"}).error,"limit");
+});
+
+test("batch status adapts fields cleanly across narrow, medium, and wide columns", () => {
+  const base = { row: 3, col: 7, sel: 4, chars: 120, bytes: 148, lines: 12, eol: "CRLF", lang: "zh" };
+  const narrow = formatBatchStatus({ ...base, width: 240 });
+  const medium = formatBatchStatus({ ...base, width: 360 });
+  const wide = formatBatchStatus({ ...base, width: 560 });
+  assert.match(narrow, /行 3, 列 7/);
+  assert.match(narrow, /12 行/);
+  assert.doesNotMatch(narrow, /UTF-8|字节/);
+  assert.match(medium, /120 字符/);
+  assert.doesNotMatch(medium, /UTF-8|字节/);
+  assert.match(wide, /148 字节/);
+  assert.match(wide, /UTF-8/);
+  assert.match(wide, /CRLF/);
+  const enWide = formatBatchStatus({ ...base, width: 560, lang: "en" });
+  assert.match(enWide, /Ln 3, Col 7/);
+  assert.match(enWide, /120 chars/);
+  assert.match(enWide, /148 B/);
+});
+
+test("logic search handles any-channel (-1), exact boundaries, /g /y regex, mixed quota, empty results, and last sample", () => {
+  const rate = 1000;
+  // CH0 has rising edges at i=1 (1ms) and i=3 (3ms); CH1 has rising edge at i=2 (2ms) and i=4 (4ms)
+  const ch0 = { name: "CH0", bits: new Uint8Array([0, 1, 0, 1, 0, 0]), on: true };
+  const ch1 = { name: "CH1", bits: new Uint8Array([0, 0, 1, 0, 1, 0]), on: true };
+  const chans = [ch0, ch1];
+
+  // 1. channel === -1 scans ALL channels
+  const allRise = searchLogicMatches({ chans, rate, n: 6, channel: -1, edge: "rising" });
+  assert.deepEqual(
+    allRise.map((h) => [h.kind, Math.round(h.t0 * rate)]),
+    [["CH0", 1], ["CH1", 2], ["CH0", 3], ["CH1", 4]],
+  );
+
+  // 2. Exact sample timestamp interval: edge AT tMin=1ms (i=1) is caught via prev bit[0], and i=3 (3ms > 2.5ms) is excluded
+  const bounded = searchLogicMatches({ chans, rate, n: 6, channel: 0, edge: "rising", tMin: 0.001, tMax: 0.0025 });
+  assert.deepEqual(bounded.map((h) => Math.round(h.t0 * rate)), [1]);
+  const boundedPat = searchLogicMatches({ chans, rate, n: 6, pattern: "0=1", tMin: 0.001, tMax: 0.0025 });
+  assert.equal(boundedPat.length, 1);
+  assert.equal(Math.round(boundedPat[0].t0 * rate), 1);
+  assert.equal(Math.round(boundedPat[0].t1 * rate), 2);
+
+  // 3. /g and /y sticky regex reset lastIndex cleanly (never skip alternating hits)
+  const dec = [{ kind: "uart", ch: 0, on: true }];
+  const fakeItems = [
+    { i0: 0, i1: 1, text: "0x50 A" },
+    { i0: 2, i1: 3, text: "0x50 B" },
+    { i0: 4, i1: 5, text: "0x50 C" },
+  ];
+  const gHits = searchLogicMatches({ chans, dec, rate, n: 6, decodeFn: () => fakeItems, query: "/0x50/g" });
+  assert.equal(gHits.length, 3);
+  const yHits = searchLogicMatches({ chans, dec, rate, n: 6, decodeFn: () => fakeItems, query: "/^UART/y" });
+  assert.equal(yHits.length, 3);
+
+  // 4. Mixed search (decode + edge + pattern) with tight limit prevents starvation before sorting
+  const denseN = 200;
+  const dense0 = new Uint8Array(denseN);
+  const dense1 = new Uint8Array(denseN);
+  for (let i = 0; i < denseN; i++) {
+    dense0[i] = i & 1;
+    dense1[i] = (i % 4) < 2 ? 1 : 0;
+  }
+  const manyDec = Array.from({ length: 50 }, (_, k) => ({ i0: k * 2, i1: k * 2 + 1, text: `PKT_${k}` }));
+  const mixed = searchLogicMatches({
+    chans: [{ name: "CH0", bits: dense0, on: true }, { name: "CH1", bits: dense1, on: true }],
+    dec,
+    rate,
+    n: denseN,
+    decodeFn: () => manyDec,
+    query: "PKT_",
+    channel: -1,
+    edge: "rising",
+    pattern: "0=1,1=1",
+    limit: 9,
+  });
+  assert.equal(mixed.length, 9);
+  const sources = new Set(mixed.map((h) => h.source));
+  assert.ok(sources.has("decode") && sources.has("edge") && sources.has("pattern"), `mixed search starved a source: ${[...sources]}`);
+  for (let i = 1; i < mixed.length; i++) {
+    assert.ok(mixed[i].t0 >= mixed[i - 1].t0, "mixed hits must remain sorted by t0");
+  }
+
+  // 5. Empty result returns []
+  const none = searchLogicMatches({ chans, dec, rate, n: 6, decodeFn: () => fakeItems, query: "NO_MATCH_XYZ" });
+  assert.deepEqual(none, []);
+
+  // 6. Full duration = n / rate (preserves last sample '1' in 1 kHz [0,0,0,1]) and short-buffer minSpan <= total
+  assert.equal(logicTotalDuration(4, 1000), 0.004);
+  assert.equal(logicMinSpan(4, 1000), 0.004);
+  assert.equal(logicTotalDuration(2, 1000), 0.002);
+  assert.equal(logicMinSpan(2, 1000), 0.002);
+  assert.equal(sampleColumnEnvelope({ bits: new Uint8Array([0, 0, 0, 1]) }, 3, 3, 4).label, "1");
+
+  // 7. Dual-canvas total pixel cap strictly enforces bw * bh <= 12_000_000 and exact scale consistency
+  for (const [w, h, dpr] of [
+    [4000, 3000, 4],
+    [7680, 32768, 1],
+    [3840, 2160, 2],
+  ]) {
+    const m = computeLogicCanvasMetrics(w, h, dpr);
+    assert.ok(m.bw >= 1 && m.bw <= 8192, `${w}x${h}@${dpr} bw=${m.bw}`);
+    assert.ok(m.bh >= 1 && m.bh <= 8192, `${w}x${h}@${dpr} bh=${m.bh}`);
+    assert.ok(m.bw * m.bh <= 12_000_000, `${w}x${h}@${dpr} pixels=${m.bw * m.bh} exceeded 12M`);
+    assert.ok(m.scaleX > 0 && m.scaleY > 0);
+    assert.ok(Math.abs(m.scaleX - m.bw / w) <= 1e-12, `${w}x${h}@${dpr} scaleX mismatch`);
+    assert.ok(Math.abs(m.scaleY - m.bh / h) <= 1e-12, `${w}x${h}@${dpr} scaleY mismatch`);
+  }
 });

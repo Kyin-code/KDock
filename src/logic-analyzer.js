@@ -26,14 +26,28 @@ import {
   formatBinBytes,
 } from "./logic-io.js";
 
+if (typeof document !== "undefined" && document.head) {
+  void import("./styles/logic-analyzer.css").then(() => {
+    if (laBound) requestAnimationFrame(() => renderAll());
+  });
+}
+
 const $id = (id) => document.getElementById(id);
-const T = (s) => (window.kdockT ? window.kdockT(s) : s);
+const T = (s) => (typeof window !== "undefined" && window.kdockT ? window.kdockT(s) : s);
+const laIsEn = () =>
+  (typeof document !== "undefined" && document.documentElement?.dataset?.lang === "en") ||
+  (typeof window !== "undefined" && window.kdockLang === "en");
+const pick = (zh, enText) => (laIsEn() ? enText : zh);
 const el = (tag, cls, text) => {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
   if (text != null) n.textContent = text;
   return n;
 };
+
+const LA_MAX_CANVAS_DIM = 8192;
+const LA_MAX_CANVAS_PIXELS = 12_000_000;
+const decIds = new WeakMap();
 
 /** 全局状态：数据 + 视图 + 光标 + 解码器 */
 const LA = {
@@ -47,14 +61,80 @@ const LA = {
   activeMark: -1,
   rowScale: 1,                // 纵向倍率：波形太密时放大行高
   hover: null,                // 鼠标位置（秒）
+  hoverX: null,               // 鼠标相对波形区 X 像素（用于列级抗混叠采样）
   hoverDec: null,             // 鼠标下的解码项
   decHits: [],                // 解码项命中区（随每次重绘更新）
   dec: [],                    // 解码器 [{ kind, opts... }]
+  decSeq: 0,                  // 解码器实例 ID 递增计数
+  decOpenIds: new Set(),      // 已展开的解码器配置实例 ID
+  resOpenIds: new Set(),      // 已展开的解码结果协议实例 ID
+  decResultsKey: "",          // 底部解码结果快照键（避免无变化重建 DOM）
   sel: 0,                     // 当前通道（测量用）
   drag: null,
   dataVer: 0,                 // 数据版本号（用于解码缓存失效）
   decCache: new Map(),        // `${dataVer}|${rate}|${JSON.stringify(d)}` -> items[]
+  foldDecTracks: false,       // 波形区协议解码轨道折叠状态
+  dockOpen: false,            // 底部标签页抽屉（默认收起保持低密度）
+  dockTab: "decoders",        // 当前激活的底部标签页
+  searchHits: [],             // 多重搜索结果
+  searchIdx: -1,              // 当前定位到的搜索结果索引
+  stageW: 0,
+  stageH: 0,
+  stageAxis: 28,
+  stageRowH: 28,
+  stageDpr: 1,
+  stageScaleX: 1,
+  stageScaleY: 1,
+  curBadgeKey: "",
+  paletteKey: "",
+  palette: null,
 };
+
+function getDecId(d) {
+  if (!d || typeof d !== "object") return "";
+  let id = decIds.get(d);
+  if (!id) {
+    id = "dec-" + (++LA.decSeq);
+    decIds.set(d, id);
+  }
+  return id;
+}
+
+function pruneDecFoldSets() {
+  const active = new Set(LA.dec.map((d) => getDecId(d)));
+  for (const id of [...LA.decOpenIds]) if (!active.has(id)) LA.decOpenIds.delete(id);
+  for (const id of [...LA.resOpenIds]) if (!active.has(id)) LA.resOpenIds.delete(id);
+}
+
+export function logicTotalDuration(n, rate) {
+  const count = Number(n) || 0;
+  const hz = Number(rate) || 0;
+  return count > 0 && hz > 0 ? count / hz : 1e-3;
+}
+
+export function logicMinSpan(n, rate) {
+  const total = logicTotalDuration(n, rate);
+  const hz = Number(rate) || 0;
+  if (!(hz > 0) || !(Number(n) > 0)) return total;
+  return Math.min(total, 4 / hz);
+}
+
+export function computeLogicCanvasMetrics(W, H, requestedDpr = 1) {
+  const cssW = Math.max(1, Math.round(Number(W) || 1));
+  const cssH = Math.max(1, Math.round(Number(H) || 1));
+  let scale = Math.max(1, Math.min(4, Number(requestedDpr) || 1));
+  if (cssW * scale > LA_MAX_CANVAS_DIM) scale = Math.min(scale, LA_MAX_CANVAS_DIM / cssW);
+  if (cssH * scale > LA_MAX_CANVAS_DIM) scale = Math.min(scale, LA_MAX_CANVAS_DIM / cssH);
+  const maxScaleByArea = Math.sqrt(LA_MAX_CANVAS_PIXELS / (cssW * cssH));
+  if (scale > maxScaleByArea) scale = maxScaleByArea;
+  let bw = Math.max(1, Math.min(LA_MAX_CANVAS_DIM, Math.floor(cssW * scale)));
+  let bh = Math.max(1, Math.min(LA_MAX_CANVAS_DIM, Math.floor(cssH * scale)));
+  if (bw * bh > LA_MAX_CANVAS_PIXELS) {
+    if (bw >= bh) bw = Math.max(1, Math.floor(LA_MAX_CANVAS_PIXELS / bh));
+    else bh = Math.max(1, Math.floor(LA_MAX_CANVAS_PIXELS / bw));
+  }
+  return { bw, bh, scaleX: bw / cssW, scaleY: bh / cssH };
+}
 const COLORS = ["#4ea1ff", "#ffd166", "#7ee787", "#ff8fa3", "#c792ea", "#7fd1e0", "#f5a97f", "#c9d1d9",
   "#9ad6ff", "#e5c07b", "#98c379", "#e06c75", "#c678dd", "#56b6c2", "#d19a66", "#abb2bf"];
 const COLORS_LIGHT = ["#1d6ce0", "#c27803", "#1e8e3e", "#d6336c", "#7c3aed", "#0284c7", "#c2410c", "#475569",
@@ -96,18 +176,278 @@ function setChans(list, rate, src) {
   LA.marks = [];
   LA.activeMark = -1;
   LA.hover = null;
+  LA.hoverX = null;
+  LA.searchHits = [];
+  LA.searchIdx = -1;
   LA.renderKey = "";
+  LA.curBadgeKey = "";
+  LA.decResultsKey = "";
+  pruneDecFoldSets();
   autoView();
   renderAll();
+  renderSearchResults();
 }
 
 const at = (ch, i) => (i >= 0 && i < LA.n ? (ch.bits[i] ? 1 : 0) : 0);
 /** 时间（秒）→ 采样下标 */
 const t2i = (t) => Math.round(t * LA.rate);
 
-/** 适应窗口：整段数据铺满 */
+/**
+ * 列级 min/max/边沿包络抗混叠采样（#41 根治高密缩放与 PWM 悬停 0/1 随机跳变）。
+ * 当一个像素列跨多个采样且包含高低跳变时，返回确定性的 "0/1" 电平包络而非单点混叠采样。
+ */
+export function sampleColumnEnvelope(ch, i0, i1, n = ch?.bits?.length || 0, opts = {}) {
+  if (!ch || !ch.bits || n <= 0) return { lo: null, hi: null, transitions: 0, label: "—" };
+  const a = Math.max(0, Math.min(n - 1, Math.floor(i0)));
+  const b = Math.max(a, Math.min(n - 1, Math.floor(i1)));
+  let prev = ch.bits[a] ? 1 : 0;
+  let lo = prev;
+  let hi = prev;
+  let transitions = 0;
+  const stopOnToggle = Boolean(opts && opts.stopOnToggle);
+  for (let i = a + 1; i <= b; i++) {
+    const v = ch.bits[i] ? 1 : 0;
+    if (v < lo) lo = v;
+    if (v > hi) hi = v;
+    if (v !== prev) {
+      transitions += 1;
+      prev = v;
+      if (stopOnToggle && lo === 0 && hi === 1) break;
+    }
+  }
+  return { lo, hi, transitions, label: lo === hi ? String(lo) : "0/1" };
+}
+
+function fairSelectByQuota(buckets, limit) {
+  const cap = Math.max(0, Math.floor(Number(limit) || 0));
+  if (!cap) return [];
+  const active = buckets.filter((b) => Array.isArray(b) && b.length > 0);
+  if (!active.length) return [];
+  if (active.length === 1) return active[0].slice(0, cap);
+  const quotas = new Array(active.length).fill(0);
+  let remaining = cap;
+  let open = active.map((_, i) => i);
+  while (remaining > 0 && open.length > 0) {
+    const share = Math.max(1, Math.floor(remaining / open.length));
+    const nextOpen = [];
+    for (const idx of open) {
+      if (remaining <= 0) break;
+      const avail = active[idx].length - quotas[idx];
+      const take = Math.min(avail, share, remaining);
+      quotas[idx] += take;
+      remaining -= take;
+      if (quotas[idx] < active[idx].length) nextOpen.push(idx);
+    }
+    open = nextOpen;
+  }
+  const out = [];
+  for (let i = 0; i < active.length; i++) {
+    if (quotas[i] > 0) out.push(...active[i].slice(0, quotas[i]));
+  }
+  return out;
+}
+
+/**
+ * 多重搜索与快速定位（REQ-14）：支持协议解码关键字/正则、协议筛选、通道边沿/电平、
+ * 多通道位模式（如 0=1,1=0 或 CH0=1,CH1=0）以及时间范围组合检索。
+ */
+export function searchLogicMatches({
+  chans = [],
+  dec = [],
+  rate = 1e6,
+  n = 0,
+  decodeFn = null,
+  query = "",
+  proto = "",
+  channel = -1,
+  edge = "",
+  pattern = "",
+  tMin = null,
+  tMax = null,
+  limit = 400,
+} = {}) {
+  const cap = Math.max(0, Math.floor(Number(limit) || 0));
+  if (!n || !rate || !cap) return [];
+  const totalT = logicTotalDuration(n, rate);
+  const minT = tMin != null && Number.isFinite(tMin) ? Math.max(0, tMin) : 0;
+  const maxT = tMax != null && Number.isFinite(tMax) ? Math.min(totalT, tMax) : totalT;
+  if (maxT < minT) return [];
+  const iFirst = Math.max(0, Math.ceil(minT * rate - 1e-9));
+  const iLast = Math.min(n - 1, Math.floor(maxT * rate + 1e-9));
+
+  const qRaw = String(query || "").trim();
+  let qRe = null;
+  const qLow = qRaw.toLowerCase();
+  if (qRaw.startsWith("/") && qRaw.lastIndexOf("/") > 0) {
+    const last = qRaw.lastIndexOf("/");
+    try {
+      qRe = new RegExp(qRaw.slice(1, last), qRaw.slice(last + 1) || "i");
+    } catch (_) {
+      qRe = null;
+    }
+  }
+  const matchText = (s) => {
+    if (!qRaw) return true;
+    const str = String(s == null ? "" : s);
+    if (qRe) {
+      qRe.lastIndex = 0;
+      return qRe.test(str);
+    }
+    return str.toLowerCase().includes(qLow);
+  };
+
+  const edgeKind = String(edge || "").trim();
+  const patRaw = String(pattern || "").trim();
+  const wantDec = Boolean(qRaw || proto || (!edgeKind && !patRaw));
+
+  // 1. 协议解码内容检索（按解码器独立桶分额限流，防单协议饿死其他协议或边沿/模式）
+  let decHits = [];
+  if (wantDec && typeof decodeFn === "function") {
+    const decBuckets = [];
+    for (const d of dec) {
+      if (d.on === false) continue;
+      if (proto && d.kind !== proto) continue;
+      const spec = DECODERS[d.kind];
+      const name = spec ? T(spec.name) : String(d.kind);
+      const items = decodeFn(d) || [];
+      const bucket = [];
+      for (const it of items) {
+        const t0 = it.i0 / rate;
+        const t1 = Math.max(t0, it.i1 / rate);
+        if (t1 < minT - 1e-12 || t0 > maxT + 1e-12) continue;
+        const hay = `${name} ${d.kind} ${it.text}`;
+        if (!matchText(hay)) continue;
+        bucket.push({
+          kind: name,
+          detail: String(it.text),
+          t0,
+          t1,
+          chIdx: typeof d.ch === "number" ? d.ch : -1,
+          source: "decode",
+        });
+        if (bucket.length >= cap) break;
+      }
+      if (bucket.length) {
+        bucket.sort((a, b) => a.t0 - b.t0);
+        decBuckets.push(bucket);
+      }
+    }
+    decHits = fairSelectByQuota(decBuckets, cap);
+    decHits.sort((a, b) => a.t0 - b.t0);
+  }
+
+  // 2. 通道边沿检索（channel === -1 遍历全部通道，精确按 [iFirst, iLast] 并读取前一位避免漏起点边沿或误收越界末点）
+  let edgeHits = [];
+  if (edgeKind && iFirst <= iLast) {
+    const chNum = channel === "" || channel == null ? -1 : Number(channel);
+    const targets = [];
+    if (Number.isInteger(chNum) && chNum >= 0) {
+      if (chans[chNum]?.bits) targets.push(chNum);
+    } else if (Number.isNaN(chNum) || chNum < 0) {
+      for (let idx = 0; idx < chans.length; idx++) {
+        if (chans[idx]?.bits) targets.push(idx);
+      }
+    }
+    const edgeStart = Math.max(1, iFirst);
+    if (edgeStart <= iLast && targets.length) {
+      const chBuckets = [];
+      for (const chIdx of targets) {
+        const ch = chans[chIdx];
+        const chLen = Math.min(n, ch.bits.length);
+        const lastIdx = Math.min(iLast, chLen - 1);
+        if (edgeStart > lastIdx) continue;
+        const bucket = [];
+        let prev = ch.bits[edgeStart - 1] ? 1 : 0;
+        for (let i = edgeStart; i <= lastIdx && bucket.length < cap; i++) {
+          const v = ch.bits[i] ? 1 : 0;
+          if (v === prev) continue;
+          const isRise = prev === 0 && v === 1;
+          const isFall = prev === 1 && v === 0;
+          if (
+            edgeKind === "any" ||
+            (edgeKind === "rising" && isRise) ||
+            (edgeKind === "falling" && isFall)
+          ) {
+            const t = i / rate;
+            bucket.push({
+              kind: ch.name,
+              detail: isRise ? pick("上升沿 ↑", "Rising ↑") : pick("下降沿 ↓", "Falling ↓"),
+              t0: t,
+              t1: Math.min(totalT, (i + 1) / rate),
+              chIdx,
+              source: "edge",
+            });
+          }
+          prev = v;
+        }
+        if (bucket.length) chBuckets.push(bucket);
+      }
+      edgeHits = fairSelectByQuota(chBuckets, cap);
+      edgeHits.sort((a, b) => a.t0 - b.t0);
+    }
+  }
+
+  // 3. 多通道位模式检索（如 "0=1,1=0" 或 "CH0=1,CH1=0"，严格限定在精确样本区间 [iFirst, iLast]）
+  const patHits = [];
+  if (patRaw && iFirst <= iLast) {
+    const conds = [];
+    for (const part of patRaw.split(/[\s,;]+/).filter(Boolean)) {
+      const m = part.match(/^(?:CH)?(\d+)\s*=\s*([01])$/i);
+      if (!m) continue;
+      const idx = Number(m[1]);
+      if (idx >= 0 && idx < chans.length && chans[idx]?.bits) conds.push([idx, Number(m[2])]);
+    }
+    if (conds.length) {
+      let maxLen = n;
+      for (const [idx] of conds) maxLen = Math.min(maxLen, chans[idx].bits.length);
+      const lastIdx = Math.min(iLast, maxLen - 1);
+      let inMatch = false;
+      let matchStart = -1;
+      for (let i = iFirst; i <= lastIdx && patHits.length < cap; i++) {
+        let ok = true;
+        for (let c = 0; c < conds.length; c++) {
+          if ((chans[conds[c][0]].bits[i] ? 1 : 0) !== conds[c][1]) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok && !inMatch) {
+          inMatch = true;
+          matchStart = i;
+        } else if (!ok && inMatch) {
+          patHits.push({
+            kind: pick("模式", "Pattern"),
+            detail: patRaw,
+            t0: matchStart / rate,
+            t1: Math.min(totalT, Math.max(matchStart + 1, i) / rate),
+            chIdx: conds[0][0],
+            source: "pattern",
+          });
+          inMatch = false;
+        }
+      }
+      if (inMatch && patHits.length < cap) {
+        patHits.push({
+          kind: pick("模式", "Pattern"),
+          detail: patRaw,
+          t0: matchStart / rate,
+          t1: Math.min(totalT, (lastIdx + 1) / rate),
+          chIdx: conds[0][0],
+          source: "pattern",
+        });
+      }
+    }
+  }
+
+  // 按活跃来源公平分额合并后再统一按时间排序，防止任一高频来源在排序前饿死其他来源
+  const merged = fairSelectByQuota([decHits, edgeHits, patHits], cap);
+  merged.sort((a, b) => a.t0 - b.t0);
+  return merged;
+}
+
+/** 适应窗口：整段数据铺满（总时长统一 n / rate，保证末位样本完整可见） */
 function fitView() {
-  LA.view.span = LA.n > 1 ? (LA.n - 1) / LA.rate : 1e-3;
+  LA.view.span = logicTotalDuration(LA.n, LA.rate);
   LA.view.t0 = 0;
 }
 
@@ -115,9 +455,10 @@ function fitView() {
  *  想看整段再用「适应窗口」。整段直接铺满时每像素上百次跳变，再高的分辨率
  *  也只能显示成一条实心带。 */
 function autoView() {
-  const total = LA.n > 1 ? (LA.n - 1) / LA.rate : 1e-3;
+  const total = logicTotalDuration(LA.n, LA.rate);
+  const minSpan = logicMinSpan(LA.n, LA.rate);
   const readable = 20000 / Math.max(1, LA.rate);
-  LA.view.span = Math.min(total, Math.max(1e-3, readable));
+  LA.view.span = Math.min(total, Math.max(minSpan, Math.max(1e-3, readable)));
   LA.view.t0 = 0;
 }
 
@@ -609,7 +950,7 @@ function measure(chIdx, i0, i1) {
  *  返回值里 on/vis 都是"当前显示的那些"，测量/读数用它。 */
 function rowsOut() {
   const vis = LA.chans.filter((c) => c.on);
-  const dec = LA.dec.filter((d) => d.on !== false);
+  const dec = LA.foldDecTracks ? [] : LA.dec.filter((d) => d.on !== false);
   return { vis, on: vis, dec, rows: LA.chans.length + dec.length };
 }
 
@@ -632,9 +973,79 @@ function fmtT(t, span) {
   return trim0(v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(3)) + " " + u[0];
 }
 
-function renderAll() { renderWave(); renderLabels(); renderReadout(); renderDecList(); }
+function renderViewport() { renderWave(); renderLabels(); }
+function renderAll() { renderWave(); renderLabels(); renderReadout(); renderDecList(); refreshSearchFilters(); }
 
 function cv() { return $id("la-canvas"); }
+
+function ensureWaveCanvas() {
+  let wave = $id("la-wave-canvas");
+  if (wave) return wave;
+  const stage = ensureLaStage() || $id("la-wrap");
+  if (!stage) return null;
+  wave = document.createElement("canvas");
+  wave.id = "la-wave-canvas";
+  wave.className = "lawave-canvas";
+  wave.setAttribute("aria-hidden", "true");
+  wave.dataset.draws = "0";
+  stage.insertBefore(wave, stage.firstChild);
+  return wave;
+}
+
+function resolveLaColor(cssExpr, fallback) {
+  try {
+    const probe = document.createElement("span");
+    probe.style.color = cssExpr;
+    probe.style.position = "fixed";
+    probe.style.visibility = "hidden";
+    probe.style.pointerEvents = "none";
+    document.body.appendChild(probe);
+    const val = getComputedStyle(probe).color;
+    probe.remove();
+    return val || fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function getLaPalette(isLight) {
+  const pKey = [
+    isLight ? "L" : "D",
+    document.documentElement.dataset.scheme || "",
+    document.documentElement.dataset.preset || "",
+    document.documentElement.dataset.theme || "",
+  ].join("|");
+  if (LA.paletteKey === pKey && LA.palette) return LA.palette;
+  LA.palette = {
+    fg: resolveLaColor("hsl(var(--foreground))", isLight ? "#18212f" : "#e5ebf5"),
+    muted: resolveLaColor("hsl(var(--muted-foreground))", isLight ? "#526075" : "#94a3b8"),
+    line: resolveLaColor("var(--surface-line)", isLight ? "rgba(15,23,42,0.16)" : "rgba(255,255,255,0.14)"),
+    primary: resolveLaColor("hsl(var(--primary))", "#4ea1ff"),
+  };
+  LA.paletteKey = pKey;
+  return LA.palette;
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function currentLaDpr() {
+  const baseDpr = typeof window !== "undefined" ? (window.devicePixelRatio || 1) : 1;
+  const uiScale = typeof window !== "undefined" && typeof window.kdockUiScale === "function" ? window.kdockUiScale() : 1;
+  return Math.max(1, Math.min(4, baseDpr * (Number(uiScale) > 0 ? Number(uiScale) : 1)));
+}
 
 /**
  * Computes synchronized content height and row height shared by #la-labels and #la-stage
@@ -709,10 +1120,10 @@ function laGeom(H) {
 function renderWave() {
   const c = cv();
   const wrap = $id("la-wrap");
-  const base = $id("la-wave-svg");
-  const overlay = $id("la-overlay-svg");
-  if (!c || !wrap || !base || !overlay) return;
+  if (!c || !wrap) return;
   const stage = ensureLaStage();
+  const waveCanvas = ensureWaveCanvas();
+  if (!waveCanvas) return;
   const textLayer = ensureHtmlLayer("la-text-layer", "latextlayer");
   const curLayer = ensureHtmlLayer("la-cur-layer", "latextlayer lawave-overlay");
   const { rows } = rowsOut();
@@ -728,192 +1139,352 @@ function renderWave() {
   }
   const { W, H } = laSize();
   if (W < 4 || H < 4) return;          // 还没布局好（隐藏中）就别画，否则画布被压成 0×0
-  // 画布现在只负责接收鼠标/键盘事件；波形由 1:1 SVG 绘制，文本由原生 HTML 层渲染以保持 ClearType 锐利度。
-  if (c.width !== 1 || c.height !== 1) { c.width = 1; c.height = 1; }
+  const dpr = currentLaDpr();
   const isLight = laIsLight();
   const AXIS = layout.axis;
   const rowH = layout.rowH;
   const { dec } = rowsOut();
+  const { bw, bh, scaleX, scaleY } = computeLogicCanvasMetrics(W, H, dpr);
+  LA.stageW = W;
+  LA.stageH = H;
+  LA.stageAxis = AXIS;
+  LA.stageRowH = rowH;
+  LA.stageDpr = dpr;
+  LA.stageScaleX = scaleX;
+  LA.stageScaleY = scaleY;
+
   const x2t = (x) => LA.view.t0 + (x / W) * LA.view.span;
   const t2x = (t) => (t - LA.view.t0) / LA.view.span * W;
 
   const key = [
-    LA.dataVer, W, H, LA.view.t0, LA.view.span, LA.n, LA.rate, LA.rowScale,
+    LA.dataVer, W, H, bw, bh, LA.view.t0, LA.view.span, LA.n, LA.rate, LA.rowScale,
+    LA.foldDecTracks ? 1 : 0,
     isLight ? "L" : "D", document.documentElement.dataset.scheme || "",
+    document.documentElement.dataset.preset || "",
     LA.chans.map((ch, idx) => `${ch.name}:${chanColor(ch, idx)}:${ch.on ? 1 : 0}`).join("|"),
     JSON.stringify(LA.dec),
   ].join("~");
   if (LA.renderKey !== key) {
-    const out = [];
+    if (waveCanvas.width !== bw || waveCanvas.height !== bh) {
+      waveCanvas.width = bw;
+      waveCanvas.height = bh;
+    }
+    const ctx = waveCanvas.getContext("2d");
+    const pal = getLaPalette(isLight);
     const tickHtml = [];
     const textHtml = [];
-    // 时间轴表头底色
-    out.push(`<rect x="0" y="0" width="${W}" height="${AXIS}" fill="hsl(var(--foreground))" fill-opacity="${isLight ? 0.035 : 0.04}"/>`);
-    // 行底色 + 1px 清晰分隔线
-    const allRows = LA.chans.length + dec.length;
-    for (let r = 0; r < allRows; r++) {
-      const y = AXIS + r * rowH;
-      if (r % 2) out.push(`<rect x="0" y="${y}" width="${W}" height="${rowH}" fill="hsl(var(--foreground))" fill-opacity="${isLight ? 0.024 : 0.03}"/>`);
-      out.push(`<line x1="0" y1="${y + rowH - 0.5}" x2="${W}" y2="${y + rowH - 0.5}" stroke="var(--surface-line)" stroke-opacity="0.55" shape-rendering="crispEdges"/>`);
-    }
-    if (dec.length && LA.chans.length) {
-      const sepY = AXIS + LA.chans.length * rowH - 0.5;
-      out.push(`<line x1="0" y1="${sepY}" x2="${W}" y2="${sepY}" stroke="var(--surface-line)" stroke-opacity="0.95" shape-rendering="crispEdges"/>`);
-    }
-    // 时间轴刻度 + 虚线网格 + 原生清晰刻度文字（置入粘性标尺层，通道滚动时保持置顶可见）
-    const step = niceStep(LA.view.span, Math.max(2, Math.round(W / 110)));
-    const first = Math.ceil(LA.view.t0 / step) * step;
-    let lastTickRight = -Infinity;
-    for (let t = first; t <= LA.view.t0 + LA.view.span + step * 1e-6; t += step) {
-      const xi = Math.round(t2x(t));
-      if (xi < -2 || xi > W + 2) continue;
-      const x = xi + 0.5;
-      out.push(`<line x1="${x}" y1="${AXIS - 5}" x2="${x}" y2="${AXIS}" stroke="var(--surface-line)" stroke-opacity="0.85" shape-rendering="crispEdges"/>`);
-      out.push(`<line x1="${x}" y1="${AXIS}" x2="${x}" y2="${H}" stroke="var(--surface-line)" stroke-opacity="0.42" stroke-dasharray="2 3" shape-rendering="crispEdges"/>`);
-      const txt = fmtT(t, LA.view.span);
-      const estW = txt.length * 7 + 8;
-      const lx = Math.max(4, Math.min(W - estW, xi + 5));
-      if (lx >= lastTickRight + 6) {
-        tickHtml.push(`<span class="la-tick" style="left:${lx}px">${svgEsc(txt)}</span>`);
-        lastTickRight = lx + estW;
-      }
-    }
-    out.push(`<line x1="0" y1="${AXIS - 0.5}" x2="${W}" y2="${AXIS - 0.5}" stroke="var(--surface-line)" stroke-opacity="0.95" shape-rendering="crispEdges"/>`);
+    if (ctx) {
+      ctx.save();
+      ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+      ctx.clearRect(0, 0, W, H);
 
-    // 波形：确定电平走清晰实线，一列内多次跳变只画半透明活动带。
-    const x0i = Math.max(0, Math.floor(LA.view.t0 * LA.rate));
-    const x1i = Math.min(LA.n - 1, Math.ceil((LA.view.t0 + LA.view.span) * LA.rate));
-    LA.chans.forEach((ch, r) => {
-      if (!ch.on) return;
-      const top = AXIS + r * rowH;
-      const padV = Math.max(3, Math.round(rowH * 0.16));
-      const yHi = top + padV + 0.5;
-      const yLo = top + rowH - padV - 0.5;
-      let ds = "", db = "", prevY = null;
-      for (let px = 0; px < W; px++) {
-        const i0 = Math.max(x0i, Math.floor(x2t(px) * LA.rate));
-        const i1p = Math.min(x1i, Math.floor(x2t(px + 1) * LA.rate));
-        let lo = null, hi = null;
-        for (let i = i0; i <= i1p; i++) { const v = at(ch, i); if (lo === null || v < lo) lo = v; if (hi === null || v > hi) hi = v; }
-        if (lo === null) { prevY = null; continue; }
-        const x = px + 0.5;
-        if (lo === hi) {
-          const y = lo ? yHi : yLo;
-          if (prevY != null && prevY !== y) ds += `M${x} ${prevY}V${y}`;
-          ds += `M${x} ${y}H${x + 1}`;
-          prevY = y;
-        } else {
-          db += `M${x} ${yHi}V${yLo}`;
-          prevY = null;
+      // 时间轴表头底色
+      ctx.fillStyle = pal.fg;
+      ctx.globalAlpha = isLight ? 0.035 : 0.04;
+      ctx.fillRect(0, 0, W, AXIS);
+
+      // 行斑马底色 + 1px 清晰分隔线
+      const allRows = LA.chans.length + dec.length;
+      for (let r = 0; r < allRows; r++) {
+        const y = AXIS + r * rowH;
+        if (r % 2) {
+          ctx.fillStyle = pal.fg;
+          ctx.globalAlpha = isLight ? 0.024 : 0.03;
+          ctx.fillRect(0, y, W, rowH);
+        }
+        ctx.strokeStyle = pal.line;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, y + rowH - 0.5);
+        ctx.lineTo(W, y + rowH - 0.5);
+        ctx.stroke();
+      }
+      if (dec.length && LA.chans.length) {
+        const sepY = AXIS + LA.chans.length * rowH - 0.5;
+        ctx.strokeStyle = pal.line;
+        ctx.globalAlpha = 0.95;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, sepY);
+        ctx.lineTo(W, sepY);
+        ctx.stroke();
+      }
+
+      // 时间轴刻度 + 虚线网格 + 原生清晰刻度文字
+      const step = niceStep(LA.view.span, Math.max(2, Math.round(W / 110)));
+      const first = Math.ceil(LA.view.t0 / step) * step;
+      let lastTickRight = -Infinity;
+      for (let t = first; t <= LA.view.t0 + LA.view.span + step * 1e-6; t += step) {
+        const xi = Math.round(t2x(t));
+        if (xi < -2 || xi > W + 2) continue;
+        const x = xi + 0.5;
+        ctx.strokeStyle = pal.line;
+        ctx.globalAlpha = 0.85;
+        ctx.lineWidth = 1;
+        ctx.setLineDash([]);
+        ctx.beginPath();
+        ctx.moveTo(x, AXIS - 5);
+        ctx.lineTo(x, AXIS);
+        ctx.stroke();
+
+        ctx.globalAlpha = 0.42;
+        ctx.setLineDash([2, 3]);
+        ctx.beginPath();
+        ctx.moveTo(x, AXIS);
+        ctx.lineTo(x, H);
+        ctx.stroke();
+
+        const txt = fmtT(t, LA.view.span);
+        const estW = txt.length * 7 + 8;
+        const lx = Math.max(4, Math.min(W - estW, xi + 5));
+        if (lx >= lastTickRight + 6) {
+          tickHtml.push(`<span class="la-tick" style="left:${lx}px" data-l="${lx}" data-w="${estW}">${svgEsc(txt)}</span>`);
+          lastTickRight = lx + estW;
         }
       }
-      const col = chanColor(ch, r);
-      if (ds) out.push(`<path d="${ds}" fill="none" stroke="${col}" stroke-width="1.5" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
-      if (db) out.push(`<path d="${db}" fill="none" stroke="${col}" stroke-opacity="0.32" stroke-width="1" stroke-linecap="butt" shape-rendering="crispEdges"/>`);
-    });
+      ctx.setLineDash([]);
+      ctx.strokeStyle = pal.line;
+      ctx.globalAlpha = 0.95;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, AXIS - 0.5);
+      ctx.lineTo(W, AXIS - 0.5);
+      ctx.stroke();
 
-    // 解码器行：SVG 画清晰胶囊边框，原生 HTML 渲染文字（自动裁剪防越界、无描边模糊）
-    const estLabelW = (s) => {
-      let w = 12;
-      for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) > 127 ? 11.5 : 6.8;
-      return Math.ceil(w);
-    };
-    LA.decHits = [];
-    dec.forEach((d, k) => {
-      const top = AXIS + (LA.chans.length + k) * rowH;
-      const padV = Math.max(3, Math.round(rowH * 0.14));
-      const ry = top + padV;
-      const rh = Math.max(12, rowH - padV * 2);
-      let lastCalloutRight = -Infinity;
-      for (const it of decodeOf(d)) {
-        const xa = t2x(it.i0 / LA.rate), xb = t2x(it.i1 / LA.rate);
-        if (xb < -20 || xa > W + 20) continue;
-        const rx = Math.round(xa);
-        const rw = Math.max(4, Math.round(xb) - rx);
-        const col = CLS_COLOR[it.cls] || "#4ea1ff";
-        const label = String(it.text);
-        const fullW = estLabelW(label);
-        out.push(`<rect x="${rx + 0.5}" y="${ry + 0.5}" width="${Math.max(3, rw - 1)}" height="${Math.max(10, rh - 1)}" rx="3" fill="${col}" fill-opacity="${isLight ? 0.14 : 0.20}" stroke="${col}" stroke-opacity="0.82" stroke-width="1" shape-rendering="crispEdges"/>`);
-        if (rw >= fullW || rw >= 54) {
-          // 宽帧：文字严丝合缝贴在胶囊内部，超出宽度自动省略，绝不串行或压到相邻边框
-          const lx = Math.max(0, rx + 1);
-          const maxW = Math.min(W - lx, Math.max(10, rx + rw - lx - 1));
-          if (maxW >= 18) {
-            textHtml.push(`<span class="la-declabel inside" style="left:${lx}px;top:${ry}px;max-width:${maxW}px;height:${rh}px">${svgEsc(label)}</span>`);
-            lastCalloutRight = Math.max(lastCalloutRight, rx + rw);
-          }
-        } else if (rx + rw >= lastCalloutRight + 6 && rx + rw < W - 26) {
-          // 窄脉冲或宽文本短周期（如缩放后的 UART / PWM / I2C）：在右侧放干净胶囊标签，自动避让避免叠字与无意义截断
-          const lx = Math.max(2, rx + rw + 4);
-          const maxW = Math.min(200, W - lx - 4);
-          const estW = Math.min(maxW, fullW + 4);
-          if (maxW >= 24) {
-            textHtml.push(`<span class="la-declabel callout" style="left:${lx}px;top:${ry}px;max-width:${maxW}px;height:${rh}px;--la-col:${col}">${svgEsc(label)}</span>`);
-            lastCalloutRight = lx + estW;
+      // 数字波形：静态 Canvas + 列级 min/max/边沿包络抗混叠（高密 PWM 零混叠、零闪烁，末样本完整可见）
+      const x0i = Math.max(0, Math.floor(LA.view.t0 * LA.rate + 1e-9));
+      const x1i = Math.min(LA.n - 1, Math.max(x0i, Math.ceil((LA.view.t0 + LA.view.span) * LA.rate - 1e-9) - 1));
+      LA.chans.forEach((ch, r) => {
+        if (!ch.on || !LA.n) return;
+        const top = AXIS + r * rowH;
+        const padV = Math.max(3, Math.round(rowH * 0.16));
+        const yHi = top + padV + 0.5;
+        const yLo = top + rowH - padV - 0.5;
+        const envH = Math.max(1, yLo - yHi);
+        const col = chanColor(ch, r);
+        let prevY = null;
+
+        // 1) 先画实线电平路径与边沿包络带
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.lineWidth = 1.5;
+        ctx.lineCap = "butt";
+        const solidPath = new Path2D();
+        const railPath = new Path2D();
+        const envCols = [];
+
+        for (let px = 0; px < W; px++) {
+          const i0 = Math.max(x0i, Math.min(x1i, Math.floor(x2t(px) * LA.rate + 1e-9)));
+          const i1p = Math.min(x1i, Math.max(i0, Math.ceil(x2t(px + 1) * LA.rate - 1e-9) - 1));
+          const env = sampleColumnEnvelope(ch, i0, i1p, LA.n);
+          if (env.lo === null) { prevY = null; continue; }
+          const x = px + 0.5;
+          if (env.lo === env.hi) {
+            const y = env.lo ? yHi : yLo;
+            if (prevY != null && prevY !== y) {
+              solidPath.moveTo(x, prevY);
+              solidPath.lineTo(x, y);
+            }
+            solidPath.moveTo(x, y);
+            solidPath.lineTo(x + 1, y);
+            prevY = y;
+          } else {
+            // 高密跳变列：绘制稳定上下包络轨 + 边沿密度半透明填充，消除 PWM 混叠闪烁
+            if (prevY != null) {
+              solidPath.moveTo(x, prevY);
+              solidPath.lineTo(x, prevY === yHi ? yLo : yHi);
+            }
+            railPath.moveTo(px, yHi);
+            railPath.lineTo(px + 1, yHi);
+            railPath.moveTo(px, yLo);
+            railPath.lineTo(px + 1, yLo);
+            envCols.push([px, env.transitions]);
+            prevY = null;
           }
         }
-        LA.decHits.push({ x0: xa, x1: Math.max(xa + 8, xb), y0: ry, y1: ry + rh, it, kind: d.kind, col });
-      }
-    });
-    base.setAttribute("viewBox", `0 0 ${W} ${H}`);
-    base.setAttribute("width", String(W));
-    base.setAttribute("height", String(H));
-    base.innerHTML = out.join("");
+        if (envCols.length) {
+          for (let k = 0; k < envCols.length; k++) {
+            const [px, tr] = envCols[k];
+            ctx.globalAlpha = Math.min(0.42, (isLight ? 0.16 : 0.2) + Math.min(tr, 8) * 0.028);
+            ctx.fillRect(px, yHi, 1, envH);
+          }
+          ctx.globalAlpha = 0.85;
+          ctx.lineWidth = 1.15;
+          ctx.stroke(railPath);
+        }
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 1.5;
+        ctx.stroke(solidPath);
+      });
+
+      // 解码器行：静态 Canvas 画清晰胶囊，原生 HTML 渲染文字
+      const estLabelW = (s) => {
+        let w = 12;
+        for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) > 127 ? 11.5 : 6.8;
+        return Math.ceil(w);
+      };
+      LA.decHits = [];
+      dec.forEach((d, k) => {
+        const top = AXIS + (LA.chans.length + k) * rowH;
+        const padV = Math.max(3, Math.round(rowH * 0.14));
+        const ry = top + padV;
+        const rh = Math.max(12, rowH - padV * 2);
+        let lastCalloutRight = -Infinity;
+        for (const it of decodeOf(d)) {
+          const xa = t2x(it.i0 / LA.rate), xb = t2x(it.i1 / LA.rate);
+          if (xb < -20 || xa > W + 20) continue;
+          const rx = Math.round(xa);
+          const rw = Math.max(4, Math.round(xb) - rx);
+          const col = CLS_COLOR[it.cls] || "#4ea1ff";
+          const label = String(it.text);
+          const fullW = estLabelW(label);
+          drawRoundedRectPath(ctx, rx + 0.5, ry + 0.5, Math.max(3, rw - 1), Math.max(10, rh - 1), 3);
+          ctx.fillStyle = col;
+          ctx.globalAlpha = isLight ? 0.14 : 0.20;
+          ctx.fill();
+          ctx.strokeStyle = col;
+          ctx.globalAlpha = 0.84;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+
+          if (rw >= fullW || rw >= 54) {
+            const lx = Math.max(0, rx + 1);
+            const maxW = Math.min(W - lx, Math.max(10, rx + rw - lx - 1));
+            if (maxW >= 18) {
+              textHtml.push(`<span class="la-declabel inside" style="left:${lx}px;top:${ry}px;max-width:${maxW}px;height:${rh}px">${svgEsc(label)}</span>`);
+              lastCalloutRight = Math.max(lastCalloutRight, rx + rw);
+            }
+          } else if (rx + rw >= lastCalloutRight + 6 && rx + rw < W - 26) {
+            const lx = Math.max(2, rx + rw + 4);
+            const maxW = Math.min(200, W - lx - 4);
+            const estW = Math.min(maxW, fullW + 4);
+            if (maxW >= 24) {
+              textHtml.push(`<span class="la-declabel callout" style="left:${lx}px;top:${ry}px;max-width:${maxW}px;height:${rh}px;--la-col:${col}">${svgEsc(label)}</span>`);
+              lastCalloutRight = lx + estW;
+            }
+          }
+          LA.decHits.push({ x0: xa, x1: Math.max(xa + 8, xb), y0: ry, y1: ry + rh, it, kind: d.kind, col });
+        }
+      });
+      ctx.restore();
+    }
+    waveCanvas.dataset.draws = String((Number(waveCanvas.dataset.draws) || 0) + 1);
     if (textLayer) {
       textLayer.innerHTML = `<div class="la-ruler-bar" style="height:${AXIS}px">${tickHtml.join("")}</div>` + textHtml.join("");
     }
     LA.renderKey = key;
+    LA.curBadgeKey = ""; // 视图或标尺重建后刷新一次光标徽章碰撞
   }
-  renderOverlay(overlay, curLayer, textLayer, W, H, AXIS, t2x);
+  renderOverlayCanvas();
 }
 
-function renderOverlay(svg, curLayer, textLayer, W, H, AXIS, t2x) {
-  const out = [];
-  const badges = [];
+/** 轻量游标叠层 Canvas 绘制（#41）：pointermove 仅重绘本层，零静态波形重绘、零 DOM 布局回流。 */
+function renderOverlayCanvas() {
+  const c = cv();
+  if (!c) return;
+  const W = LA.stageW || laSize().W;
+  const H = LA.stageH || laSize().H;
+  if (W < 4 || H < 4) return;
+  const dpr = LA.stageDpr || currentLaDpr();
+  const AXIS = LA.stageAxis || 28;
+  const { bw, bh, scaleX, scaleY } = computeLogicCanvasMetrics(W, H, dpr);
+  if (c.width !== bw || c.height !== bh) {
+    c.width = bw;
+    c.height = bh;
+  }
+  const ctx = c.getContext("2d");
+  if (!ctx) return;
+  const isLight = laIsLight();
+  const pal = getLaPalette(isLight);
+  const t2x = (t) => (t - LA.view.t0) / LA.view.span * W;
+
+  ctx.save();
+  ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+
+  // 搜索命中的高亮时间窗
+  const activeHit = LA.searchIdx >= 0 ? LA.searchHits[LA.searchIdx] : null;
+  if (activeHit) {
+    const x0 = Math.max(0, t2x(activeHit.t0));
+    const x1 = Math.min(W, Math.max(x0 + 4, t2x(activeHit.t1)));
+    if (x1 > 0 && x0 < W) {
+      ctx.fillStyle = pal.primary;
+      ctx.globalAlpha = isLight ? 0.12 : 0.16;
+      ctx.fillRect(x0, AXIS, Math.max(3, x1 - x0), Math.max(0, H - AXIS));
+    }
+  }
+
+  // 悬停解码项高亮框
   if (LA.hoverDec) {
     const h = LA.hoverDec;
     const rx = Math.round(h.x0);
     const rw = Math.max(4, Math.round(h.x1 - h.x0));
-    out.push(`<rect x="${rx + 0.5}" y="${Math.round(h.y0) + 0.5}" width="${Math.max(3, rw - 1)}" height="${Math.max(10, Math.round(h.y1 - h.y0) - 1)}" rx="3" fill="${h.col}" fill-opacity="0.22" stroke="${h.col}" stroke-width="1.5" shape-rendering="crispEdges"/>`);
+    drawRoundedRectPath(ctx, rx + 0.5, Math.round(h.y0) + 0.5, Math.max(3, rw - 1), Math.max(10, Math.round(h.y1 - h.y0) - 1), 3);
+    ctx.fillStyle = h.col;
+    ctx.globalAlpha = 0.22;
+    ctx.fill();
+    ctx.strokeStyle = h.col;
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
   }
+
+  const badges = [];
   const drawCur = (t, color, dash, name, alpha) => {
     if (t == null) return;
     const xi = Math.round(t2x(t));
     if (xi < -10 || xi > W + 10) return;
     const x = xi + 0.5;
-    out.push(`<line x1="${x}" y1="${AXIS}" x2="${x}" y2="${H}" stroke="${color}" stroke-opacity="${alpha == null ? 1 : alpha}" stroke-width="1.25" ${dash ? 'stroke-dasharray="5 4"' : ""} shape-rendering="crispEdges"/>`);
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = alpha == null ? 1 : alpha;
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash(dash ? [5, 4] : []);
+    ctx.beginPath();
+    ctx.moveTo(x, AXIS);
+    ctx.lineTo(x, H);
+    ctx.stroke();
     if (name) badges.push({ x: xi, color, name });
   };
-  drawCur(LA.cur.a, laIsLight() ? "#c27803" : "#ffd166", false, "A", 1);
-  drawCur(LA.cur.b, laIsLight() ? "#1e8e3e" : "#7ee787", true, "B", 1);
+  drawCur(LA.cur.a, isLight ? "#c27803" : "#ffd166", false, "A", 1);
+  drawCur(LA.cur.b, isLight ? "#1e8e3e" : "#7ee787", true, "B", 1);
   LA.marks.forEach((m, i) => drawCur(m.t, m.color, false, String(i + 1), 1));
-  if (LA.hover != null) drawCur(LA.hover, "hsl(var(--muted-foreground))", true, "", 0.55);
-  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
-  svg.setAttribute("width", String(W));
-  svg.setAttribute("height", String(H));
-  svg.innerHTML = out.join("");
-  const badgeSpans = [];
-  if (curLayer) {
-    badges.sort((a, b) => a.x - b.x);
-    let lastRight = -Infinity;
-    const badgeHtml = [];
-    for (const b of badges) {
-      const bw = Math.max(18, b.name.length * 7 + 10);
-      let bx = Math.max(2, Math.min(W - bw - 2, b.x - Math.floor(bw / 2)));
-      if (bx < lastRight + 3) bx = Math.min(W - bw - 2, lastRight + 3);
-      badgeHtml.push(`<span class="la-curbadge" style="left:${bx}px;background:${b.color}">${svgEsc(b.name)}</span>`);
-      badgeSpans.push([bx - 3, bx + bw + 3]);
-      lastRight = bx + bw;
+  if (LA.hover != null) drawCur(LA.hover, pal.muted, true, "", 0.65);
+  ctx.restore();
+
+  // 光标徽章 DOM 仅在 A/B/标记或视图变化时更新；悬停移动绝不重建 DOM 或触发 offsetWidth 回流！
+  const badgeKey = [
+    W, LA.view.t0, LA.view.span, isLight ? "L" : "D",
+    LA.cur.a == null ? "" : Math.round(t2x(LA.cur.a)),
+    LA.cur.b == null ? "" : Math.round(t2x(LA.cur.b)),
+    LA.marks.map((m, i) => `${i}:${Math.round(t2x(m.t))}:${m.color}`).join(","),
+  ].join("|");
+  if (LA.curBadgeKey !== badgeKey) {
+    LA.curBadgeKey = badgeKey;
+    const curLayer = $id("la-cur-layer");
+    const textLayer = $id("la-text-layer");
+    const badgeSpans = [];
+    if (curLayer) {
+      badges.sort((a, b) => a.x - b.x);
+      let lastRight = -Infinity;
+      const badgeHtml = [];
+      for (const b of badges) {
+        const bw = Math.max(18, b.name.length * 7 + 10);
+        let bx = Math.max(2, Math.min(W - bw - 2, b.x - Math.floor(bw / 2)));
+        if (bx < lastRight + 3) bx = Math.min(W - bw - 2, lastRight + 3);
+        badgeHtml.push(`<span class="la-curbadge" style="left:${bx}px;background:${b.color}">${svgEsc(b.name)}</span>`);
+        badgeSpans.push([bx - 3, bx + bw + 3]);
+        lastRight = bx + bw;
+      }
+      curLayer.innerHTML = badgeHtml.join("");
     }
-    curLayer.innerHTML = badgeHtml.join("");
-  }
-  // 隐藏被光标徽章压住的刻度文字，避免 "0 ms" 露半个字在 [A] 下面
-  if (textLayer) {
-    for (const tk of textLayer.querySelectorAll(".la-tick")) {
-      const tx0 = parseFloat(tk.style.left) || 0;
-      const tx1 = tx0 + (tk.offsetWidth || 36);
-      const hit = badgeSpans.some(([b0, b1]) => tx0 < b1 && tx1 > b0);
-      tk.style.visibility = hit ? "hidden" : "";
+    if (textLayer) {
+      for (const tk of textLayer.querySelectorAll(".la-tick")) {
+        const tx0 = Number(tk.dataset.l) || 0;
+        const tx1 = tx0 + (Number(tk.dataset.w) || 36);
+        const hit = badgeSpans.some(([b0, b1]) => tx0 < b1 && tx1 > b0);
+        tk.style.visibility = hit ? "hidden" : "";
+      }
     }
   }
 }
@@ -932,16 +1503,26 @@ function renderLabels() {
   box.textContent = "";
   const pad = el("div", "lalabel-h"); pad.style.height = AXIS + "px";
   pad.appendChild(el("span", "", T("通道")));
+  const hActs = el("span", "lalabel-h-acts");
   if (LA.chans.some((c2) => !c2.on)) {
-    // Keep "Show all channels" inside the fixed-height sticky header so left/right
-    // scroll heights stay strictly identical even when channels are hidden.
-    const showAll = el("button", "btn tiny lalabel-showall", T("显示全部"));
+    const showAll = el("button", "btn tiny lalabel-showall lalabel-mini", T("显示全部"));
     showAll.type = "button";
     showAll.title = T("显示全部通道");
     showAll.onclick = () => { LA.chans.forEach((c2) => { c2.on = true; }); renderAll(); };
-    pad.appendChild(showAll);
+    hActs.appendChild(showAll);
   }
+  if (LA.dec.some((d) => d.on !== false)) {
+    const foldDec = el("button", "btn tiny lalabel-mini", LA.foldDecTracks ? pick("▸协议", "▸Decoders") : pick("▾协议", "▾Decoders"));
+    foldDec.type = "button";
+    foldDec.id = "la-fold-dec-tracks";
+    foldDec.title = pick("折叠 / 展开波形区协议解码轨道", "Collapse / expand waveform protocol decoder tracks");
+    foldDec.setAttribute("aria-pressed", String(!LA.foldDecTracks));
+    foldDec.onclick = () => { LA.foldDecTracks = !LA.foldDecTracks; renderAll(); };
+    hActs.appendChild(foldDec);
+  }
+  pad.appendChild(hActs);
   box.appendChild(pad);
+  const hoverRange = hoverSampleRange();
   LA.chans.forEach((ch, i) => {
     const r = el("div", "lalabel" + (i === LA.sel ? " sel" : "") + (ch.on ? "" : " off"));
     r.style.height = rowH + "px";
@@ -950,8 +1531,9 @@ function renderLabels() {
     eye.onclick = (e) => { e.stopPropagation(); ch.on = !ch.on; renderAll(); };
     const dot = el("span", "ladot");
     dot.style.background = chanColor(ch, i);
-    const val = LA.hover != null ? String(at(ch, t2i(LA.hover))) : "";
-    r.append(eye, dot, el("span", "laname", ch.name), el("span", "laval", val));
+    const valText = hoverRange ? sampleColumnEnvelope(ch, hoverRange[0], hoverRange[1], LA.n, { stopOnToggle: true }).label : "";
+    const valEl = el("span", "laval" + (valText === "0/1" ? " la-toggle-val" : ""), valText);
+    r.append(eye, dot, el("span", "laname", ch.name), valEl);
     r.onclick = () => { LA.sel = i; renderAll(); };
     box.appendChild(r);
   });
@@ -975,13 +1557,35 @@ function renderLabels() {
   }
 }
 
-/** 解码器参数列表（右栏）：参数怎么排完全由 logic-decoders.js 里那份 params 决定 ——
- *  加一个新协议不用动这里，加个 t='ch'/'num'/'enum' 的条目就行。 */
+function syncDecFoldButtons() {
+  const decFoldBtn = $id("la-dec-fold-all");
+  if (decFoldBtn) {
+    const nodes = [...document.querySelectorAll("#la-dec-list .ladec-details")];
+    const allOpen = nodes.length > 0 && nodes.every((n) => n.open);
+    decFoldBtn.textContent = allOpen ? pick("收起全部配置", "Collapse All Configs") : pick("展开全部配置", "Expand All Configs");
+  }
+  const resFoldBtn = $id("la-res-fold-all");
+  if (resFoldBtn) {
+    const groups = [...document.querySelectorAll("#la-dec-results .la-dec-group")];
+    const allOpen = groups.length > 0 && groups.every((g) => g.open);
+    resFoldBtn.textContent = allOpen ? pick("收起全部协议", "Collapse All Protocols") : pick("展开全部协议", "Expand All Protocols");
+  }
+}
+
+/** 解码器参数列表（底部标签页，按实例 ID 持久保存展开状态）。 */
 function renderDecList() {
   const box = $id("la-dec-list");
+  const decBadge = $id("la-dock-dec-badge");
+  if (decBadge) decBadge.textContent = String(LA.dec.length);
+  pruneDecFoldSets();
   if (!box) return;
   box.textContent = "";
-  if (!LA.dec.length) { box.appendChild(el("p", "hint", T("还没加解码器：上面选个协议点「＋」"))); return; }
+  if (!LA.dec.length) {
+    box.appendChild(el("p", "hint", T("还没加解码器：上面选个协议点「＋」")));
+    syncDecFoldButtons();
+    renderDecResults(true);
+    return;
+  }
   const chSel = (val, optional, onChange) => {
     const sel = document.createElement("select");
     sel.className = "tight";
@@ -1001,15 +1605,35 @@ function renderDecList() {
     return sel;
   };
   LA.dec.forEach((d, i) => {
+    const decId = getDecId(d);
     const spec = DECODERS[d.kind];
     const row = el("div", "ladecrow");
-    const head = el("div", "ladechead");
-    head.appendChild(el("span", "laname", spec ? T(spec.name) : String(d.kind)));
+    const details = document.createElement("details");
+    details.className = "ladec-details";
+    details.dataset.decId = decId;
+    details.open = LA.decOpenIds.has(decId);
+    details.addEventListener("toggle", () => {
+      if (details.open) LA.decOpenIds.add(decId);
+      else LA.decOpenIds.delete(decId);
+      syncDecFoldButtons();
+    });
+    const summary = document.createElement("summary");
+    summary.className = "ladechead";
+    summary.appendChild(el("span", "laname", spec ? T(spec.name) : String(d.kind)));
+    summary.appendChild(el("span", "ladec-brief", decBrief(d)));
     const del = el("button", "btn tiny", "✕");
+    del.type = "button";
     del.title = T("删掉这个解码器");
-    del.onclick = () => { LA.dec.splice(i, 1); renderAll(); };
-    head.appendChild(del);
-    row.appendChild(head);
+    del.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      LA.decOpenIds.delete(decId);
+      LA.resOpenIds.delete(decId);
+      LA.dec.splice(i, 1);
+      renderAll();
+    };
+    summary.appendChild(del);
+    details.appendChild(summary);
     if (spec && spec.params.length) {
       const params = el("div", "ladecparams");
       for (const p of spec.params) {
@@ -1035,7 +1659,7 @@ function renderDecList() {
           sel.className = "tight";
           for (const v of p.vals || []) {
             const o = document.createElement("option");
-            o.value = String(v); o.textContent = T(String(v));      // 存的是原值，显示的是译文
+            o.value = String(v); o.textContent = T(String(v));
             if (String(d[p.k]) === String(v)) o.selected = true;
             sel.appendChild(o);
           }
@@ -1049,46 +1673,99 @@ function renderDecList() {
         }
         params.appendChild(pair);
       }
-      row.appendChild(params);
+      details.appendChild(params);
     }
+    row.appendChild(details);
     box.appendChild(row);
   });
-  renderDecResults();
+  syncDecFoldButtons();
+  renderDecResults(true);
 }
 
-/** 右栏完整解码结果：波形上放不下的文字仍能逐条读，点一条把 A/B 放到它的起止位置。 */
-function renderDecResults() {
+/** 底部解码结果（按解码器实例 ID 持久保存展开状态，视窗缩放/平移合并同步）。 */
+function renderDecResults(force = false) {
   const box = $id("la-dec-results");
   if (!box) return;
-  box.textContent = "";
+  pruneDecFoldSets();
   const t0 = LA.view.t0, t1 = LA.view.t0 + LA.view.span;
-  let total = 0, shown = 0;
+  const groupsData = [];
+  let total = 0;
   for (const d of LA.dec) {
     if (d.on === false) continue;
+    const decId = getDecId(d);
     const spec = DECODERS[d.kind];
     const name = spec ? T(spec.name) : String(d.kind);
     const items = decodeOf(d).filter((it) => it.i1 / LA.rate >= t0 && it.i0 / LA.rate <= t1);
     total += items.length;
-    for (const it of items) {
-      if (shown >= 300) continue;
+    if (!items.length) continue;
+    groupsData.push({ decId, kind: d.kind, name, items });
+  }
+  const resKey = [
+    LA.dataVer,
+    laIsEn() ? "en" : "zh",
+    LA.view.span.toPrecision(6),
+    total,
+    groupsData.map((g) => `${g.decId}:${g.items.length}:${g.items[0].i0}-${g.items[g.items.length - 1].i1}`).join("|"),
+  ].join("~");
+  if (!force && LA.decResultsKey === resKey && box.childElementCount > 0) {
+    syncDecFoldButtons();
+    return;
+  }
+  LA.decResultsKey = resKey;
+  box.textContent = "";
+  let shown = 0;
+  for (const g of groupsData) {
+    const grp = document.createElement("details");
+    grp.className = "la-dec-group";
+    grp.dataset.proto = g.kind;
+    grp.dataset.decId = g.decId;
+    grp.open = LA.resOpenIds.has(g.decId);
+    grp.addEventListener("toggle", () => {
+      if (grp.open) LA.resOpenIds.add(g.decId);
+      else LA.resOpenIds.delete(g.decId);
+      syncDecFoldButtons();
+    });
+    const sum = document.createElement("summary");
+    sum.append(
+      el("span", "la-dec-group-name", g.name),
+      el("span", "la-dock-badge", String(g.items.length)),
+    );
+    grp.appendChild(sum);
+    const list = el("div", "la-dec-group-list");
+    for (const it of g.items) {
+      if (shown >= 300) break;
       const b = el("button", "ladecresult");
+      b.type = "button";
       b.append(
-        el("span", "dc-kind", name),
+        el("span", "dc-kind", g.name),
         el("span", "dc-val", String(it.text)),
         el("span", "dc-t", fmtT(it.i0 / LA.rate, LA.view.span)),
       );
-      b.title = `${name}: ${it.text}`;
+      b.title = `${g.name}: ${it.text}`;
       b.onclick = () => {
         LA.cur.a = it.i0 / LA.rate;
         LA.cur.b = it.i1 / LA.rate;
         renderAll();
       };
-      box.appendChild(b);
+      list.appendChild(b);
       shown += 1;
     }
+    grp.appendChild(list);
+    box.appendChild(grp);
   }
   if (!shown) box.appendChild(el("p", "hint", T("当前窗口没有解码结果")));
-  if ($id("la-dec-count")) $id("la-dec-count").textContent = total > shown ? `${shown} / ${total}` : String(total);
+  const countText = total > shown ? `${shown} / ${total}` : String(total);
+  if ($id("la-dec-count")) $id("la-dec-count").textContent = countText;
+  syncDecFoldButtons();
+}
+
+let decResRaf = 0;
+function scheduleDecResultsSync() {
+  if (decResRaf) return;
+  decResRaf = requestAnimationFrame(() => {
+    decResRaf = 0;
+    renderDecResults(false);
+  });
 }
 
 /** 工具行/参数区的读数 */
@@ -1106,7 +1783,10 @@ function renderReadout() {
   set("la-b", LA.cur.b == null ? "—" : fmtT(LA.cur.b, LA.view.span));
   set("la-hover", LA.hover == null ? "—" : fmtT(LA.hover, LA.view.span));
   if ($id("la-hoverv")) {
-    const hv = LA.hover != null && LA.chans[LA.sel] ? String(at(LA.chans[LA.sel], t2i(LA.hover))) : "—";
+    const hr = hoverSampleRange();
+    const hv = hr && LA.chans[LA.sel]
+      ? sampleColumnEnvelope(LA.chans[LA.sel], hr[0], hr[1], LA.n, { stopOnToggle: true }).label
+      : "—";
     set("la-hoverv", hv);
   }
   const d = LA.cur.a != null && LA.cur.b != null ? Math.abs(LA.cur.b - LA.cur.a) : null;
@@ -1181,20 +1861,45 @@ function renderMarks() {
   });
 }
 
-/** 悬停读数轻量刷新：只原地改时间/电平文字，不重建 #la-labels / #la-marks，也不触发全窗口测量。 */
+function hoverSampleRange() {
+  if (LA.hover == null || !LA.n) return null;
+  const W = Math.max(1, LA.stageW || laSize().W);
+  const px = LA.hoverX != null
+    ? Math.max(0, Math.min(W - 1, Math.floor(LA.hoverX)))
+    : Math.max(0, Math.min(W - 1, Math.floor(((LA.hover - LA.view.t0) / Math.max(1e-12, LA.view.span)) * W)));
+  const tStart = LA.view.t0 + (px / W) * LA.view.span;
+  const tEnd = LA.view.t0 + ((px + 1) / W) * LA.view.span;
+  const i0 = Math.max(0, Math.min(LA.n - 1, Math.floor(tStart * LA.rate + 1e-9)));
+  const i1 = Math.max(i0, Math.min(LA.n - 1, Math.ceil(tEnd * LA.rate - 1e-9) - 1));
+  return [i0, i1];
+}
+
+/** 悬停读数轻量刷新：仅原地更新定宽文本，使用列级包络采样避免高密 PWM 0/1 跳变。 */
 function updateHoverDom() {
   const hEl = $id("la-hover");
   if (hEl) hEl.textContent = LA.hover == null ? "—" : fmtT(LA.hover, LA.view.span);
+  const hr = hoverSampleRange();
   const hvEl = $id("la-hoverv");
   if (hvEl) {
-    hvEl.textContent = LA.hover != null && LA.chans[LA.sel] ? String(at(LA.chans[LA.sel], t2i(LA.hover))) : "—";
+    if (hr && LA.chans[LA.sel]) {
+      const env = sampleColumnEnvelope(LA.chans[LA.sel], hr[0], hr[1], LA.n, { stopOnToggle: true });
+      hvEl.textContent = env.label;
+    } else {
+      hvEl.textContent = "—";
+    }
   }
   const box = $id("la-labels");
   if (!box) return;
   const vals = box.querySelectorAll(".lalabel:not(.ladec) .laval");
-  const idx = LA.hover != null ? t2i(LA.hover) : -1;
   for (let i = 0; i < vals.length && i < LA.chans.length; i++) {
-    vals[i].textContent = idx >= 0 ? String(at(LA.chans[i], idx)) : "";
+    if (!hr) {
+      vals[i].textContent = "";
+      vals[i].classList.remove("la-toggle-val");
+    } else {
+      const env = sampleColumnEnvelope(LA.chans[i], hr[0], hr[1], LA.n, { stopOnToggle: true });
+      if (vals[i].textContent !== env.label) vals[i].textContent = env.label;
+      vals[i].classList.toggle("la-toggle-val", env.label === "0/1");
+    }
   }
 }
 
@@ -1243,22 +1948,24 @@ function bindInteract() {
       syncing = false;
     }, { passive: true });
   }
-  const x2t = (x) => { const W = Math.max(1, laSize().W); return LA.view.t0 + (x / W) * LA.view.span; };
+  const x2t = (x) => { const W = Math.max(1, LA.stageW || laSize().W); return LA.view.t0 + (x / W) * LA.view.span; };
   c.addEventListener("wheel", (e) => {
     e.preventDefault();
-    const W = Math.max(1, laSize().W);
+    const W = Math.max(1, LA.stageW || laSize().W);
     if (e.shiftKey) { LA.view.t0 += (e.deltaY > 0 ? 1 : -1) * LA.view.span * 0.1; }
     else {
       const t = x2t(e.offsetX);
       const k = e.deltaY > 0 ? 1.25 : 0.8;
-      const span = Math.min(LA.n / LA.rate, Math.max(1 / LA.rate * 4, LA.view.span * k));
+      const total = logicTotalDuration(LA.n, LA.rate);
+      const minSpan = logicMinSpan(LA.n, LA.rate);
+      const span = Math.min(total, Math.max(minSpan, LA.view.span * k));
       LA.view.t0 = t - (e.offsetX / W) * span;
       LA.view.span = span;
     }
-    clampView(); renderWave(); renderReadout();
+    clampView(); renderWave(); renderReadout(); scheduleDecResultsSync();
   }, { passive: false });
   c.addEventListener("pointerdown", (e) => {
-    const W = Math.max(1, laSize().W);
+    const W = Math.max(1, LA.stageW || laSize().W);
     const ck = cursorAt(e.offsetX, W);
     const mi = markerAt(e.offsetX, W);
     if (ck) {
@@ -1275,23 +1982,29 @@ function bindInteract() {
     try { c.setPointerCapture(e.pointerId); } catch (_) {}
   });
   c.addEventListener("pointermove", (e) => {
+    const W = Math.max(1, LA.stageW || laSize().W);
+    LA.hoverX = e.offsetX;
     LA.hover = x2t(e.offsetX);
     const hit = LA.decHits.find((h) => isPointInsideDecodeHit(e.offsetX, e.offsetY, h));
     LA.hoverDec = hit || null;
-    const W = Math.max(1, laSize().W);
     const onLine = !!cursorAt(e.offsetX, W) || markerAt(e.offsetX, W) >= 0;
-    c.style.cursor = hit ? "pointer" : onLine ? "ew-resize" : "";
-    if ($id("la-msg")) $id("la-msg").textContent = hit
-      ? `${DECODERS[hit.kind] ? T(DECODERS[hit.kind].name) : hit.kind}: ${hit.it.text}`
-      : (LA.msgText || "");
+    const nextCursor = hit ? "pointer" : onLine ? "ew-resize" : "crosshair";
+    if (c.style.cursor !== nextCursor) c.style.cursor = nextCursor;
+    const msgEl = $id("la-msg");
+    if (msgEl) {
+      const nextMsg = hit
+        ? `${DECODERS[hit.kind] ? T(DECODERS[hit.kind].name) : hit.kind}: ${hit.it.text}`
+        : (LA.msgText || "");
+      if (msgEl.textContent !== nextMsg) msgEl.textContent = nextMsg;
+    }
     if (LA.drag && LA.drag.kind === "cur") {
       if (Math.abs(e.offsetX - LA.drag.x) > 1) LA.drag.moved = true;
       LA.cur[LA.drag.key] = Math.max(0, Math.min(LA.n / LA.rate, x2t(e.offsetX)));
-      renderWave(); updateCursorDom(); updateHoverDom();
+      renderOverlayCanvas(); updateCursorDom(); updateHoverDom();
     } else if (LA.drag && LA.drag.kind === "mark") {
       if (Math.abs(e.offsetX - LA.drag.x) > 1) LA.drag.moved = true;
       LA.marks[LA.drag.index].t = Math.max(0, Math.min(LA.n / LA.rate, x2t(e.offsetX)));
-      renderWave(); updateHoverDom();
+      renderOverlayCanvas(); updateHoverDom();
       const markEl = $id("la-marks") && $id("la-marks").children[LA.drag.index];
       const markT = markEl && markEl.querySelector(".lamark-t");
       if (markT) markT.textContent = fmtT(LA.marks[LA.drag.index].t, LA.view.span);
@@ -1299,22 +2012,25 @@ function bindInteract() {
       if (Math.hypot(e.offsetX - LA.drag.x, e.offsetY - LA.drag.y) > 4 || !isPointInsideDecodeHit(e.offsetX, e.offsetY, LA.drag.hit)) {
         LA.drag.moved = true;
       }
-      renderWave(); updateHoverDom();
+      renderOverlayCanvas(); updateHoverDom();
     } else if (LA.drag && LA.drag.kind === "pan") {
       const dt = -((e.offsetX - LA.drag.x) / W) * LA.view.span;
       if (Math.abs(e.offsetX - LA.drag.x) > 2) LA.drag.moved = true;
       LA.view.t0 = LA.drag.t0 + dt;
       clampView(); renderWave(); renderReadout(); updateHoverDom();
     } else {
-      renderWave(); updateHoverDom();
+      // 纯悬停只重绘轻量游标 Canvas，绝不重绘静态波形或引发布局回流（#41）
+      renderOverlayCanvas(); updateHoverDom();
     }
   });
   const cancelDrag = () => {
     if (!LA.drag) return;
+    const wasPan = LA.drag.kind === "pan" && LA.drag.moved;
     LA.drag = null;
-    c.style.cursor = "";
-    renderWave();
+    c.style.cursor = "crosshair";
+    renderOverlayCanvas();
     updateHoverDom();
+    if (wasPan) scheduleDecResultsSync();
   };
   c.addEventListener("pointerup", (e) => {
     if (LA.drag && LA.drag.kind === "cur") {
@@ -1335,27 +2051,29 @@ function bindInteract() {
       else if (e.shiftKey) LA.cur.b = t;
       else LA.cur.a = t;
       renderAll();
+    } else if (LA.drag && LA.drag.kind === "pan" && LA.drag.moved) {
+      scheduleDecResultsSync();
     }
     LA.drag = null;
   });
   c.addEventListener("pointercancel", cancelDrag);
   c.addEventListener("lostpointercapture", cancelDrag);
   c.addEventListener("pointerleave", () => {
-    LA.hover = null; LA.hoverDec = null;
+    LA.hover = null; LA.hoverX = null; LA.hoverDec = null;
     if ($id("la-msg")) $id("la-msg").textContent = LA.msgText || "";
-    renderWave(); updateHoverDom();
+    renderOverlayCanvas(); updateHoverDom();
   });
   c.addEventListener("dblclick", () => { fitView(); renderAll(); });
   // 键盘：← → 平移，+ - 缩放，Home 回起点
   c.tabIndex = 0;
   c.addEventListener("keydown", (e) => {
     const W = Math.max(1, laSize().W);
-    const pan = (dir) => { LA.view.t0 += dir * LA.view.span * 0.2; clampView(); renderWave(); renderReadout(); };
+    const pan = (dir) => { LA.view.t0 += dir * LA.view.span * 0.2; clampView(); renderWave(); renderReadout(); scheduleDecResultsSync(); };
     if (e.key === "ArrowLeft") pan(-1);
     else if (e.key === "ArrowRight") pan(1);
     else if (e.key === "+" || e.key === "=") { zoomAt(W / 2, 0.8); }
     else if (e.key === "-") { zoomAt(W / 2, 1.25); }
-    else if (e.key === "Home") { LA.view.t0 = 0; renderWave(); renderReadout(); }
+    else if (e.key === "Home") { LA.view.t0 = 0; clampView(); renderWave(); renderReadout(); scheduleDecResultsSync(); }
     else if (e.key === "m" || e.key === "M") { addMark(LA.hover != null ? LA.hover : LA.view.t0 + LA.view.span / 2); renderAll(); }
     else if ((e.key === "Delete" || e.key === "Backspace") && LA.activeMark >= 0 && LA.marks[LA.activeMark]) {
       LA.marks.splice(LA.activeMark, 1); LA.activeMark = -1; renderAll();
@@ -1368,14 +2086,17 @@ function bindInteract() {
 function zoomAt(x, k) {
   const W = Math.max(1, laSize().W);
   const t = LA.view.t0 + (x / W) * LA.view.span;
-  const span = Math.min(LA.n / LA.rate, Math.max(1 / LA.rate * 4, LA.view.span * k));
+  const total = logicTotalDuration(LA.n, LA.rate);
+  const minSpan = logicMinSpan(LA.n, LA.rate);
+  const span = Math.min(total, Math.max(minSpan, LA.view.span * k));
   LA.view.t0 = t - (x / W) * span;
   LA.view.span = span;
   clampView(); renderAll();
 }
 function clampView() {
-  const total = LA.n / LA.rate;
-  LA.view.span = Math.max(1 / LA.rate * 4, Math.min(total, LA.view.span));
+  const total = logicTotalDuration(LA.n, LA.rate);
+  const minSpan = logicMinSpan(LA.n, LA.rate);
+  LA.view.span = Math.max(minSpan, Math.min(total, LA.view.span));
   LA.view.t0 = Math.max(0, Math.min(Math.max(0, total - LA.view.span), LA.view.t0));
 }
 
@@ -1591,14 +2312,450 @@ export async function laAgentSave(args, sessionId = "") {
 }
 
 let laBound = false;
+let laCanvasRef = null;
+let laCleanups = [];
+let laLangHookBound = false;
 
-export function initLogic() {
-  if (!$id("la-canvas")) return;
-  if (laBound) {                       // 每次切回这一页都要重画：隐藏时画布尺寸是 0，只靠 window resize 补不回来
-    requestAnimationFrame(() => renderAll());
+export function disposeLogic() {
+  if (decResRaf) {
+    cancelAnimationFrame(decResRaf);
+    decResRaf = 0;
+  }
+  for (const fn of laCleanups) {
+    try { fn(); } catch (_) {}
+  }
+  laCleanups = [];
+  laCanvasRef = null;
+  laBound = false;
+}
+
+/* ==================== 底部可折叠标签页与多重搜索（REQ-14） ==================== */
+
+function setDockState(open, tab) {
+  const paramPane = document.querySelector('.parampane[data-param="logic"]');
+  const body = $id("la-dock-body");
+  const toggle = $id("la-dock-toggle");
+  if (!paramPane || !body) return;
+  if (tab) LA.dockTab = tab;
+  LA.dockOpen = Boolean(open);
+  paramPane.classList.toggle("la-dock-collapsed", !LA.dockOpen);
+  body.hidden = !LA.dockOpen;
+  if (toggle) {
+    toggle.setAttribute("aria-expanded", String(LA.dockOpen));
+    toggle.textContent = LA.dockOpen ? pick("收起 ▾", "Collapse ▾") : pick("展开 ▴", "Expand ▴");
+  }
+  for (const btn of paramPane.querySelectorAll(".la-dock-tab")) {
+    const active = LA.dockOpen && btn.dataset.dockTab === LA.dockTab;
+    btn.setAttribute("aria-selected", String(active));
+  }
+  for (const panel of paramPane.querySelectorAll(".la-dock-panel")) {
+    panel.hidden = !LA.dockOpen || panel.dataset.dockPanel !== LA.dockTab;
+  }
+  if (LA.dockOpen && LA.dockTab === "results") renderDecResults(false);
+  requestAnimationFrame(() => renderViewport());
+}
+
+function refreshSearchFilters() {
+  const chSel = $id("la-search-ch");
+  if (chSel) {
+    const prev = chSel.value;
+    chSel.textContent = "";
+    const oAny = el("option", "", pick("任意通道", "Any channel"));
+    oAny.value = "-1";
+    chSel.appendChild(oAny);
+    LA.chans.forEach((c, i) => {
+      const o = el("option", "", c.name);
+      o.value = String(i);
+      chSel.appendChild(o);
+    });
+    if ([...chSel.options].some((o) => o.value === prev)) chSel.value = prev;
+  }
+  const pSel = $id("la-search-proto");
+  if (pSel) {
+    const prev = pSel.value;
+    pSel.textContent = "";
+    const oAll = el("option", "", pick("全部协议", "All protocols"));
+    oAll.value = "";
+    pSel.appendChild(oAll);
+    const seen = new Set();
+    for (const d of LA.dec) {
+      if (seen.has(d.kind)) continue;
+      seen.add(d.kind);
+      const spec = DECODERS[d.kind];
+      const o = el("option", "", spec ? T(spec.name) : d.kind);
+      o.value = d.kind;
+      pSel.appendChild(o);
+    }
+    if ([...pSel.options].some((o) => o.value === prev)) pSel.value = prev;
+  }
+}
+
+function jumpToSearchHit(index) {
+  if (!LA.searchHits.length) return;
+  const idx = ((index % LA.searchHits.length) + LA.searchHits.length) % LA.searchHits.length;
+  LA.searchIdx = idx;
+  const hit = LA.searchHits[idx];
+  const total = logicTotalDuration(LA.n, LA.rate);
+  const dur = Math.max(hit.t1 - hit.t0, 1 / Math.max(1, LA.rate));
+  const wantSpan = Math.min(total, Math.max(dur * 6, Math.min(LA.view.span, Math.max(dur * 2, 2e-3))));
+  LA.view.span = wantSpan;
+  LA.view.t0 = (hit.t0 + hit.t1) / 2 - wantSpan / 2;
+  clampView();
+  LA.cur.a = hit.t0;
+  LA.cur.b = hit.t1;
+  if (hit.chIdx >= 0 && hit.chIdx < LA.chans.length) LA.sel = hit.chIdx;
+  renderAll();
+  renderSearchResults();
+  msg(`${pick("已定位", "Located")} ${idx + 1}/${LA.searchHits.length}: ${hit.kind} · ${hit.detail}`);
+}
+
+function renderSearchResults() {
+  const box = $id("la-search-results");
+  const countEl = $id("la-search-count");
+  const badge = $id("la-search-badge");
+  const n = LA.searchHits.length;
+  if (countEl) countEl.textContent = n ? `${LA.searchIdx >= 0 ? LA.searchIdx + 1 : 0} / ${n}` : pick("0 命中", "0 hits");
+  if (badge) badge.textContent = String(n);
+  if (!box) return;
+  box.textContent = "";
+  if (!n) {
+    box.appendChild(el("p", "hint", pick(
+      "输入协议关键字、选择通道边沿或输入位模式（如 0=1,1=0）后点「搜索」",
+      "Enter protocol keyword, choose channel edge, or bit pattern (e.g. 0=1,1=0), then click Search",
+    )));
     return;
   }
+  LA.searchHits.slice(0, 120).forEach((h, i) => {
+    const b = el("button", "la-search-hit" + (i === LA.searchIdx ? " active" : ""));
+    b.type = "button";
+    b.append(
+      el("span", "hit-kind", h.kind),
+      el("span", "hit-val", h.detail),
+      el("span", "hit-t", fmtT(h.t0, LA.view.span || 1e-3)),
+    );
+    b.title = `${h.kind}: ${h.detail}`;
+    b.onclick = () => jumpToSearchHit(i);
+    box.appendChild(b);
+  });
+}
+
+function runLogicSearch(autoJump = true) {
+  const q = $id("la-search-q")?.value || "";
+  const proto = $id("la-search-proto")?.value || "";
+  const channel = Number($id("la-search-ch")?.value ?? -1);
+  const edge = $id("la-search-edge")?.value || "";
+  const pattern = $id("la-search-pattern")?.value || "";
+  const inView = Boolean($id("la-search-inview")?.checked);
+  const rawT0 = $id("la-search-t0")?.value?.trim();
+  const rawT1 = $id("la-search-t1")?.value?.trim();
+  let tMin = rawT0 ? Number(rawT0) / 1000 : null;
+  let tMax = rawT1 ? Number(rawT1) / 1000 : null;
+  if (inView) {
+    tMin = tMin != null ? Math.max(tMin, LA.view.t0) : LA.view.t0;
+    tMax = tMax != null ? Math.min(tMax, LA.view.t0 + LA.view.span) : (LA.view.t0 + LA.view.span);
+  }
+  LA.searchHits = searchLogicMatches({
+    chans: LA.chans,
+    dec: LA.dec,
+    rate: LA.rate,
+    n: LA.n,
+    decodeFn: decodeOf,
+    query: q,
+    proto,
+    channel,
+    edge,
+    pattern,
+    tMin,
+    tMax,
+  });
+  LA.searchIdx = -1;
+  renderSearchResults();
+  if (autoJump && LA.searchHits.length) jumpToSearchHit(0);
+  else renderOverlayCanvas();
+}
+
+function mountLogicDock() {
+  const paramPane = document.querySelector('.parampane[data-param="logic"]');
+  const topbar = document.querySelector('.workpane[data-work="logic"] .latopbar');
+  if (!paramPane || paramPane.dataset.dockMounted === "1") return;
+  paramPane.dataset.dockMounted = "1";
+
+  // 顶栏补充轻量「搜索」直达入口
+  if (topbar && !$id("la-search-toggle")) {
+    const sep = el("span", "sep");
+    const sBtn = el("button", "btn small", pick("搜索", "Search"));
+    sBtn.type = "button";
+    sBtn.id = "la-search-toggle";
+    sBtn.title = pick("打开多重搜索与快速定位（协议 / 边沿 / 模式 / 时间范围）", "Open multi-search & quick jump (protocol / edge / pattern / time range)");
+    sBtn.onclick = () => {
+      const opening = !(LA.dockOpen && LA.dockTab === "search");
+      setDockState(opening, "search");
+      if (opening) $id("la-search-q")?.focus();
+    };
+    const spanEl = $id("la-span");
+    if (spanEl) spanEl.after(sep, sBtn);
+    else topbar.append(sep, sBtn);
+  }
+
+  // 收集原参数区内的各功能块并移入底部标签页（保留所有原有 ID）
+  const setupEl = paramPane.querySelector(".la-setup");
+  const resultsEl = paramPane.querySelector(".la-results");
+  const detailsList = [...paramPane.querySelectorAll(":scope > details.adv")];
+  const sourceDet = detailsList[0] || null;
+  const dsvDet = detailsList[1] || null;
+  const measureDet = detailsList[2] || null;
+
+  const dockBar = el("div", "la-dock-bar");
+  dockBar.setAttribute("role", "tablist");
+  const tabs = [
+    ["decoders", T("解码器"), "la-dock-dec-badge", "0"],
+    ["results", T("解码结果"), "la-dec-count", "0"],
+    ["search", pick("多重搜索", "Multi-Search"), "la-search-badge", "0"],
+    ["measure", T("测量"), "", ""],
+    ["source", pick("采样与高级", "Capture & Advanced"), "", ""],
+  ];
+  for (const [id, label, badgeId, initVal] of tabs) {
+    const b = el("button", "la-dock-tab");
+    b.type = "button";
+    b.setAttribute("role", "tab");
+    b.dataset.dockTab = id;
+    b.setAttribute("aria-selected", "false");
+    b.appendChild(el("span", "", label));
+    if (badgeId) {
+      const existing = $id(badgeId);
+      const badge = existing || el("span", "la-dock-badge", initVal);
+      badge.id = badgeId;
+      badge.className = "la-dock-badge";
+      b.appendChild(badge);
+    }
+    b.onclick = () => {
+      if (LA.dockOpen && LA.dockTab === id) setDockState(false, id);
+      else setDockState(true, id);
+    };
+    dockBar.appendChild(b);
+  }
+  const toggleBtn = el("button", "btn tiny la-dock-toggle", pick("展开 ▴", "Expand ▴"));
+  toggleBtn.type = "button";
+  toggleBtn.id = "la-dock-toggle";
+  toggleBtn.setAttribute("aria-expanded", "false");
+  toggleBtn.onclick = () => setDockState(!LA.dockOpen, LA.dockTab);
+  dockBar.appendChild(toggleBtn);
+
+  const dockBody = el("div", "la-dock-body");
+  dockBody.id = "la-dock-body";
+  dockBody.hidden = true;
+
+  // Panel 1: Decoders
+  const pDec = el("div", "la-dock-panel");
+  pDec.dataset.dockPanel = "decoders";
+  const decHead = el("div", "la-panel-head");
+  const protoSel = $id("la-proto");
+  const addBtn = $id("la-add-dec");
+  if (protoSel) decHead.appendChild(protoSel);
+  if (addBtn) decHead.appendChild(addBtn);
+  const decFoldBtn = el("button", "btn small", pick("展开全部配置", "Expand All Configs"));
+  decFoldBtn.type = "button";
+  decFoldBtn.id = "la-dec-fold-all";
+  decFoldBtn.onclick = () => {
+    const nodes = [...paramPane.querySelectorAll(".ladec-details")];
+    const anyClosed = nodes.some((d) => !d.open);
+    nodes.forEach((d) => {
+      d.open = anyClosed;
+      const id = d.dataset.decId;
+      if (id) {
+        if (anyClosed) LA.decOpenIds.add(id);
+        else LA.decOpenIds.delete(id);
+      }
+    });
+    syncDecFoldButtons();
+  };
+  decHead.appendChild(el("span", "grow"));
+  decHead.appendChild(decFoldBtn);
+  pDec.appendChild(decHead);
+  const decListEl = $id("la-dec-list");
+  if (decListEl) pDec.appendChild(decListEl);
+
+  // Panel 2: Results (hierarchical collapsible protocol groups)
+  const pRes = el("div", "la-dock-panel");
+  pRes.dataset.dockPanel = "results";
+  const resHead = el("div", "la-panel-head");
+  const resHint = el("span", "hint", pick(
+    "按协议层级折叠，点击展开后可单击结果定位光标",
+    "Grouped by protocol; expand a group and click an item to locate cursors",
+  ));
+  resHint.id = "la-res-hint";
+  const resFoldBtn = el("button", "btn small", pick("展开全部协议", "Expand All Protocols"));
+  resFoldBtn.type = "button";
+  resFoldBtn.id = "la-res-fold-all";
+  resFoldBtn.onclick = () => {
+    const groups = [...paramPane.querySelectorAll(".la-dec-group")];
+    const anyClosed = groups.some((g) => !g.open);
+    groups.forEach((g) => {
+      g.open = anyClosed;
+      const id = g.dataset.decId;
+      if (id) {
+        if (anyClosed) LA.resOpenIds.add(id);
+        else LA.resOpenIds.delete(id);
+      }
+    });
+    syncDecFoldButtons();
+  };
+  resHead.append(resHint, el("span", "grow"), resFoldBtn);
+  pRes.appendChild(resHead);
+  const resListEl = $id("la-dec-results");
+  if (resListEl) pRes.appendChild(resListEl);
+
+  // Panel 3: Multi-Search
+  const pSearch = el("div", "la-dock-panel");
+  pSearch.dataset.dockPanel = "search";
+  const form = el("div", "la-search-form");
+  const qIn = el("input", "dirinput");
+  qIn.type = "text";
+  qIn.id = "la-search-q";
+  qIn.placeholder = pick("协议解码关键字或 /正则/…", "Protocol keyword or /regex/…");
+  const protoF = el("select", "tight");
+  protoF.id = "la-search-proto";
+  const chF = el("select", "tight");
+  chF.id = "la-search-ch";
+  const edgeF = el("select", "tight");
+  edgeF.id = "la-search-edge";
+  const edgeOptionSpecs = () => [
+    ["", pick("边沿: 无", "Edge: None")],
+    ["rising", pick("上升沿 ↑", "Rising ↑")],
+    ["falling", pick("下降沿 ↓", "Falling ↓")],
+    ["any", pick("任意边沿 ↕", "Any edge ↕")],
+  ];
+  for (const [v, l] of edgeOptionSpecs()) {
+    const o = el("option", "", l);
+    o.value = v;
+    edgeF.appendChild(o);
+  }
+  const patIn = el("input", "dirinput");
+  patIn.type = "text";
+  patIn.id = "la-search-pattern";
+  patIn.placeholder = pick("模式 0=1,1=0", "Pattern 0=1,1=0");
+  patIn.title = pick("多通道位模式，如 0=1,1=0", "Multi-channel bit pattern, e.g. 0=1,1=0");
+  const t0In = el("input", "num");
+  t0In.type = "number";
+  t0In.id = "la-search-t0";
+  t0In.step = "0.1";
+  t0In.placeholder = pick("起 ms", "From ms");
+  const t1In = el("input", "num");
+  t1In.type = "number";
+  t1In.id = "la-search-t1";
+  t1In.step = "0.1";
+  t1In.placeholder = pick("止 ms", "To ms");
+  const inViewLab = el("label", "chk");
+  const inViewChk = document.createElement("input");
+  inViewChk.type = "checkbox";
+  inViewChk.id = "la-search-inview";
+  const inViewTxt = el("span", "", pick("仅当前窗", "In view"));
+  inViewLab.append(inViewChk, inViewTxt);
+  const runBtn = el("button", "btn small primary", pick("搜索", "Search"));
+  runBtn.type = "button";
+  runBtn.id = "la-search-run";
+  const prevBtn = el("button", "btn small", "↑");
+  prevBtn.type = "button";
+  prevBtn.id = "la-search-prev";
+  prevBtn.title = pick("上一命中", "Previous hit");
+  const nextBtn = el("button", "btn small", "↓");
+  nextBtn.type = "button";
+  nextBtn.id = "la-search-next";
+  nextBtn.title = pick("下一命中", "Next hit");
+  const cntSpan = el("span", "lb", pick("0 命中", "0 hits"));
+  cntSpan.id = "la-search-count";
+  form.append(qIn, protoF, chF, edgeF, patIn, t0In, t1In, inViewLab, runBtn, prevBtn, nextBtn, cntSpan);
+  const sRes = el("div", "la-search-results");
+  sRes.id = "la-search-results";
+  pSearch.append(form, sRes);
+
+  const refreshDockLabels = () => {
+    const labelMap = {
+      decoders: T("解码器"),
+      results: T("解码结果"),
+      search: pick("多重搜索", "Multi-Search"),
+      measure: T("测量"),
+      source: pick("采样与高级", "Capture & Advanced"),
+    };
+    for (const btn of dockBar.querySelectorAll(".la-dock-tab")) {
+      const sp = btn.querySelector("span:first-child");
+      if (sp && labelMap[btn.dataset.dockTab]) sp.textContent = labelMap[btn.dataset.dockTab];
+    }
+    const sToggle = $id("la-search-toggle");
+    if (sToggle) {
+      sToggle.textContent = pick("搜索", "Search");
+      sToggle.title = pick("打开多重搜索与快速定位（协议 / 边沿 / 模式 / 时间范围）", "Open multi-search & quick jump (protocol / edge / pattern / time range)");
+    }
+    if ($id("la-dock-toggle")) $id("la-dock-toggle").textContent = LA.dockOpen ? pick("收起 ▾", "Collapse ▾") : pick("展开 ▴", "Expand ▴");
+    if (resHint) resHint.textContent = pick("按协议层级折叠，点击展开后可单击结果定位光标", "Grouped by protocol; expand a group and click an item to locate cursors");
+    qIn.placeholder = pick("协议解码关键字或 /正则/…", "Protocol keyword or /regex/…");
+    patIn.placeholder = pick("模式 0=1,1=0", "Pattern 0=1,1=0");
+    patIn.title = pick("多通道位模式，如 0=1,1=0", "Multi-channel bit pattern, e.g. 0=1,1=0");
+    t0In.placeholder = pick("起 ms", "From ms");
+    t1In.placeholder = pick("止 ms", "To ms");
+    inViewTxt.textContent = pick("仅当前窗", "In view");
+    runBtn.textContent = pick("搜索", "Search");
+    prevBtn.title = pick("上一命中", "Previous hit");
+    nextBtn.title = pick("下一命中", "Next hit");
+    const specs = edgeOptionSpecs();
+    for (let i = 0; i < specs.length && i < edgeF.options.length; i++) {
+      edgeF.options[i].textContent = specs[i][1];
+    }
+    syncDecFoldButtons();
+    renderSearchResults();
+  };
+  LA.refreshDockLabels = refreshDockLabels;
+
+  runBtn.onclick = () => runLogicSearch(true);
+  prevBtn.onclick = () => jumpToSearchHit(LA.searchIdx - 1);
+  nextBtn.onclick = () => jumpToSearchHit(LA.searchIdx + 1);
+  for (const inp of [qIn, patIn, t0In, t1In]) {
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); runLogicSearch(true); }
+    });
+  }
+
+  // Panel 4: Measure
+  const pMeas = el("div", "la-dock-panel");
+  pMeas.dataset.dockPanel = "measure";
+  const measBox = measureDet?.querySelector(".aginfo");
+  if (measBox) {
+    measBox.classList.add("la-measure-grid");
+    pMeas.appendChild(measBox);
+  }
+
+  // Panel 5: Source & DSView
+  const pSrc = el("div", "la-dock-panel");
+  pSrc.dataset.dockPanel = "source";
+  const srcGrid = el("div", "la-source-grid");
+  const rateField = sourceDet?.querySelector(".field");
+  if (rateField) srcGrid.appendChild(rateField);
+  const dsvRow = dsvDet?.querySelector(".btnrow");
+  if (dsvRow) srcGrid.appendChild(dsvRow);
+  pSrc.appendChild(srcGrid);
+  const dsvOut = $id("la-dsv-out");
+  if (dsvOut) pSrc.appendChild(dsvOut);
+
+  dockBody.append(pDec, pRes, pSearch, pMeas, pSrc);
+  if (setupEl) setupEl.remove();
+  if (resultsEl) resultsEl.remove();
+  for (const d of detailsList) d.remove();
+  paramPane.append(dockBar, dockBody);
+  setDockState(false, "decoders");
+  renderSearchResults();
+}
+
+export function initLogic() {
+  const curCanvas = $id("la-canvas");
+  if (!curCanvas) return;
+  if (laBound && laCanvasRef === curCanvas) { // 每次切回这一页只重绘视口尺寸，不无故销毁重建抽屉 DOM
+    requestAnimationFrame(() => renderViewport());
+    return;
+  }
+  if (laBound) disposeLogic();
   laBound = true;
+  laCanvasRef = curCanvas;
+  mountLogicDock();
   LA.rowScale = Math.max(0.75, Math.min(1.8, Number(localStorage.getItem("kdock_la_row_scale") || "1") || 1));
   const btn = (id, fn) => { const b = $id(id); if (b) b.onclick = fn; };
   // 示例场景（下拉选一个，或按「载入」）
@@ -1756,31 +2913,89 @@ export function initLogic() {
       }
     }
   });
-  window.addEventListener("resize", () => { if (!$id("la-canvas").closest("[hidden]")) renderAll(); });
+  const onWinResize = () => {
+    const c = $id("la-canvas");
+    if (c && !c.closest("[hidden]")) renderViewport();
+  };
+  window.addEventListener("resize", onWinResize);
+  laCleanups.push(() => window.removeEventListener("resize", onWinResize));
+
   if (typeof ResizeObserver === "function" && $id("la-wrap")) {
     let roRaf = 0;
-    new ResizeObserver(() => {
-      if ($id("la-canvas")?.closest("[hidden]")) return;
+    const ro = new ResizeObserver(() => {
+      const c = $id("la-canvas");
+      if (!c || c.closest("[hidden]")) return;
       if (roRaf) return;
-      roRaf = requestAnimationFrame(() => { roRaf = 0; renderAll(); });
-    }).observe($id("la-wrap"));
+      roRaf = requestAnimationFrame(() => {
+        roRaf = 0;
+        renderViewport();
+      });
+    });
+    ro.observe($id("la-wrap"));
+    laCleanups.push(() => {
+      if (roRaf) { cancelAnimationFrame(roRaf); roRaf = 0; }
+      ro.disconnect();
+    });
   }
   /* 有效 DPR 变了（换个缩放的显示器、改软件的"放大"）但不一定伴随 resize：
-     用 matchMedia 监听"当前这个 dppx"，命中一次就重画并重新挂一次监听。 */
+     用 matchMedia 监听"当前这个 dppx"，命中一次就重画波形并重新挂一次监听，销毁时完整解绑。 */
+  let dprStopped = false;
+  let dprMq = null;
+  let dprHandler = null;
+  const clearDprWatch = () => {
+    if (dprMq && dprHandler) {
+      if (dprMq.removeEventListener) dprMq.removeEventListener("change", dprHandler);
+      else if (dprMq.removeListener) dprMq.removeListener(dprHandler);
+    }
+    dprMq = null;
+    dprHandler = null;
+  };
   const watchDpr = () => {
+    clearDprWatch();
+    if (dprStopped || typeof window.matchMedia !== "function") return;
     const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
-    const on = () => { renderAll(); watchDpr(); };
+    const on = () => {
+      clearDprWatch();
+      if (dprStopped) return;
+      const c = $id("la-canvas");
+      if (c && !c.closest("[hidden]")) renderViewport();
+      watchDpr();
+    };
+    dprMq = mq;
+    dprHandler = on;
     if (mq.addEventListener) mq.addEventListener("change", on, { once: true });
-    else if (mq.addListener) mq.addListener(function h() { mq.removeListener(h); on(); });
+    else if (mq.addListener) mq.addListener(on);
   };
   watchDpr();
+  laCleanups.push(() => {
+    dprStopped = true;
+    clearDprWatch();
+  });
+
   bindInteract();
   loadScenario(scn ? scn.value : undefined);   // 进页面先给一段示例，省得对着空屏
-  if (window.kdockOnLang) window.kdockOnLang(() => { renderAll(); });
-  new MutationObserver(() => { if (!$id("la-canvas").closest("[hidden]")) renderAll(); })
-    .observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ["data-theme", "data-resolved-theme", "data-scheme", "data-ui-scale"],
+  if (!laLangHookBound && typeof window.kdockOnLang === "function") {
+    laLangHookBound = true;
+    const offLang = window.kdockOnLang(() => {
+      if (!laBound) return;
+      if (LA.refreshDockLabels) LA.refreshDockLabels();
+      renderAll();
     });
-  requestAnimationFrame(() => renderAll());
+    if (typeof offLang === "function") {
+      laCleanups.push(() => {
+        laLangHookBound = false;
+        offLang();
+      });
+    }
+  }
+  const mo = new MutationObserver(() => {
+    const c = $id("la-canvas");
+    if (c && !c.closest("[hidden]")) renderViewport();
+  });
+  mo.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: ["data-theme", "data-resolved-theme", "data-scheme", "data-ui-scale"],
+  });
+  laCleanups.push(() => mo.disconnect());
+  requestAnimationFrame(() => renderViewport());
 }

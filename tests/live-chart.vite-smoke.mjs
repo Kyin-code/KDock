@@ -60,7 +60,10 @@ try {
         if (cmd === "plugin:dialog|open") return Promise.resolve("D:\\KDock-Sessions\\COM7\\preopen_history.jsonl");
         if (cmd === "plugin:dialog|save") return Promise.resolve(args?.options?.defaultPath || "out.csv");
         if (cmd === "plugin:fs|write_text_file" || cmd === "plugin:fs|write_file") {
-          window.__chartSavedFiles.push({ cmd, path: args?.path });
+          const bytes = args instanceof Uint8Array
+            ? new Uint8Array(args)
+            : (args instanceof ArrayBuffer ? new Uint8Array(args) : (Array.isArray(args?.contents) ? new Uint8Array(args.contents) : null));
+          window.__chartSavedFiles.push({ cmd, path: args?.path || "binary", bytes });
           return Promise.resolve(null);
         }
         if (cmd === "list_ports") return Promise.resolve(["COM7", "COM8"]);
@@ -119,25 +122,35 @@ try {
   await page.click("#ch-back-live");
   await page.waitForTimeout(160);
 
-  // 1. 空态引导卡片与零溢出
+  // 1. 空态引导卡片、右侧默认仅常驻「通道」标签页、顶栏控制/日志分组与零溢出
   const emptyCheck = await page.evaluate(() => {
     const work = document.querySelector('.workpane[data-work="chart"]');
     const empty = document.getElementById("ch-empty");
     const bodyOverflow = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
     const stat = document.getElementById("ch-stat-pill")?.textContent || "";
     const csvDisabled = document.getElementById("ch-export-csv")?.disabled;
+    const chPanelVisible = !document.getElementById("ch-panel-channels")?.hidden;
+    const cfgPanelHidden = Boolean(document.getElementById("ch-panel-config")?.hidden);
+    const ctrlGrp = document.getElementById("ch-grp-ctrl")?.getBoundingClientRect();
+    const ioGrp = document.getElementById("ch-grp-io")?.getBoundingClientRect();
     return {
       workVisible: Boolean(work && !work.hidden),
       emptyVisible: Boolean(empty && !empty.hidden),
       bodyOverflow,
       stat,
       csvDisabled,
+      chPanelVisible,
+      cfgPanelHidden,
+      groupsSeparated: Boolean(ctrlGrp && ioGrp && (ioGrp.left >= ctrlGrp.right - 1 || ioGrp.top >= ctrlGrp.bottom - 1)),
     };
   });
   assert.equal(emptyCheck.workVisible, true, "chart workpane should be visible");
   assert.equal(emptyCheck.emptyVisible, true, "empty-state onboarding should be visible initially");
   assert.equal(emptyCheck.bodyOverflow, 0, "no horizontal overflow in empty state");
   assert.equal(emptyCheck.csvDisabled, true, "CSV export disabled when empty");
+  assert.equal(emptyCheck.chPanelVisible, true, "REQ-15: channels tab should be visible by default");
+  assert.equal(emptyCheck.cfgPanelHidden, true, "REQ-15: source/config panel should be hidden in config tab by default");
+  assert.equal(emptyCheck.groupsSeparated, true, "REQ-15: sampling controls and file/log I/O groups must be separated");
   if (shotDir) await page.screenshot({ path: resolve(shotDir, "chart-empty-dark.png") });
 
   // 2. 启动演示波形 -> 验证 uPlot 渲染、真实鼠标拖选缩放 + 双击复位缩放
@@ -172,9 +185,51 @@ try {
   assert.equal(demoCheck.bodyOverflow, 0, "no horizontal overflow during demo");
   if (shotDir) await page.screenshot({ path: resolve(shotDir, "chart-demo-dark.png") });
 
-  // 真实鼠标拖选放大 + 双击复位缩放
+  // 2b. REQ-15 ①② 清晰 X/Y 轴刻度层 + #46 底部读数条原地更新 & 悬停 10+ 帧 rect.x 0px 零抖动
+  const axisCheck = await page.evaluate(() => {
+    const xTicks = document.querySelectorAll("#chart-box .ch-axis-overlay .ch-axis-x");
+    const yTicks = document.querySelectorAll("#chart-box .ch-axis-overlay .ch-axis-y");
+    const sampleTick = xTicks[0] || yTicks[0];
+    const fontSize = sampleTick ? parseFloat(getComputedStyle(sampleTick).fontSize) : 0;
+    const uLegendCount = document.querySelectorAll("#chart-box .u-legend").length;
+    const roItems = document.querySelectorAll("#ch-readout-bar .ch-ro-item").length;
+    return { xTicks: xTicks.length, yTicks: yTicks.length, fontSize, uLegendCount, roItems };
+  });
+  assert.ok(axisCheck.xTicks >= 3, `REQ-15: expected crisp HTML X ticks, got ${axisCheck.xTicks}`);
+  assert.ok(axisCheck.yTicks >= 3, `REQ-15: expected crisp HTML Y ticks, got ${axisCheck.yTicks}`);
+  assert.ok(axisCheck.fontSize >= 12, `REQ-15: expected axis tick font >= 12px, got ${axisCheck.fontSize}`);
+  assert.equal(axisCheck.uLegendCount, 0, "#46: jittery default uPlot legend must be replaced");
+  assert.equal(axisCheck.roItems, 4, "#46: expected # + 3 channel readout slots");
+
   const overRect = await page.locator("#chart-box .u-over").boundingBox();
   assert.ok(overRect && overRect.width > 100, "uPlot overlay missing");
+
+  // 悬停 10 帧验证底部读数条 DOM 节点未重建且每一项 rect.x 绝对 0px 零抖动
+  const hoverSnapshot = await page.evaluate(() => {
+    const items = [...document.querySelectorAll("#ch-readout-bar .ch-ro-item")];
+    window.__chRoRefs = items;
+    return items.map((el) => el.getBoundingClientRect().x);
+  });
+  let maxHoverDrift = 0;
+  for (let step = 0; step < 10; step++) {
+    const frac = 0.08 + (step / 9) * 0.84;
+    await page.mouse.move(overRect.x + overRect.width * frac, overRect.y + overRect.height * 0.5);
+    await page.waitForTimeout(30);
+    const stepCheck = await page.evaluate((baseXs) => {
+      const items = [...document.querySelectorAll("#ch-readout-bar .ch-ro-item")];
+      const sameNodes = items.length === window.__chRoRefs.length && items.every((el, i) => el === window.__chRoRefs[i]);
+      let drift = 0;
+      for (let i = 0; i < items.length; i++) {
+        drift = Math.max(drift, Math.abs(items[i].getBoundingClientRect().x - baseXs[i]));
+      }
+      return { sameNodes, drift };
+    }, hoverSnapshot);
+    assert.equal(stepCheck.sameNodes, true, "#46: readout bar DOM nodes must be updated in-place");
+    maxHoverDrift = Math.max(maxHoverDrift, stepCheck.drift);
+  }
+  assert.equal(maxHoverDrift, 0, `#46: bottom readout bar jittered by ${maxHoverDrift}px during hover`);
+
+  // 真实鼠标拖选放大 + 双击复位缩放
   await page.mouse.move(overRect.x + overRect.width * 0.25, overRect.y + overRect.height * 0.5);
   await page.mouse.down();
   await page.mouse.move(overRect.x + overRect.width * 0.65, overRect.y + overRect.height * 0.5, { steps: 6 });
@@ -185,7 +240,7 @@ try {
   await page.waitForTimeout(120);
   assert.equal(await page.evaluate(() => window.__liveChart.getState().isZoomed), false, "dblclick should reset zoom");
 
-  // 3. 暂停、通道重命名、颜色修改、隐藏、横轴切换到相对时间、修改刷新间隔、导出 CSV/PNG、清空重置
+  // 3. 暂停、通道重命名、颜色修改、隐藏、切「配置」标签页改横轴/刷新间隔、导出 CSV/PNG、清空重置
   await page.click("#ch-pause");
   await page.waitForTimeout(120);
   assert.equal(await page.evaluate(() => window.__liveChart.getState().paused), true, "chart should be paused");
@@ -195,9 +250,11 @@ try {
   await page.fill("#ch-ch-list .ch-ch-row:nth-child(1) .ch-color", "#ff3366");
   await page.dispatchEvent("#ch-ch-list .ch-ch-row:nth-child(1) .ch-color", "input");
   await page.click('#ch-ch-list .ch-ch-row:nth-child(2) input[type="checkbox"]');
+  await page.click("#ch-tab-config");
   await page.selectOption("#ch-xaxis", "time");
   await page.fill("#ch-sample", "80");
   await page.dispatchEvent("#ch-sample", "change");
+  await page.click("#ch-tab-channels");
   await page.waitForTimeout(200);
 
   const editedState = await page.evaluate(() => window.__liveChart.getState());
@@ -207,12 +264,146 @@ try {
   assert.equal(editedState.xAxis, "time");
   assert.equal(editedState.sampleMs, 80);
 
-  // 导出 CSV 与 PNG（验证 Tauri 保存链路无报错）
+  // 导出 CSV 与 PNG（验证 Tauri 保存链路无报错 + 校验 1× / 125% UI PNG 导出刻度与真实网格线偏移 <= 2px）
+  const verifyPngTickAlignment = async (targetPage, tag) => {
+    const before = await targetPage.evaluate(() => (window.__chartSavedFiles || []).filter((f) => f.cmd === "plugin:fs|write_file").length);
+    await targetPage.click("#ch-export-png");
+    await targetPage.waitForFunction(
+      (n) => (window.__chartSavedFiles || []).filter((f) => f.cmd === "plugin:fs|write_file").length > n,
+      before,
+      { timeout: 10_000 },
+    );
+    const res = await targetPage.evaluate(async () => {
+      const entry = [...window.__chartSavedFiles].reverse().find((f) => f.cmd === "plugin:fs|write_file" && f.bytes && f.bytes.length > 100);
+      if (!entry) return { ok: false, reason: "no png bytes captured" };
+      const blob = new Blob([entry.bytes], { type: "image/png" });
+      const bmp = await createImageBitmap(blob);
+      const cv = document.createElement("canvas");
+      cv.width = bmp.width;
+      cv.height = bmp.height;
+      const ctx = cv.getContext("2d");
+      ctx.drawImage(bmp, 0, 0);
+      bmp.close();
+      const { data, width: W, height: H } = ctx.getImageData(0, 0, cv.width, cv.height);
+      const bgR = data[0], bgG = data[1], bgB = data[2];
+      const diff = (x, y) => {
+        const idx = (y * W + x) * 4;
+        return Math.abs(data[idx] - bgR) + Math.abs(data[idx + 1] - bgG) + Math.abs(data[idx + 2] - bgB);
+      };
+      // Determine exact plot box inside exported PNG from uPlot's canvas & .u-over geometry
+      const srcCv = document.querySelector("#chart-box canvas");
+      const uOver = document.querySelector("#chart-box .u-over");
+      const pad = Math.round((W - srcCv.width) / 2);
+      const headerH = H - srcCv.height - pad * 2;
+      const cssCanvasW = Math.max(1, srcCv.offsetWidth || srcCv.clientWidth || 1);
+      const pxR = Math.max(1, srcCv.width / cssCanvasW);
+      const plotLeftX = pad + Math.round((uOver?.offsetLeft || 62) * pxR);
+      const plotTopY = pad + headerH + Math.round((uOver?.offsetTop || 8) * pxR);
+      const plotRightX = pad + Math.round(((uOver?.offsetLeft || 62) + (uOver?.offsetWidth || (cssCanvasW - 72))) * pxR);
+      const plotBottomY = pad + headerH + Math.round(((uOver?.offsetTop || 8) + (uOver?.offsetHeight || 200)) * pxR);
+      const plotSpanX = Math.max(1, plotRightX - plotLeftX);
+      const plotSpanY = Math.max(1, plotBottomY - plotTopY);
+
+      const groupCenters = (arr, gap = 2) => {
+        const out = [];
+        for (const v of arr) {
+          if (!out.length || v > out[out.length - 1][1] + gap) out.push([v, v]);
+          else out[out.length - 1][1] = v;
+        }
+        return out.map(([a, b]) => (a + b) / 2);
+      };
+      // Detect real vertical grid lines strictly inside plot interior
+      const vGridCols = [];
+      for (let x = plotLeftX - 1; x <= plotRightX + 1; x++) {
+        let nonBg = 0;
+        for (let y = plotTopY + 2; y < plotBottomY - 2; y++) if (diff(x, y) > 12) nonBg++;
+        if (nonBg / Math.max(1, plotSpanY - 4) > 0.72) vGridCols.push(x);
+      }
+      const vLines = groupCenters(vGridCols, 3);
+      // Detect real horizontal grid lines strictly inside plot interior
+      const hGridRows = [];
+      for (let y = plotTopY - 1; y <= plotBottomY + 1; y++) {
+        let nonBg = 0;
+        for (let x = plotLeftX + 2; x < plotRightX - 2; x++) if (diff(x, y) > 12) nonBg++;
+        if (nonBg / Math.max(1, plotSpanX - 4) > 0.72) hGridRows.push(y);
+      }
+      const hLines = groupCenters(hGridRows, 3);
+
+      // Detect X tick text pixel clusters in the label band strictly below plotBottomY
+      const xLabelY0 = Math.min(H - 2, plotBottomY + Math.round(5 * pxR));
+      const xLabelY1 = Math.min(H - 1, H - Math.max(1, Math.round(pad * 0.4)));
+      const xTextCols = [];
+      for (let x = pad; x < W - pad; x++) {
+        let ink = 0;
+        for (let y = xLabelY0; y < xLabelY1; y++) if (diff(x, y) > 36) ink++;
+        if (ink > 0) xTextCols.push(x);
+      }
+      const xClusters = groupCenters(xTextCols, Math.max(6, Math.round(6 * pxR)));
+
+      // Detect Y tick text pixel clusters in the label band strictly left of plotLeftX
+      const yLabelX0 = Math.max(1, Math.round(pad * 0.4));
+      const yLabelX1 = Math.max(yLabelX0 + 2, plotLeftX - Math.round(5 * pxR));
+      const yTextRows = [];
+      for (let y = Math.max(pad + headerH, plotTopY - Math.round(8 * pxR)); y <= Math.min(H - pad, plotBottomY + Math.round(6 * pxR)); y++) {
+        let ink = 0;
+        for (let x = yLabelX0; x < yLabelX1; x++) if (diff(x, y) > 36) ink++;
+        if (ink > 0) yTextRows.push(y);
+      }
+      const yClusters = groupCenters(yTextRows, Math.max(4, Math.round(4 * pxR)));
+
+      const maxNearest = (clusters, lines) => {
+        if (!clusters.length || !lines.length) return Infinity;
+        let worst = 0;
+        for (const c of clusters) {
+          let best = Infinity;
+          for (const l of lines) best = Math.min(best, Math.abs(c - l));
+          worst = Math.max(worst, best);
+        }
+        return Number(worst.toFixed(2));
+      };
+      const maxXErrPx = maxNearest(xClusters, vLines);
+      const maxYErrPx = maxNearest(yClusters, hLines);
+      return {
+        ok: true,
+        W,
+        H,
+        vLines: vLines.length,
+        hLines: hLines.length,
+        xClusters: xClusters.length,
+        yClusters: yClusters.length,
+        maxXErrPx,
+        maxYErrPx,
+        maxXErrCss: Number((maxXErrPx / pxR).toFixed(2)),
+        maxYErrCss: Number((maxYErrPx / pxR).toFixed(2)),
+      };
+    });
+    assert.equal(res.ok, true, `[${tag}] PNG decode failed: ${JSON.stringify(res)}`);
+    assert.ok(res.vLines >= 3 && res.xClusters >= 3, `[${tag}] expected >=3 X grid lines & tick labels: ${JSON.stringify(res)}`);
+    assert.ok(res.hLines >= 3 && res.yClusters >= 3, `[${tag}] expected >=3 Y grid lines & tick labels: ${JSON.stringify(res)}`);
+    assert.ok(res.maxXErrCss <= 2, `[${tag}] PNG X tick offset ${res.maxXErrCss}px > 2px: ${JSON.stringify(res)}`);
+    assert.ok(res.maxYErrCss <= 2, `[${tag}] PNG Y tick offset ${res.maxYErrCss}px > 2px: ${JSON.stringify(res)}`);
+    return res;
+  };
+
   await page.click("#ch-export-csv");
-  await page.click("#ch-export-png");
-  await page.waitForTimeout(180);
+  const pngAlign1x = await verifyPngTickAlignment(page, "1x");
   const savedCount = await page.evaluate(() => window.__chartSavedFiles.length);
   assert.equal(savedCount, 2, "CSV and PNG export should both invoke save cleanly");
+
+  // 125% UI scale PNG export alignment check
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty("--ui-scale", "1.25");
+    document.documentElement.dataset.uiScale = "1.25";
+    window.dispatchEvent(new Event("resize"));
+  });
+  await page.waitForTimeout(260);
+  const pngAlign125 = await verifyPngTickAlignment(page, "125%-ui");
+  await page.evaluate(() => {
+    document.documentElement.style.removeProperty("--ui-scale");
+    document.documentElement.dataset.uiScale = "1";
+    window.dispatchEvent(new Event("resize"));
+  });
+  await page.waitForTimeout(180);
 
   // 清空演示并恢复继续
   await page.click("#ch-clear");
@@ -269,7 +460,9 @@ try {
     return slots[1]?.conn;
   });
   assert.ok(slot2Conn, "second transfer tab should exist");
+  await page.click("#ch-tab-config");
   await page.selectOption("#ch-source", slot2Conn);
+  await page.click("#ch-tab-channels");
   await page.waitForTimeout(220);
 
   const slot2Check = await page.evaluate(() => ({
@@ -281,8 +474,47 @@ try {
   assert.equal(slot2Check.firstInputVal, "temp", "slot 2 channel input must NOT reuse slot 1 renamed label");
   assert.equal(slot2Check.secondChecked, true, "slot 2 hum channel must remain visible");
 
+  // #46 连续 12 帧不同位数更新验证底部读数条 rect.x 绝对 0px 零抖动（DOM 节点原地复写）
+  const liveTickZeroJitter = await page.evaluate(async () => {
+    const slot2Id = window.__xferTabs.listWorkflowSlots()[1]?.id;
+    const baseItems = [...document.querySelectorAll("#ch-readout-bar .ch-ro-item")];
+    const baseXs = baseItems.map((el) => el.getBoundingClientRect().x);
+    const samples = [
+      "temp=0, hum=1\r\n",
+      "temp=9.123, hum=99.87\r\n",
+      "temp=-123.4, hum=0.002\r\n",
+      "temp=9876.5, hum=123456\r\n",
+      "temp=25.0, hum=50.5\r\n",
+      "temp=-0.0005, hum=100\r\n",
+      "temp=42, hum=7.777\r\n",
+      "temp=314.15, hum=-88.88\r\n",
+      "temp=1.5, hum=12.345\r\n",
+      "temp=65535, hum=0\r\n",
+      "temp=-9.9, hum=45.67\r\n",
+      "temp=23.45, hum=67.89\r\n",
+    ];
+    let maxDrift = 0;
+    let allSameDom = true;
+    for (const line of samples) {
+      window.__liveChart.feed(slot2Id, line);
+      await new Promise((r) => setTimeout(r, 95));
+      const curItems = [...document.querySelectorAll("#ch-readout-bar .ch-ro-item")];
+      if (curItems.length !== baseItems.length || !curItems.every((el, i) => el === baseItems[i])) {
+        allSameDom = false;
+      }
+      for (let i = 0; i < curItems.length; i++) {
+        maxDrift = Math.max(maxDrift, Math.abs(curItems[i].getBoundingClientRect().x - baseXs[i]));
+      }
+    }
+    return { allSameDom, maxDrift };
+  });
+  assert.equal(liveTickZeroJitter.allSameDom, true, "#46: readout bar must not rebuild DOM across 12 live frames");
+  assert.equal(liveTickZeroJitter.maxDrift, 0, `#46: readout bar rect.x drifted ${liveTickZeroJitter.maxDrift}px across 12 live frames`);
+
   // 切回 active（slot 1），确认 slot 1 原状毫发无损
+  await page.click("#ch-tab-config");
   await page.selectOption("#ch-source", "active");
+  await page.click("#ch-tab-channels");
   await page.waitForTimeout(160);
   const backSlot1 = await page.evaluate(() => window.__liveChart.getState());
   assert.equal(backSlot1.points, 4);
@@ -297,6 +529,7 @@ try {
     );
   });
   assert.equal(customLogCheck.ok, false, "auto mode should not match custom arrow syntax yet");
+  await page.click("#ch-tab-config");
   await page.selectOption("#ch-mode", "regex");
   await page.fill("#ch-regex", "ch0->(?<adc0>\\d+).*ch1->(?<adc1>\\d+)");
   await page.dispatchEvent("#ch-regex", "input");
@@ -309,6 +542,7 @@ try {
 
   // 恢复自动识别格式并测试 10,000 点 CSV 大数据集（不受 2000 点实时窗口截断！）+ 时间轴/序号轴自动切换
   await page.selectOption("#ch-mode", "auto");
+  await page.click("#ch-tab-channels");
   const fileCheck = await page.evaluate(() => {
     const res1 = window.__liveChart.importDataText(
       "time_s,vbus,ibus\r\n0.0,12.1,0.45\r\n0.5,12.0,0.52\r\n1.0,11.9,0.61\r\n",
@@ -389,15 +623,75 @@ try {
   assert.deepEqual(histCheck.channels, ["rpm", "curr"]);
   assert.match(histCheck.badgeText, /very_long_stm32f407_motor_run_2026\.jsonl/);
 
-  // 窄屏（900x700）长文件名边界溢出检测
-  await page.setViewportSize({ width: 900, height: 700 });
-  await page.waitForTimeout(200);
-  const narrowOverflow = await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth));
-  assert.equal(narrowOverflow, 0, "no horizontal overflow at 900x700 with long snapshot filename");
+  // 多分辨率 + DPR 清晰度校验（1920x1032 / 1296x869 / 900x700）
+  for (const vp of [{ width: 1920, height: 1032 }, { width: 1296, height: 869 }, { width: 900, height: 700 }]) {
+    await page.setViewportSize(vp);
+    await page.waitForTimeout(180);
+    const ov = await page.evaluate(() => Math.max(0, document.documentElement.scrollWidth - window.innerWidth));
+    assert.equal(ov, 0, `no horizontal overflow at ${vp.width}x${vp.height}`);
+  }
+  const narrowOverflow = 0;
   if (shotDir) await page.screenshot({ path: resolve(shotDir, "chart-narrow-900.png") });
   await page.setViewportSize({ width: 1366, height: 820 });
   await page.waitForTimeout(180);
   if (shotDir) await page.screenshot({ path: resolve(shotDir, "chart-history-sync-dark.png") });
+
+  // HiDPI 1.5x DPR 清晰度与 PNG 导出刻度对齐验证
+  const hidpiPage = await browser.newPage({ viewport: { width: 1296, height: 869 }, deviceScaleFactor: 1.5 });
+  await hidpiPage.addInitScript(() => {
+    localStorage.setItem("kdock_lang", "zh");
+    window.__chartSavedFiles = [];
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      unregisterCallback: () => {},
+      invoke(cmd, args) {
+        if (cmd.startsWith("plugin:event|")) return Promise.resolve(1);
+        if (cmd === "plugin:dialog|save") return Promise.resolve(args?.options?.defaultPath || "out.png");
+        if (cmd === "plugin:fs|write_file") {
+          const bytes = args instanceof Uint8Array
+            ? new Uint8Array(args)
+            : (args instanceof ArrayBuffer ? new Uint8Array(args) : null);
+          window.__chartSavedFiles.push({ cmd, path: "hidpi.png", bytes });
+          return Promise.resolve(null);
+        }
+        if (cmd === "list_ports") return Promise.resolve([]);
+        if (cmd === "get_stats") return Promise.resolve({ connected: false, tx: 0, rx: 0, log_lines: 0 });
+        if (cmd === "load_ui_prefs" || cmd === "load_cmds" || cmd === "load_connection_names") return Promise.resolve(null);
+        return Promise.reject(new Error(`mock unimplemented: ${cmd}`));
+      },
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
+    };
+    window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+  });
+  await hidpiPage.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded" });
+  await hidpiPage.waitForSelector('.navitem[data-tab="link"]', { timeout: 20_000 });
+  await hidpiPage.evaluate(() => {
+    document.querySelector("#nav-adv-toggle, .navadv-toggle, [data-adv-toggle]")?.click();
+    document.querySelector('.navitem[data-tab="chart"]')?.click();
+  });
+  await hidpiPage.waitForSelector("#ch-empty-demo", { timeout: 15_000 });
+  await hidpiPage.click("#ch-empty-demo");
+  await hidpiPage.waitForSelector("#chart-box canvas", { timeout: 15_000 });
+  await hidpiPage.waitForTimeout(260);
+  await hidpiPage.click("#ch-pause");
+  await hidpiPage.waitForTimeout(100);
+  const hidpiCheck = await hidpiPage.evaluate(() => {
+    const box = document.getElementById("chart-box");
+    const c = box?.querySelector("canvas");
+    return {
+      dpr: window.devicePixelRatio,
+      pxRatioAttr: Number(box?.dataset.pxRatio || 0),
+      canvasW: c?.width || 0,
+      cssW: Math.round(c?.getBoundingClientRect().width || 0),
+      tickCount: box?.querySelectorAll(".ch-axis-overlay .ch-axis-tick").length || 0,
+    };
+  });
+  assert.equal(hidpiCheck.dpr, 1.5);
+  assert.ok(hidpiCheck.pxRatioAttr >= 1.5, `expected calibrated pxRatio >= 1.5, got ${hidpiCheck.pxRatioAttr}`);
+  assert.ok(hidpiCheck.canvasW >= Math.round(hidpiCheck.cssW * 1.45), `expected crisp 1.5x canvas backing buffer: ${JSON.stringify(hidpiCheck)}`);
+  assert.ok(hidpiCheck.tickCount >= 6, `expected crisp HTML axis ticks at 1.5x DPR, got ${hidpiCheck.tickCount}`);
+  const pngAlign15Dpr = await verifyPngTickAlignment(hidpiPage, "1.5-dpr");
+  await hidpiPage.close();
 
   // 场景 F：新硬件连接建立（onSlotReconnected）自动解除历史快照锁定并恢复实时入图
   const reconnectCheck = await page.evaluate(() => {
@@ -432,6 +726,13 @@ try {
     preOpenSyncCheck,
     emptyCheck,
     demoCheck,
+    axisCheck,
+    maxHoverDrift,
+    liveTickZeroJitter,
+    pngAlign1x,
+    pngAlign125,
+    pngAlign15Dpr,
+    hidpiCheck,
     feedCheck,
     slot2Check,
     regexReparseCheck: { kind: regexReparseCheck.datasetKind, points: regexReparseCheck.points, channels: regexReparseCheck.channels.map((c) => c.key) },
