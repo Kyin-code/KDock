@@ -1772,13 +1772,14 @@ function scheduleDecResultsSync() {
 function renderReadout() {
   const { on } = rowsOut();
   const set = (id, v) => { const e = $id(id); if (e) e.textContent = v; };
+  const setTip = (id, v) => { const e = $id(id); if (e) { e.textContent = v; e.title = v || ""; } };
   const rEl = $id("la-rate");
   if (rEl && document.activeElement !== rEl) rEl.value = String(Math.round(LA.rate));
-  set("la-info", T("{n} 路 / {m} 点 / {t}").replace("{n}", LA.chans.length).replace("{m}", LA.n).replace("{t}", fmtT(LA.n / LA.rate, LA.n / LA.rate)));
-  set("la-src", LA.src);
+  setTip("la-info", T("{n} 路 / {m} 点 / {t}").replace("{n}", LA.chans.length).replace("{m}", LA.n).replace("{t}", fmtT(LA.n / LA.rate, LA.n / LA.rate)));
+  setTip("la-src", LA.src);
   set("la-span", T("每屏 ") + fmtT(LA.view.span, LA.view.span));
   const t0 = LA.view.t0, t1 = LA.view.t0 + LA.view.span;
-  set("la-zoomspan", T("窗口 {a} ~ {b}").replace("{a}", fmtT(t0, LA.view.span)).replace("{b}", fmtT(t1, LA.view.span)));
+  setTip("la-zoomspan", T("窗口 {a} ~ {b}").replace("{a}", fmtT(t0, LA.view.span)).replace("{b}", fmtT(t1, LA.view.span)));
   set("la-a", LA.cur.a == null ? "—" : fmtT(LA.cur.a, LA.view.span));
   set("la-b", LA.cur.b == null ? "—" : fmtT(LA.cur.b, LA.view.span));
   set("la-hover", LA.hover == null ? "—" : fmtT(LA.hover, LA.view.span));
@@ -1995,7 +1996,10 @@ function bindInteract() {
       const nextMsg = hit
         ? `${DECODERS[hit.kind] ? T(DECODERS[hit.kind].name) : hit.kind}: ${hit.it.text}`
         : (LA.msgText || "");
-      if (msgEl.textContent !== nextMsg) msgEl.textContent = nextMsg;
+      if (msgEl.textContent !== nextMsg) {
+        msgEl.textContent = nextMsg;
+        msgEl.title = nextMsg;
+      }
     }
     if (LA.drag && LA.drag.kind === "cur") {
       if (Math.abs(e.offsetX - LA.drag.x) > 1) LA.drag.moved = true;
@@ -2060,7 +2064,8 @@ function bindInteract() {
   c.addEventListener("lostpointercapture", cancelDrag);
   c.addEventListener("pointerleave", () => {
     LA.hover = null; LA.hoverX = null; LA.hoverDec = null;
-    if ($id("la-msg")) $id("la-msg").textContent = LA.msgText || "";
+    const mEl = $id("la-msg");
+    if (mEl) { mEl.textContent = LA.msgText || ""; mEl.title = LA.msgText || ""; }
     renderOverlayCanvas(); updateHoverDom();
   });
   c.addEventListener("dblclick", () => { fitView(); renderAll(); });
@@ -2105,6 +2110,7 @@ function msg(text, bad) {
   if (!e) return;
   LA.msgText = text || "";
   e.textContent = LA.msgText;
+  e.title = LA.msgText;
   e.style.color = bad ? "hsl(var(--destructive))" : "";
 }
 

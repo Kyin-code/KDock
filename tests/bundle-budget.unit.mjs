@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { readFile, stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
@@ -73,11 +73,39 @@ assert.ok(
   entryChunk.bytes < chunks.reduce((total, chunk) => total + chunk.bytes, 0) * 0.75,
   "entry chunk still dominates all emitted JavaScript",
 );
-assert.ok(initialBytes <= 665 * 1000, `initial JavaScript is ${(initialBytes / 1000).toFixed(2)} kB, expected <= 665 kB`);
+assert.ok(initialBytes <= 650 * 1000, `initial JavaScript is ${(initialBytes / 1000).toFixed(2)} kB, expected <= 650 kB`);
 assert.ok(initialGzip <= 260 * 1000, `initial JavaScript gzip is ${(initialGzip / 1000).toFixed(2)} kB, expected <= 260 kB`);
+
+// Wave 5 CSP hard gate: zero `data:text/css` in both `src/**` and emitted `dist/assets/*.js` chunks.
+async function walkFiles(dir) {
+  const out = [];
+  const entries = await readdir(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...await walkFiles(full));
+    else if (entry.isFile()) out.push(full);
+  }
+  return out;
+}
+
+const dataCssHits = [];
+for (const file of await walkFiles(resolve(root, "src"))) {
+  if (!/\.(?:m?js|css|html)$/i.test(file)) continue;
+  const text = await readFile(file, "utf8");
+  if (text.includes("data:text/css")) dataCssHits.push(relative(root, file).replace(/\\/g, "/"));
+}
+const distAssetsDir = resolve(root, "dist", "assets");
+for (const entry of await readdir(distAssetsDir, { withFileTypes: true })) {
+  if (!entry.isFile() || !entry.name.endsWith(".js")) continue;
+  const full = join(distAssetsDir, entry.name);
+  const text = await readFile(full, "utf8");
+  if (text.includes("data:text/css")) dataCssHits.push(`dist/assets/${entry.name}`);
+}
+assert.deepEqual(dataCssHits, [], `Forbidden data:text/css inline CSS found: ${dataCssHits.join(", ")}`);
 
 console.log(JSON.stringify({
   ok: true,
+  dataTextCssCount: dataCssHits.length,
   entry: {
     file: entryChunk.file,
     kb: Number((entryChunk.bytes / 1000).toFixed(2)),

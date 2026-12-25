@@ -1,0 +1,698 @@
+/* Lazy-loaded styles for Agent Talk #3 Read-Only Git Diff Drawer (src/agent-talk-diff.js).
+   Sized > 4096 B so Vite always emits a real 'self' CSS asset (CSP-safe, zero data-URI inline CSS). */
+
+.atd-drawer {
+  --atd-gutter-w: 38px;
+  --atd-surface-0: var(--surface-0, hsl(var(--background)));
+  --atd-surface-1: var(--surface-1, hsl(var(--card)));
+  --atd-surface-2: var(--surface-2, hsl(var(--muted)));
+  --atd-add-bg: color-mix(in srgb, hsl(var(--success)) 11%, var(--atd-surface-0));
+  --atd-del-bg: color-mix(in srgb, hsl(var(--destructive)) 11%, var(--atd-surface-0));
+  --atd-mod-l-bg: color-mix(in srgb, hsl(var(--primary)) 9%, var(--atd-surface-0));
+  --atd-mod-r-bg: color-mix(in srgb, hsl(var(--primary)) 12%, var(--atd-surface-0));
+  --atd-hl-bg: color-mix(in srgb, hsl(var(--warning)) 20%, var(--atd-surface-0));
+  --atd-ws-only-bg: color-mix(in srgb, hsl(var(--warning)) 12%, var(--atd-surface-0));
+  --atd-ink-primary: color-mix(in srgb, hsl(var(--primary)) 48%, hsl(var(--foreground)) 52%);
+  --atd-ink-add: color-mix(in srgb, hsl(var(--success)) 56%, hsl(var(--foreground)) 44%);
+  --atd-ink-del: color-mix(in srgb, hsl(var(--destructive)) 48%, hsl(var(--foreground)) 52%);
+  --atd-ink-muted: color-mix(in srgb, hsl(var(--muted-foreground)) 52%, hsl(var(--foreground)) 48%);
+  --atd-ro-bg: color-mix(in srgb, hsl(var(--primary)) 11%, var(--atd-surface-2));
+  --atd-badge-mod-bg: color-mix(in srgb, hsl(var(--primary)) 11%, var(--atd-surface-2));
+  --atd-badge-add-bg: color-mix(in srgb, hsl(var(--success)) 11%, var(--atd-surface-2));
+  --atd-badge-del-bg: color-mix(in srgb, hsl(var(--destructive)) 11%, var(--atd-surface-2));
+  --atd-badge-ren-bg: color-mix(in srgb, hsl(var(--warning)) 15%, var(--atd-surface-2));
+  --atd-item-active-bg: color-mix(in srgb, hsl(var(--primary)) 10%, var(--atd-surface-2));
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  background: var(--atd-surface-0);
+  color: hsl(var(--foreground));
+  border: 1px solid var(--surface-line, hsl(var(--border)));
+  border-radius: 10px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+:root[data-resolved-theme="dark"] .atd-drawer {
+  --atd-ink-primary: color-mix(in srgb, hsl(var(--primary)) 56%, hsl(var(--foreground)) 44%);
+  --atd-ink-add: color-mix(in srgb, hsl(var(--success)) 56%, hsl(var(--foreground)) 44%);
+  --atd-ink-del: color-mix(in srgb, hsl(var(--destructive)) 46%, hsl(var(--foreground)) 54%);
+  --atd-ink-muted: color-mix(in srgb, hsl(var(--muted-foreground)) 58%, hsl(var(--foreground)) 42%);
+  --atd-hl-bg: color-mix(in srgb, hsl(var(--warning)) 20%, var(--atd-surface-0));
+  --atd-ro-bg: color-mix(in srgb, hsl(var(--primary)) 14%, var(--atd-surface-0));
+  --atd-badge-mod-bg: color-mix(in srgb, hsl(var(--primary)) 14%, var(--atd-surface-0));
+  --atd-badge-add-bg: color-mix(in srgb, hsl(var(--success)) 14%, var(--atd-surface-0));
+  --atd-badge-del-bg: color-mix(in srgb, hsl(var(--destructive)) 14%, var(--atd-surface-0));
+  --atd-badge-ren-bg: color-mix(in srgb, hsl(var(--warning)) 16%, var(--atd-surface-0));
+  --atd-item-active-bg: color-mix(in srgb, hsl(var(--primary)) 13%, var(--atd-surface-0));
+}
+:root:is([data-glass="1"], [data-scene]:not([data-scene="off"])) .atd-drawer {
+  --atd-surface-0: color-mix(in srgb, var(--surface-0, hsl(var(--background))) 94%, hsl(var(--background)));
+  --atd-surface-1: color-mix(in srgb, var(--surface-1, hsl(var(--card))) 94%, hsl(var(--card)));
+  --atd-surface-2: color-mix(in srgb, var(--surface-2, hsl(var(--card))) 95%, hsl(var(--card)));
+}
+.atd-drawer[hidden] {
+  display: none !important;
+}
+.atd-drawer *,
+.atd-drawer *::before,
+.atd-drawer *::after {
+  box-sizing: border-box;
+}
+
+/* 1. Top drawer header */
+.atd-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 10px;
+  background: var(--surface-1, hsl(var(--card)));
+  border-bottom: 1px solid var(--surface-line-soft, hsl(var(--border)));
+}
+.atd-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.atd-title {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.atd-ro-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--atd-ink-primary);
+  background: var(--atd-ro-bg);
+  border: 1px solid hsl(var(--primary) / 0.38);
+}
+.atd-branch-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  max-width: 180px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-family: var(--font-mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--atd-ink-muted);
+  background: var(--atd-surface-2);
+  border: 1px solid var(--surface-line-soft, hsl(var(--border)));
+}
+.atd-header-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* 2. Shared compact controls */
+.atd-select {
+  height: 25px;
+  padding: 0 20px 0 7px;
+  border-radius: 6px;
+  border: 1px solid var(--surface-line, hsl(var(--border)));
+  background: var(--surface-0, hsl(var(--background)));
+  color: hsl(var(--foreground));
+  font-size: 11.5px;
+  line-height: 23px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.atd-root-select {
+  width: 188px;
+  max-width: 240px;
+  min-width: 96px;
+  flex: 0 1 188px;
+}
+.atd-member-select {
+  width: 118px;
+  max-width: 144px;
+  min-width: 72px;
+  flex: 0 1 118px;
+}
+.atd-ws-select {
+  width: 132px;
+  max-width: 146px;
+  min-width: 72px;
+  flex: 0 1 132px;
+}
+.atd-hl-select {
+  width: 92px;
+  max-width: 108px;
+  min-width: 60px;
+  flex: 0 1 92px;
+}
+.atd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--surface-line, hsl(var(--border)));
+  background: var(--surface-2, hsl(var(--secondary)));
+  color: hsl(var(--foreground));
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.atd-btn:hover:not(:disabled) {
+  border-color: hsl(var(--primary) / 0.55);
+  background: hsl(var(--primary) / 0.1);
+}
+.atd-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.atd-icon-btn {
+  width: 25px;
+  padding: 0;
+}
+.atd-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--surface-line, hsl(var(--border)));
+  background: var(--surface-0, hsl(var(--background)));
+  color: hsl(var(--foreground));
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.atd-pill.active {
+  color: var(--atd-ink-primary);
+  border-color: hsl(var(--primary) / 0.58);
+  background: var(--atd-ro-bg);
+  font-weight: 600;
+}
+
+/* 3. Workspace: left changed-file sidebar + right diff viewer */
+.atd-workspace {
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  overflow: hidden;
+}
+.atd-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-1, hsl(var(--card)));
+  border-right: 1px solid var(--surface-line-soft, hsl(var(--border)));
+}
+.atd-side-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: hsl(var(--muted-foreground));
+  border-bottom: 1px solid var(--surface-line-soft, hsl(var(--border)));
+}
+.atd-side-trunc {
+  flex: 0 0 auto;
+  padding: 4px 10px;
+  font-size: 11px;
+  color: hsl(var(--warning-foreground, var(--foreground)));
+  background: hsl(var(--warning) / 0.14);
+  border-bottom: 1px solid hsl(var(--warning) / 0.35);
+}
+.atd-file-list {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.atd-file-empty {
+  padding: 18px 10px;
+  text-align: center;
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+}
+.atd-file-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: hsl(var(--foreground));
+  text-align: left;
+  cursor: pointer;
+}
+.atd-file-item:hover {
+  background: hsl(var(--foreground) / 0.05);
+}
+.atd-file-item.active {
+  background: var(--atd-item-active-bg);
+  border-color: hsl(var(--primary) / 0.44);
+}
+.atd-status-badge {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 10.5px/1 var(--font-mono, monospace);
+}
+.atd-status-badge.mod {
+  color: var(--atd-ink-primary);
+  background: var(--atd-badge-mod-bg);
+}
+.atd-status-badge.add {
+  color: var(--atd-ink-add);
+  background: var(--atd-badge-add-bg);
+}
+.atd-status-badge.del,
+.atd-status-badge.bad {
+  color: var(--atd-ink-del);
+  background: var(--atd-badge-del-bg);
+}
+.atd-status-badge.ren {
+  color: hsl(var(--foreground));
+  background: var(--atd-badge-ren-bg);
+}
+.atd-file-names {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.atd-file-base {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.atd-file-dir {
+  font-size: 10.5px;
+  color: var(--atd-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 4. Right diff viewer & zero-overflow single-row toolbar */
+.atd-viewer {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.atd-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 5px 8px;
+  min-height: 36px;
+  min-width: 0;
+  background: var(--surface-1, hsl(var(--card)));
+  border-bottom: 1px solid var(--surface-line-soft, hsl(var(--border)));
+  overflow-x: auto;
+  overflow-y: visible;
+  scrollbar-width: none;
+}
+.atd-toolbar::-webkit-scrollbar {
+  display: none;
+}
+.atd-toolbar > * {
+  flex: 0 0 auto;
+}
+.atd-toolbar > .atd-grow {
+  flex: 1 1 2px;
+  min-width: 2px;
+}
+.atd-file-crumb {
+  flex: 0 1 200px;
+  min-width: 60px;
+  font: 600 11.5px/1.3 var(--font-mono, monospace);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: hsl(var(--foreground));
+}
+.atd-more-pop {
+  position: relative;
+}
+.atd-more-pop > summary {
+  list-style: none;
+}
+.atd-more-pop > summary::-webkit-details-marker {
+  display: none;
+}
+.atd-more-pop.has-active > summary {
+  border-color: hsl(var(--primary) / 0.55);
+  color: hsl(var(--primary));
+}
+.atd-more-panel {
+  position: fixed;
+  z-index: var(--z-dropdown, 260);
+  min-width: 196px;
+  padding: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--surface-line, hsl(var(--border)));
+  background: var(--surface-overlay, var(--surface-2, hsl(var(--popover))));
+  box-shadow: var(--shadow-2, 0 8px 24px rgba(0, 0, 0, 0.25));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.atd-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: 600 11px/1 var(--font-mono, monospace);
+  white-space: nowrap;
+}
+.atd-stat-add { color: var(--atd-ink-add); }
+.atd-stat-del { color: var(--atd-ink-del); }
+.atd-stat-mod { color: var(--atd-ink-primary); }
+.atd-stat-eq { color: var(--atd-ink-muted); }
+.atd-stat-trunc {
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: hsl(var(--foreground));
+  background: var(--atd-badge-ren-bg);
+  border: 1px solid hsl(var(--warning) / 0.45);
+}
+.atd-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+.atd-hunk-pos {
+  min-width: 34px;
+  text-align: center;
+  font: 600 11px/1 var(--font-mono, monospace);
+  color: var(--atd-ink-muted);
+}
+
+.atd-colheads {
+  flex: 0 0 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 3px 10px;
+  min-height: 24px;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  background: color-mix(in srgb, var(--surface-1, hsl(var(--card))) 82%, var(--surface-2, hsl(var(--muted))));
+  border-bottom: 1px solid var(--surface-line-soft, hsl(var(--border)));
+}
+.atd-colhead {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 5. CLion side-by-side read-only diff body */
+.atd-diff-body {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+.atd-split {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: calc(var(--atd-left, 50%) - (var(--atd-gutter-w) / 2)) var(--atd-gutter-w) minmax(0, 1fr);
+  overflow: hidden;
+}
+.atd-scroll {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface-0, hsl(var(--background)));
+  scrollbar-gutter: stable;
+}
+.atd-content {
+  position: relative;
+  min-width: 100%;
+  min-height: 100%;
+}
+.atd-row {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  min-height: 21px;
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+  line-height: 21px;
+  border-bottom: 1px solid color-mix(in srgb, var(--surface-line-soft, hsl(var(--border))) 45%, transparent);
+}
+.atd-row.mod.atd-row-l { background: var(--atd-mod-l-bg); }
+.atd-row.mod.atd-row-r { background: var(--atd-mod-r-bg); }
+.atd-row.del { background: var(--atd-del-bg); }
+.atd-row.add { background: var(--atd-add-bg); }
+.atd-row.atd-ws-only { background: var(--atd-ws-only-bg); }
+.atd-row.cur {
+  box-shadow: inset 0 1px 0 hsl(var(--primary) / 0.65), inset 0 -1px 0 hsl(var(--primary) / 0.65);
+}
+
+/* Clickable center-seam line numbers for line-comment prefill */
+.atd-ln {
+  flex: 0 0 46px;
+  width: 46px;
+  padding: 0 7px 0 4px;
+  border: 0;
+  text-align: right;
+  font: 10.5px/21px var(--font-mono, monospace);
+  font-variant-numeric: tabular-nums;
+  color: var(--atd-ink-muted);
+  background: color-mix(in srgb, var(--atd-surface-1) 70%, var(--atd-surface-0));
+  cursor: pointer;
+  user-select: none;
+}
+.atd-ln:hover,
+.atd-ln:focus-visible {
+  color: var(--atd-ink-primary);
+  background: var(--atd-ro-bg);
+  font-weight: 700;
+  outline: none;
+}
+.atd-row-l .atd-ln {
+  border-left: 1px solid color-mix(in srgb, var(--surface-line-soft, hsl(var(--border))) 70%, transparent);
+}
+.atd-row-r .atd-ln {
+  border-right: 1px solid color-mix(in srgb, var(--surface-line-soft, hsl(var(--border))) 70%, transparent);
+}
+
+.atd-code {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 9px;
+  white-space: pre;
+  overflow-x: auto;
+  scrollbar-width: none;
+  user-select: text;
+}
+.atd-code::-webkit-scrollbar {
+  display: none;
+}
+.atd-split.atd-wrap .atd-code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  overflow-x: hidden;
+}
+.atd-hl {
+  border-radius: 3px;
+  padding: 0 1px;
+  color: hsl(var(--foreground));
+  background: var(--atd-hl-bg);
+  box-shadow: inset 0 -1px 0 hsl(var(--warning) / 0.65);
+}
+
+/* Pure insert/delete opposite-side 2px hairline (zero blank spacer height) */
+.atd-hairline {
+  position: relative;
+  height: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+.atd-hairline::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -1px;
+  height: 2px;
+  background: hsl(var(--success));
+  opacity: 0.88;
+}
+.atd-hairline.del::after {
+  background: hsl(var(--destructive));
+}
+
+/* Center SVG Hunk Ribbon gutter & column divider */
+.atd-gutter {
+  position: relative;
+  width: var(--atd-gutter-w);
+  min-height: 0;
+  background: var(--surface-1, hsl(var(--card)));
+  border-left: 1px solid var(--surface-line-soft, hsl(var(--border)));
+  border-right: 1px solid var(--surface-line-soft, hsl(var(--border)));
+  overflow: hidden;
+}
+svg.atd-ribbons {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  overflow: visible;
+  pointer-events: none;
+}
+svg.atd-ribbons path.atd-ribbon {
+  fill-opacity: 0.22;
+  stroke-width: 1;
+  stroke-opacity: 0.55;
+  pointer-events: auto;
+  cursor: pointer;
+}
+svg.atd-ribbons path.atd-ribbon.replace { fill: hsl(var(--primary)); stroke: hsl(var(--primary)); }
+svg.atd-ribbons path.atd-ribbon.insert { fill: hsl(var(--success)); stroke: hsl(var(--success)); }
+svg.atd-ribbons path.atd-ribbon.delete { fill: hsl(var(--destructive)); stroke: hsl(var(--destructive)); }
+svg.atd-ribbons path.atd-ribbon.ws-only { fill: hsl(var(--warning)); stroke: hsl(var(--warning)); }
+svg.atd-ribbons path.atd-ribbon.active,
+svg.atd-ribbons path.atd-ribbon:hover {
+  fill-opacity: 0.46;
+  stroke-opacity: 0.92;
+  stroke-width: 1.5;
+}
+.atd-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 4px);
+  width: 8px;
+  z-index: 3;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.atd-divider:hover::after,
+.atd-divider.dragging::after,
+.atd-divider:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0 3px;
+  background: hsl(var(--primary) / 0.8);
+}
+
+/* Copy-safe whitespace markers & highlight granularity controls */
+.atd-drawer .diff-ws {
+  position: relative;
+  display: inline;
+}
+.atd-drawer.diff-show-ws .diff-ws::before,
+.atd-drawer .atd-row.atd-ws-only .atd-hl .diff-ws::before,
+.atd-drawer .atd-hl .diff-ws::before {
+  content: attr(data-ws);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  color: hsl(var(--muted-foreground) / 0.72);
+  text-align: center;
+  font-weight: 600;
+}
+.atd-drawer[data-diff-hl="none"] .atd-row.mod,
+.atd-drawer[data-diff-hl="none"] .atd-row.add,
+.atd-drawer[data-diff-hl="none"] .atd-row.del,
+.atd-drawer[data-diff-hl="none"] .atd-row.atd-ws-only,
+.atd-drawer[data-diff-hl="none"] .atd-hl {
+  background: transparent !important;
+}
+.atd-drawer[data-diff-hl="line"] .atd-hl {
+  background: transparent;
+}
+
+/* 6. Special / error / truncated states & footer notice */
+.atd-state-card {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 28px 20px;
+  text-align: center;
+}
+.atd-state-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: hsl(var(--foreground));
+}
+.atd-state-desc {
+  margin: 0;
+  max-width: 440px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: hsl(var(--muted-foreground));
+}
+.atd-truncated {
+  padding: 8px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: hsl(var(--warning-foreground, var(--foreground)));
+  background: hsl(var(--warning) / 0.14);
+  border-top: 1px solid hsl(var(--warning) / 0.35);
+}
+.atd-footer-notice {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  color: var(--atd-ink-primary);
+  background: var(--atd-ro-bg);
+  border-top: 1px solid hsl(var(--primary) / 0.3);
+}
+
+@media (max-width: 960px) {
+  .atd-workspace {
+    grid-template-columns: 184px minmax(0, 1fr);
+  }
+}
