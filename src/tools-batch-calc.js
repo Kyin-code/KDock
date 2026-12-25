@@ -8,7 +8,24 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { VB_FORMATS, VB_DEPTHS, VB_TIMINGS, VB_PRESETS, VB_IFACES, vbCompute, vbVerdict, vbState } from "./video-bandwidth.js";
 
 import { batchSearch, nextBatchHit } from "./search-modes.js";
-if (typeof document !== "undefined" && document.head) void import("./styles/tools-batch-calc.css");
+
+if (typeof document !== "undefined" && document.head && !document.head.querySelector('link[data-kdock-style="tools-batch-calc"]')) {
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.setAttribute("data-kdock-style", "tools-batch-calc");
+  link.href = new URL("./styles/tools-batch-calc.css", import.meta.url).href;
+  document.head.appendChild(link);
+}
+
+let btDiffMod = null;
+let btDiffModPromise = null;
+function ensureBtDiffEngine() {
+  if (btDiffMod) return Promise.resolve(btDiffMod);
+  btDiffModPromise ??= import("./diff-engine.js")
+    .then((m) => { btDiffMod = m; return m; })
+    .catch((err) => { btDiffModPromise = null; throw err; });
+  return btDiffModPromise;
+}
 
 const $id = (id) => document.getElementById(id);
 /** 翻译：main.js 把 en() 挂在 window 上（这个文件是独立模块，拿不到它的作用域） */
@@ -195,6 +212,7 @@ let btRevision = 0, btPendingRender;
 const btStats = new Map();
 
 function btQueueRender() {
+  btDiffMarkExternalLeft();
   // Coalesce bursts of large pastes or composition events. Invalidate the
   // previous result immediately, before an asynchronous replace can return.
   if ($id("bt-in").value.length < 4096) return btRender();
@@ -247,6 +265,9 @@ function btScrollTo(ta,line) {
 
 function btOutput(text) {
   btRevision++;
+  if (!btDiffInternalMutation && btDiffRight.mode === "out" && btDiffRight.pinned == null) {
+    btDiffInvalidateUndo();
+  }
   $id("bt-out").dataset.stale = String(btBlocked);
   for (const view of batchPreviews.values()) view.close();
   $id("bt-out").value = text;
@@ -273,6 +294,10 @@ function btReady() {
 function btRender() {
   clearTimeout(btPendingRender);
   btPendingRender = null;
+  if (!btDiffInternalMutation) {
+    const curLeft = $id("bt-in")?.value ?? "";
+    if (curLeft !== btDiffLastKnownLeft) btDiffMarkExternalLeft();
+  }
   btCurrent = -1;
   btLastHit = btRange = null;
   btMsg("");
@@ -418,6 +443,7 @@ async function btImportFile(path0) {
     const ta = $id("bt-in");
     ta.dataset.filename = String(path).split(/[\\/]/).pop();
     ta.value = r.text;
+    btDiffMarkExternalLeft();
     try { ta.setSelectionRange(0, 0); } catch (_) { /* 忽略 */ }
     ta.scrollTop = 0;
     btEol = r.eol || "";
@@ -855,303 +881,1372 @@ function btInitChips() {
   dcChips("bt-indent", [["brace", T("花括号自动")], ["tabs2", T("Tab → 2 空格")], ["tabs4", T("Tab → 4 空格")], ["strip", T("去掉行首缩进")]]);
 }
 
-/* ========================= 批量文本：文本比对（并排 diff） ========================= */
+/* ========================= 批量文本：CLion 级可编辑并排比对 ========================= */
 
-/** Myers 的 O(ND) diff：返回 {t,a,b} 的编辑脚本（t = = / - / +）。
-    两头先剥掉公共前后缀（真实场景差别通常只占一小段），中间太长时走「按行配对」兜底。 */
-function btDiffOps(a, b, eq) {
-  let head = 0;
-  while (head < a.length && head < b.length && eq(a[head], b[head])) head++;
-  let tail = 0;
-  while (tail < a.length - head && tail < b.length - head && eq(a[a.length - 1 - tail], b[b.length - 1 - tail])) tail++;
-  const ops = [];
-  for (let i = 0; i < head; i++) ops.push({ t: "=", a: i, b: i });
-  const na = a.slice(head, a.length - tail), nb = b.slice(head, b.length - tail);
-  const mid = (na.length + nb.length) > 3000 ? btDiffByIndex(na, nb, eq) : btDiffMyers(na, nb, eq);
-  for (const o of mid) ops.push({ t: o.t, a: o.a == null ? null : o.a + head, b: o.b == null ? null : o.b + head });
-  for (let i = 0; i < tail; i++) ops.push({ t: "=", a: a.length - tail + i, b: b.length - tail + i });
-  return ops;
-}
-
-/** 中间那段太大时的兜底：按行号硬配对（同 index 的两行算「改了」），结果仍然并排对齐 */
-function btDiffByIndex(a, b, eq) {
-  const ops = [];
-  const n = Math.max(a.length, b.length);
-  for (let i = 0; i < n; i++) {
-    const hasA = i < a.length, hasB = i < b.length;
-    if (hasA && hasB) {
-      if (eq(a[i], b[i])) ops.push({ t: "=", a: i, b: i });
-      else { ops.push({ t: "-", a: i }); ops.push({ t: "+", b: i }); }
-    } else if (hasA) ops.push({ t: "-", a: i });
-    else ops.push({ t: "+", b: i });
-  }
-  return ops;
-}
-
-function btDiffMyers(a, b, eq) {
-  const N = a.length, M = b.length;
-  if (!N && !M) return [];
-  if (!N) return b.map((_, i) => ({ t: "+", b: i }));
-  if (!M) return a.map((_, i) => ({ t: "-", a: i }));
-  const max = N + M, off = max;
-  const v = new Array(2 * max + 2).fill(0);
-  const trace = [];
-  let D = -1;
-  outer:
-  for (let d = 0; d <= max; d++) {
-    trace.push(v.slice());
-    for (let k = -d; k <= d; k += 2) {
-      let x;
-      if (k === -d || (k !== d && v[off + k - 1] < v[off + k + 1])) x = v[off + k + 1];
-      else x = v[off + k - 1] + 1;
-      let y = x - k;
-      while (x < N && y < M && eq(a[x], b[y])) { x++; y++; }
-      v[off + k] = x;
-      if (x >= N && y >= M) { D = d; break outer; }
-    }
-  }
-  const out = [];
-  let x = N, y = M;
-  for (let d = D; d > 0; d--) {
-    const vPrev = trace[d];
-    const k = x - y;
-    const prevK = (k === -d || (k !== d && vPrev[off + k - 1] < vPrev[off + k + 1])) ? k + 1 : k - 1;
-    const prevX = vPrev[off + prevK];
-    const prevY = prevX - prevK;
-    while (x > prevX && y > prevY) { out.push({ t: "=", a: x - 1, b: y - 1 }); x--; y--; }
-    if (x === prevX) { out.push({ t: "+", b: y - 1 }); y--; }
-    else { out.push({ t: "-", a: x - 1 }); x--; }
-  }
-  while (x > 0 && y > 0) { out.push({ t: "=", a: x - 1, b: y - 1 }); x--; y--; }
-  return out.reverse();
-}
-
-/** 右边当前那份行数组：文件 / 被固定下来的副本 / 跟着输入走的结果栏 */
-function btDiffRightLines() {
-  if (btDiffRight.mode === "file") return btDiffRight.text.split("\n");
-  if (btDiffRight.pinned != null) return btDiffRight.pinned.split("\n");
-  return $id("bt-out").value.split("\n");
-}
-
-/** 右边是不是被固定住了（改过就不再跟着输入走） */
-function btDiffSyncFollowBtn() {
-  const b = $id("bt-diff-follow");
-  if (!b) return;
-  const pinned = btDiffRight.mode === "out" && btDiffRight.pinned != null;
-  b.hidden = !pinned;
-}
-
-/** 一处差异块要往哪边搬：把 op 侧的若干行取出来 */
-function btDiffBlockLines(block) {
-  const A = $id("bt-in").value.split("\n");
-  const B = btDiffRightLines();
-  const rows = btDiffState.rows.slice(block.start, block.end + 1);
+let btDiffState = {
+  diff: null,
+  changes: [],
+  cur: -1,
+  wsRule: "none",
+  highlightMode: "word",
+  showWhitespace: false,
+  wrap: false,
+  leftPercent: 50,
+  virtualU: 0,
+  leftTop: 0,
+  rightTop: 0,
+  hoveredChange: null,
+  hoverDir: null,
+};
+/**
+ * Per-side versioned undo stack for editable side-by-side diff.
+ * Restoring an entry rolls that side's revision back to `prevRev` so consecutive same-side
+ * and interleaved Left->Right->Left undos remain valid while any external edit immediately
+ * clears stale snapshots.
+ */
+export function createDiffUndoStack(limit = 50) {
+  let stack = [];
+  let leftRev = 0;
+  let rightRev = 0;
   return {
-    A, B, rows,
-    aIdx: rows.map((r) => r.a).filter((i) => i != null),
-    bIdx: rows.map((r) => r.b).filter((i) => i != null),
+    get length() { return stack.length; },
+    get leftRev() { return leftRev; },
+    get rightRev() { return rightRev; },
+    clear() {
+      stack = [];
+    },
+    markExternal(side) {
+      if (side === "left") leftRev++;
+      else if (side === "right") rightRev++;
+      else { leftRev++; rightRev++; }
+      stack = [];
+    },
+    record(side, entry) {
+      const prevRev = side === "left" ? leftRev : rightRev;
+      const postRev = prevRev + 1;
+      if (side === "left") leftRev = postRev;
+      else rightRev = postRev;
+      stack.push({ ...entry, side, prevRev, postRev });
+      if (stack.length > limit) stack.shift();
+      return postRev;
+    },
+    popValid(verify) {
+      while (stack.length) {
+        const snap = stack.pop();
+        const curRev = snap.side === "left" ? leftRev : rightRev;
+        if (curRev !== snap.postRev) continue;
+        if (typeof verify === "function" && !verify(snap)) continue;
+        if (snap.side === "left") leftRev = snap.prevRev;
+        else rightRev = snap.prevRev;
+        return snap;
+      }
+      return null;
+    },
   };
 }
-/** 插到哪儿：块在对面没有对应行（纯增 / 纯删）时，插到后面第一条对应行的前面 */
-function btDiffInsertAt(block, key, other) {
-  for (let i = block.end + 1; i < btDiffState.rows.length; i++) {
-    const v = btDiffState.rows[i][key];
-    if (v != null) return v;
+
+let btDiffRight = { mode: "out", text: "", name: "", pinned: null }; // out(跟随/固定) | paste(粘贴对照) | file(外部文件)
+const btDiffUndoTracker = createDiffUndoStack(50);
+let btDiffLastKnownLeft = "";
+let btDiffInternalMutation = false;
+let btDiffPickGen = 0;
+let btDiffCtrl = null;
+let btDiffCtxMenu = null;
+let btDiffBarUpgraded = false;
+
+/**
+ * Extract raw plain text from clipboardData ONLY when text/plain is genuinely present and non-empty.
+ * Rejects image / file / non-text clipboards (where getData("text/plain") returns "") while preserving
+ * whitespace-only text pastes (e.g. `"   "`, `"\t  "`) verbatim without trimming.
+ */
+export function extractDiffPasteText(clipboardData) {
+  if (!clipboardData) return null;
+  const types = Array.from(clipboardData.types || []).map((t) => String(t).toLowerCase());
+  const hasPlainType = types.includes("text/plain") || types.includes("text");
+  const items = clipboardData.items ? Array.from(clipboardData.items) : [];
+  const hasStringPlainItem = items.some((it) => it?.kind === "string" && (!it.type || it.type.toLowerCase() === "text/plain"));
+  if (!hasPlainType && !hasStringPlainItem) return null;
+  const raw = typeof clipboardData.getData === "function" ? clipboardData.getData("text/plain") : null;
+  if (typeof raw !== "string" || raw.length === 0) return null;
+  return raw.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+}
+
+function btDiffInvalidateUndo() {
+  if (!btDiffUndoTracker.length) return;
+  btDiffUndoTracker.clear();
+  btDiffSyncFollowBtn();
+}
+
+function btDiffMarkExternalLeft() {
+  btDiffUndoTracker.markExternal("left");
+  btDiffLastKnownLeft = $id("bt-in")?.value ?? "";
+  btDiffSyncFollowBtn();
+}
+
+function btDiffMarkExternalRight() {
+  btDiffUndoTracker.markExternal("right");
+  btDiffSyncFollowBtn();
+}
+
+function btDiffSetRightChip(mode) {
+  const m = mode === "paste" || mode === "file" ? mode : "out";
+  if (dcChipSel["bt-diff-right"]) {
+    dcChipSel["bt-diff-right"] = new Set([m]);
+    if ($id("bt-diff-right")) $id("bt-diff-right").dataset.val = m;
+    dcChipPaint("bt-diff-right");
   }
-  return other.length;
+  const pasteBar = $id("bt-diff-paste-bar");
+  const pasteIn = $id("bt-diff-paste-input");
+  if (pasteBar) pasteBar.hidden = m !== "paste";
+  if (pasteIn && m === "paste") pasteIn.value = btDiffRight.text;
 }
 
-/** 把这一处从左边搬到右边（>）：右边先固定下来，然后把这一段替换掉 */
-function btDiffPushRight(block) {
-  const { A, B, aIdx, bIdx } = btDiffBlockLines(block);
-  const lines = aIdx.map((i) => A[i]);
-  if (btDiffRight.mode === "out" && btDiffRight.pinned == null) btDiffRight.pinned = B.join("\n");
-  const target = btDiffRightLines().slice();
-  const at = bIdx.length ? bIdx[0] : btDiffInsertAt(block, "b", target);
-  target.splice(at, bIdx.length, ...lines);
-  if (btDiffRight.mode === "file") btDiffRight.text = target.join("\n");
-  else btDiffRight.pinned = target.join("\n");
-  btDiffRender();
-  btMsg(T("已把这一处搬到右边") + (btDiffRight.mode === "out" ? T("（右边已固定，不再跟着输入走）") : ""));
+function btDiffCloseCtxMenu() {
+  if (btDiffCtxMenu) {
+    btDiffCtxMenu.remove();
+    btDiffCtxMenu = null;
+  }
 }
 
-/** 把这一处从右边搬回左边输入（<）：写进输入框，再按原来的流水线重算 */
-function btDiffPushLeft(block) {
-  if (btDiffRight.mode === "out" && btDiffRight.pinned == null && !btReady()) return;
-  const { A, B, aIdx, bIdx } = btDiffBlockLines(block);
-  const lines = bIdx.map((i) => B[i]);
-  const at = aIdx.length ? aIdx[0] : btDiffInsertAt(block, "a", A);
-  A.splice(at, aIdx.length, ...lines);
-  $id("bt-in").value = A.join("\n");
-  btRender();          // 流水线照跑（输入变了，结果自然跟着变）
-  btDiffRender();
-  btMsg(T("已把这一处写回左边输入"));
+function btDiffRightLines() {
+  if (btDiffRight.mode === "file" || btDiffRight.mode === "paste") {
+    return btDiffRight.text === "" ? [] : btDiffRight.text.split("\n");
+  }
+  if (btDiffRight.pinned != null) {
+    return btDiffRight.pinned === "" ? [] : btDiffRight.pinned.split("\n");
+  }
+  const raw = $id("bt-out").value;
+  return raw === "" ? [] : raw.split("\n");
 }
 
-/** 右边那份文本（比对用）：结果栏，或者另外挑一个文件 */
+function btDiffLeftLines() {
+  const raw = $id("bt-in").value;
+  return raw === "" ? [] : raw.split("\n");
+}
+
+function btDiffSyncFollowBtn() {
+  const followBtn = $id("bt-diff-follow");
+  const pinned = btDiffRight.mode === "out" && btDiffRight.pinned != null;
+  if (followBtn) {
+    followBtn.hidden = !pinned;
+    followBtn.textContent = uiText("恢复跟随", "Follow");
+    followBtn.title = uiText("恢复右侧跟随处理结果", "Resume following processed output on right");
+  }
+  const undoBtn = $id("bt-diff-undo");
+  if (undoBtn) {
+    undoBtn.hidden = btDiffUndoTracker.length === 0;
+    undoBtn.textContent = uiText("撤销", "Undo");
+    undoBtn.title = uiText("撤销本次替换 (Ctrl+Z)", "Undo last replace (Ctrl+Z)");
+  }
+  const moreDet = $id("bt-diff-more");
+  if (moreDet) {
+    const activeCount = Number(btDiffState.showWhitespace) + Number(btDiffState.wrap) + Number(Boolean($id("bt-diff-icase")?.checked));
+    moreDet.classList.toggle("has-active", activeCount > 0);
+  }
+  const badge = $id("bt-diff-target-badge");
+  if (badge) {
+    let text;
+    let state = "follow";
+    if (btDiffRight.mode === "file") {
+      text = uiText(`右侧：文件 ${btDiffRight.name || ""}`, `Right: File ${btDiffRight.name || ""}`);
+      state = "file";
+    } else if (btDiffRight.mode === "paste") {
+      text = uiText("右侧：粘贴对照", "Right: Pasted text");
+      state = "paste";
+    } else if (pinned) {
+      text = uiText("右侧：已固定副本（不跟随结果）", "Right: Pinned copy (detached)");
+      state = "pinned";
+    } else {
+      text = uiText("右侧：跟随处理结果", "Right: Following output");
+      state = "follow";
+    }
+    badge.textContent = text;
+    badge.dataset.targetState = state;
+  }
+}
+
+function btDiffUndo() {
+  const snap = btDiffUndoTracker.popValid((entry) => {
+    if (entry.side === "left") {
+      return $id("bt-in").value === entry.postText;
+    }
+    return (
+      btDiffRight.mode === entry.postRight.mode &&
+      btDiffRight.text === entry.postRight.text &&
+      btDiffRight.pinned === entry.postRight.pinned
+    );
+  });
+  if (!snap) {
+    btDiffSyncFollowBtn();
+    return;
+  }
+  btDiffCloseCtxMenu();
+  if (snap.side === "left") {
+    btDiffInternalMutation = true;
+    try {
+      $id("bt-in").value = snap.prevText;
+      btDiffLastKnownLeft = snap.prevText;
+      btRender();
+    } finally {
+      btDiffInternalMutation = false;
+    }
+    btDiffRender({
+      preserveScroll: true,
+      virtualU: snap.virtualU,
+      leftTop: snap.leftTop,
+      rightTop: snap.rightTop,
+    });
+    btMsg(uiText("已撤销左侧替换", "Undid left replace"));
+    return;
+  }
+  btDiffPickGen++;
+  btDiffRight = { ...snap.prevRight };
+  btDiffSetRightChip(btDiffRight.mode);
+  btDiffRender({
+    preserveScroll: true,
+    virtualU: snap.virtualU,
+    leftTop: snap.leftTop,
+    rightTop: snap.rightTop,
+  });
+  const followHint = btDiffRight.mode === "out" && btDiffRight.pinned == null
+    ? uiText("（右侧已恢复跟随处理结果）", " (right following output again)")
+    : "";
+  btMsg(uiText("已撤销右侧替换", "Undid right replace") + followHint);
+}
+
+function btDiffCommitMutation({ nextLeft, nextRight, sideChanged, notice, summary = "", nextRightMode = null }) {
+  const leftEl = $id("bt-diff-body")?.querySelector(".btd-left");
+  const rightEl = $id("bt-diff-body")?.querySelector(".btd-right");
+  const keepU = btDiffCtrl ? btDiffCtrl.getVirtualU() : btDiffState.virtualU;
+  const keepL = leftEl ? leftEl.scrollTop : btDiffState.leftTop;
+  const keepR = rightEl ? rightEl.scrollTop : btDiffState.rightTop;
+
+  if (sideChanged === "right") {
+    btDiffPickGen++;
+    const prevRight = { ...btDiffRight };
+    const joined = Array.isArray(nextRight) ? nextRight.join("\n") : String(nextRight ?? "");
+    if (nextRightMode === "paste") {
+      btDiffRight = { mode: "paste", text: joined, name: "", pinned: null };
+      btDiffSetRightChip("paste");
+    } else if (btDiffRight.mode === "file" || btDiffRight.mode === "paste") {
+      btDiffRight.text = joined;
+      const pasteIn = $id("bt-diff-paste-input");
+      if (pasteIn && btDiffRight.mode === "paste") pasteIn.value = joined;
+    } else {
+      btDiffRight.pinned = joined;
+    }
+    btDiffUndoTracker.record("right", {
+      prevRight,
+      postRight: { ...btDiffRight },
+      virtualU: keepU,
+      leftTop: keepL,
+      rightTop: keepR,
+      summary,
+    });
+  } else {
+    const prevText = $id("bt-in").value;
+    const joined = Array.isArray(nextLeft) ? nextLeft.join("\n") : String(nextLeft ?? "");
+    btDiffInternalMutation = true;
+    try {
+      $id("bt-in").value = joined;
+      btDiffLastKnownLeft = joined;
+      btRender();
+    } finally {
+      btDiffInternalMutation = false;
+    }
+    btDiffUndoTracker.record("left", {
+      prevText,
+      postText: joined,
+      virtualU: keepU,
+      leftTop: keepL,
+      rightTop: keepR,
+      summary,
+    });
+  }
+
+  btDiffRender({
+    preserveScroll: true,
+    virtualU: keepU,
+    leftTop: keepL,
+    rightTop: keepR,
+  });
+  if (notice) btMsg(notice);
+}
+
+function btDiffApplyChange(change, direction, mode = "replace") {
+  if (!change || !btDiffMod) return;
+  btDiffCloseCtxMenu();
+  if (change.editable === false || change.truncatedBoundary) {
+    btMsg(uiText("该变更触及截断边界，尚未完整对齐，禁止替换或追加", "Change touches truncation boundary; replace/append disabled"), true);
+    return;
+  }
+  if (direction === "to-left" && btDiffRight.mode === "out" && btDiffRight.pinned == null && !btReady()) return;
+  const A = btDiffLeftLines();
+  const B = btDiffRightLines();
+  const srcCount = direction === "to-right" ? (change.leftEnd - change.leftStart) : (change.rightEnd - change.rightStart);
+  const dstCount = direction === "to-right" ? (change.rightEnd - change.rightStart) : (change.leftEnd - change.leftStart);
+  const result = mode === "append"
+    ? btDiffMod.appendChangeBlock(A, B, change, direction)
+    : btDiffMod.applyChangeBlock(A, B, change, direction);
+  if (result?.blocked) {
+    btMsg(uiText("该变更触及截断边界，尚未完整对齐，禁止替换或追加", "Change touches truncation boundary; replace/append disabled"), true);
+    return;
+  }
+  if (direction === "to-right") {
+    const detachHint = btDiffRight.mode === "out"
+      ? uiText("（右侧已固定为独立副本，可点「撤销」或「恢复跟随」）", " (right pinned; click Undo or Follow)")
+      : "";
+    const msg = mode === "append"
+      ? uiText(`已追加 ${srcCount} 行到右侧`, `Appended ${srcCount} line(s) to right`) + detachHint
+      : uiText(`已用左侧 ${srcCount} 行替换右侧 ${dstCount} 行`, `Replaced ${dstCount} right line(s) with ${srcCount} left line(s)`) + detachHint;
+    btDiffCommitMutation({ nextRight: result.rightLines, sideChanged: "right", notice: msg, summary: `${mode}:to-right` });
+  } else {
+    const msg = mode === "append"
+      ? uiText(`已追加 ${srcCount} 行到左侧输入`, `Appended ${srcCount} line(s) to left input`)
+      : uiText(`已用右侧 ${srcCount} 行替换左侧 ${dstCount} 行`, `Replaced ${dstCount} left line(s) with ${srcCount} right line(s)`);
+    btDiffCommitMutation({ nextLeft: result.leftLines, sideChanged: "left", notice: msg, summary: `${mode}:to-left` });
+  }
+}
+
+function btDiffEditSingleLine(side, lineIdx, rowEl) {
+  if (!rowEl || rowEl.querySelector(".btd-inline-edit")) return;
+  const lines = side === "left" ? btDiffLeftLines() : btDiffRightLines();
+  if (lineIdx < 0 || lineIdx >= lines.length) return;
+  const codeEl = rowEl.querySelector(".btd-code");
+  if (!codeEl) return;
+  const orig = lines[lineIdx];
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "btd-inline-edit";
+  input.value = orig;
+  input.setAttribute("aria-label", uiText("原地编辑当前行", "Edit line in place"));
+  codeEl.textContent = "";
+  codeEl.appendChild(input);
+  input.focus();
+  input.setSelectionRange(orig.length, orig.length);
+
+  let finished = false;
+  const commit = (save) => {
+    if (finished) return;
+    finished = true;
+    const val = input.value;
+    if (!save || val === orig) {
+      btDiffRender({ preserveScroll: true });
+      return;
+    }
+    const next = lines.slice();
+    next[lineIdx] = val;
+    btDiffCommitMutation({
+      nextLeft: side === "left" ? next : undefined,
+      nextRight: side === "right" ? next : undefined,
+      sideChanged: side,
+      summary: `inline:${side}:${lineIdx}`,
+      notice: uiText(`已原地更新第 ${lineIdx + 1} 行`, `Updated line ${lineIdx + 1} in place`),
+    });
+  };
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); commit(true); }
+    else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); commit(false); }
+  });
+  input.addEventListener("blur", () => commit(true));
+}
+
+function btDiffOpenCtxMenu(ev, change, side, lineIdx, rowEl) {
+  ev.preventDefault();
+  btDiffCloseCtxMenu();
+  const menu = document.createElement("div");
+  menu.className = "xfer-ctxmenu btd-ctxmenu";
+  menu.setAttribute("role", "menu");
+
+  const addItem = (act, text, onClick, disabled = false) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.dataset.btdAct = act;
+    b.textContent = text;
+    b.disabled = disabled;
+    b.onclick = () => {
+      btDiffCloseCtxMenu();
+      onClick();
+    };
+    menu.appendChild(b);
+  };
+
+  if (change) {
+    const blocked = change.editable === false || change.truncatedBoundary;
+    addItem("replace-right", uiText("替换到右侧 (≫)", "Replace into right (≫)"), () => btDiffApplyChange(change, "to-right", "replace"), blocked);
+    addItem("append-right", uiText("追加到右侧", "Append to right"), () => btDiffApplyChange(change, "to-right", "append"), blocked || change.leftEnd <= change.leftStart);
+    const sep1 = document.createElement("div");
+    sep1.className = "xfer-ctxmenu-sep";
+    menu.appendChild(sep1);
+    addItem("replace-left", uiText("替换到左侧 (≪)", "Replace into left (≪)"), () => btDiffApplyChange(change, "to-left", "replace"), blocked);
+    addItem("append-left", uiText("追加到左侧", "Append to left"), () => btDiffApplyChange(change, "to-left", "append"), blocked || change.rightEnd <= change.rightStart);
+    const sep2 = document.createElement("div");
+    sep2.className = "xfer-ctxmenu-sep";
+    menu.appendChild(sep2);
+    addItem("copy-left", uiText("复制本块左侧原文", "Copy left block raw text"), () => {
+      const text = btDiffLeftLines().slice(change.leftStart, change.leftEnd).join("\n");
+      navigator.clipboard?.writeText?.(text).catch(() => {});
+    }, change.leftEnd <= change.leftStart);
+    addItem("copy-right", uiText("复制本块右侧原文", "Copy right block raw text"), () => {
+      const text = btDiffRightLines().slice(change.rightStart, change.rightEnd).join("\n");
+      navigator.clipboard?.writeText?.(text).catch(() => {});
+    }, change.rightEnd <= change.rightStart);
+  }
+  if (side && Number.isInteger(lineIdx) && rowEl) {
+    if (menu.children.length) {
+      const sep3 = document.createElement("div");
+      sep3.className = "xfer-ctxmenu-sep";
+      menu.appendChild(sep3);
+    }
+    addItem("edit-line", uiText("原地编辑此行…", "Edit this line in place…"), () => btDiffEditSingleLine(side, lineIdx, rowEl));
+  }
+
+  document.body.appendChild(menu);
+  btDiffCtxMenu = menu;
+  const rect = menu.getBoundingClientRect();
+  const x = Math.min(window.innerWidth - Math.max(rect.width, 180) - 8, Math.max(8, ev.clientX));
+  const y = Math.min(window.innerHeight - Math.max(rect.height, 120) - 8, Math.max(8, ev.clientY));
+  menu.style.left = `${Math.round(x)}px`;
+  menu.style.top = `${Math.round(y)}px`;
+}
+
 async function btDiffPickRight() {
+  const gen = ++btDiffPickGen;
+  const startRightRev = btDiffUndoTracker.rightRev;
+  const isStale = () => gen !== btDiffPickGen || btDiffUndoTracker.rightRev !== startRightRev || Boolean($id("bt-diff")?.hidden);
   try {
     const p = await dlgOpen({
       title: T("挑一个文件跟输入比"), multiple: false, directory: false,
       filters: [{ name: T("文本 / 日志 / CSV"), extensions: ["txt", "log", "csv", "json", "md", "hex"] },
                 { name: T("所有文件"), extensions: ["*"] }],
     });
+    if (isStale()) return;
     const path = typeof p === "string" ? p : (p && p.path);
-    if (!path) { dcChipSel["bt-diff-right"] = new Set(["out"]); $id("bt-diff-right").dataset.val = "out"; dcChipPaint("bt-diff-right"); return; }
+    if (!path) {
+      btDiffSetRightChip(btDiffRight.mode);
+      return;
+    }
     const r = await invoke("file_read_text", { path });
+    if (isStale()) return;
+    btDiffMarkExternalRight();
     btDiffRight = { mode: "file", text: r.text, name: String(path).split(/[\\/]/).pop(), pinned: null };
+    btDiffSetRightChip("file");
     btDiffRender();
   } catch (e) {
+    if (isStale()) return;
+    btDiffSetRightChip(btDiffRight.mode);
     btMsg(T("导入失败：") + String(e && e.message ? e.message : e).slice(0, 90), true);
   }
 }
 
-/** 把编辑脚本折成并排的行：- 和 + 成对时算「改了」（一行两边都显示，方便看差异） */
-function btDiffRows(ops) {
-  const rows = [];
-  let i = 0;
-  while (i < ops.length) {
-    if (ops[i].t === "=") { rows.push({ t: "=", a: ops[i].a, b: ops[i].b }); i++; continue; }
-    const dels = [], adds = [];
-    while (i < ops.length && ops[i].t !== "=") {
-      if (ops[i].t === "-") dels.push(ops[i].a); else adds.push(ops[i].b);
-      i++;
+function btDiffEnsureToolbar() {
+  const diffRoot = $id("bt-diff");
+  const bar = diffRoot?.querySelector(".btdiffbar");
+  if (!diffRoot || !bar) return;
+  if (btDiffBarUpgraded) {
+    btDiffSyncToolbarLabels();
+    return;
+  }
+  btDiffBarUpgraded = true;
+
+  // Compact toolbar: hide redundant legacy static labels ("比对", "输入", "↔") and legacy iws checkbox
+  for (const lb of bar.querySelectorAll(":scope > span.lb")) {
+    if (lb.id !== "bt-diff-stat") lb.hidden = true;
+  }
+  const legacyIws = $id("bt-diff-iws")?.closest?.("label.chk");
+  if (legacyIws) legacyIws.hidden = true;
+  const icaseChk = $id("bt-diff-icase")?.closest?.("label.chk");
+
+  // 1. 空白规则下拉（4 档，定宽防溢出）
+  const wsSel = document.createElement("select");
+  wsSel.id = "bt-diff-ws";
+  wsSel.className = "tight btd-select btd-ws-select";
+  for (const val of ["none", "trim", "ignore-ws", "ignore-ws-empty"]) {
+    const o = document.createElement("option");
+    o.value = val;
+    wsSel.appendChild(o);
+  }
+  wsSel.value = btDiffState.wsRule;
+  wsSel.onchange = () => {
+    btDiffState.wsRule = btDiffMod ? btDiffMod.normalizeWsRule({ wsRule: wsSel.value }) : wsSel.value;
+    btDiffSyncToolbarLabels();
+    btDiffRender({ preserveScroll: true });
+  };
+
+  // 2. 高亮粒度下拉（5 档，切换绝不改变差异数）
+  const hlSel = document.createElement("select");
+  hlSel.id = "bt-diff-hl";
+  hlSel.className = "tight btd-select btd-hl-select";
+  for (const val of ["word", "split", "char", "line", "none"]) {
+    const o = document.createElement("option");
+    o.value = val;
+    hlSel.appendChild(o);
+  }
+  hlSel.value = btDiffState.highlightMode;
+  hlSel.onchange = () => {
+    btDiffState.highlightMode = btDiffMod ? btDiffMod.normalizeHighlightMode(hlSel.value) : hlSel.value;
+    btDiffSyncToolbarLabels();
+    btDiffRender({ preserveScroll: true, reuseDiff: true });
+  };
+
+  // 3. 明确「撤销」按钮（有可撤销记录时紧贴主栏显示）
+  const undoBtn = document.createElement("button");
+  undoBtn.type = "button";
+  undoBtn.id = "bt-diff-undo";
+  undoBtn.className = "btn small btd-undo-btn";
+  undoBtn.hidden = true;
+  undoBtn.onclick = () => btDiffUndo();
+
+  // 4. 次要视图选项收入紧凑「更多 ▾」弹层，确保 1366/1440 zh & en 零横向溢出
+  const moreDet = document.createElement("details");
+  moreDet.id = "bt-diff-more";
+  moreDet.className = "more btd-more-pop";
+  const moreSum = document.createElement("summary");
+  moreSum.id = "bt-diff-more-btn";
+  moreSum.className = "btn small btd-more-trigger";
+  const morePanel = document.createElement("div");
+  morePanel.className = "btd-more-panel";
+
+  const wsShowBtn = document.createElement("button");
+  wsShowBtn.type = "button";
+  wsShowBtn.id = "bt-diff-show-ws";
+  wsShowBtn.className = "btn small btd-pill";
+  wsShowBtn.setAttribute("aria-pressed", String(btDiffState.showWhitespace));
+  wsShowBtn.onclick = () => {
+    btDiffState.showWhitespace = !btDiffState.showWhitespace;
+    wsShowBtn.classList.toggle("active", btDiffState.showWhitespace);
+    wsShowBtn.setAttribute("aria-pressed", String(btDiffState.showWhitespace));
+    btDiffSyncFollowBtn();
+    btDiffRender({ preserveScroll: true, reuseDiff: true });
+  };
+
+  const wrapBtn = document.createElement("button");
+  wrapBtn.type = "button";
+  wrapBtn.id = "bt-diff-wrap";
+  wrapBtn.className = "btn small btd-pill";
+  wrapBtn.setAttribute("aria-pressed", String(btDiffState.wrap));
+  wrapBtn.onclick = () => {
+    btDiffState.wrap = !btDiffState.wrap;
+    wrapBtn.classList.toggle("active", btDiffState.wrap);
+    wrapBtn.setAttribute("aria-pressed", String(btDiffState.wrap));
+    btDiffSyncFollowBtn();
+    btDiffRender({ preserveScroll: true, reuseDiff: true });
+  };
+
+  const moreRow = document.createElement("div");
+  moreRow.className = "btd-more-row";
+  moreRow.append(wsShowBtn, wrapBtn);
+  morePanel.appendChild(moreRow);
+  if (icaseChk) {
+    icaseChk.classList.add("btd-more-chk");
+    morePanel.appendChild(icaseChk);
+  }
+  moreDet.append(moreSum, morePanel);
+  moreDet.addEventListener("toggle", () => {
+    if (!moreDet.open) return;
+    const r = moreSum.getBoundingClientRect();
+    const panelW = Math.max(204, morePanel.offsetWidth || 204);
+    morePanel.style.top = `${Math.round(r.bottom + 4)}px`;
+    morePanel.style.left = `${Math.max(8, Math.min(window.innerWidth - panelW - 8, Math.round(r.right - panelW)))}px`;
+  });
+
+  const prevBtn = $id("bt-diff-prev");
+  const nextBtn = $id("bt-diff-next");
+  const closeBtn = $id("bt-diff-close");
+  if (prevBtn) prevBtn.classList.add("btd-icon-btn");
+  if (nextBtn) nextBtn.classList.add("btd-icon-btn");
+  if (prevBtn) prevBtn.before(wsSel, hlSel);
+  else bar.append(wsSel, hlSel);
+  if (closeBtn) closeBtn.before(undoBtn, moreDet);
+  else bar.append(undoBtn, moreDet);
+
+  // 5. 紧凑 24px 双栏头：左侧行计数 + 右侧目标跟随状态徽章 & 一键恢复跟随（不占主工具栏横向宽度）
+  const colHeads = document.createElement("div");
+  colHeads.id = "bt-diff-colheads";
+  colHeads.className = "btd-colheads";
+  const leftHead = document.createElement("div");
+  leftHead.className = "btd-colhead btd-colhead-l";
+  const leftHeadLabel = document.createElement("span");
+  leftHeadLabel.id = "bt-diff-left-head";
+  leftHead.appendChild(leftHeadLabel);
+
+  const rightHead = document.createElement("div");
+  rightHead.className = "btd-colhead btd-colhead-r";
+  const targetBadge = document.createElement("span");
+  targetBadge.id = "bt-diff-target-badge";
+  targetBadge.className = "btd-target-badge";
+  const followBtn = $id("bt-diff-follow");
+  rightHead.appendChild(targetBadge);
+  if (followBtn) rightHead.appendChild(followBtn);
+  colHeads.append(leftHead, rightHead);
+
+  // 6. 可选粘贴对照输入条（用于直接粘贴含空格/Tab 差异的右侧文本）
+  const pasteBar = document.createElement("div");
+  pasteBar.id = "bt-diff-paste-bar";
+  pasteBar.className = "btd-paste-bar";
+  pasteBar.hidden = true;
+  const pasteLb = document.createElement("span");
+  pasteLb.id = "bt-diff-paste-label";
+  pasteLb.className = "lb";
+  const pasteTa = document.createElement("textarea");
+  pasteTa.id = "bt-diff-paste-input";
+  pasteTa.className = "btd-paste-input";
+  pasteTa.rows = 2;
+  pasteTa.spellcheck = false;
+  pasteTa.oninput = () => {
+    btDiffPickGen++;
+    btDiffMarkExternalRight();
+    btDiffRight = { mode: "paste", text: pasteTa.value, name: "", pinned: null };
+    btDiffRender({ preserveScroll: true });
+  };
+  pasteBar.append(pasteLb, pasteTa);
+  bar.after(colHeads, pasteBar);
+
+  // Close context menu / more popover on outside click
+  document.addEventListener("pointerdown", (e) => {
+    if (btDiffCtxMenu && !btDiffCtxMenu.contains(e.target)) btDiffCloseCtxMenu();
+    if (moreDet.open && !moreDet.contains(e.target)) moreDet.open = false;
+  });
+
+  btDiffSyncToolbarLabels();
+}
+
+function btDiffSyncToolbarLabels() {
+  const chipLabels = {
+    out: [uiText("结果", "Out"), uiText("与右侧处理结果比对", "Compare with processed output")],
+    paste: [uiText("粘贴", "Paste"), uiText("粘贴右侧对照文本（保留全部空白）", "Paste right text (keeps all whitespace)")],
+    file: [uiText("文件", "File"), uiText("选择外部文件作为右侧对照", "Pick an external file as right side")],
+  };
+  for (const btn of document.querySelectorAll("#bt-diff-right button[data-val]")) {
+    const info = chipLabels[btn.dataset.val];
+    if (!info) continue;
+    btn.textContent = info[0];
+    btn.title = info[1];
+  }
+  const syncSelTip = (sel, text) => {
+    if (!sel) return;
+    if (sel.hasAttribute("data-tip")) sel.dataset.tip = text;
+    else sel.title = text;
+  };
+  const wsSel = $id("bt-diff-ws");
+  if (wsSel) {
+    const wsOpts = [
+      ["none", uiText("不忽略空白", "Exact whitespace")],
+      ["trim", uiText("修剪首尾空白", "Trim edge spaces")],
+      ["ignore-ws", uiText("忽略所有空白", "Ignore whitespace")],
+      ["ignore-ws-empty", uiText("忽略空白与空行", "Ignore WS & blanks")],
+    ];
+    wsSel.setAttribute("aria-label", uiText("空白规则", "Whitespace rule"));
+    wsOpts.forEach(([, txt], i) => { if (wsSel.options[i]) wsSel.options[i].textContent = txt; });
+    const curWsTxt = wsSel.options[wsSel.selectedIndex]?.textContent || "";
+    syncSelTip(wsSel, curWsTxt ? `${uiText("空白规则", "Whitespace rule")}: ${curWsTxt}` : uiText("空白规则", "Whitespace rule"));
+  }
+  const hlSel = $id("bt-diff-hl");
+  if (hlSel) {
+    const hlOpts = [
+      ["word", uiText("单词高亮", "Words")],
+      ["split", uiText("拆分更改", "Split changes")],
+      ["char", uiText("字符高亮", "Characters")],
+      ["line", uiText("仅整行", "Lines only")],
+      ["none", uiText("无高亮", "No highlight")],
+    ];
+    hlSel.setAttribute("aria-label", uiText("高亮粒度", "Highlight granularity"));
+    hlOpts.forEach(([, txt], i) => { if (hlSel.options[i]) hlSel.options[i].textContent = txt; });
+    const curHlTxt = hlSel.options[hlSel.selectedIndex]?.textContent || "";
+    syncSelTip(hlSel, curHlTxt ? `${uiText("高亮粒度", "Highlight granularity")}: ${curHlTxt}` : uiText("高亮粒度", "Highlight granularity"));
+  }
+  const prevBtn = $id("bt-diff-prev");
+  if (prevBtn) {
+    prevBtn.textContent = "↑";
+    const tip = uiText("上一处差异 (Shift+F7)", "Previous diff (Shift+F7)");
+    prevBtn.title = tip;
+    prevBtn.setAttribute("aria-label", tip);
+  }
+  const nextBtn = $id("bt-diff-next");
+  if (nextBtn) {
+    nextBtn.textContent = "↓";
+    const tip = uiText("下一处差异 (F7)", "Next diff (F7)");
+    nextBtn.title = tip;
+    nextBtn.setAttribute("aria-label", tip);
+  }
+  const closeBtn = $id("bt-diff-close");
+  if (closeBtn) {
+    closeBtn.textContent = uiText("退出", "Done");
+    const tip = uiText("退出比对 (Esc)", "Exit diff (Esc)");
+    closeBtn.title = tip;
+    closeBtn.setAttribute("aria-label", tip);
+  }
+  const moreBtn = $id("bt-diff-more-btn");
+  if (moreBtn) {
+    moreBtn.textContent = uiText("更多 ▾", "More ▾");
+    moreBtn.title = uiText("空白标记、换行与大小写选项", "Whitespace markers, wrap & case options");
+  }
+  const wsShowBtn = $id("bt-diff-show-ws");
+  if (wsShowBtn) {
+    wsShowBtn.textContent = uiText("·⇥ 显示空白", "·⇥ Show WS");
+    wsShowBtn.title = uiText("显示空格(·)与制表符(⇥)标记（复制仍保留原文）", "Show space (·) & tab (⇥) markers (copy keeps raw text)");
+  }
+  const wrapBtn = $id("bt-diff-wrap");
+  if (wrapBtn) wrapBtn.textContent = uiText("自动换行", "Wrap lines");
+  const pasteLb = $id("bt-diff-paste-label");
+  if (pasteLb) pasteLb.textContent = uiText("右侧粘贴对照（保留全部空格/Tab）：", "Paste right text (keeps all whitespace):");
+  const pasteTa = $id("bt-diff-paste-input");
+  if (pasteTa) pasteTa.placeholder = uiText("直接在此粘贴或编辑右侧文本，也可在左右比对区聚焦后按 Ctrl+V 直接粘贴", "Paste or edit right text here, or focus either diff pane and press Ctrl+V");
+}
+
+function btDiffRender({ preserveScroll = false, reuseDiff = false, virtualU = null, leftTop = null, rightTop = null } = {}) {
+  const diffRoot = $id("bt-diff");
+  const box = $id("bt-diff-body");
+  if (!box || !diffRoot) return;
+  btDiffEnsureToolbar();
+  btDiffCloseCtxMenu();
+  if (!btDiffMod) {
+    for (const id of ["bt-diff-prev", "bt-diff-next"]) {
+      if ($id(id)) $id(id).disabled = true;
     }
-    const n = Math.max(dels.length, adds.length);
-    for (let k = 0; k < n; k++) {
-      const da = dels[k] == null ? null : dels[k];
-      const db = adds[k] == null ? null : adds[k];
-      rows.push({ t: da != null && db != null ? "~" : (da != null ? "-" : "+"), a: da, b: db });
+    void ensureBtDiffEngine().then(() => {
+      if (!$id("bt-diff")?.hidden) btDiffRender({ preserveScroll, reuseDiff, virtualU, leftTop, rightTop });
+    }).catch((err) => btMsg(String(err), true));
+    return;
+  }
+  const {
+    buildSyncScrollModel,
+    computeInlineSegments,
+    computeUnifiedDiff,
+    hunkRibbonPath,
+    mapSideToVirtual,
+    mapVirtualToSides,
+    renderDiffLineContent,
+  } = btDiffMod;
+
+  const prevLeftEl = box.querySelector(".btd-left");
+  const prevRightEl = box.querySelector(".btd-right");
+  const savedU = virtualU ?? (btDiffCtrl ? btDiffCtrl.getVirtualU() : btDiffState.virtualU);
+  const savedL = leftTop ?? (prevLeftEl ? prevLeftEl.scrollTop : btDiffState.leftTop);
+  const savedR = rightTop ?? (prevRightEl ? prevRightEl.scrollTop : btDiffState.rightTop);
+
+  btDiffCtrl?.destroy();
+  btDiffCtrl = null;
+
+  const icase = Boolean($id("bt-diff-icase")?.checked);
+  const wsRule = btDiffState.wsRule;
+  const highlightMode = btDiffState.highlightMode;
+  const A = btDiffLeftLines();
+  const B = btDiffRightLines();
+
+  const diff = (reuseDiff && btDiffState.diff)
+    ? btDiffState.diff
+    : computeUnifiedDiff(A, B, {
+      wsRule,
+      ignoreCase: icase,
+      highlightMode,
+      preserveExactLines: true,
+      contextLines: 0,
+    });
+  const changes = diff.changes || [];
+
+  diffRoot.classList.toggle("diff-show-ws", btDiffState.showWhitespace);
+  diffRoot.dataset.diffHl = highlightMode;
+  diffRoot.dataset.diffWs = wsRule;
+
+  // Strictly honor `MAX_DIFF_ROWS` cap across rendered DOM rows & visible changes
+  const renderL = Math.min(A.length, diff.renderedLeftCount ?? A.length);
+  const renderR = Math.min(B.length, diff.renderedRightCount ?? B.length);
+
+  const stat = $id("bt-diff-stat");
+  if (stat) {
+    let labelText;
+    let detail;
+    if (diff.truncated) {
+      if (changes.length === 0) {
+        labelText = uiText("仅比前缀(截断)", "Prefix only (trunc)");
+        detail = uiText(
+          `仅比较前 ${renderL}/${A.length} 与 ${renderR}/${B.length} 行，结果不完整，非完全一致`,
+          `Truncated: compared prefix ${renderL}/${A.length} vs ${renderR}/${B.length} lines only; result incomplete`,
+        );
+      } else {
+        labelText = uiText(`${changes.length} 处(截断)`, `${changes.length} diffs (trunc)`);
+        detail = T("{n} 处不同").replace("{n}", changes.length) + " · "
+          + T("改 {m} · 加 {a} · 删 {d}").replace("{m}", diff.modified).replace("{a}", diff.added).replace("{d}", diff.deleted)
+          + uiText("（仅比较前缀，结果不完整）", " (prefix only, truncated)");
+      }
+    } else if (changes.length) {
+      labelText = uiText(`${changes.length} 处不同`, `${changes.length} diffs`);
+      detail = T("{n} 处不同").replace("{n}", changes.length) + " · "
+        + T("改 {m} · 加 {a} · 删 {d}").replace("{m}", diff.modified).replace("{a}", diff.added).replace("{d}", diff.deleted);
+    } else {
+      labelText = uiText("完全一致", "Identical");
+      detail = T("两边完全一样");
+    }
+    stat.textContent = labelText;
+    stat.title = detail;
+    stat.dataset.detail = detail;
+    stat.dataset.truncated = diff.truncated ? "1" : "0";
+  }
+  const leftHeadEl = $id("bt-diff-left-head");
+  if (leftHeadEl) {
+    leftHeadEl.textContent = uiText(`左侧：输入 · ${A.length} 行`, `Left: Input · ${A.length} lines`);
+  }
+
+  // Build maps from line index -> { changeIndex, row, kind } for natural-rhythm rendering
+  const leftLineMeta = new Map();
+  const rightLineMeta = new Map();
+  const leftHairlinesBefore = new Map(); // lineIdx (0..renderL) -> [change, ...]
+  const rightHairlinesBefore = new Map(); // lineIdx (0..renderR) -> [change, ...]
+
+  for (const ch of changes) {
+    if (ch.kind === "insert" && ch.leftStart <= renderL) {
+      const pos = ch.leftStart;
+      if (!leftHairlinesBefore.has(pos)) leftHairlinesBefore.set(pos, []);
+      leftHairlinesBefore.get(pos).push(ch);
+    }
+    if (ch.kind === "delete" && ch.rightStart <= renderR) {
+      const pos = ch.rightStart;
+      if (!rightHairlinesBefore.has(pos)) rightHairlinesBefore.set(pos, []);
+      rightHairlinesBefore.get(pos).push(ch);
+    }
+    for (const r of ch.rows) {
+      if (r.leftNo != null && r.leftNo - 1 < renderL) leftLineMeta.set(r.leftNo - 1, { change: ch, row: r });
+      if (r.rightNo != null && r.rightNo - 1 < renderR) rightLineMeta.set(r.rightNo - 1, { change: ch, row: r });
     }
   }
-  return rows;
-}
 
-/** 一行以内的高亮：掐掉公共前后缀，把中间那段标出来 */
-function btDiffInline(x, y) {
-  const maxP = Math.min(x.length, y.length);
-  let p = 0;
-  while (p < maxP && x[p] === y[p]) p++;
-  let t = 0;
-  while (t < maxP - p && x[x.length - 1 - t] === y[y.length - 1 - t]) t++;
-  return {
-    aPre: x.slice(0, p), aMid: x.slice(p, x.length - t), aSuf: t ? x.slice(x.length - t) : "",
-    bPre: y.slice(0, p), bMid: y.slice(p, y.length - t), bSuf: t ? y.slice(y.length - t) : "",
-  };
-}
+  const split = document.createElement("div");
+  split.className = "btd-split" + (btDiffState.wrap ? " btd-wrap" : "");
+  split.style.setProperty("--btd-left", `${btDiffState.leftPercent}%`);
 
-let btDiffState = { rows: [], blocks: [], cur: -1 };
-let btDiffRight = { mode: "out", text: "", name: "", pinned: null };   // 右边比什么：结果栏（跟着输入走）/ 固定下来的副本 / 另外挑的文件
+  const leftScroll = document.createElement("div");
+  leftScroll.className = "btd-scroll btd-left";
+  leftScroll.tabIndex = 0;
+  leftScroll.setAttribute("aria-label", uiText("左侧输入比对区（支持 Ctrl+V 粘贴、双击原地编辑）", "Left input diff pane"));
+  const leftContent = document.createElement("div");
+  leftContent.className = "btd-content";
+  leftScroll.appendChild(leftContent);
 
-function btDiffRender() {
-  const box = $id("bt-diff-body");
-  if (!box) return;
-  const icase = $id("bt-diff-icase").checked;
-  const iws = $id("bt-diff-iws").checked;
-  const norm = (t) => (iws ? t.trim() : t);
-  const eq = (x, y) => (icase ? norm(x).toLowerCase() === norm(y).toLowerCase() : norm(x) === norm(y));
-  const A = $id("bt-in").value.split("\n");
-  const B = btDiffRightLines();
-  const rows = btDiffRows(btDiffOps(A, B, eq));
-  const blocks = [];
-  rows.forEach((r, i) => {
-    if (r.t === "=") return;
-    if (!blocks.length || blocks[blocks.length - 1].end !== i - 1) blocks.push({ start: i, end: i });
-    else blocks[blocks.length - 1].end = i;
+  const gutter = document.createElement("div");
+  gutter.className = "btd-gutter";
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "btd-ribbons");
+  svg.setAttribute("aria-hidden", "true");
+  const actionsLayer = document.createElement("div");
+  actionsLayer.className = "btd-actions-layer";
+  const divider = document.createElement("div");
+  divider.className = "btd-divider";
+  divider.tabIndex = 0;
+  divider.setAttribute("role", "separator");
+  divider.setAttribute("aria-orientation", "vertical");
+  divider.setAttribute("aria-label", uiText("比对列宽", "Diff split ratio"));
+  divider.setAttribute("aria-valuemin", "20");
+  divider.setAttribute("aria-valuemax", "80");
+  divider.setAttribute("aria-valuenow", String(Math.round(btDiffState.leftPercent)));
+  gutter.append(svg, actionsLayer, divider);
+
+  const rightScroll = document.createElement("div");
+  rightScroll.className = "btd-scroll btd-right";
+  rightScroll.tabIndex = 0;
+  rightScroll.setAttribute("aria-label", uiText("右侧目标比对区（支持 Ctrl+V 粘贴、双击原地编辑）", "Right target diff pane"));
+  const rightContent = document.createElement("div");
+  rightContent.className = "btd-content";
+  rightScroll.appendChild(rightContent);
+
+  // Direct paste on Left or Right pane ignores non-text/image clipboards and preserves exact whitespace verbatim!
+  leftScroll.addEventListener("paste", (e) => {
+    if (e.target?.tagName === "INPUT" || e.target?.tagName === "TEXTAREA") return;
+    const normText = extractDiffPasteText(e.clipboardData);
+    if (normText == null) return;
+    e.preventDefault();
+    btDiffCommitMutation({
+      nextLeft: normText.split("\n"),
+      sideChanged: "left",
+      summary: "paste:left",
+      notice: uiText("已粘贴原文到左侧输入并原地比对", "Pasted raw text into left input"),
+    });
   });
-  let add = 0, del = 0, mod = 0;
-  for (const r of rows) { if (r.t === "+") add++; else if (r.t === "-") del++; else if (r.t === "~") mod++; }
-  const stat = $id("bt-diff-stat");
-  const rightNote = btDiffRight.mode === "file" ? "　·　" + T("右边：") + btDiffRight.name
-    : (btDiffRight.pinned != null ? "　·　" + T("右边已固定（不跟随输入）") : "");
-  if (stat) stat.textContent = (blocks.length
-    ? T("{n} 处不同").replace("{n}", blocks.length) + "　" + T("改 {m} · 加 {a} · 删 {d}").replace("{m}", mod).replace("{a}", add).replace("{d}", del)
-    : T("两边完全一样")) + rightNote;
-  const frag = document.createDocumentFragment();
-  const mk = (cls, txt) => { const d = document.createElement("span"); d.className = cls; d.textContent = txt; return d; };
-  const mkHl = (cls, pre, mid, suf) => {
-    const d = document.createElement("span");
-    d.className = cls;
-    if (pre) d.appendChild(document.createTextNode(pre));
-    if (mid) { const b = document.createElement("b"); b.className = "hl"; b.textContent = mid; d.appendChild(b); }
-    if (suf) d.appendChild(document.createTextNode(suf));
-    return d;
-  };
-  rows.forEach((r, i) => {
-    const row = document.createElement("div");
-    row.className = "btdiffrow " + (r.t === "~" ? "mod" : r.t === "-" ? "del" : r.t === "+" ? "add" : "");
-    row.dataset.row = String(i);
-    row.appendChild(mk("ln ln-l", r.a == null ? "" : String(r.a + 1)));
-    row.appendChild(mk("tx tx-l", r.a == null ? "" : A[r.a]));
-    const arrows = document.createElement("span");
-    arrows.className = "arrows";
-    if (r.t !== "=" && blocks.some((b) => b.start === i)) {
-      const blk = blocks.find((b) => b.start === i);
-      const bR = document.createElement("button");
-      bR.type = "button";
-      bR.textContent = ">";
-      bR.title = T("把这一处搬到右边");
-      bR.onclick = () => btDiffPushRight(blk);
-      const bL = document.createElement("button");
-      bL.type = "button";
-      bL.textContent = "<";
-      bL.title = T("把这一处写回左边输入");
-      bL.onclick = () => btDiffPushLeft(blk);
-      arrows.append(bR, bL);
-    }
-    row.appendChild(arrows);
-    row.appendChild(mk("ln ln-r", r.b == null ? "" : String(r.b + 1)));
-    row.appendChild(mk("tx tx-r", r.b == null ? "" : B[r.b]));
-    if (r.t === "~") {
-      const hl = btDiffInline(A[r.a], B[r.b]);
-      row.replaceChild(mkHl("tx tx-l", hl.aPre, hl.aMid, hl.aSuf), row.children[1]);
-      row.replaceChild(mkHl("tx tx-r", hl.bPre, hl.bMid, hl.bSuf), row.children[4]);
-    }
-    if (r.a == null || r.b == null) {
-      row.classList.add("blank");
-      for (const c of [...row.children]) c.classList.add("blank");
-    }
-    frag.appendChild(row);
+  rightScroll.addEventListener("paste", (e) => {
+    if (e.target?.tagName === "INPUT" || e.target?.tagName === "TEXTAREA") return;
+    const normText = extractDiffPasteText(e.clipboardData);
+    if (normText == null) return;
+    e.preventDefault();
+    btDiffPickGen++;
+    btDiffCommitMutation({
+      nextRight: normText,
+      sideChanged: "right",
+      nextRightMode: "paste",
+      summary: "paste:right",
+      notice: uiText("已粘贴原文到右侧并直接对照（保留全部空白）", "Pasted raw text into right pane (whitespace preserved)"),
+    });
   });
+
+  const makeHairline = (ch, side) => {
+    const hl = document.createElement("div");
+    hl.className = `btd-hairline ${ch.kind === "insert" ? "add" : "del"}`;
+    hl.dataset.changeIndex = String(ch.index);
+    hl.dataset.side = side;
+    hl.addEventListener("contextmenu", (ev) => btDiffOpenCtxMenu(ev, ch, side, null, null));
+    return hl;
+  };
+
+  const makeSideRow = (side, lineIdx, text, meta) => {
+    const rowEl = document.createElement("div");
+    const r = meta?.row;
+    const ch = meta?.change;
+    const kindCls = r ? (r.kind === "mod" ? "mod" : r.kind === "del" ? "del" : r.kind === "add" ? "add" : "") : "";
+    rowEl.className = `btd-row btd-row-${side === "left" ? "l" : "r"}${kindCls ? " " + kindCls : ""}${r?.wsOnly ? " btd-ws-only" : ""}`;
+    rowEl.dataset.lineIndex = String(lineIdx);
+    rowEl.dataset.side = side;
+    if (ch) rowEl.dataset.changeIndex = String(ch.index);
+
+    const ln = document.createElement("span");
+    ln.className = "btd-ln";
+    ln.textContent = String(lineIdx + 1);
+
+    const code = document.createElement("span");
+    code.className = "btd-code";
+    let segs = null;
+    if (r && r.kind === "mod") {
+      const [lSegs, rSegs] = computeInlineSegments(r.leftText, r.rightText, {
+        highlightMode,
+        wsRule,
+        ignoreCase: icase,
+      });
+      segs = side === "left" ? lSegs : rSegs;
+    }
+    renderDiffLineContent(code, segs, text, document, {
+      showWhitespace: btDiffState.showWhitespace,
+      highlightClass: "btd-hl",
+      wsOnly: Boolean(r?.wsOnly),
+    });
+
+    // 两侧行号贴近中缝：左侧 [正文, 行号]，右侧 [行号, 正文]
+    if (side === "left") rowEl.append(code, ln);
+    else rowEl.append(ln, code);
+
+    rowEl.addEventListener("dblclick", () => btDiffEditSingleLine(side, lineIdx, rowEl));
+    rowEl.addEventListener("contextmenu", (ev) => btDiffOpenCtxMenu(ev, ch || null, side, lineIdx, rowEl));
+    return rowEl;
+  };
+
+  // Populate Left natural lines strictly within rendered cap (ZERO blank spacer rows!)
+  const leftFrag = document.createDocumentFragment();
+  for (let i = 0; i <= renderL; i++) {
+    const hls = leftHairlinesBefore.get(i);
+    if (hls) for (const ch of hls) leftFrag.appendChild(makeHairline(ch, "left"));
+    if (i < renderL) leftFrag.appendChild(makeSideRow("left", i, A[i], leftLineMeta.get(i)));
+  }
+  if (!A.length && !leftHairlinesBefore.size) {
+    const empty = document.createElement("div");
+    empty.className = "btd-empty-hint";
+    empty.textContent = uiText("（左侧为空，可聚焦后按 Ctrl+V 粘贴）", "(Left is empty; focus and press Ctrl+V to paste)");
+    leftFrag.appendChild(empty);
+  }
+  if (diff.truncated) {
+    const truncL = document.createElement("div");
+    truncL.className = "btd-truncated";
+    truncL.textContent = uiText(
+      `差异行数过多，已截断仅显示前 ${renderL} / ${A.length} 行`,
+      `Diff truncated: showing first ${renderL} of ${A.length} lines`,
+    );
+    leftFrag.appendChild(truncL);
+  }
+  leftContent.appendChild(leftFrag);
+
+  // Populate Right natural lines strictly within rendered cap (ZERO blank spacer rows!)
+  const rightFrag = document.createDocumentFragment();
+  for (let j = 0; j <= renderR; j++) {
+    const hls = rightHairlinesBefore.get(j);
+    if (hls) for (const ch of hls) rightFrag.appendChild(makeHairline(ch, "right"));
+    if (j < renderR) rightFrag.appendChild(makeSideRow("right", j, B[j], rightLineMeta.get(j)));
+  }
+  if (!B.length && !rightHairlinesBefore.size) {
+    const empty = document.createElement("div");
+    empty.className = "btd-empty-hint";
+    empty.textContent = uiText("（右侧为空，可聚焦后按 Ctrl+V 粘贴或点「粘贴」）", "(Right is empty; focus and press Ctrl+V to paste)");
+    rightFrag.appendChild(empty);
+  }
+  if (diff.truncated) {
+    const truncR = document.createElement("div");
+    truncR.className = "btd-truncated";
+    truncR.textContent = uiText(
+      `差异行数过多，已截断仅显示前 ${renderR} / ${B.length} 行`,
+      `Diff truncated: showing first ${renderR} of ${B.length} lines`,
+    );
+    rightFrag.appendChild(truncR);
+  }
+  rightContent.appendChild(rightFrag);
+
+  split.append(leftScroll, gutter, rightScroll);
   box.textContent = "";
-  box.appendChild(frag);
-  btDiffState = { rows, blocks, cur: blocks.length ? 0 : -1 };
-  for (const id of ["bt-diff-prev","bt-diff-next"]) $id(id).disabled = !blocks.length;
+  box.appendChild(split);
+
+  // Index change elements on each side for Hunk Ribbon + Sync Scroll + Hover Target Outlining
+  const leftChangeEls = new Map();
+  const rightChangeEls = new Map();
+  for (const el of leftContent.querySelectorAll("[data-change-index]")) {
+    const ci = Number(el.dataset.changeIndex);
+    if (!leftChangeEls.has(ci)) leftChangeEls.set(ci, []);
+    leftChangeEls.get(ci).push(el);
+  }
+  for (const el of rightContent.querySelectorAll("[data-change-index]")) {
+    const ci = Number(el.dataset.changeIndex);
+    if (!rightChangeEls.has(ci)) rightChangeEls.set(ci, []);
+    rightChangeEls.get(ci).push(el);
+  }
+
+  const clearHoverOutlines = () => {
+    split.querySelectorAll(".btd-target-outline, .btd-source-outline").forEach((el) => {
+      el.classList.remove("btd-target-outline", "btd-source-outline");
+    });
+  };
+  const applyHoverOutlines = (ci, dir) => {
+    clearHoverOutlines();
+    if (ci == null || !dir) return;
+    const srcEls = dir === "to-right" ? leftChangeEls.get(ci) : rightChangeEls.get(ci);
+    const dstEls = dir === "to-right" ? rightChangeEls.get(ci) : leftChangeEls.get(ci);
+    for (const el of srcEls || []) el.classList.add("btd-source-outline");
+    for (const el of dstEls || []) el.classList.add("btd-target-outline");
+  };
+
+  let syncModel = buildSyncScrollModel([], 0, 0);
+  let curU = preserveScroll ? savedU : 0;
+  let syncing = false;
+  let frame = 0;
+
+  const measureInContent = (els, contentEl) => {
+    if (!els?.length) return null;
+    const base = contentEl.getBoundingClientRect();
+    const scale = contentEl.offsetHeight && base.height ? base.height / contentEl.offsetHeight : 1;
+    const f = els[0].getBoundingClientRect();
+    const l = els[els.length - 1].getBoundingClientRect();
+    return {
+      top: (f.top - base.top) / scale,
+      bot: (l.bottom - base.top) / scale,
+    };
+  };
+
+  const rebuildSync = () => {
+    const maxL = Math.max(0, leftScroll.scrollHeight - leftScroll.clientHeight);
+    const maxR = Math.max(0, rightScroll.scrollHeight - rightScroll.clientHeight);
+    const rawAnchors = [];
+    for (const ch of changes) {
+      const lR = measureInContent(leftChangeEls.get(ch.index), leftContent);
+      const rR = measureInContent(rightChangeEls.get(ch.index), rightContent);
+      if (!lR || !rR) continue;
+      rawAnchors.push({ yL: lR.top, yR: rR.top, kind: "equal" });
+      rawAnchors.push({ yL: lR.bot, yR: rR.bot, kind: "change" });
+    }
+    syncModel = buildSyncScrollModel(rawAnchors, maxL, maxR);
+    curU = Math.max(0, Math.min(syncModel.totalU, curU));
+  };
+
+  const applyU = (nextU) => {
+    const pos = mapVirtualToSides(syncModel, nextU);
+    curU = pos.u;
+    btDiffState.virtualU = curU;
+    btDiffState.leftTop = pos.left;
+    btDiffState.rightTop = pos.right;
+    syncing = true;
+    leftScroll.scrollTop = pos.left;
+    rightScroll.scrollTop = pos.right;
+    requestAnimationFrame(() => { syncing = false; });
+  };
+
+  const redrawOverlay = () => {
+    frame = 0;
+    if (!split.isConnected) return;
+    const boxRect = svg.getBoundingClientRect();
+    if (!boxRect.width || !boxRect.height) return;
+    svg.setAttribute("viewBox", `0 0 ${boxRect.width} ${boxRect.height}`);
+    svg.setAttribute("preserveAspectRatio", "none");
+
+    const svgFrag = document.createDocumentFragment();
+    const actFrag = document.createDocumentFragment();
+    const activeCi = btDiffState.hoveredChange ?? btDiffState.cur;
+
+    for (const ch of changes) {
+      const lEls = leftChangeEls.get(ch.index);
+      const rEls = rightChangeEls.get(ch.index);
+      if (!lEls?.length || !rEls?.length) continue;
+      const lf = lEls[0].getBoundingClientRect();
+      const ll = lEls[lEls.length - 1].getBoundingClientRect();
+      const rf = rEls[0].getBoundingClientRect();
+      const rl = rEls[rEls.length - 1].getBoundingClientRect();
+      const lTop = lf.top - boxRect.top;
+      const lBot = ll.bottom - boxRect.top;
+      const rTop = rf.top - boxRect.top;
+      const rBot = rl.bottom - boxRect.top;
+      if (Math.max(lBot, rBot) < -28 || Math.min(lTop, rTop) > boxRect.height + 28) continue;
+
+      const isActive = ch.index === activeCi;
+      const path = document.createElementNS(svg.namespaceURI, "path");
+      path.setAttribute(
+        "class",
+        `btd-ribbon ${ch.kind}${ch.wsOnly ? " ws-only" : ""}${isActive ? " active" : ""}`,
+      );
+      path.dataset.changeIndex = String(ch.index);
+      path.setAttribute("d", hunkRibbonPath(boxRect.width, lTop, lBot, rTop, rBot));
+      path.addEventListener("pointerenter", () => {
+        btDiffState.hoveredChange = ch.index;
+        schedule();
+      });
+      path.addEventListener("pointerleave", () => {
+        if (btDiffState.hoveredChange === ch.index) btDiffState.hoveredChange = null;
+        schedule();
+      });
+      path.addEventListener("click", () => {
+        btDiffState.cur = ch.index;
+        btDiffMark(false);
+        schedule();
+      });
+      path.addEventListener("contextmenu", (ev) => btDiffOpenCtxMenu(ev, ch, null, null, null));
+      svgFrag.appendChild(path);
+
+      // 源侧首行放 ≫ / ≪：悬停时描边目标范围，点击原地覆盖且不跳回首处；触及截断边界时禁用搬移避免错位破坏原文
+      const blockedByTrunc = ch.editable === false || ch.truncatedBoundary;
+      const mkArrow = (dir, yPos, sym, tip) => {
+        const yClamped = Math.round(Math.max(2, Math.min(boxRect.height - 20, yPos)));
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `btd-arrow ${dir === "to-right" ? "btd-arrow-r" : "btd-arrow-l"}${blockedByTrunc ? " btd-arrow-disabled" : ""}`;
+        btn.dataset.changeIndex = String(ch.index);
+        btn.dataset.dir = dir;
+        btn.textContent = sym;
+        const finalTip = blockedByTrunc
+          ? uiText("该变更触及截断边界尚未完整对齐，禁止搬移或追加", "Change touches truncation boundary; edit disabled")
+          : tip;
+        btn.title = finalTip;
+        btn.setAttribute("aria-label", finalTip);
+        btn.disabled = blockedByTrunc;
+        btn.style.top = `${yClamped}px`;
+        if (!blockedByTrunc) {
+          btn.addEventListener("pointerenter", () => {
+            btDiffState.hoveredChange = ch.index;
+            btDiffState.hoverDir = dir;
+            applyHoverOutlines(ch.index, dir);
+            svg.querySelector(`.btd-ribbon[data-change-index="${ch.index}"]`)?.classList.add("active");
+          });
+          btn.addEventListener("pointerleave", () => {
+            if (btDiffState.hoveredChange === ch.index) {
+              btDiffState.hoveredChange = null;
+              btDiffState.hoverDir = null;
+              clearHoverOutlines();
+              if (btDiffState.cur !== ch.index) {
+                svg.querySelector(`.btd-ribbon[data-change-index="${ch.index}"]`)?.classList.remove("active");
+              }
+            }
+          });
+          btn.addEventListener("focus", () => applyHoverOutlines(ch.index, dir));
+          btn.addEventListener("blur", clearHoverOutlines);
+          btn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            btDiffApplyChange(ch, dir, "replace");
+          });
+        }
+        btn.addEventListener("contextmenu", (ev) => btDiffOpenCtxMenu(ev, ch, dir === "to-right" ? "left" : "right", null, null));
+        actFrag.appendChild(btn);
+      };
+
+      const lSpan = ch.leftEnd - ch.leftStart;
+      const rSpan = ch.rightEnd - ch.rightStart;
+      mkArrow(
+        "to-right",
+        ch.kind === "insert" ? lTop - 9 : lTop + 1,
+        "≫",
+        ch.kind === "insert"
+          ? uiText(`删除右侧多余的 ${rSpan} 行（与左侧一致）`, `Remove ${rSpan} right-only line(s)`)
+          : uiText(`用左侧 ${lSpan} 行替换右侧 ${rSpan} 行（右键可追加）`, `Replace ${rSpan} right line(s) with ${lSpan} left line(s)`),
+      );
+      mkArrow(
+        "to-left",
+        ch.kind === "delete" ? rTop - 9 : rTop + 1,
+        "≪",
+        ch.kind === "delete"
+          ? uiText(`删除左侧多余的 ${lSpan} 行（与右侧一致）`, `Remove ${lSpan} left-only line(s)`)
+          : uiText(`用右侧 ${rSpan} 行替换左侧 ${lSpan} 行（右键可追加）`, `Replace ${lSpan} left line(s) with ${rSpan} right line(s)`),
+      );
+    }
+
+    svg.replaceChildren(svgFrag);
+    actionsLayer.replaceChildren(actFrag);
+  };
+
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(redrawOverlay);
+  };
+
+  const onWheel = (e) => {
+    if (e.ctrlKey || e.shiftKey) return;
+    if (Math.abs(e.deltaY) < 0.01 || Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+    if (syncModel.totalU <= 0) return;
+    e.preventDefault();
+    const scale = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? leftScroll.clientHeight : 1;
+    applyU(curU + e.deltaY * scale);
+    schedule();
+  };
+
+  const onScrollSide = (side, scroller) => () => {
+    if (syncing) {
+      schedule();
+      return;
+    }
+    const nextU = mapSideToVirtual(syncModel, side, scroller.scrollTop, curU);
+    const pos = mapVirtualToSides(syncModel, nextU);
+    curU = pos.u;
+    btDiffState.virtualU = curU;
+    btDiffState.leftTop = pos.left;
+    btDiffState.rightTop = pos.right;
+    syncing = true;
+    if (side === "left") rightScroll.scrollTop = pos.right;
+    else leftScroll.scrollTop = pos.left;
+    requestAnimationFrame(() => { syncing = false; });
+    schedule();
+  };
+
+  const onLeftScroll = onScrollSide("left", leftScroll);
+  const onRightScroll = onScrollSide("right", rightScroll);
+  leftScroll.addEventListener("wheel", onWheel, { passive: false });
+  rightScroll.addEventListener("wheel", onWheel, { passive: false });
+  leftScroll.addEventListener("scroll", onLeftScroll, { passive: true });
+  rightScroll.addEventListener("scroll", onRightScroll, { passive: true });
+
+  // Draggable column width divider
+  const setRatio = (ratio) => {
+    btDiffState.leftPercent = Math.min(80, Math.max(20, ratio));
+    split.style.setProperty("--btd-left", `${btDiffState.leftPercent}%`);
+    divider.setAttribute("aria-valuenow", String(Math.round(btDiffState.leftPercent)));
+    rebuildSync();
+    schedule();
+  };
+  let drag = null;
+  divider.onpointerdown = (e) => {
+    if (e.button !== 0 || drag) return;
+    drag = { id: e.pointerId, x: e.clientX, ratio: btDiffState.leftPercent, width: split.getBoundingClientRect().width || 1 };
+    divider.setPointerCapture(e.pointerId);
+    divider.classList.add("dragging");
+    e.preventDefault();
+  };
+  divider.onpointermove = (e) => {
+    if (drag?.id === e.pointerId) setRatio(drag.ratio + (100 * (e.clientX - drag.x)) / drag.width);
+  };
+  divider.onlostpointercapture = divider.onpointerup = divider.onpointercancel = (e) => {
+    if (drag?.id !== e.pointerId) return;
+    if (e.type === "pointercancel") setRatio(drag.ratio);
+    divider.classList.remove("dragging");
+    drag = null;
+  };
+  divider.ondblclick = () => setRatio(50);
+  divider.onkeydown = (e) => {
+    const next = { ArrowLeft: btDiffState.leftPercent - 2, ArrowRight: btDiffState.leftPercent + 2, Home: 20, End: 80 }[e.key];
+    if (next == null) return;
+    e.preventDefault();
+    setRatio(next);
+  };
+
+  const ro = typeof ResizeObserver === "function" ? new ResizeObserver(() => {
+    rebuildSync();
+    schedule();
+  }) : null;
+  if (ro) {
+    ro.observe(split);
+    ro.observe(leftContent);
+    ro.observe(rightContent);
+  }
+
+  btDiffState.diff = diff;
+  btDiffState.changes = changes;
+  if (!changes.length) btDiffState.cur = -1;
+  else if (btDiffState.cur < 0 || btDiffState.cur >= changes.length) btDiffState.cur = Math.min(Math.max(0, btDiffState.cur), changes.length - 1);
+
+  btDiffCtrl = {
+    schedule,
+    rebuildSync,
+    applyU,
+    getVirtualU: () => curU,
+    scrollToChange(ci) {
+      const lEl = leftChangeEls.get(ci)?.[0];
+      const rEl = rightChangeEls.get(ci)?.[0];
+      if (!lEl && !rEl) return;
+      rebuildSync();
+      if (lEl) {
+        const lTop = Math.max(0, lEl.offsetTop - leftScroll.clientHeight * 0.32);
+        const u = mapSideToVirtual(syncModel, "left", lTop, null);
+        applyU(u);
+      } else if (rEl) {
+        const rTop = Math.max(0, rEl.offsetTop - rightScroll.clientHeight * 0.32);
+        const u = mapSideToVirtual(syncModel, "right", rTop, null);
+        applyU(u);
+      }
+      schedule();
+    },
+    destroy() {
+      ro?.disconnect();
+      cancelAnimationFrame(frame);
+      leftScroll.removeEventListener("wheel", onWheel);
+      rightScroll.removeEventListener("wheel", onWheel);
+      leftScroll.removeEventListener("scroll", onLeftScroll);
+      rightScroll.removeEventListener("scroll", onRightScroll);
+    },
+  };
+
+  for (const id of ["bt-diff-prev", "bt-diff-next"]) {
+    if ($id(id)) $id(id).disabled = !changes.length;
+  }
   btDiffSyncFollowBtn();
-  btDiffMark();
+  rebuildSync();
+
+  if (preserveScroll) {
+    // 覆盖 / 撤销 / 原地编辑后停留在原位置附近，绝不跳回首处！
+    const maxL = Math.max(0, leftScroll.scrollHeight - leftScroll.clientHeight);
+    const maxR = Math.max(0, rightScroll.scrollHeight - rightScroll.clientHeight);
+    if (savedU > 0 && syncModel.totalU > 0) {
+      applyU(Math.min(savedU, syncModel.totalU));
+    } else {
+      syncing = true;
+      leftScroll.scrollTop = Math.max(0, Math.min(maxL, savedL));
+      rightScroll.scrollTop = Math.max(0, Math.min(maxR, savedR));
+      curU = mapSideToVirtual(syncModel, "left", leftScroll.scrollTop, null);
+      btDiffState.virtualU = curU;
+      requestAnimationFrame(() => { syncing = false; });
+    }
+    btDiffMark(false);
+  } else {
+    btDiffMark(changes.length > 0);
+  }
+  schedule();
 }
 
-function btDiffMark() {
+function btDiffMark(shouldScroll = true) {
   const box = $id("bt-diff-body");
   if (!box) return;
   for (const e of box.querySelectorAll(".cur")) e.classList.remove("cur");
-  const b = btDiffState.blocks[btDiffState.cur];
-  if (!b) return;
-  for (let i = b.start; i <= b.end; i++) {
-    const row = box.querySelector('[data-row="' + i + '"]');
-    if (row) row.classList.add("cur");
+  const ch = btDiffState.changes[btDiffState.cur];
+  if (!ch) return;
+  for (const el of box.querySelectorAll(`[data-change-index="${ch.index}"]`)) {
+    el.classList.add("cur");
   }
-  const first = box.querySelector('[data-row="' + b.start + '"]');
-  if (first) {
-    const top = first.offsetTop - box.clientHeight / 2 + first.offsetHeight / 2;
-    box.scrollTop = Math.max(0, Math.min(box.scrollHeight - box.clientHeight, top));
-  }
+  if (shouldScroll) btDiffCtrl?.scrollToChange(ch.index);
+  else btDiffCtrl?.schedule();
 }
 
 function btDiffGo(dir) {
-  const n = btDiffState.blocks.length;
+  const n = btDiffState.changes.length;
   if (!n) return;
   btDiffState.cur = ((btDiffState.cur + dir) % n + n) % n;
-  btDiffMark();
+  btDiffMark(true);
 }
 
 function btDiffOpen(on) {
   const diff = $id("bt-diff");
   const grid = document.querySelector('.workpane[data-work="batch"] .btgrid');
   if (!diff || !grid) return;
+  btDiffCloseCtxMenu();
+  btDiffPickGen++;
   diff.hidden = !on;
   grid.hidden = on;
-  if (on) btDiffRender();
+  if (on) {
+    btDiffEnsureToolbar();
+    btDiffSetRightChip(btDiffRight.mode);
+    btDiffRender({ preserveScroll: false });
+  }
   $id("bt-diff-open").setAttribute("aria-expanded", String(on));
   $id(on ? "bt-diff-close" : "bt-diff-open").focus();
 }
@@ -1339,12 +2434,13 @@ export function initBatch(opts) {
   $id("bt-out-to-in").onclick = () => {
     if (!btReady()) return;
     box.value = $id("bt-out").value;
+    btDiffMarkExternalLeft();
     btRender();
     $id("bt-state").textContent = T("结果已搬回输入");
   };
 
   // 清空 / 复制 / 另存为 / 发送
-  $id("bt-clear").onclick = () => { delete box.dataset.filename; box.value = ""; $id("bt-out").value = ""; btEol = ""; btSyncFilenames(); btRender(); };
+  $id("bt-clear").onclick = () => { delete box.dataset.filename; box.value = ""; $id("bt-out").value = ""; btEol = ""; btDiffMarkExternalLeft(); btSyncFilenames(); btRender(); };
   $id("bt-copy").onclick = async () => {
     if (!$id("bt-out").value) return;
     try { await navigator.clipboard.writeText($id("bt-out").value); $id("bt-state").textContent = T("已复制"); }
@@ -1362,35 +2458,80 @@ export function initBatch(opts) {
   };
   $id("bt-send").onclick = btSendAll;
   btBindTarget();
-  // 文本比对（左边输入 ↔ 右边结果）
-  dcChips("bt-diff-right", [["out", T("结果")], ["file", T("文件…")]], {
+  // 文本比对（左边输入 ↔ 右边结果 / 粘贴 / 文件）
+  dcChips("bt-diff-right", [["out", uiText("结果", "Out")], ["paste", uiText("粘贴", "Paste")], ["file", uiText("文件", "File")]], {
     onChange: (v) => {
-      const last = v;
-      if (last === "file") { if (!btDiffRight.text) btDiffPickRight(); else btDiffRender(); }
-      else { btDiffRight = { mode: "out", text: "", name: "", pinned: null }; btDiffRender(); }
+      const pasteBar = $id("bt-diff-paste-bar");
+      const pasteIn = $id("bt-diff-paste-input");
+      if (v === "file") {
+        // Keep active chip & paste bar synced to current real mode until async file read succeeds!
+        btDiffSetRightChip(btDiffRight.mode);
+        void btDiffPickRight();
+      } else if (v === "paste") {
+        btDiffPickGen++;
+        btDiffMarkExternalRight();
+        const initText = btDiffRight.mode === "paste" ? btDiffRight.text : btDiffRightLines().join("\n");
+        btDiffRight = { mode: "paste", text: initText, name: "", pinned: null };
+        if (pasteBar) pasteBar.hidden = false;
+        if (pasteIn) pasteIn.value = initText;
+        btDiffRender({ preserveScroll: true });
+        pasteIn?.focus();
+      } else {
+        btDiffPickGen++;
+        btDiffMarkExternalRight();
+        if (pasteBar) pasteBar.hidden = true;
+        btDiffRight = { mode: "out", text: "", name: "", pinned: null };
+        btDiffRender({ preserveScroll: true });
+      }
     },
   });
   $id("bt-diff-open").onclick = () => btDiffOpen(true);
   $id("bt-diff-close").onclick = () => btDiffOpen(false);
-  $id("bt-diff-follow").onclick = () => { btDiffRight.pinned = null; btDiffRender(); btMsg(T("右边恢复跟随输入")); };
+  $id("bt-diff-follow").onclick = () => {
+    btDiffPickGen++;
+    btDiffMarkExternalRight();
+    btDiffRight.pinned = null;
+    btDiffRender({ preserveScroll: true });
+    btMsg(T("右边恢复跟随输入"));
+  };
   $id("bt-diff-prev").onclick = () => btDiffGo(-1);
   $id("bt-diff-next").onclick = () => btDiffGo(1);
   for (const id of ["bt-diff-icase", "bt-diff-iws"]) {
     const n = $id(id);
-    if (n) n.onchange = btDiffRender;
+    if (n) n.onchange = () => {
+      if (id === "bt-diff-iws") {
+        btDiffState.wsRule = n.checked ? "trim" : "none";
+        if ($id("bt-diff-ws")) $id("bt-diff-ws").value = btDiffState.wsRule;
+      }
+      btDiffSyncFollowBtn();
+      btDiffRender({ preserveScroll: true });
+    };
   }
-  // F7 / Shift+F7 由全局快捷键动作分发器执行，避免自定义绑定后同一按键被处理两次。
+  // F7 / Shift+F7 由全局快捷键动作分发器执行；Esc 退出比对；Ctrl+Z 撤销最近一次替换。
   document.addEventListener("keydown", (e) => {
     const pane = document.querySelector('.workpane[data-work="batch"]');
     if (!pane || pane.hidden || $id("bt-diff").hidden || e.defaultPrevented || e.isComposing
       || e.keyCode === 229 || document.querySelector(".modal:not([hidden]), .kdmodal")) return;
-    if (e.key === "Escape") { e.preventDefault(); btDiffOpen(false); }
+    if (e.key === "Escape") {
+      if (btDiffCtxMenu) { e.preventDefault(); btDiffCloseCtxMenu(); return; }
+      const moreDet = $id("bt-diff-more");
+      if (moreDet?.open) { e.preventDefault(); moreDet.open = false; return; }
+      e.preventDefault();
+      btDiffOpen(false);
+    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && String(e.key).toLowerCase() === "z") {
+      const tag = e.target?.tagName;
+      if (tag !== "INPUT" && tag !== "TEXTAREA" && btDiffUndoTracker.length) {
+        e.preventDefault();
+        btDiffUndo();
+      }
+    }
   });
   // 导入 / 示例（导入也能直接把文件拖到左边那个框上）
   $id("bt-import").onclick = () => btImportFile("");
   $id("bt-sample").onclick = () => {
     box.dataset.filename = "at-sample.txt";
     box.value = ["AT", "AT+NAME=KDock", "AT+BAUD=115200", "AT+SAVE", "AT+RESET"].join("\n");
+    btDiffMarkExternalLeft();
     btSyncFilenames();
     btRender();
     btMsg(T("已填入示例（一行一条，像 AT 指令那样）"));
@@ -1432,7 +2573,8 @@ export function initBatch(opts) {
     btUpdateCount();
     btMsg("");
     if (!btSending) $id("bt-state").textContent = "";
-    if ($id("bt-diff") && !$id("bt-diff").hidden) btDiffRender();
+    btDiffSyncToolbarLabels();
+    if ($id("bt-diff") && !$id("bt-diff").hidden) btDiffRender({ preserveScroll: true, reuseDiff: true });
   });
 }
 

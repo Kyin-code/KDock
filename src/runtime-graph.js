@@ -519,7 +519,10 @@ function rtSetFileName() {
   $("rt-side-path").textContent = rtRoot || "";
   $("rt-bin-box").hidden = !isBin;
   $("rt-bin-box").open = isBin;
-  if (isBin) $("rt-target").open = true;
+  if (isBin) {
+    $("rt-target").open = true;
+    rtLayoutCtrl?.openTab?.("advanced", { auto: false });
+  }
   document.querySelector(".rtelfhelp").hidden = isBin;
   rtSyncButtons();
 }
@@ -1973,6 +1976,7 @@ function rtNodeEl(n) {
     if (rtSelection.has(n.addr)) {
       rtRefreshSelection(n);
       $("rt-selected").open = true;
+      rtLayoutCtrl?.openTab?.("display", { auto: false });
     }
     rtSyncScope();
   });
@@ -2037,6 +2041,7 @@ function rtRefreshSelection(n) {
   box.textContent = "";
   $("rt-selected").hidden = !n;
   if (!n) return;
+  rtLayoutCtrl?.openTab?.("display", { auto: true });
   const label = $("rt-selected-label");
   label.textContent = rtSelection.size > 1 ? rtZh("已选 " + rtSelection.size, rtSelection.size + " selected") : n.name || "0x" + n.addr;
   label.title = label.textContent;

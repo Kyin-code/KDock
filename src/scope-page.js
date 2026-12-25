@@ -810,6 +810,11 @@ export function createScopePage({
     // 1. Move compact connection controls into the top toolbar so right sidebar is eliminated
     const connGroup = document.createElement("div");
     connGroup.className = "sc-conn-group";
+    connGroup.dataset.helpTopic = "help-scope-connect";
+    const connLabel = document.createElement("span");
+    connLabel.className = "lb help-label";
+    connLabel.textContent = pickScope("连接", "Connect");
+    connGroup.appendChild(connLabel);
     const hostEl = $("sc-host");
     const portEl = $("sc-port");
     const openEl = $("sc-open");
@@ -858,10 +863,10 @@ export function createScopePage({
     bar.setAttribute("role", "tablist");
 
     const tabsMeta = [
-      { id: "channels", zh: "通道", enText: "Channels", badgeId: "sc-dock-ch-badge", badgeText: "0" },
+      { id: "channels", zh: "通道", enText: "Channels", badgeId: "sc-dock-ch-badge", badgeText: "0", helpTopic: "help-scope-channels" },
       { id: "trig", zh: "时基与触发", enText: "Timebase & Trigger" },
       { id: "measure", zh: "测量与状态", enText: "Measure & Info" },
-      { id: "scpi", zh: "SCPI 控制台", enText: "SCPI Console" },
+      { id: "scpi", zh: "SCPI 控制台", enText: "SCPI Console", helpTopic: "help-scope-scpi" },
     ];
     const tabBtns = new Map();
     const tabLabels = new Map();
@@ -871,7 +876,9 @@ export function createScopePage({
       btn.className = "sc-dock-tab";
       btn.setAttribute("role", "tab");
       btn.dataset.scTab = meta.id;
+      if (meta.helpTopic) btn.dataset.helpTopic = meta.helpTopic;
       const txt = document.createElement("span");
+      if (meta.helpTopic) txt.className = "help-label";
       txt.textContent = pickScope(meta.zh, meta.enText);
       btn.appendChild(txt);
       tabLabels.set(meta.id, { el: txt, zh: meta.zh, enText: meta.enText });
@@ -919,10 +926,23 @@ export function createScopePage({
 
     // Panel: Channels
     const chPanel = makePanel("channels");
+    chPanel.dataset.helpContext = "help-scope-channels";
     if (channelsEl) chPanel.appendChild(channelsEl);
 
     // Panel: Timebase & Trigger
     const trigPanel = makePanel("trig");
+    trigPanel.dataset.helpContext = "help-scope-timebase";
+    const trigHelpDetails = document.createElement("details");
+    trigHelpDetails.className = "sc-tb-help";
+    trigHelpDetails.open = true;
+    const trigHelpSummary = document.createElement("summary");
+    trigHelpSummary.dataset.helpTopic = "help-scope-timebase";
+    trigHelpSummary.addEventListener("click", (e) => e.preventDefault());
+    const trigHelpLabel = document.createElement("span");
+    trigHelpLabel.className = "help-label";
+    trigHelpLabel.textContent = pickScope("时基 / 触发", "Timebase / trigger");
+    trigHelpSummary.appendChild(trigHelpLabel);
+    trigHelpDetails.appendChild(trigHelpSummary);
     const trigGrid = document.createElement("div");
     trigGrid.className = "sc-trig-grid";
     const mkGroup = (zh, enText, ...nodes) => {
@@ -940,7 +960,7 @@ export function createScopePage({
     const lbSrc = mkGroup("触发源", "Trigger", trigSrcEl);
     const lbLev = mkGroup("电平 V", "Level V", trigLevEl, trigApplyEl);
     if (idnEl) trigGrid.appendChild(idnEl);
-    trigPanel.appendChild(trigGrid);
+    trigPanel.append(trigHelpDetails, trigGrid);
 
     // Panel: Measure & Instrument Info
     const measPanel = makePanel("measure");
@@ -964,7 +984,9 @@ export function createScopePage({
     infoCard.className = "sc-meas-card";
     const infoHead = document.createElement("div");
     infoHead.className = "sc-meas-head";
+    infoHead.dataset.helpTopic = "help-scope-status";
     const infoTitle = document.createElement("b");
+    infoTitle.className = "help-label";
     infoTitle.textContent = pickScope("设备状态", "Instrument Status");
     infoHead.appendChild(infoTitle);
     infoCard.appendChild(infoHead);
@@ -975,6 +997,7 @@ export function createScopePage({
 
     // Panel: SCPI Console
     const scpiPanel = makePanel("scpi");
+    scpiPanel.dataset.helpContext = "help-scope-scpi";
     const scpiGrid = document.createElement("div");
     scpiGrid.className = "sc-scpi-grid";
     const scpiForm = document.createElement("div");
@@ -993,8 +1016,8 @@ export function createScopePage({
 
     param.replaceChildren(bar, body);
 
-    let activeTab = "channels";
-    let collapsed = true;
+    let activeTab = "trig";
+    let collapsed = false;
     let bottomDock = null;
     let userTouchedDock = false;
 
@@ -1049,6 +1072,10 @@ export function createScopePage({
 
     syncScopeDockLabels = () => {
       bar.setAttribute("aria-label", pickScope("示波器面板", "Scope panels"));
+      connLabel.textContent = pickScope("连接", "Connect");
+      trigHelpLabel.textContent = pickScope("时基 / 触发", "Timebase / trigger");
+      const measSumLabel = measDetailsEl?.querySelector(":scope > summary .help-label");
+      if (measSumLabel) measSumLabel.textContent = pickScope("测量", "Measure");
       for (const item of tabLabels.values()) item.el.textContent = pickScope(item.zh, item.enText);
       lbTb.textContent = pickScope("时基", "Timebase");
       lbSrc.textContent = pickScope("触发源", "Trigger");
@@ -1077,7 +1104,7 @@ export function createScopePage({
         id: "scope",
         registry,
         storageKey: "kdock_scope_dock_v5",
-        defaultCollapsed: true,
+        defaultCollapsed: false,
         defaultRatio: 0.28,
       });
       bottomDock.bindBody(body);
