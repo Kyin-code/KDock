@@ -23,7 +23,7 @@ for (const file of ["../index.html", "../src/live-chart.js"]) {
   const source = await readFile(new URL(file, import.meta.url), "utf8");
   for (const [, id] of source.matchAll(/data-help-topic="([^"]+)"/g)) topics.add(id);
 }
-assert.equal(topics.size, 64);
+assert.equal(topics.size, 62);
 assert.deepEqual(new Set(Object.keys(summaries)), topics, "summaries must match the page menus exactly");
 const usb = await readFile(new URL("../src/usb-page.js", import.meta.url), "utf8");
 const dynamic = new Set([...usb.matchAll(/\.dataset\.helpTopic\s*=\s*"([^"]+)"/g)].map(m => m[1]));

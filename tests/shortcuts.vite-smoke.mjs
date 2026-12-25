@@ -44,7 +44,7 @@ try {
     customCountText: document.querySelector(".sc-custom-count")?.textContent || "",
     overflow: document.documentElement.scrollWidth - window.innerWidth,
   }));
-  if (initial.definitions !== 24 || initial.pageFind !== "Ctrl+F" || initial.rows !== initial.definitions) {
+  if (initial.definitions !== 27 || initial.pageFind !== "Ctrl+F" || initial.rows !== initial.definitions) {
     throw new Error(`Shortcut action list is incomplete: ${JSON.stringify(initial)}`);
   }
   if (initial.defaultLabels !== 0 || initial.customCountText !== "") {

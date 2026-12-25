@@ -683,6 +683,7 @@ export function mountTransferTabsUi({
   en = (s) => s,
   onSelect,
   onAdd,
+  onConfigure,
   onClone,
   onRename,
   onClose,
@@ -777,6 +778,9 @@ export function mountTransferTabsUi({
 
       if (onRename) {
         addItem(en("重命名连接…"), { onClick: () => onRename(tab) });
+      }
+      if (onConfigure) {
+        addItem(en("连接设置…"), { onClick: () => onConfigure(tab) });
       }
 
       const others = manager.linkTabs().filter((t) => t.id !== tab.id);
@@ -1150,6 +1154,9 @@ export async function createTransferTabsBridge(ctx) {
     onUiPrefsSave,
     onNamesChanged,
     onCompare,
+    onConfigureTab,
+    onAddTabOpened,
+    getPageContext = null,
     onArchiveError = null,
   } = ctx;
 
@@ -1962,25 +1969,78 @@ export async function createTransferTabsBridge(ctx) {
     return { ok: true };
   }
 
+  async function addNewTab({ opener = null } = {}) {
+    const startSwitchSeq = switchSeq;
+    const startActiveKey = manager.activeKey;
+    const startPage = getPageContext ? getPageContext() : null;
+    const tab = manager.addLinkTab({ activate: false });
+    syncTabAliasWithNames(tab, { persistFile: false });
+    await invoke("main_slot_ensure", { slotId: tab.id }).catch(() => {});
+    ui.render();
+    onNamesChanged?.(tab);
+    if (
+      !manager.getTabByKey(tab.key)
+      || switchSeq !== startSwitchSeq
+      || manager.activeKey !== startActiveKey
+      || (getPageContext ? getPageContext() : null) !== startPage
+    ) {
+      return null;
+    }
+    await switchTo(tab.key);
+    if (
+      manager.activeKey !== tab.key
+      || mountedLinkId !== tab.id
+      || (getPageContext ? getPageContext() : null) !== startPage
+    ) {
+      return null;
+    }
+    onAddTabOpened?.(tab, { opener, expectedTab: startPage });
+    return tab;
+  }
+
   const ui = mountTransferTabsUi({
     manager,
     doc,
     en,
     onSelect: (key) => { void switchTo(key); },
-    onAdd: async () => {
-      const tab = manager.addLinkTab({ activate: false });
-      syncTabAliasWithNames(tab, { persistFile: false });
-      await invoke("main_slot_ensure", { slotId: tab.id }).catch(() => {});
-      await switchTo(tab.key);
-      onNamesChanged?.(tab);
+    onAdd: () => addNewTab({ opener: doc.getElementById("xfer-tab-add") }),
+    onConfigure: (tab) => {
+      if (!tab) return;
+      const startPage = getPageContext ? getPageContext() : null;
+      if (tab.key !== manager.activeKey) {
+        void switchTo(tab.key).then(() => {
+          if (
+            manager.activeKey === tab.key
+            && mountedLinkId === tab.id
+            && (getPageContext ? getPageContext() : null) === startPage
+          ) {
+            onConfigureTab?.(tab, { expectedTab: startPage });
+          }
+        });
+      } else if (mountedLinkId === tab.id) {
+        onConfigureTab?.(tab, { expectedTab: startPage });
+      }
     },
     onClone: async (src) => {
       captureActive();
+      const startSwitchSeq = switchSeq;
+      const startActiveKey = manager.activeKey;
+      const startPage = getPageContext ? getPageContext() : null;
       const tab = manager.addLinkTab({ cloneFrom: src, activate: false });
       syncTabAliasWithNames(tab, { persistFile: false });
       await invoke("main_slot_ensure", { slotId: tab.id }).catch(() => {});
-      await switchTo(tab.key);
+      ui.render();
       onNamesChanged?.(tab);
+      if (
+        !manager.getTabByKey(tab.key)
+        || switchSeq !== startSwitchSeq
+        || manager.activeKey !== startActiveKey
+        || (getPageContext ? getPageContext() : null) !== startPage
+      ) {
+        return;
+      }
+      await switchTo(tab.key);
+      if (manager.activeKey === tab.key && mountedLinkId === tab.id) onNamesChanged?.(tab);
     },
     onRename: (tab) => {
       openRenameModal(tab);
@@ -2110,6 +2170,7 @@ export async function createTransferTabsBridge(ctx) {
     manager,
     ui,
     switchTo,
+    addNewTab,
     openCompare,
     renameTab,
     openRenameModal,
@@ -2148,4 +2209,50 @@ export async function createTransferTabsBridge(ctx) {
       compareRenderer = fn;
     },
   };
+}
+
+export function decodeBackendLogLines(lines) {
+  const dec = new TextDecoder();
+  return (lines || []).map((l) => {
+    const bytes = (l.data.match(/[0-9A-Fa-f]{2}/g) || []).map((h) => parseInt(h, 16));
+    return {
+      dir: l.dir,
+      ts_ms: l.ts_ms,
+      text: dec.decode(new Uint8Array(bytes)),
+      hex: bytes.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" "),
+      ascii: bytes.map((b) => (b >= 0x20 && b <= 0x7e ? String.fromCharCode(b) : ".")).join(""),
+    };
+  });
+}
+
+export function startLogReplay({
+  snapshot,
+  speed,
+  box,
+  lineRows,
+  shouldScroll,
+  isCurrent,
+  setTimer,
+  toast,
+}) {
+  if (!snapshot?.length || !box) return;
+  let i = 0;
+  box.innerHTML = "";
+  const step = () => {
+    if (!isCurrent()) return;
+    if (i >= snapshot.length) {
+      setTimer(null);
+      toast("回放结束");
+      return;
+    }
+    box.insertAdjacentHTML("beforeend", lineRows(snapshot[i]));
+    if (shouldScroll()) box.scrollTop = box.scrollHeight;
+    const curTs = Number(snapshot[i].ts_ms) || 0;
+    const nextTs = i + 1 < snapshot.length ? (Number(snapshot[i + 1].ts_ms) || curTs) : curTs;
+    const delay = i + 1 < snapshot.length ? Math.min(3000, Math.max(0, nextTs - curTs)) / speed : 0;
+    i += 1;
+    setTimer(setTimeout(step, delay));
+  };
+  toast(`回放 ${snapshot.length} 行，速度 x${speed}`);
+  step();
 }

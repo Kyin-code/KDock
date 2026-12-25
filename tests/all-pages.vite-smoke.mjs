@@ -39,10 +39,7 @@ try {
     const more = document.getElementById("more-panel");
     const summary = more?.querySelector("summary");
     const mixed = document.querySelector('input[name="rx-mode"][value="mixed"]');
-    const rxOnly = document.getElementById("rx-only");
     const lineEnding = document.getElementById("line-ending");
-    const loop = document.getElementById("loop");
-    const loopMs = document.getElementById("loop-ms");
     const resend = document.getElementById("ascii-resend");
     const localEcho = document.getElementById("local-echo");
     const sshRecent = document.getElementById("ssh-recent-list");
@@ -50,7 +47,7 @@ try {
     const dtr = document.getElementById("serial-dtr");
     const rts = document.getElementById("serial-rts");
     const flow = document.getElementById("flow");
-    if (!more || !summary || !rxOnly || !lineEnding || !loop || !loopMs || !resend || !localEcho
+    if (!more || !summary || !lineEnding || !resend || !localEcho
         || !sshRecent || !sshRemember || !dtr || !rts || !flow) {
       return { missing: true };
     }
@@ -58,6 +55,9 @@ try {
     const dtrDefault = !!dtr.checked && !!adv;
     const rtsDefault = !rts.checked && !rts.disabled && !!rts.closest('[data-mode="serial"] details.adv');
     let signalSingleLine = false;
+    const parking = document.getElementById("xfer-conn-parking");
+    const wasParked = parking?.hidden;
+    if (parking) parking.hidden = false;
     if (adv) {
       adv.open = true;
       const dtrLbl = dtr.closest("label");
@@ -70,6 +70,7 @@ try {
         && Math.abs(dRect.top - rRect.top) <= 2;
       adv.open = false;
     }
+    if (parking && wasParked) parking.hidden = true;
     more.open = true;
     summary.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     const insideStayedOpen = more.open;
@@ -80,8 +81,7 @@ try {
     const escapedClosed = !more.open;
     return {
       mixedRemoved: !mixed,
-      rxOnlyLabel: rxOnly.closest("label")?.textContent.trim(),
-      movedToMore: [rxOnly, lineEnding, loop, loopMs].every((el) => more.contains(el)),
+      movedToMore: [lineEnding, resend, localEcho].every((el) => more.contains(el)),
       sshHistoryUi: !!(sshRecent.closest('[data-mode="ssh"]') && sshRemember.closest('[data-mode="ssh"]')),
       resend: resend.textContent.trim(),
       localEchoDefault: !localEcho.checked,
@@ -94,7 +94,7 @@ try {
     };
   });
   if (transferUi.missing || !transferUi.mixedRemoved || !transferUi.movedToMore || !transferUi.sshHistoryUi
-      || transferUi.rxOnlyLabel !== "仅 RX" || transferUi.resend !== "重发上一条"
+      || transferUi.resend !== "重发上一条"
       || !transferUi.localEchoDefault
       || !transferUi.dtrDefault || !transferUi.rtsDefault || !transferUi.signalSingleLine
       || !transferUi.insideStayedOpen || !transferUi.outsideClosed || !transferUi.escapedClosed) {
@@ -311,16 +311,16 @@ try {
         bodyOverflow: document.documentElement.scrollWidth - window.innerWidth,
       };
     }, tab);
-    // Talk owns its member panel inside the work pane and hides the global parameter column.
-    if (tab === "talk") {
-      assert.equal(state.work, "talk");
-      assert.equal(state.param, "");
+    // Talk, Transfer (REQ-01) and Firmware Upgrade (REQ-07) intentionally hide the global right parameter column.
+    const noRightParam = tab === "talk" || tab === "link" || tab === "upgrade";
+    if (noRightParam) {
+      assert.equal(state.work, tab === "talk" ? "talk" : "shell");
       assert.equal(await page.locator(".split > .params").isVisible(), false);
     } else if (!state.work || !state.param) throw new Error(`${tab}: missing work/param pane ${JSON.stringify(state)}`);
     if (state.workSize[0] < 80 || state.workSize[1] < 80) {
       throw new Error(`${tab}: work pane collapsed ${JSON.stringify(state)}`);
     }
-    if (tab !== "talk" && (state.paramSize[0] < 120 || state.paramSize[1] < 40)) {
+    if (!noRightParam && (state.paramSize[0] < 120 || state.paramSize[1] < 40)) {
       throw new Error(`${tab}: param pane collapsed ${JSON.stringify(state)}`);
     }
     if (state.bodyOverflow > 2) throw new Error(`${tab}: page overflows horizontally by ${state.bodyOverflow}px`);
@@ -1631,11 +1631,15 @@ try {
     return { height: wrap.height, params: params.height, count: rows.filter(r => r.bottom <= Math.min(wrap.bottom,params.y,bottom) && r.top >= wrap.top).length };
   });
   assert.ok(waves.params <= 175 && waves.count >= 4, JSON.stringify(waves));
-  await show("link", '[data-expand="link"]');
-  await app.click('[data-expand="link"]');
+  await show("link", "#xfer-conn-btn");
+  await app.click("#xfer-conn-btn");
+  await app.waitForSelector("#xfer-conn-modal:not([hidden])", {timeout:3000});
+  await app.locator('#xfer-conn-modal [data-mode="serial"] details.adv > summary').click();
   await app.waitForSelector("#serial-dtr", {timeout:3000});
   await app.click("#serial-dtr");
   const checked = await app.isChecked("#serial-dtr");
+  await app.keyboard.press("Escape");
+  await app.waitForSelector("#xfer-conn-btn:focus");
   await app.setViewportSize({ width:1280, height:860 });
   assert.equal(await app.isChecked("#serial-dtr"), checked);
   await app.setViewportSize({ width:900, height:600 });
@@ -1646,11 +1650,6 @@ try {
   await show("upgrade", "#upgrade-summary");
   assert.match(await app.innerText("#upgrade-summary"), /未选择固件/);
   await app.setViewportSize({width:1280,height:860});
-  await show("link", "#qs-list .del");
-  await app.click("#qs-list .del");
-  await app.waitForSelector("#ag-dlg-cancel:focus");
-  await app.keyboard.press("Escape");
-  await app.waitForSelector("#qs-list .del:focus");
   await app.click("#tb-settings");
   await app.click('[data-set="cache"]');
   await app.waitForSelector('#cache-list [data-key="sessions"]');
@@ -1720,7 +1719,7 @@ try {
       if (!state.work || state.workSize[0] < 80 || state.workSize[1] < 80) {
         throw new Error(`${profile.name}/${tab}: work pane collapsed ${JSON.stringify(state)}`);
       }
-      if (tab === "talk") assert.equal(state.param, "");
+      if (tab === "talk" || tab === "link" || tab === "upgrade") assert.equal(state.param, "");
       else if (!state.param) throw new Error(`${profile.name}/${tab}: parameter pane missing`);
       if (state.bodyOverflow > 2) {
         throw new Error(`${profile.name}/${tab}: body overflows by ${state.bodyOverflow}px`);

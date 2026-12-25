@@ -104,3 +104,104 @@ export async function executeMainUpgrade({
     return { ok: false, reason: "invoke-error", error: e };
   }
 }
+
+function hex8(v) {
+  return (v >>> 0).toString(16).toUpperCase().padStart(8, "0");
+}
+
+export function formatUpgradeItemsLog(src, items, pushSys) {
+  pushSys(`[升级] 读版本: ${src}`);
+  if (!items.length) {
+    pushSys("[升级]   没有可用固件");
+    return;
+  }
+  pushSys(`[升级]   共 ${items.length} 个（新的在上）:`);
+  items.forEach((it) => {
+    let s = `[升级]     v${it.version}   ${it.name}`;
+    if (it.size) s += `   ${it.size} B`;
+    if (it.crc32 != null) s += `   crc32=${hex8(it.crc32)}`;
+    if (it.payload_crc32 != null) s += `   payload=${hex8(it.payload_crc32)}`;
+    if (it.board) s += `   board=${it.board}`;
+    pushSys(s);
+  });
+}
+
+export async function pickLocalFirmware({ dlgOpen, readFile, invoke, fillVersions, pushSys, upgState, isCurrent = () => true }) {
+  try {
+    const p = await dlgOpen({
+      title: "选择固件包",
+      multiple: false,
+      directory: false,
+      filters: [{ name: "固件包", extensions: ["fw"] }],
+    });
+    if (!p || !isCurrent()) return null;
+    const path0 = typeof p === "string" ? p : p.path;
+    const name = path0.replace(/^.*[\\/]/, "");
+    const buf = await readFile(path0);
+    if (!isCurrent()) return null;
+    const bytes = Array.from(buf);
+    const info = await invoke("fw_info_local", { name, data: bytes });
+    if (!isCurrent()) return null;
+    const local = { name, bytes, info };
+    const items = fillVersions([{
+      version: info.version,
+      name,
+      url: "",
+      size: bytes.length,
+      crc32: info.file_crc32,
+      payload_crc32: info.payload_crc32,
+      board: info.board,
+    }]);
+    formatUpgradeItemsLog(`本地文件 ${name}`, items, pushSys);
+    upgState(`${name}   v${info.version}`, "ok");
+    return local;
+  } catch (err) {
+    if (!isCurrent()) return null;
+    fillVersions([]);
+    upgState("这个文件不能用: " + err, "err");
+    return undefined;
+  }
+}
+
+export async function fetchUpgradeVersions({ source, local, url, invoke, fillVersions, pushSys, upgState, toast, isCurrent = () => true }) {
+  if (!isCurrent()) return { ok: false, stale: true };
+  if (source === "local") {
+    if (!local) {
+      toast("先选一个 .fw 文件");
+      return { ok: false, reason: "no-local" };
+    }
+    const it = {
+      version: local.info.version,
+      name: local.name,
+      url: "",
+      size: local.bytes.length,
+      crc32: local.info.file_crc32,
+      payload_crc32: local.info.payload_crc32,
+      board: local.info.board,
+    };
+    fillVersions([it]);
+    formatUpgradeItemsLog(`本地文件 ${local.name}`, [it], pushSys);
+    upgState(`${local.name}   v${local.info.version}`, "ok");
+    return { ok: true, items: [it] };
+  }
+  const cleanUrl = String(url || "").trim();
+  if (!cleanUrl) {
+    toast("先填服务器地址");
+    return { ok: false, reason: "no-url" };
+  }
+  upgState("读取服务器 ...");
+  try {
+    const items = await invoke("server_fw_list", { url: cleanUrl });
+    if (!isCurrent()) return { ok: false, stale: true };
+    fillVersions(items);
+    formatUpgradeItemsLog(cleanUrl, items, pushSys);
+    upgState(`读到 ${items.length} 个版本`);
+    return { ok: true, items };
+  } catch (e) {
+    if (!isCurrent()) return { ok: false, stale: true };
+    fillVersions([]);
+    upgState("读版本失败: " + e, "err");
+    pushSys(`[升级] 读版本失败: ${e}`);
+    return { ok: false, error: e };
+  }
+}

@@ -197,7 +197,7 @@
         <span class="tb-page" id="tb-page">传输</span>
       </div>
       <div class="tb-right">
-        <span id="status-chip" class="chip">未连接</span>
+        <button type="button" id="status-chip" class="chip status-chip-btn" aria-haspopup="menu" aria-expanded="false" title="连接状态（点击管理多连接）">未连接</button>
         <span id="ip-location-chip" class="chip ipchip" title="公网 IP 归属地">公网 IP：未获取</span>
         <button id="tb-params" class="tb-icon" title="收起参数区"><svg class="tb-paramsico" aria-hidden="true"><use href="#ni-sidebar"></use></svg></button>
         <button id="tb-update" class="tb-update" title="发现新版本" aria-label="发现新版本" hidden>
@@ -384,7 +384,39 @@
                 <label class="ts-switch"><input type="checkbox" id="opt-reconnect" checked /><span class="ts-switch-track"></span><span>断线自动重连</span></label>
                 <label class="ts-switch"><input type="checkbox" id="opt-ascii-default" /><span class="ts-switch-track"></span><span data-en="Default to ASCII mode (global)">默认开启 ASCII 交互（全局）</span></label>
               </div>
-              <p class="hint" data-en="Can be overridden per connection under Transfer → More → Interaction.">可在「传输 → 更多 → 交互」按连接单独覆盖。</p>
+              <p class="hint" data-en="Transfer connections inherit this default unless toggled individually on the toolbar.">传输连接默认继承此设置，可在工具栏切换「调试发送 / 终端直连」单独覆盖。</p>
+              <div class="cardtitle" data-en="Transfer &amp; Session Defaults">传输与日志高级配置</div>
+              <div class="field">
+                <label for="sess-path-tpl" data-en="Path template">路径模板</label>
+                <input id="sess-path-tpl" class="dirinput grow" placeholder="{root}/KDock-Sessions/{target}"
+                       title="留空默认按设备归类到 KDock-Sessions/{target}；可用变量：{root} {target} {host} {port} {date} {time} {session} {index} {name} {mode}" />
+              </div>
+              <div id="sess-path-preview" class="sess-path-preview" title="当前标签日志保存路径预览"></div>
+              <div class="field">
+                <label for="rx-framing" data-en="RX framing">接收分帧</label>
+                <div class="trow">
+                  <select id="rx-framing" class="tight" title="串口/TCP 可调；UDP 按数据报，SSH 按换行">
+                    <option value="auto">自动</option>
+                    <option value="line">按换行</option>
+                    <option value="idle">按空闲</option>
+                  </select>
+                  <select id="rx-gap" class="tight" title="接收空闲间隔">
+                    <option value="4">4 ms</option>
+                    <option value="20" selected>20 ms</option>
+                    <option value="50">50 ms</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field">
+                <label for="ascii-scope" data-en="ASCII scope">交互范围</label>
+                <div class="trow">
+                  <select id="ascii-scope" class="tight" title="选择当前连接跟随全局默认或独立设置">
+                    <option value="follow">跟随全局（关）</option>
+                    <option value="custom">自定义（此连接）</option>
+                  </select>
+                  <button id="ascii-set-global" class="btn small" title="把当前连接的终端直连开关设为全局默认">设为全局默认</button>
+                </div>
+              </div>
             </div>
             <div class="setpane" data-setpane="theme" hidden>
               <div id="theme-studio-root" class="ts-root"></div>
@@ -908,19 +940,9 @@
           <div id="kd-wbg-b" class="kd-bg-slot"></div>
           <div id="kd-wbg-scrim" class="kd-bg-scrim"></div>
         </div>
-        <!-- 传输：输出 + 输入（其它页也可以共用这块日志/输入） -->
+        <!-- 传输 / 固件升级 / 命令表 共享工作台（方案 B：顶部路径条 + CLion 半透明行号画布 + 单行工具栏 + 底部 IDE 会话标签栏） -->
         <div class="workpane shell" data-work="shell">
           <div class="shellcard">
-          <div class="xfer-tabbar" id="xfer-tabbar" role="tablist" aria-label="主传输标签页">
-            <div class="xfer-tabs" id="xfer-tabs">
-              <button type="button" class="xfer-tab active" role="tab" aria-selected="true" data-tab-key="link:1">
-                <span class="xfer-tab-dot"></span>
-                <span class="xfer-tab-label">主连接#1</span>
-              </button>
-            </div>
-            <button type="button" id="xfer-tab-add" class="xfer-tab-add" title="新建主连接标签页（多串口并行）">＋</button>
-            <button type="button" id="xfer-tab-compare" class="xfer-tab-cmp" hidden title="对比两个主连接标签页" data-en="Compare">对比</button>
-          </div>
           <div class="xfer-terminal-host" id="xfer-terminal-host">
           <div class="outhead">
             <div id="upgrade-summary" hidden></div>
@@ -931,7 +953,7 @@
             <span class="grow"></span>
             <button type="button" id="rx-hint" class="outchip" hidden
                     title="退出 ASCII 交互">ASCII 交互</button>
-            <span class="outclock" id="out-clock" title="当前时间">--:--:--</span>
+            <button type="button" id="xfer-conn-btn" class="btn tiny xfer-conn-trigger" data-help-topic="help-transfer-start" title="打开连接配置弹窗 (Ctrl+Alt+C)"><span class="help-label" data-en="Connect…">连接配置</span></button>
           </div>
           <div class="outpane">
             <pre id="rx" data-help-context="help-transfer-receive" class="rx lognum" tabindex="0" spellcheck="false"></pre>
@@ -945,105 +967,71 @@
                 <label><input type="radio" name="xfer-work-mode" value="debug" checked /> <span data-en="Debug Send">调试发送</span></label>
                 <label><input type="radio" name="xfer-work-mode" value="terminal" /> <span data-en="Terminal">终端直连</span></label>
               </div>
-              <span class="sep xfer-rxmode-sep"></span>
-              <div class="xfer-rxmode-group">
-                <span class="lb" data-en="View">显示</span>
-                <div class="seg">
-                  <label><input type="radio" name="rx-mode" value="text" checked /> <span data-en="Text">文本</span></label>
-                  <label><input type="radio" name="rx-mode" value="hex" /> HEX</label>
-                </div>
-              </div>
+              <input type="checkbox" id="ascii-mode" hidden aria-hidden="true" />
               <span class="sep xfer-hist-sep"></span>
               <select id="history" class="tight"><option value="" data-en="History…">历史记录…</option></select>
               <button id="clear" class="btn small">清屏</button>
               <div id="xfer-pills" class="xfer-pills" aria-label="当前生效状态"></div>
               <span class="grow"></span>
-              <details class="more" id="more-panel" data-popover>
+              <details class="more" id="more-panel" data-popover data-overlay-side="top">
                 <summary class="btn small" title="传输设置">更多 ⋯</summary>
                 <div class="morebox panelbox">
                   <section class="msec">
-                    <div class="msec-h" data-help-topic="help-transfer-receive"><span class="help-label">显示</span></div>
+                    <div class="msec-h" data-help-topic="help-transfer-receive"><span class="help-label">显示与编码</span></div>
+                    <div class="mgrid xfer-log-only-opt">
+                      <span class="lb" data-en="View">接收显示</span>
+                      <div class="mline-ctl">
+                        <div class="seg">
+                          <label><input type="radio" name="rx-mode" value="text" checked /> <span data-en="Text">文本</span></label>
+                          <label><input type="radio" name="rx-mode" value="hex" /> HEX</label>
+                        </div>
+                        <kbd class="mkbd" id="more-kbd-rx">Ctrl+Alt+H</kbd>
+                      </div>
+                      <span class="lb" data-en="Send">发送编码</span>
+                      <div class="mline-ctl">
+                        <div class="seg tx-mode-seg" aria-label="发送编码">
+                          <label><input type="radio" name="tx-mode" value="text" checked /> <span data-en="Text">文本</span></label>
+                          <label><input type="radio" name="tx-mode" value="hex" /> HEX</label>
+                        </div>
+                        <kbd class="mkbd" id="more-kbd-tx">Ctrl+Alt+J</kbd>
+                      </div>
+                    </div>
                     <div class="mline xfer-log-only-opt">
                       <label class="chk" title="显示时间戳"><input type="checkbox" id="show-ts" checked /> 时间戳</label>
-                      <label class="chk" title="显示相邻帧时间间隔"><input type="checkbox" id="show-delta" /> <span data-en="Delta Δt">帧间隔 Δt</span></label>
-                      <label class="chk" title="显示行号"><input type="checkbox" id="show-no" /> 序号</label>
+                      <label class="chk" title="显示行号"><input type="checkbox" id="show-no" checked /> 序号</label>
                       <label class="chk" title="显示 RX/TX 方向"><input type="checkbox" id="show-dir" /> 方向标记</label>
                       <label class="chk" title="显示真实空行及 CR/LF 等控制字符"><input type="checkbox" id="show-ctrl" /> <span data-en="Blank/Ctrl">空行/控制符</span></label>
                     </div>
-                    <div class="mline">
+                    <div class="mgrid">
                       <label class="lb" for="encoding">编码</label>
-                      <select id="encoding" class="tight" title="显示编码">
-                        <option value="utf-8">UTF-8</option>
-                        <option value="gbk">GBK</option>
-                      </select>
-                    </div>
-                    <div class="mline">
-                      <label class="lb" for="rx-framing">接收分帧</label>
-                      <select id="rx-framing" class="tight" title="串口/TCP 可调；UDP 按数据报，SSH 按换行">
-                        <option value="auto">自动</option>
-                        <option value="line">按换行</option>
-                        <option value="idle">按空闲</option>
-                      </select>
-                      <select id="rx-gap" class="tight" title="接收空闲间隔">
-                        <option value="4">4 ms</option>
-                        <option value="20" selected>20 ms</option>
-                        <option value="50">50 ms</option>
-                      </select>
-                    </div>
-                    <div class="mline">
-                      <label class="chk" title="新数据自动滚到底部"><input type="checkbox" id="autoscroll" checked /> 自动滚动</label>
-                      <label class="chk" title="暂停界面刷新，后台继续接收并在恢复后自动补看"><input type="checkbox" id="pause" /> <span data-en="Pause display">暂停显示</span></label>
-                      <label class="chk" title="只显示 RX"><input type="checkbox" id="rx-only" /> 仅 RX</label>
+                      <div class="mline-ctl">
+                        <select id="encoding" class="tight" title="显示编码">
+                          <option value="utf-8">UTF-8</option>
+                          <option value="gbk">GBK</option>
+                        </select>
+                        <label class="chk" title="新数据自动滚到底部"><input type="checkbox" id="autoscroll" checked /> 自动滚动</label>
+                        <label class="chk" title="暂停界面刷新，后台继续接收并在恢复后自动补看"><input type="checkbox" id="pause" /> <span data-en="Pause display">暂停显示</span></label>
+                      </div>
                     </div>
                   </section>
                   <section class="msec">
-                    <div class="msec-h" data-help-topic="help-transfer-receive"><span class="help-label">发送</span></div>
-                    <div class="mline">
-                      <label class="lb">行尾</label><select id="line-ending" class="tight"></select>
+                    <div class="msec-h" data-help-topic="help-transfer-ascii"><span class="help-label">发送与交互</span></div>
+                    <div class="mline xfer-debug-only-opt">
+                      <label class="lb" for="line-ending">行尾</label>
+                      <select id="line-ending" class="tight"></select>
                       <label class="chk" title="开启后切换接收显示模式时同步切换发送编码"><input type="checkbox" id="tx-link-rx" /> <span data-en="Sync view">跟随显示</span></label>
                     </div>
-                    <div class="mline">
-                      <label class="chk"><input type="checkbox" id="loop" /> 循环</label>
-                      <input id="loop-ms" type="number" min="1" max="3600000" value="1000" class="num" /> ms
-                    </div>
-                  </section>
-                  <section class="msec">
-                    <div class="msec-h" data-help-topic="help-transfer-ascii"><span class="help-label">交互</span></div>
-                    <div class="mline">
-                      <label class="lb" for="ascii-scope" data-en="Scope">生效范围</label>
-                      <select id="ascii-scope" class="tight" title="选择此连接跟随全局默认或独立设置">
-                        <option value="follow">跟随全局（关）</option>
-                        <option value="custom">自定义（此连接）</option>
-                      </select>
-                      <label class="chk" title="在输出区直接输入"><input type="checkbox" id="ascii-mode" /> ASCII 交互</label>
-                    </div>
-                    <div class="mline">
+                    <div class="mline xfer-term-only-opt">
                       <label class="chk" title="设备不回显时开启"><input type="checkbox" id="local-echo" /> 本地回显</label>
                       <button id="ascii-resend" class="btn small" disabled>重发上一条</button>
-                      <button id="ascii-set-global" class="btn small" title="把当前 ASCII 开关状态设为全局默认">设为全局默认</button>
                     </div>
                   </section>
                   <section class="msec">
-                    <div class="msec-h" data-help-topic="help-transfer-session"><span class="help-label">会话日志</span></div>
+                    <div class="msec-h" data-help-topic="help-transfer-session"><span class="help-label">会话与回放</span></div>
                     <div class="mline">
-                      <label class="lb" for="sess-dir">目录</label>
-                      <input id="sess-dir" class="dirinput" placeholder="默认目录（可选）" />
-                    </div>
-                    <div class="mline">
-                      <label class="lb" for="sess-path-tpl">路径模板</label>
-                      <input id="sess-path-tpl" class="dirinput grow" placeholder="{root}/KDock-Sessions/{target}"
-                             title="留空默认按设备归类到 KDock-Sessions/{target}；可用变量：{root} {target} {host} {port} {date} {time} {session} {index} {name} {mode}" />
-                    </div>
-                    <div id="sess-path-preview" class="sess-path-preview" title="当前标签日志保存路径预览"></div>
-                    <div class="trow">
-                      <button id="save" class="btn small">保存日志</button>
                       <button id="load" class="btn small">加载日志</button>
                       <button id="export" class="btn small">导出 CSV</button>
-                    </div>
-                  </section>
-                  <section class="msec">
-                    <div class="msec-h" data-help-topic="help-transfer-session"><span class="help-label">回放</span></div>
-                    <div class="mline">
+                      <span class="sep"></span>
                       <label class="lb" for="speed">速度</label>
                       <input id="speed" type="number" min="0.1" step="0.1" value="1" class="num" /> x
                       <button id="replay" class="btn small">开始回放</button>
@@ -1055,19 +1043,7 @@
           </div>
 
           <div class="inpane txpane">
-            <div class="tx-bar" id="tx-bar">
-              <span class="lb" data-en="Send">发送</span>
-              <div class="seg tx-mode-seg" aria-label="发送编码">
-                <label><input type="radio" name="tx-mode" value="text" checked /> <span data-en="Text">文本</span></label>
-                <label><input type="radio" name="tx-mode" value="hex" /> HEX</label>
-              </div>
-              <span id="tx-meta" class="tx-meta" hidden></span>
-              <div id="tx-loop-bar" class="tx-loop-bar" hidden>
-                <span id="tx-loop-txt" class="tx-loop-txt"></span>
-                <button type="button" id="tx-loop-apply" class="btn tiny primary" hidden data-en="Apply">应用更改</button>
-                <button type="button" id="tx-loop-stop" class="btn tiny danger" data-en="Stop">停止</button>
-              </div>
-            </div>
+            <span id="tx-meta" class="tx-meta" hidden></span>
             <div class="tx-row">
               <textarea id="tx" data-help-context="help-transfer-receive" rows="3" placeholder="输入文本"></textarea>
               <button id="send" class="btn send-inline" title="发送输入框内容">发送</button>
@@ -1092,9 +1068,57 @@
               <option value="lf">\n</option>
             </select>
           </div>
+
+          <!-- REQ-07 固件升级底部紧凑操作区（替代旧右侧重栏与无意义的调试发送区） -->
+          <div id="upg-bottom-dock" class="upg-bottom-dock" hidden>
+            <div class="upg-dock-row" data-help-topic="help-upgrade-start">
+              <span class="protocol-badge help-label">KDock OTA</span>
+              <span id="upg-protocol-note" class="upg-dock-note">串口使用 cshell + YMODEM；网口使用 SVC1 服务通道。</span>
+              <span class="grow"></span>
+              <span class="dot" id="upg-link">未连接</span>
+              <button type="button" id="upg-conn-cfg" class="btn small" data-en="Connection…">连接配置</button>
+              <button type="button" id="upg-open" class="btn small primary">连接</button>
+              <button type="button" id="upg-close" class="btn small">断开</button>
+            </div>
+            <div class="upg-dock-row upg-dock-fw" data-help-topic="help-upgrade-firmware">
+              <span class="lb help-label" data-en="Firmware">固件</span>
+              <select id="upg-source" class="tight" title="固件来源">
+                <option value="local">本地文件</option>
+                <option value="server">服务器</option>
+              </select>
+              <div id="upg-local-row" class="inline">
+                <input id="upg-local" type="file" accept=".fw" hidden />
+                <button type="button" id="upg-pick" class="btn small file">选择 .fw 文件</button>
+              </div>
+              <div id="upg-url-row" class="inline grow" hidden>
+                <input id="upg-url" class="grow" placeholder="固件目录 / manifest.json / 单个 .fw 的地址" />
+              </div>
+              <select id="upg-version" class="tight"><option value="">（先读版本）</option></select>
+              <button type="button" id="upg-read" class="btn small" title="读取可用版本，明细打到中间输出">读版本</button>
+              <button type="button" id="upg-go" class="btn small primary">升级</button>
+              <span class="dot" id="upg-state"></span>
+            </div>
+            <!-- 兼容旧 upgrade-binding 同步的轻量隐藏连接镜像控件（实际连接优先通过上方连接配置/当前会话） -->
+            <div class="upg-conn-mirror" hidden>
+              <select id="upg-mode"><option value="serial">串口</option><option value="tcp_client">TCP Client</option><option value="udp">UDP</option></select>
+              <div data-upgm="serial"><select id="upg-ports"></select><button id="upg-refresh" type="button">↻</button><select id="upg-baud"></select></div>
+              <div data-upgm="tcp_client udp" hidden><input id="upg-host" value="192.168.1.100" /><input id="upg-port" type="number" value="6666" /><select id="upg-iface" class="net-iface"></select></div>
+            </div>
+          </div>
+
           <div class="outfoot"></div>
           </div>
           <div class="xfer-compare-host" id="xfer-compare-host" hidden></div>
+          <div class="xfer-tabbar xfer-bottom-dock" id="xfer-tabbar" role="tablist" aria-label="主传输标签页">
+            <div class="xfer-tabs" id="xfer-tabs">
+              <button type="button" class="xfer-tab active" role="tab" aria-selected="true" data-tab-key="link:1">
+                <span class="xfer-tab-dot"></span>
+                <span class="xfer-tab-label">主连接#1</span>
+              </button>
+            </div>
+            <button type="button" id="xfer-tab-add" class="xfer-tab-add" title="新建连接（打开 Xshell 风格连接配置）">＋</button>
+            <button type="button" id="xfer-tab-compare" class="xfer-tab-cmp" hidden title="对比两个主连接标签页" data-en="Compare">对比</button>
+          </div>
           </div>
         </div>
 
@@ -2545,182 +2569,93 @@
           <pre id="env-log" class="envlog"></pre>
         </div>
 
-        <!-- 传输参数 -->
-        <div class="parampane" data-param="link" hidden>
-          <div class="cardtitle" data-help-topic="help-transfer-start"><span class="help-label">从这里开始</span></div>
-          <div class="field">
-            <label for="mode">方式</label>
-            <select id="mode" title="连接方式">
-              <option value="serial">串口</option>
-              <option value="tcp_client">TCP Client</option>
-              <option value="tcp_server">TCP Server</option>
-              <option value="udp">UDP</option>
-              <option value="ssh">SSH（远程 shell）</option>
-            </select>
-          </div>
-          <div data-mode="serial">
+        <!-- 传输连接参数停泊区（由 Xshell 风格浮动连接小窗按需挂载，不再常驻右侧边栏；快捷发送已移除） -->
+        <div id="xfer-conn-parking" hidden>
+          <div id="xfer-conn-form" class="xfer-conn-form">
             <div class="field">
-              <label for="ports">串口</label>
-              <div class="inline">
-                <select id="ports" title="串口"></select>
-                <button id="refresh" class="btn icon" title="重新扫描串口">↻</button>
-              </div>
+              <label for="mode">方式</label>
+              <select id="mode" title="连接方式">
+                <option value="serial">串口</option>
+                <option value="tcp_client">TCP Client</option>
+                <option value="tcp_server">TCP Server</option>
+                <option value="udp">UDP</option>
+                <option value="ssh">SSH（远程 shell）</option>
+              </select>
             </div>
-            <div class="field"><label for="baud">波特率</label><select id="baud" title="波特率"></select></div>
-            <details class="adv">
-              <summary>高级参数</summary>
+            <div data-mode="serial">
               <div class="field">
-                <label for="baud-custom-chk">自定义</label>
+                <label for="ports">串口</label>
                 <div class="inline">
-                  <input type="checkbox" id="baud-custom-chk" class="chk" title="启用自定义波特率" />
-                  <input id="baud-custom" type="number" min="1" max="4000000" placeholder="例如 250000" title="自定义波特率" disabled />
+                  <select id="ports" title="串口"></select>
+                  <button id="refresh" class="btn icon" title="重新扫描串口">↻</button>
                 </div>
               </div>
-              <div class="field"><label for="data-bits">数据位</label><select id="data-bits"></select></div>
-              <div class="field"><label for="stop-bits">停止位</label><select id="stop-bits"></select></div>
-              <div class="field"><label for="parity">校验位</label><select id="parity"></select></div>
-              <div class="field"><label for="flow">流控</label><select id="flow"></select></div>
-              <div class="field">
-                <label data-en="Signals">控制线</label>
-                <div class="inline serial-signals">
-                  <label class="chk" title="默认开启（与 SSCOM 一致）；连接后可实时切换"><input type="checkbox" id="serial-dtr" checked /> DTR</label>
-                  <label class="chk" title="默认关闭（与 SSCOM 一致）；硬件流控下由驱动接管"><input type="checkbox" id="serial-rts" /> RTS</label>
+              <div class="field"><label for="baud">波特率</label><select id="baud" title="波特率"></select></div>
+              <details class="adv">
+                <summary>高级参数</summary>
+                <div class="field">
+                  <label for="baud-custom-chk">自定义</label>
+                  <div class="inline">
+                    <input type="checkbox" id="baud-custom-chk" class="chk" title="启用自定义波特率" />
+                    <input id="baud-custom" type="number" min="1" max="4000000" placeholder="例如 250000" title="自定义波特率" disabled />
+                  </div>
                 </div>
+                <div class="field"><label for="data-bits">数据位</label><select id="data-bits"></select></div>
+                <div class="field"><label for="stop-bits">停止位</label><select id="stop-bits"></select></div>
+                <div class="field"><label for="parity">校验位</label><select id="parity"></select></div>
+                <div class="field"><label for="flow">流控</label><select id="flow"></select></div>
+                <div class="field">
+                  <label data-en="Signals">控制线</label>
+                  <div class="inline serial-signals">
+                    <label class="chk" title="默认开启（与 SSCOM 一致）；连接后可实时切换"><input type="checkbox" id="serial-dtr" checked /> DTR</label>
+                    <label class="chk" title="默认关闭（与 SSCOM 一致）；硬件流控下由驱动接管"><input type="checkbox" id="serial-rts" /> RTS</label>
+                  </div>
+                </div>
+              </details>
+            </div>
+            <div data-mode="tcp_client" hidden>
+              <div class="field"><label for="tcp-client-host">目标 IP</label><input id="tcp-client-host" title="目标 IP" value="192.168.1.100" /></div>
+              <div class="field"><label for="tcp-client-port">端口</label><input id="tcp-client-port" type="number" value="6666" /></div>
+              <div class="field"><label for="tcp-client-iface">网卡</label><select id="tcp-client-iface" class="net-iface"></select></div>
+            </div>
+            <div data-mode="tcp_server" hidden>
+              <div class="field"><label for="tcp-server-host">监听地址</label><input id="tcp-server-host" value="0.0.0.0" /></div>
+              <div class="field"><label for="tcp-server-port">端口</label><input id="tcp-server-port" type="number" value="9000" /></div>
+              <div class="field"><label for="tcp-server-iface">网卡</label><select id="tcp-server-iface" class="net-iface"></select></div>
+            </div>
+            <div data-mode="udp" hidden>
+              <div class="field"><label for="udp-local-port">本地端口</label><input id="udp-local-port" type="number" value="9001" /></div>
+              <div class="field"><label for="udp-iface">网卡</label><select id="udp-iface" class="net-iface"></select></div>
+              <div class="field"><label for="udp-remote-host">远端 IP</label><input id="udp-remote-host" value="127.0.0.1" /></div>
+              <div class="field"><label for="udp-remote-port">远端端口</label><input id="udp-remote-port" type="number" value="9001" /></div>
+            </div>
+            <div data-mode="ssh" hidden>
+              <div class="ssh-recent">
+                <div class="ssh-recent-head">
+                  <span>最近连接</span>
+                  <span class="grow"></span>
+                  <span id="ssh-recent-count" class="lb"></span>
+                </div>
+                <div id="ssh-recent-list" class="ssh-recent-list"></div>
+                <div id="ssh-recent-empty" class="ssh-recent-empty">连接成功后可在这里一键重连</div>
               </div>
-            </details>
-          </div>
-          <div data-mode="tcp_client" hidden>
-            <div class="field"><label for="tcp-client-host">目标 IP</label><input id="tcp-client-host" title="目标 IP" value="192.168.1.100" /></div>
-            <div class="field"><label for="tcp-client-port">端口</label><input id="tcp-client-port" type="number" value="6666" /></div>
-            <div class="field"><label for="tcp-client-iface">网卡</label><select id="tcp-client-iface" class="net-iface"></select></div>
-          </div>
-          <div data-mode="tcp_server" hidden>
-            <div class="field"><label for="tcp-server-host">监听地址</label><input id="tcp-server-host" value="0.0.0.0" /></div>
-            <div class="field"><label for="tcp-server-port">端口</label><input id="tcp-server-port" type="number" value="9000" /></div>
-            <div class="field"><label for="tcp-server-iface">网卡</label><select id="tcp-server-iface" class="net-iface"></select></div>
-          </div>
-          <div data-mode="udp" hidden>
-            <div class="field"><label for="udp-local-port">本地端口</label><input id="udp-local-port" type="number" value="9001" /></div>
-            <div class="field"><label for="udp-iface">网卡</label><select id="udp-iface" class="net-iface"></select></div>
-            <div class="field"><label for="udp-remote-host">远端 IP</label><input id="udp-remote-host" value="127.0.0.1" /></div>
-            <div class="field"><label for="udp-remote-port">远端端口</label><input id="udp-remote-port" type="number" value="9001" /></div>
-          </div>
-          <div data-mode="ssh" hidden>
-            <div class="ssh-recent">
-              <div class="ssh-recent-head">
-                <span>最近连接</span>
-                <span class="grow"></span>
-                <span id="ssh-recent-count" class="lb"></span>
+              <div class="ssh-fields">
+                <div class="field ssh-host-field"><label for="ssh-host">主机</label><input id="ssh-host" value="192.168.1.10" autocomplete="off" /></div>
+                <div class="field ssh-port-field"><label for="ssh-port">端口</label><input id="ssh-port" type="number" value="22" /></div>
+                <div class="field ssh-user-field"><label for="ssh-user">用户名</label><input id="ssh-user" placeholder="root / pi / ubuntu" autocomplete="username" /></div>
+                <div class="field ssh-pass-field"><label for="ssh-pass">密码</label><input id="ssh-pass" type="password" placeholder="密码（可留空）" autocomplete="current-password" /></div>
               </div>
-              <div id="ssh-recent-list" class="ssh-recent-list"></div>
-              <div id="ssh-recent-empty" class="ssh-recent-empty">连接成功后可在这里一键重连</div>
+              <label class="chk ssh-remember"><input type="checkbox" id="ssh-remember" /> 记住密码（Windows DPAPI）</label>
+              <details class="adv">
+                <summary>高级</summary>
+                <div class="field"><label for="ssh-extra">附加参数</label><input id="ssh-extra" placeholder="-i C:\Users\me\.ssh\id_ed25519" /></div>
+              </details>
             </div>
-            <div class="ssh-fields">
-              <div class="field ssh-host-field"><label for="ssh-host">主机</label><input id="ssh-host" value="192.168.1.10" autocomplete="off" /></div>
-              <div class="field ssh-port-field"><label for="ssh-port">端口</label><input id="ssh-port" type="number" value="22" /></div>
-              <div class="field ssh-user-field"><label for="ssh-user">用户名</label><input id="ssh-user" placeholder="root / pi / ubuntu" autocomplete="username" /></div>
-              <div class="field ssh-pass-field"><label for="ssh-pass">密码</label><input id="ssh-pass" type="password" placeholder="密码（可留空）" autocomplete="current-password" /></div>
-            </div>
-            <label class="chk ssh-remember"><input type="checkbox" id="ssh-remember" /> 记住密码（Windows DPAPI）</label>
-            <details class="adv">
-              <summary>高级</summary>
-              <div class="field"><label for="ssh-extra">附加参数</label><input id="ssh-extra" placeholder="-i C:\Users\me\.ssh\id_ed25519" /></div>
-            </details>
-          </div>
-          <div class="btnrow">
-            <button id="open" class="btn primary">连接</button>
-            <button id="close" class="btn">断开</button>
-            <button type="button" class="btn small narrow-only" data-expand="link" aria-expanded="false">更多参数</button>
-          </div>
-          <div class="cardtitle" data-help-topic="help-transfer-stats"><span class="help-label">统计</span></div>
-          <div id="stats" class="stats">—</div>
-
-          <!-- 快捷发送：常用命令一张表（增 / 删 / 改 / 查），点行直接发 -->
-          <div class="cardtitle" data-help-topic="help-transfer-quick"><span class="help-label">快捷发送</span>
-            <span class="grow"></span>
-            <input id="qs-filter" class="num qsfilter" placeholder="搜索…" />
-            <span id="qs-count" class="lb"></span>
-            <button id="qs-edit" class="btn small" title="打开快捷发送编辑器：新增 / 改 / 删">✎ 编辑</button>
-          </div>
-          <div class="qstable">
-            <div class="qshead">
-              <span>名称</span><span>内容</span><span>类型</span><span></span>
-            </div>
-            <div id="qs-list" class="qsbody"></div>
-          </div>
-          <!-- 增 / 改 / 删都放到「✎ 编辑」那个弹窗里（跟指令表一个路子）：
-               以前在下面塞了个内联表单，右栏一窄就折成 5 行、还跟表格不对齐。 -->
-        </div>
-
-        <!-- 升级参数 -->
-        <div class="parampane" data-param="upgrade" hidden>
-          <div class="cardtitle" data-help-topic="help-upgrade-start"><span class="help-label">从这里开始</span></div>
-          <div class="protocol-note">
-            <span class="protocol-badge">KDock OTA</span>
-            <div>
-              <b>自有 Bootloader / App 升级</b>
-              <p id="upg-protocol-note">串口使用 cshell + YMODEM；网口使用 SVC1 服务通道。</p>
+            <div class="btnrow xfer-conn-acts">
+              <button id="open" class="btn primary">连接</button>
+              <button id="close" class="btn">断开</button>
             </div>
           </div>
-          <div class="field">
-            <label for="upg-mode">方式</label>
-            <select id="upg-mode">
-              <option value="serial">串口</option>
-              <option value="tcp_client">TCP Client</option>
-              <option value="udp">UDP</option>
-            </select>
-          </div>
-          <div data-upgm="serial">
-            <div class="field">
-              <label for="upg-ports">串口</label>
-              <div class="inline">
-                <select id="upg-ports"></select>
-                <button id="upg-refresh" class="btn icon" title="重新扫描串口">↻</button>
-              </div>
-            </div>
-            <div class="field"><label for="upg-baud">波特率</label><select id="upg-baud"></select></div>
-          </div>
-          <div data-upgm="tcp_client udp" hidden>
-            <div class="field"><label for="upg-host">目标 IP</label><input id="upg-host" value="192.168.1.100" /></div>
-            <div class="field"><label for="upg-port">端口</label><input id="upg-port" type="number" value="6666" /></div>
-            <div class="field"><label for="upg-iface">网卡</label><select id="upg-iface" class="net-iface"></select></div>
-          </div>
-          <div class="btnrow">
-            <button id="upg-open" class="btn primary">连接</button>
-            <button id="upg-close" class="btn">断开</button>
-          </div>
-          <div class="state"><span class="dot" id="upg-link">未连接</span></div>
-
-          <div class="cardtitle" data-help-topic="help-upgrade-firmware"><span class="help-label">固件</span></div>
-          <div class="field">
-            <label for="upg-source">来源</label>
-            <select id="upg-source">
-              <option value="local">本地文件</option>
-              <option value="server">服务器</option>
-            </select>
-          </div>
-          <div class="field" id="upg-local-row">
-            <label>文件</label>
-            <div class="inline">
-              <input id="upg-local" type="file" accept=".fw" hidden />
-              <button id="upg-pick" class="btn file">选择 .fw 文件</button>
-            </div>
-          </div>
-          <div id="upg-url-row" hidden>
-            <div class="field" id="upg-url-field">
-              <label for="upg-url">地址</label>
-              <input id="upg-url" placeholder="固件目录 / manifest.json / 单个 .fw 的地址" />
-            </div>
-          </div>
-          <div class="field">
-            <label for="upg-version">版本</label>
-            <div class="inline">
-              <select id="upg-version"><option value="">（先读版本）</option></select>
-              <button id="upg-read" class="btn" title="读取可用版本，明细打到中间输出">读版本</button>
-            </div>
-          </div>
-          <div class="btnrow"><button id="upg-go" class="btn primary">升级</button></div>
-          <div class="state"><span class="dot" id="upg-state"></span></div>
         </div>
 
         <!-- 文件参数 -->
@@ -2809,15 +2744,24 @@
           </details>
         </div>
 
-        <!-- 命令表：整张表放右栏，中栏留给输入/输出，点了就能直接看反馈 -->
+        <!-- 命令表：REQ-11 分组（Group）体系 + 紧凑可编辑列表 -->
         <div class="parampane cmdpane" data-param="cmds" hidden>
-          <div class="trow cmdhead" data-help-topic="help-cmds"><span class="lb help-label">常用命令（Linux）</span><span class="grow"></span>
-            <button id="cmd-edit" class="btn small" title="打开指令表编辑器：加组 / 加指令 / 改名 / 删除 / 恢复默认">✎ 编辑指令表</button></div>
+          <div class="trow cmdhead" data-help-topic="help-cmds">
+            <span class="lb help-label" data-en="Command Groups">命令分组</span>
+            <span class="grow"></span>
+            <button id="cmd-group-add" class="btn tiny" title="新建自定义命令分组" data-en="+ Group">+ 分组</button>
+            <button id="cmd-item-add" class="btn tiny" title="向当前分组添加指令" data-en="+ Cmd">+ 指令</button>
+            <button id="cmd-edit" class="btn tiny" title="打开指令表管理器：排序 / 改名 / 删除 / 恢复默认" data-en="Manage">✎ 管理</button>
+          </div>
+          <div id="cmd-group-bar" class="cmd-group-bar" role="tablist" aria-label="命令分组"></div>
+          <div id="cmd-group-actions" class="cmd-group-actions" hidden>
+            <span id="cmd-group-active-name" class="lb"></span>
+            <span class="grow"></span>
+            <button id="cmd-group-rename" type="button" class="btn tiny" data-en="Rename">改名</button>
+            <button id="cmd-group-del" type="button" class="btn tiny danger" data-en="Delete">删组</button>
+          </div>
           <input id="cmd-filter" class="dirinput" placeholder="搜索命令 / 说明" />
           <div id="cmd-table" class="cmdtable scrollable grow"></div>
-          <p class="hint">点命令名 = 填进输入框；行尾 ▶ = 直接发。要加 / 改 / 删就点上面的
-            <b>✎ 编辑指令表</b>（在弹窗里改，主页只管用）。加了什么存在 <code>agent/commands.json</code>，
-            下次开机还在（「设置 → 缓存」里能看到它、也能删）。</p>
         </div>
 
         <!-- 批量文本参数：跟"数据计算"一样是一张张可折叠的卡；"改输入框"的动作共用同一个范围 -->
@@ -3574,6 +3518,7 @@
 
     <footer class="bottombar">
       <span id="status" class="status">就绪</span>
+      <span id="stats" class="stats-inline" aria-label="收发统计"></span>
       <span id="errbar" class="errbar" hidden></span>
       <span class="grow"></span>
       <span id="toast" class="toast"></span>

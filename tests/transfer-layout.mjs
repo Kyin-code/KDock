@@ -31,6 +31,10 @@ export async function testTransferLayout(browser, url) {
     return getComputedStyle(el).backgroundColor;
   });
   async function checkSsh(populated) {
+    if (await page.locator("#xfer-conn-modal").isHidden().catch(() => true)) {
+      await page.click("#xfer-conn-btn");
+      await page.waitForSelector("#xfer-conn-modal:not([hidden])");
+    }
     await page.locator("#mode").selectOption("ssh");
     await page.waitForSelector(populated ? ".ssh-recent-connect" : "#ssh-recent-empty");
     await page.locator("#mode").blur();
@@ -58,7 +62,8 @@ export async function testTransferLayout(browser, url) {
     assert.ok(await create.evaluate(el => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none"));
     assert.equal(await background(), clear);
     const initial = await size(".txpane");
-    for (const [tab, edge, at] of [["link", "#rx-grip", .12], ["cmds", "#rx-grip", .8], ["upgrade", "#rx-grip", .5]]) {
+    // V5 Wave 1 (REQ-07): Upgrade removes the debug send pane; test #rx-grip resize on Transfer and Commands.
+    for (const [tab, edge, at] of [["link", "#rx-grip", .12], ["cmds", "#rx-grip", .8]]) {
       await page.locator('.navitem[data-tab="' + tab + '"]').evaluate(el => el.click());
       const before = await size(".txpane");
       await drag(edge, 0, -50, at);
@@ -82,6 +87,8 @@ export async function testTransferLayout(browser, url) {
     await page.locator("#rx-grip").press("ArrowUp");
     await page.locator("#rx-grip").dblclick();
     assert.equal(await size(".txpane"), initial);
+    // Right parameter sidebar & narrow bottom strip resize remain active on Commands (REQ-11)
+    await page.locator('.navitem[data-tab="cmds"]').evaluate(el => el.click());
     const right = await size(".params", "offsetWidth");
     await drag("#gutter-r", -50, 0);
     assert.equal(await size(".params", "offsetWidth"), right + 40);
@@ -97,7 +104,9 @@ export async function testTransferLayout(browser, url) {
     assert.ok(Math.abs(await size(".params") - bottom - 40) <= 1);
     await page.locator("#xfer-params-grip").dblclick();
     assert.equal(await size(".params"), bottom);
+    await page.locator('.navitem[data-tab="link"]').evaluate(el => el.click());
     await checkSsh(false);
+    await page.keyboard.press("Escape");
     await page.evaluate(() => localStorage.setItem("kdock_ssh_profiles_v1",
       JSON.stringify([{host: "demo.example", user: "dev"}, {host: "test.example"}])));
     await page.reload();
