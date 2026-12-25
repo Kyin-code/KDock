@@ -7,6 +7,7 @@ import { extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build as viteBuild, createServer } from "vite";
 import { chromium } from "playwright-core";
+import { mockDesktop } from "./mock-desktop.mjs";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const executablePath = [
@@ -763,6 +764,543 @@ window.__distReady = d.open().then(() => true);
   assert.equal(distCheck.drawerDisplay, "flex");
   assert.equal(distCheck.ribbons, 1);
 
+  // =========================================================================
+  // Track 4D E2E: Real Talk Page `#talk-diff-btn` -> Lazy Load -> Line Comment
+  //               -> Esc Sync -> Lang Switch -> Room Switch / Independent Room / Lobby
+  // =========================================================================
+  const talkPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  talkPage.setDefaultTimeout(12_000);
+  const talkErrors = [];
+  talkPage.on("pageerror", (e) => talkErrors.push(String(e)));
+
+  await mockDesktop(talkPage, { mode: "dark" }, "zh");
+  await talkPage.addInitScript(() => {
+    const b = window.__TAURI_INTERNALS__;
+    const origInvoke = b.invoke;
+    const rooms = new Map();
+    let selected = null;
+    let seq = 0;
+    window.__talkE2E = { sendCalls: 0, diffListRooms: [], diffFileCalls: [] };
+
+    b.invoke = async (cmd, args) => {
+      if (cmd === "agent_config_get") {
+        const cfg = await origInvoke.call(b, cmd, args);
+        return { ...cfg, providers: [{ id: "local", name: "Local", model: "Demo" }], activeId: "local" };
+      }
+      if (cmd !== "agent_talk") return origInvoke.call(b, cmd, args);
+      const r = args?.request || {};
+
+      if (r.op === "list") {
+        return {
+          rooms: [...rooms.values()].map(({ roomId, topic, members, last, project, archived }) => ({
+            roomId, topic, count: members.length, last, project, archived,
+          })),
+          selected,
+        };
+      }
+      if (r.op === "create") {
+        const id = "talk-e2e-" + (++seq);
+        const members = [{ id: 1, name: r.name || "Kyin", kind: "host", online: true }];
+        if (r.project) {
+          members.push(
+            { id: 11, name: "UI/UX龙娘", kind: "agent", online: true, direct: true, waiting: true, status: "waiting" },
+            { id: 4, name: "CR龙娘", kind: "agent", online: true, direct: true, waiting: true, status: "waiting" },
+          );
+        }
+        rooms.set(id, {
+          roomId: id,
+          topic: r.topic,
+          project: r.project || "",
+          members,
+          revision: 1,
+          messages: [],
+          last: 0,
+          errors: [],
+          memory: "",
+          memoryVersion: 0,
+          archived: false,
+        });
+        selected = id;
+        return structuredClone({ ...rooms.get(id), historyBefore: 0 });
+      }
+      if (r.op === "diffList") {
+        window.__talkE2E.diffListRooms.push(r.roomId);
+        const room = rooms.get(r.roomId);
+        return {
+          git: true,
+          root: room?.project || "D:/DemoRepo",
+          branch: "main",
+          roots: [room?.project || "D:/DemoRepo"],
+          files: [
+            { path: "src/my dir/panel view.js", xy: " M", status: "modified", staged: false, unstaged: true },
+          ],
+          truncated: false,
+        };
+      }
+      if (r.op === "diffFile") {
+        window.__talkE2E.diffFileCalls.push({ roomId: r.roomId, path: r.path });
+        return {
+          path: r.path,
+          root: "D:/DemoRepo",
+          leftLabel: "HEAD",
+          rightLabel: "Working Tree",
+          leftText: "const a = 1;\nconst same = true;\nconst oldVal = 2;\nconst end = 0;",
+          rightText: "const a = 2;\nconst same = true;\nconst newVal = 3;\nconst extra = 4;\nconst end = 0;",
+          leftMissing: false,
+          rightMissing: false,
+          binary: false,
+          tooLarge: false,
+        };
+      }
+      const room = rooms.get(r.roomId || selected);
+      if (!room) throw "missing";
+      if (r.op === "open") {
+        selected = room.roomId;
+        room.archived = false;
+        return structuredClone({ ...room, historyBefore: 0 });
+      }
+      if (r.op === "read") {
+        if (r.revision === room.revision) return { unchanged: true };
+        return structuredClone({ ...room, historyBefore: 0 });
+      }
+      if (r.op === "send" || r.op === "sendAndAsk") {
+        window.__talkE2E.sendCalls++;
+        room.messages.push({ id: ++room.last, author: 1, name: room.members[0].name, kind: "host", time: Date.now(), text: r.text });
+        room.revision++;
+        return structuredClone({ ...room, historyBefore: 0 });
+      }
+      if (r.op === "close") {
+        room.archived = true;
+        if (selected === room.roomId) selected = null;
+        return null;
+      }
+      return structuredClone({ ...room, historyBefore: 0 });
+    };
+  });
+
+  await talkPage.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  await talkPage.waitForFunction(() => Boolean(window.__xferTabs), undefined, { timeout: 20_000 });
+  await talkPage.click('.navitem[data-tab="talk"]');
+  await talkPage.waitForSelector("#talk-create:visible");
+
+  // 1) Independent room WITHOUT project root -> #talk-diff-btn MUST be hidden!
+  await talkPage.fill("#talk-topic", "无项目独立房间");
+  await talkPage.fill("#talk-name", "Kyin");
+  await talkPage.fill("#talk-project", "");
+  await talkPage.click("#talk-create-submit");
+  await talkPage.waitForSelector("#talk-room:visible");
+  const indepBtnHidden = await talkPage.evaluate(() => ({
+    btnHidden: document.getElementById("talk-diff-btn")?.hidden,
+    hostHidden: document.getElementById("talk-diff-host")?.hidden,
+    drawerCount: document.querySelectorAll(".atd-drawer").length,
+  }));
+  assert.deepEqual(indepBtnHidden, { btnHidden: true, hostHidden: true, drawerCount: 0 });
+
+  const openShelf = async () => {
+    await talkPage.click("#talk-rooms-back");
+    await talkPage.waitForSelector("#talk-space.show-shelf");
+  };
+
+  // 2) Project room WITH project root -> #talk-diff-btn visible, lazy drawer mounts on click!
+  await openShelf();
+  await talkPage.click("#talk-new");
+  await talkPage.waitForSelector("#talk-create:visible");
+  await talkPage.fill("#talk-topic", "带项目讨论室A");
+  await talkPage.fill("#talk-name", "Kyin");
+  await talkPage.fill("#talk-project", "D:/DemoRepo");
+  await talkPage.click("#talk-create-submit");
+  await talkPage.waitForSelector("#talk-diff-btn:visible");
+
+  const beforeClick = await talkPage.evaluate(() => {
+    const btn = document.getElementById("talk-diff-btn");
+    return {
+      text: btn.textContent.trim(),
+      expanded: btn.getAttribute("aria-expanded"),
+      active: btn.classList.contains("is-active"),
+      drawerMounted: document.querySelectorAll(".atd-drawer").length,
+    };
+  });
+  assert.deepEqual(beforeClick, { text: "代码变更", expanded: "false", active: false, drawerMounted: 0 });
+
+  await talkPage.click("#talk-diff-btn");
+  await talkPage.waitForSelector("#talk-diff-host:not([hidden]) svg.atd-ribbons path.atd-ribbon", { timeout: 6000 });
+  const whileOpen = await talkPage.evaluate(() => {
+    const btn = document.getElementById("talk-diff-btn");
+    const host = document.getElementById("talk-diff-host");
+    return {
+      expanded: btn.getAttribute("aria-expanded"),
+      active: btn.classList.contains("is-active"),
+      hostHidden: host.hidden,
+      readonly: host.querySelector(".atd-drawer")?.dataset?.readonly,
+      editable: host.querySelectorAll(".atd-diff-body input, .atd-diff-body textarea, [contenteditable='true']").length,
+    };
+  });
+  assert.deepEqual(whileOpen, { expanded: "true", active: true, hostHidden: false, readonly: "1", editable: 0 });
+
+  // 3) Click line number -> prefills real #talk-message, focuses it, ZERO sends!
+  await talkPage.selectOption("#talk-diff-host .atd-member-select", "UI/UX龙娘");
+  await talkPage.click('#talk-diff-host .atd-right .atd-ln[data-side="right"][data-line="3"]');
+  const afterLineClick = await talkPage.evaluate(() => ({
+    value: document.getElementById("talk-message")?.value,
+    focusedId: document.activeElement?.id || "",
+    sendCalls: window.__talkE2E.sendCalls,
+  }));
+  assert.deepEqual(afterLineClick, {
+    value: "@UI/UX龙娘 src/my dir/panel view.js:L3 ",
+    focusedId: "talk-message",
+    sendCalls: 0,
+  });
+
+  // 4) Press Esc -> closes drawer, syncs #talk-diff-btn aria-expanded & active state, preserves draft, 0 sends!
+  await talkPage.keyboard.press("Escape");
+  await talkPage.waitForFunction(() => document.getElementById("talk-diff-host")?.hidden === true, undefined, { timeout: 5000 });
+  const afterTalkEsc = await talkPage.evaluate(() => {
+    const btn = document.getElementById("talk-diff-btn");
+    return {
+      expanded: btn.getAttribute("aria-expanded"),
+      active: btn.classList.contains("is-active"),
+      hostHidden: document.getElementById("talk-diff-host")?.hidden,
+      msgVal: document.getElementById("talk-message")?.value,
+      sendCalls: window.__talkE2E.sendCalls,
+    };
+  });
+  assert.deepEqual(afterTalkEsc, {
+    expanded: "false",
+    active: false,
+    hostHidden: true,
+    msgVal: "@UI/UX龙娘 src/my dir/panel view.js:L3 ",
+    sendCalls: 0,
+  });
+
+  // 5) Language switch zh -> en (real #set-lang-en) updates #talk-diff-btn label cleanly to "Changes"
+  await talkPage.evaluate(() => { document.getElementById("set-lang-en")?.click(); });
+  await talkPage.waitForFunction(() => document.getElementById("talk-diff-btn")?.textContent?.trim() === "Changes", undefined, { timeout: 5000 });
+  const enBtnLabel = await talkPage.locator("#talk-diff-btn").textContent();
+  assert.equal(enBtnLabel.trim(), "Changes");
+
+  // 6) Reopen drawer in Project Room A, then switch to Independent Room (no project) -> destroys drawer & hides button!
+  await talkPage.click("#talk-diff-btn");
+  await talkPage.waitForSelector("#talk-diff-host:not([hidden]) .atd-row");
+  await openShelf();
+  await talkPage.locator('.talk-room-link', { hasText: "无项目独立房间" }).click();
+  await talkPage.waitForFunction(() => document.getElementById("talk-diff-btn")?.hidden === true, undefined, { timeout: 5000 });
+  const afterRoomSwitch = await talkPage.evaluate(() => ({
+    btnHidden: document.getElementById("talk-diff-btn")?.hidden,
+    hostHidden: document.getElementById("talk-diff-host")?.hidden,
+    drawerCount: document.querySelectorAll(".atd-drawer").length,
+    sendCalls: window.__talkE2E.sendCalls,
+  }));
+  assert.deepEqual(afterRoomSwitch, { btnHidden: true, hostHidden: true, drawerCount: 0, sendCalls: 0 });
+
+  // 7) Return to Project Room A -> open drawer -> return to lobby (#talk-new) -> destroys drawer cleanly!
+  await openShelf();
+  await talkPage.locator('.talk-room-link', { hasText: "带项目讨论室A" }).click();
+  await talkPage.waitForSelector("#talk-diff-btn:visible");
+  await talkPage.click("#talk-diff-btn");
+  await talkPage.waitForSelector("#talk-diff-host:not([hidden]) .atd-row");
+  await openShelf();
+  await talkPage.click("#talk-new");
+  await talkPage.waitForSelector("#talk-create:visible");
+  const afterLobby = await talkPage.evaluate(() => ({
+    lobbyHidden: document.getElementById("talk-lobby")?.hidden,
+    drawerCount: document.querySelectorAll(".atd-drawer").length,
+    sendCalls: window.__talkE2E.sendCalls,
+  }));
+  assert.deepEqual(afterLobby, { lobbyHidden: false, drawerCount: 0, sendCalls: 0 });
+
+  await talkPage.close();
+  assert.deepEqual(talkErrors, [], `Real Talk E2E pageerrors:\n${talkErrors.join("\n")}`);
+
+  // =========================================================================
+  // Track 4D R2: Pending First Dynamic `import("./agent-talk-diff.js")` Races
+  //   (rapid multi-click, room switch, language switch, archive while import is suspended!)
+  // =========================================================================
+  const runPendingImportRace = async (scenarioName, interruptFn) => {
+    const p = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+    p.setDefaultTimeout(12_000);
+    const pErrors = [];
+    p.on("pageerror", (e) => pErrors.push(String(e)));
+
+    let releaseImport = null;
+    let importRequests = 0;
+    const importStarted = new Promise((resolveStarted) => {
+      p.route("**/src/agent-talk-diff.js*", async (route) => {
+        importRequests++;
+        resolveStarted();
+        await new Promise((res) => { releaseImport = res; });
+        await route.continue();
+      });
+    });
+
+    await mockDesktop(p, { mode: "dark" }, "zh");
+    await p.addInitScript(() => {
+      const b = window.__TAURI_INTERNALS__;
+      const origInvoke = b.invoke;
+      const rooms = new Map();
+      let selected = null;
+      let seq = 0;
+      window.__raceE2E = { diffListCount: 0, sendCalls: 0 };
+      b.invoke = async (cmd, args) => {
+        if (cmd === "agent_config_get") {
+          const cfg = await origInvoke.call(b, cmd, args);
+          return { ...cfg, providers: [{ id: "local", name: "Local", model: "Demo" }], activeId: "local" };
+        }
+        if (cmd !== "agent_talk") return origInvoke.call(b, cmd, args);
+        const r = args?.request || {};
+        if (r.op === "list") {
+          return {
+            rooms: [...rooms.values()].map(({ roomId, topic, members, last, project, archived }) => ({
+              roomId, topic, count: members.length, last, project, archived,
+            })),
+            selected,
+          };
+        }
+        if (r.op === "create") {
+          const id = "race-" + (++seq);
+          rooms.set(id, {
+            roomId: id, topic: r.topic, project: r.project || "",
+            members: [{ id: 1, name: r.name || "Kyin", kind: "host", online: true }],
+            revision: 1, messages: [], last: 0, errors: [], memory: "", memoryVersion: 0, archived: false,
+          });
+          selected = id;
+          return structuredClone({ ...rooms.get(id), historyBefore: 0 });
+        }
+        if (r.op === "diffList") {
+          window.__raceE2E.diffListCount++;
+          return {
+            git: true, root: "D:/DemoRepo", branch: "main", roots: ["D:/DemoRepo"],
+            files: [{ path: "src/a.js", xy: " M", status: "modified", staged: false, unstaged: true }],
+            truncated: false,
+          };
+        }
+        if (r.op === "diffFile") {
+          return {
+            path: r.path, root: "D:/DemoRepo", leftLabel: "HEAD", rightLabel: "Working Tree",
+            leftText: "old", rightText: "new", binary: false, tooLarge: false,
+          };
+        }
+        const room = rooms.get(r.roomId || selected);
+        if (!room) throw "missing";
+        if (r.op === "open") { selected = room.roomId; room.archived = false; return structuredClone({ ...room, historyBefore: 0 }); }
+        if (r.op === "read") return { unchanged: true };
+        if (r.op === "send" || r.op === "sendAndAsk") { window.__raceE2E.sendCalls++; return structuredClone({ ...room, historyBefore: 0 }); }
+        if (r.op === "close") { room.archived = true; if (selected === room.roomId) selected = null; return null; }
+        return structuredClone({ ...room, historyBefore: 0 });
+      };
+    });
+
+    await p.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+    await p.waitForFunction(() => Boolean(window.__xferTabs), undefined, { timeout: 20_000 });
+    await p.click('.navitem[data-tab="talk"]');
+    await p.waitForSelector("#talk-create:visible");
+
+    // Create independent room first so room-switch target exists when needed
+    await p.fill("#talk-topic", "无项目目标房");
+    await p.fill("#talk-name", "Kyin");
+    await p.fill("#talk-project", "");
+    await p.click("#talk-create-submit");
+    await p.waitForSelector("#talk-room:visible");
+
+    // Create project room where #talk-diff-btn is visible
+    await p.click("#talk-rooms-back");
+    await p.waitForSelector("#talk-space.show-shelf");
+    await p.click("#talk-new");
+    await p.waitForSelector("#talk-create:visible");
+    await p.fill("#talk-topic", `项目房-${scenarioName}`);
+    await p.fill("#talk-name", "Kyin");
+    await p.fill("#talk-project", "D:/DemoRepo");
+    await p.click("#talk-create-submit");
+    await p.waitForSelector("#talk-diff-btn:visible");
+
+    // Trigger first dynamic import AND rapidly click 3 times while import is suspended!
+    await p.click("#talk-diff-btn");
+    await importStarted;
+    await p.click("#talk-diff-btn");
+    await p.click("#talk-diff-btn");
+
+    // Perform interruption (switch room / switch language / archive / or none for multi-click) BEFORE import resolves!
+    await interruptFn(p);
+
+    // Now release the suspended module import and let microtasks settle
+    releaseImport?.();
+    await p.waitForTimeout(160);
+
+    const snapshot = await p.evaluate(() => ({
+      drawerCount: document.querySelectorAll(".atd-drawer").length,
+      btnHidden: document.getElementById("talk-diff-btn")?.hidden ?? null,
+      btnExpanded: document.getElementById("talk-diff-btn")?.getAttribute("aria-expanded") ?? null,
+      btnText: document.getElementById("talk-diff-btn")?.textContent?.trim() ?? "",
+      hostHidden: document.getElementById("talk-diff-host")?.hidden ?? null,
+      lobbyVisible: document.getElementById("talk-lobby") ? !document.getElementById("talk-lobby").hidden : false,
+      diffListCount: window.__raceE2E.diffListCount,
+      sendCalls: window.__raceE2E.sendCalls,
+    }));
+    await p.close();
+    assert.deepEqual(pErrors, [], `[${scenarioName}] pageerrors: ${pErrors.join("\n")}`);
+    return { importRequests, ...snapshot };
+  };
+
+  const lazyImportRaces = {
+    multiClickSameRoom: await runPendingImportRace("multiClick", async () => {}),
+    roomSwitchWhilePending: await runPendingImportRace("roomSwitch", async (p) => {
+      await p.click("#talk-rooms-back");
+      await p.waitForSelector("#talk-space.show-shelf");
+      await p.locator(".talk-room-link", { hasText: "无项目目标房" }).click();
+      await p.waitForFunction(() => document.getElementById("talk-diff-btn")?.hidden === true, undefined, { timeout: 5000 });
+    }),
+    langSwitchWhilePending: await runPendingImportRace("langSwitch", async (p) => {
+      await p.evaluate(() => { document.getElementById("set-lang-en")?.click(); });
+      await p.waitForFunction(() => document.getElementById("talk-diff-btn")?.textContent?.trim() === "Changes", undefined, { timeout: 5000 });
+    }),
+    archiveWhilePending: await runPendingImportRace("archive", async (p) => {
+      await p.click("#talk-close");
+      await p.click("#ag-dlg-ok");
+      await p.waitForSelector("#talk-lobby:visible");
+    }),
+  };
+
+  // Multi-click while suspended triggers 1 import, mounts exactly 1 open drawer
+  assert.equal(lazyImportRaces.multiClickSameRoom.importRequests, 1);
+  assert.equal(lazyImportRaces.multiClickSameRoom.drawerCount, 1);
+  assert.equal(lazyImportRaces.multiClickSameRoom.btnExpanded, "true");
+  assert.equal(lazyImportRaces.multiClickSameRoom.hostHidden, false);
+  // Room switch while suspended discards late import completely
+  assert.equal(lazyImportRaces.roomSwitchWhilePending.importRequests, 1);
+  assert.equal(lazyImportRaces.roomSwitchWhilePending.drawerCount, 0);
+  assert.equal(lazyImportRaces.roomSwitchWhilePending.btnHidden, true);
+  assert.equal(lazyImportRaces.roomSwitchWhilePending.hostHidden, true);
+  assert.equal(lazyImportRaces.roomSwitchWhilePending.diffListCount, 0);
+  // Language switch while suspended discards late import completely
+  assert.equal(lazyImportRaces.langSwitchWhilePending.importRequests, 1);
+  assert.equal(lazyImportRaces.langSwitchWhilePending.drawerCount, 0);
+  assert.equal(lazyImportRaces.langSwitchWhilePending.btnText, "Changes");
+  assert.equal(lazyImportRaces.langSwitchWhilePending.btnExpanded, "false");
+  assert.equal(lazyImportRaces.langSwitchWhilePending.hostHidden, true);
+  assert.equal(lazyImportRaces.langSwitchWhilePending.diffListCount, 0);
+  // Archive while suspended discards late import completely
+  assert.equal(lazyImportRaces.archiveWhilePending.importRequests, 1);
+  assert.equal(lazyImportRaces.archiveWhilePending.drawerCount, 0);
+  assert.equal(lazyImportRaces.archiveWhilePending.lobbyVisible, true);
+  assert.equal(lazyImportRaces.archiveWhilePending.diffListCount, 0);
+
+  // =========================================================================
+  // Track 4D R3: Suspended First `diffList` -> Close -> Same-Room Reopen (reused instance)
+  //              -> Release Old `diffList`: second result MUST stay open & intact!
+  // =========================================================================
+  const reopenPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+  reopenPage.setDefaultTimeout(12_000);
+  const reopenErrors = [];
+  reopenPage.on("pageerror", (e) => reopenErrors.push(String(e)));
+
+  await mockDesktop(reopenPage, { mode: "dark" }, "zh");
+  await reopenPage.addInitScript(() => {
+    const b = window.__TAURI_INTERNALS__;
+    const origInvoke = b.invoke;
+    const rooms = new Map();
+    let selected = null;
+    window.__reopenRace = { diffListCalls: 0, sendCalls: 0, resolveFirstList: null };
+    b.invoke = async (cmd, args) => {
+      if (cmd === "agent_config_get") {
+        const cfg = await origInvoke.call(b, cmd, args);
+        return { ...cfg, providers: [{ id: "local", name: "Local", model: "Demo" }], activeId: "local" };
+      }
+      if (cmd !== "agent_talk") return origInvoke.call(b, cmd, args);
+      const r = args?.request || {};
+      if (r.op === "list") return { rooms: [], selected };
+      if (r.op === "create") {
+        const id = "reopen-1";
+        rooms.set(id, {
+          roomId: id, topic: r.topic, project: r.project || "",
+          members: [{ id: 1, name: r.name || "Kyin", kind: "host", online: true }],
+          revision: 1, messages: [], last: 0, errors: [], memory: "", memoryVersion: 0, archived: false,
+        });
+        selected = id;
+        return structuredClone({ ...rooms.get(id), historyBefore: 0 });
+      }
+      if (r.op === "diffList") {
+        const callNo = ++window.__reopenRace.diffListCalls;
+        if (callNo === 1) {
+          return new Promise((res) => {
+            window.__reopenRace.resolveFirstList = () => res({
+              git: true, root: "D:/DemoRepo", branch: "main", roots: ["D:/DemoRepo"],
+              files: [{ path: "src/stale-first.js", xy: " M", status: "modified", staged: false, unstaged: true }],
+              truncated: false,
+            });
+          });
+        }
+        return {
+          git: true, root: "D:/DemoRepo", branch: "main", roots: ["D:/DemoRepo"],
+          files: [{ path: "src/second-fresh.js", xy: " M", status: "modified", staged: false, unstaged: true }],
+          truncated: false,
+        };
+      }
+      if (r.op === "diffFile") {
+        const isSecond = r.path === "src/second-fresh.js";
+        return {
+          path: r.path, root: "D:/DemoRepo", leftLabel: "HEAD", rightLabel: "Working Tree",
+          leftText: isSecond ? "second_old" : "first_old",
+          rightText: isSecond ? "SECOND_OPEN_WINS" : "STALE_FIRST_OPEN",
+          binary: false, tooLarge: false,
+        };
+      }
+      if (r.op === "send" || r.op === "sendAndAsk") {
+        window.__reopenRace.sendCalls++;
+        return structuredClone({ ...rooms.get(selected), historyBefore: 0 });
+      }
+      if (r.op === "read") return { unchanged: true };
+      return structuredClone({ ...rooms.get(selected), historyBefore: 0 });
+    };
+  });
+
+  await reopenPage.goto(`http://127.0.0.1:${port}/`, { waitUntil: "domcontentloaded", timeout: 30_000 });
+  await reopenPage.waitForFunction(() => Boolean(window.__xferTabs), undefined, { timeout: 20_000 });
+  await reopenPage.click('.navitem[data-tab="talk"]');
+  await reopenPage.waitForSelector("#talk-create:visible");
+  await reopenPage.fill("#talk-topic", "同房重开竞态室");
+  await reopenPage.fill("#talk-name", "Kyin");
+  await reopenPage.fill("#talk-project", "D:/DemoRepo");
+  await reopenPage.click("#talk-create-submit");
+  await reopenPage.waitForSelector("#talk-diff-btn:visible");
+
+  // 1st open -> suspends on diffList #1
+  await reopenPage.click("#talk-diff-btn");
+  await reopenPage.waitForFunction(() => window.__reopenRace.diffListCalls === 1 && typeof window.__reopenRace.resolveFirstList === "function");
+  // Close while diffList #1 is still suspended
+  await reopenPage.click("#talk-diff-btn");
+  await reopenPage.waitForFunction(() => document.getElementById("talk-diff-host")?.hidden === true);
+  // Same-room reopen (reuses same drawer instance!) -> diffList #2 renders immediately
+  await reopenPage.click("#talk-diff-btn");
+  await reopenPage.waitForFunction(() => (document.querySelector("#talk-diff-host .atd-right")?.textContent || "").includes("SECOND_OPEN_WINS"));
+  // Release old suspended diffList #1 -> MUST NOT close or overwrite the reopened drawer!
+  await reopenPage.evaluate(() => { window.__reopenRace.resolveFirstList?.(); });
+  await reopenPage.waitForTimeout(120);
+
+  const reopenRaceResult = await reopenPage.evaluate(() => {
+    const btn = document.getElementById("talk-diff-btn");
+    const host = document.getElementById("talk-diff-host");
+    return {
+      drawerCount: document.querySelectorAll(".atd-drawer").length,
+      hostHidden: host?.hidden,
+      drawerHidden: host?.querySelector(".atd-drawer")?.hidden,
+      btnExpanded: btn?.getAttribute("aria-expanded"),
+      btnActive: btn?.classList.contains("is-active"),
+      rightText: host?.querySelector(".atd-right")?.textContent || "",
+      sendCalls: window.__reopenRace.sendCalls,
+    };
+  });
+  await reopenPage.close();
+  assert.deepEqual(reopenErrors, [], `Reopen race pageerrors: ${reopenErrors.join("\n")}`);
+  assert.equal(reopenRaceResult.drawerCount, 1);
+  assert.equal(reopenRaceResult.hostHidden, false);
+  assert.equal(reopenRaceResult.drawerHidden, false);
+  assert.equal(reopenRaceResult.btnExpanded, "true");
+  assert.equal(reopenRaceResult.btnActive, true);
+  assert.ok(
+    reopenRaceResult.rightText.includes("SECOND_OPEN_WINS") && !reopenRaceResult.rightText.includes("STALE_FIRST_OPEN"),
+    `Reopened drawer overwritten or closed by stale 1st diffList: ${reopenRaceResult.rightText}`,
+  );
+  assert.equal(reopenRaceResult.sendCalls, 0);
+
   assert.deepEqual(errors, [], `Talk diff smoke pageerrors:\n${errors.join("\n")}`);
   console.log(JSON.stringify({
     ok: true,
@@ -774,6 +1312,9 @@ window.__distReady = d.open().then(() => true);
     t6Races,
     specialChecks,
     distCssCheck: { diffCssAsset, xferCssAsset, ...distCheck },
+    realTalkE2E: { indepBtnHidden, beforeClick, whileOpen, afterLineClick, afterTalkEsc, enBtnLabel: enBtnLabel.trim(), afterRoomSwitch, afterLobby },
+    lazyImportRaces,
+    reopenRaceResult,
   }, null, 2));
 } finally {
   if (staticServer) {

@@ -34,7 +34,7 @@ const PINNED_SAFE_HTML_SINKS = new Set([
   "src/agent-preview.js#7cbd0ee7b22c0899",    // api.markdown(value) sanitized renderer
   "src/agent-session-status.js#8b272b245e40b489", // static status SVG path
   "src/agent-talk-rooms.js#6ab13c9dffd9f804", // static Talk room layout skeleton
-  "src/agent-talk.js#46d424b30e1a1aac",       // static Talk workspace skeleton
+  "src/agent-talk.js#2718865910bbe0f3",       // static Talk workspace skeleton (full statement hash, with #talk-diff-btn & #talk-diff-host)
   "src/debug-page.js#b060fd71e331609d",       // fmt(r) pre-escaped debug rows
   "src/flash-page.js#0e9bf99dcfcf6faf",       // pre-escaped flash log html
   "src/i18n.js#f071dd26662c177a",             // restores static index.html dataset.zhHtml
@@ -183,27 +183,50 @@ function readBalancedStatement(lines, startIdx, firstRhs) {
   let stmt = firstRhs;
   let depth = 0;
   let quote = "";
+  const templateBraceDepths = [];
   const scanChunk = (chunk) => {
     for (let i = 0; i < chunk.length; i++) {
       const ch = chunk[i];
+      if (quote === "`") {
+        if (ch === "\\") { i++; continue; }
+        if (ch === "`") { quote = ""; continue; }
+        if (ch === "$" && chunk[i + 1] === "{") {
+          templateBraceDepths.push(depth);
+          depth++;
+          quote = "";
+          i++;
+          continue;
+        }
+        continue;
+      }
       if (quote) {
         if (ch === "\\") i++;
         else if (ch === quote) quote = "";
         continue;
       }
-      if (ch === "'" || ch === '"' || ch === "`") quote = ch;
-      else if (ch === "(" || ch === "[" || ch === "{") depth++;
-      else if (ch === ")" || ch === "]" || ch === "}") depth = Math.max(0, depth - 1);
-      else if (ch === ";" && depth === 0) return true;
+      if (ch === "'" || ch === '"' || ch === "`") {
+        quote = ch;
+      } else if (ch === "(" || ch === "[" || ch === "{") {
+        depth++;
+      } else if (ch === ")" || ch === "]" || ch === "}") {
+        depth = Math.max(0, depth - 1);
+        if (ch === "}" && templateBraceDepths.length && depth === templateBraceDepths[templateBraceDepths.length - 1]) {
+          templateBraceDepths.pop();
+          quote = "`";
+        }
+      } else if (ch === ";" && depth === 0 && !templateBraceDepths.length) {
+        return true;
+      }
     }
     return false;
   };
-  if (scanChunk(firstRhs)) return stmt;
-  for (let k = startIdx + 1; k < Math.min(lines.length, startIdx + 120); k++) {
+  if (scanChunk(firstRhs)) return { stmt, closed: true };
+  for (let k = startIdx + 1; k < lines.length; k++) {
     stmt += "\n" + lines[k];
-    if (scanChunk(lines[k])) break;
+    if (scanChunk(lines[k])) return { stmt, closed: true };
   }
-  return stmt;
+  const balanced = depth === 0 && !quote && templateBraceDepths.length === 0;
+  return { stmt, closed: balanced };
 }
 
 function hashStatement(stmt) {
@@ -260,7 +283,16 @@ function auditJsSource(rel, raw) {
     // Always allow empty clearing `.innerHTML = ""` / `''` / ``
     if (innerMatch && /^(?:""|''|``)\s*(?:;|\}|$)/.test(rhs)) continue;
 
-    const stmt = readBalancedStatement(lines, idx, rhs);
+    const { stmt, closed } = readBalancedStatement(lines, idx, rhs);
+    if (!closed) {
+      found.push({
+        file: rel,
+        line: lineNo,
+        rule: "unclosed-html-statement",
+        detail: `Unbalanced/unterminated HTML statement starting at line ${lineNo}: ${line.trim().slice(0, 120)}`,
+      });
+      continue;
+    }
     const terms = innerMatch ? splitTopLevelPlus(stmt) : [];
     const safeByAst = Boolean(innerMatch) && terms.length > 0 && terms.every((t) => isSafeHtmlTerm(t));
     if (safeByAst) continue;
@@ -366,6 +398,24 @@ function validateCsp(csp) {
 
   const badInTalk = auditJsSource("src/agent-talk.js", 'panel.insertAdjacentHTML("beforeend", dynamicPayload);');
   assert.ok(badInTalk.found.some((v) => v.rule === "unsafe-html-sink"), "must flag NEW dynamic insertAdjacentHTML inside src/agent-talk.js");
+
+  // CR #637: Multi-line HTML template mutation AFTER line 120 MUST change statement hash & FAIL gate!
+  const padLines = Array.from({ length: 135 }, (_, i) => `  <div data-row="${i}">ok</div>`).join("\n");
+  const longBase = `el.innerHTML = \`\n${padLines}\n  <span>\${safeTail}</span>\n\`;`;
+  const longMutated = `el.innerHTML = \`\n${padLines}\n  <span>\${injectedAfterLine120}</span>\n\`;`;
+  const baseAudit = auditJsSource("src/agent-talk.js", longBase);
+  const mutatedAudit = auditJsSource("src/agent-talk.js", longMutated);
+  assert.ok(baseAudit.found.some((v) => v.rule === "unsafe-html-sink"), "long template must be audited");
+  assert.ok(mutatedAudit.found.some((v) => v.rule === "unsafe-html-sink"), "mutation after line 120 must fail security gate");
+  assert.notEqual(
+    baseAudit.found[0].pinKey,
+    mutatedAudit.found[0].pinKey,
+    "Changes after line 120 MUST alter full-statement SHA-256 pin (no 120-line truncation!)",
+  );
+
+  // Unterminated/unbalanced HTML statement must fail explicitly (never silently truncate)
+  const unclosedAudit = auditJsSource("src/fake.js", "el.innerHTML = `<div>unterminated");
+  assert.ok(unclosedAudit.found.some((v) => v.rule === "unclosed-html-statement"), "unterminated HTML template must fail explicitly");
 
   const badUri = auditJsSource("src/fake.js", 'el.innerHTML = "<a href=\\"javascript:alert(1)\\">x</a>";');
   assert.ok(badUri.found.some((v) => v.rule === "no-dangerous-html-uri"), "must flag javascript: URI in HTML sink");
