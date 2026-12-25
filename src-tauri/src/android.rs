@@ -53,14 +53,14 @@ fn adb_run(args: &[&str], timeout_ms: u64) -> Result<(i32, String, String), Stri
     let h1 = out.map(|mut s| {
         std::thread::spawn(move || {
             let mut b = Vec::new();
-            let _ = s.read_to_end(&mut b);
+            let _ = s.by_ref().take(16 * 1024 * 1024 + 1).read_to_end(&mut b);
             b
         })
     });
     let h2 = err.map(|mut s| {
         std::thread::spawn(move || {
             let mut b = Vec::new();
-            let _ = s.read_to_end(&mut b);
+            let _ = s.by_ref().take(16 * 1024 * 1024 + 1).read_to_end(&mut b);
             b
         })
     });
@@ -79,8 +79,14 @@ fn adb_run(args: &[&str], timeout_ms: u64) -> Result<(i32, String, String), Stri
     };
     let so = h1.and_then(|h| h.join().ok()).unwrap_or_default();
     let se = h2.and_then(|h| h.join().ok()).unwrap_or_default();
+    if so.len() > 16 * 1024 * 1024 || se.len() > 16 * 1024 * 1024 {
+        return Err("ADB 输出超过 16 MiB，请缩小范围".into());
+    }
     Ok((code, String::from_utf8_lossy(&so).to_string(), String::from_utf8_lossy(&se).to_string()))
 }
+
+pub(crate) mod files;
+use files::Action;
 
 fn device_serial(serial: &str) -> Result<&str, String> {
     let serial = serial.trim();
@@ -371,8 +377,7 @@ pub fn adb_shell(serial: String, cmd: String, timeout_ms: Option<u64>) -> Result
 /// 本机 → 设备
 #[tauri::command]
 pub fn adb_push(serial: String, local: String, remote: String) -> Result<Value, String> {
-    let mut args = sdev(&serial)?;
-    args.extend(["push".into(), local.clone(), remote.clone()]);
+    let args = files::arguments(&serial, Action::Push(&local, &remote))?;
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a, 10 * 60_000)?;
     if code != 0 {
@@ -384,8 +389,7 @@ pub fn adb_push(serial: String, local: String, remote: String) -> Result<Value, 
 /// 设备 → 本机
 #[tauri::command]
 pub fn adb_pull(serial: String, remote: String, save_to: String) -> Result<Value, String> {
-    let mut args = sdev(&serial)?;
-    args.extend(["pull".into(), remote.clone(), save_to.clone()]);
+    let args = files::arguments(&serial, Action::Pull(&remote, &save_to))?;
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a, 10 * 60_000)?;
     if code != 0 {
@@ -398,12 +402,7 @@ pub fn adb_pull(serial: String, remote: String, save_to: String) -> Result<Value
 /// 装 APK
 #[tauri::command]
 pub fn adb_install(serial: String, apk: String, reinstall: Option<bool>) -> Result<Value, String> {
-    let mut args = sdev(&serial)?;
-    args.push("install".into());
-    if reinstall.unwrap_or(false) {
-        args.push("-r".into());
-    }
-    args.push(apk.clone());
+    let args = files::arguments(&serial, Action::Install(&apk, reinstall.unwrap_or(false)))?;
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a, 5 * 60_000)?;
     let text = checked_adb("install", code, &out, &err)?;
@@ -413,8 +412,7 @@ pub fn adb_install(serial: String, apk: String, reinstall: Option<bool>) -> Resu
 /// 卸 App
 #[tauri::command]
 pub fn adb_uninstall(serial: String, pkg: String) -> Result<Value, String> {
-    let mut args = sdev(&serial)?;
-    args.extend(["uninstall".into(), pkg.clone()]);
+    let args = files::arguments(&serial, Action::Uninstall(&pkg))?;
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
     let (code, out, err) = adb_run(&a, 120_000)?;
     let text = checked_adb("uninstall", code, &out, &err)?;
@@ -427,15 +425,18 @@ pub fn adb_packages(serial: String, filter: Option<String>) -> Result<Vec<String
     let mut args = sdev(&serial)?;
     args.extend(["shell".into(), "pm list packages -3".into()]);
     let a: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    let (_, out, err) = adb_run(&a, 30_000)?;
+    let (code, out, err) = adb_run(&a, 30_000)?;
+    if code != 0 { return Err(format!("读取应用列表失败 ({code}) {}", err.trim())); }
     let f = filter.unwrap_or_default().to_lowercase();
     let mut v: Vec<String> = out
         .lines()
         .filter_map(|l| l.trim().strip_prefix("package:"))
         .map(|s| s.trim().to_string())
+        .filter(|s| files::package_name(s))
         .filter(|s| f.is_empty() || s.to_lowercase().contains(&f))
         .collect();
     v.sort();
+    v.dedup();
     if v.is_empty() && !err.trim().is_empty() {
         return Err(err.trim().to_string());
     }

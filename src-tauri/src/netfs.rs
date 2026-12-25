@@ -25,6 +25,8 @@ use tauri::{AppHandle, Emitter};
 
 use kdock_core::net::connect_tcp_from;
 
+pub(crate) mod transfer;
+
 
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -162,7 +164,61 @@ impl Entry {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReplyState {
+    Ready,
+    AwaitingFinal,
+    Broken,
+}
+
+// Strict framing: EOF is never a line terminator. A multiline response ends
+// only at the original three-digit code followed by a space and a full CRLF.
+fn ftp_reply(reader: &mut impl Read) -> Result<(u16, String), String> {
+    let mut buf = Vec::new();
+    let mut code: Option<[u8; 3]> = None;
+    loop {
+        let start = buf.len();
+        loop {
+            let mut byte = [0];
+            reader
+                .read_exact(&mut byte)
+                .map_err(|e| io_err("读取完整 FTP 应答", e))?;
+            buf.push(byte[0]);
+            if buf.len() - start > 4096 || buf.len() > 16 * 1024 {
+                return Err("FTP 应答超长".into());
+            }
+            if byte[0] == b'\n' {
+                break;
+            }
+        }
+        let line = buf[start..]
+            .strip_suffix(b"\r\n")
+            .ok_or("FTP 应答行未正确终止")?;
+        if line.contains(&b'\r') {
+            return Err("FTP 应答含无效换行".into());
+        }
+        if code.is_none() {
+            if line.len() < 4
+                || !line[..3].iter().all(u8::is_ascii_digit)
+                || !matches!(line[3], b' ' | b'-')
+            {
+                return Err("FTP 应答首行无效".into());
+            }
+            code = Some([line[0], line[1], line[2]]);
+        }
+        if let Some(expected) = code {
+            if line.starts_with(&expected) && line.get(3) == Some(&b' ') {
+                let n = u16::from(expected[0] - b'0') * 100
+                    + u16::from(expected[1] - b'0') * 10
+                    + u16::from(expected[2] - b'0');
+                return Ok((n, String::from_utf8_lossy(&buf).into_owned()));
+            }
+        }
+    }
+}
+
 struct Ftp {
+    state: ReplyState,
     ctrl: Chan,
     cfg: Arc<ClientConfig>,
     /// 连的是哪台（TLS 的 SNI / 证书校验要用域名，不能用标签里抠出来的）
@@ -189,51 +245,19 @@ fn check_ftp_line(line: &str) -> Result<(), String> {
 
 impl Ftp {
     fn read_reply(&mut self) -> Result<(u16, String), String> {
-        let mut out = String::new();
-        let mut buf = [0u8; 1];
-        let mut expected_code: Option<[u8; 3]> = None;
-        // 逐行读：FTP 应答必须读到与首行同状态码的 "NNN " 才算结束（只剥 \r\n，不剥末尾空格）
-        loop {
-            let mut raw = Vec::new();
-            loop {
-                let n = self.ctrl.read(&mut buf).map_err(|e| io_err("读应答", e))?;
-                if n == 0 {
-                    if raw.is_empty() && out.is_empty() {
-                        return Err("服务器把连接关了（没给应答）".into());
-                    }
-                    break;
-                }
-                raw.push(buf[0]);
-                if buf[0] == b'\n' || raw.len() > 4096 {
-                    break;
-                }
-            }
-            if raw.is_empty() {
-                break;
-            }
-            let line = String::from_utf8_lossy(&raw);
-            out.push_str(&line);
-            let t = line.trim_end_matches(&['\r', '\n'][..]);
-            let tb = t.as_bytes();
-            let has_code = tb.len() >= 3 && tb[0..3].iter().all(|b| b.is_ascii_digit());
-            if expected_code.is_none() && has_code {
-                expected_code = Some([tb[0], tb[1], tb[2]]);
-            }
-            if let Some(code_bytes) = expected_code {
-                let matches_code = has_code && tb[0..3] == code_bytes;
-                if matches_code && (tb.len() == 3 || tb[3] == b' ') {
-                    break;
-                }
-            }
-            if out.len() > 16 * 1024 {
-                break;
-            }
+        let previous = std::mem::replace(&mut self.state, ReplyState::Broken);
+        let reply = ftp_reply(&mut self.ctrl)?;
+        self.state = match (previous, reply.0) {
+            (ReplyState::AwaitingFinal, 226 | 250) => ReplyState::Ready,
+            (ReplyState::AwaitingFinal | ReplyState::Broken, _) | (_, 421 | 426) => ReplyState::Broken,
+            (_, 125 | 150) => ReplyState::AwaitingFinal,
+            (_, 200..=599) => ReplyState::Ready,
+            _ => ReplyState::Broken,
+        };
+        if self.state == ReplyState::Broken {
+            return Err(format!("FTP 应答不同步，请重连：{}", reply.1.trim()));
         }
-        let code: u16 = out
-            .get(0..3)
-            .and_then(|s| s.parse().ok())
-            .ok_or_else(|| format!("看不懂的应答：{}", out.trim()))?;
-        Ok((code, out))
+        Ok(reply)
     }
 
     fn send(&mut self, line: &str) -> Result<(), String> {
@@ -246,7 +270,11 @@ impl Ftp {
     }
 
     fn cmd(&mut self, line: &str) -> Result<(u16, String), String> {
-        self.send(line)?;
+        if self.state != ReplyState::Ready { return Err("FTP 控制连接不可用，请重连".into()); }
+        if let Err(e) = self.send(line) {
+            self.state = ReplyState::Broken;
+            return Err(e);
+        }
         self.read_reply()
     }
 
@@ -287,6 +315,7 @@ impl Ftp {
         let peer = tcp.peer_addr().map(|a| a.ip()).unwrap_or_else(|_| addr.ip());
         let tls = tls_config(cfg.insecure);
         let mut me = Ftp {
+            state: ReplyState::Ready,
             ctrl: if cfg.implicit {
                 Chan::Tls(Box::new(tls_wrap(&tls, tcp, host)?))
             } else {
@@ -337,11 +366,12 @@ impl Ftp {
         if let Ok(t) = me.must("FEAT", &[211]) {
             me.mlsd = t.to_uppercase().contains("MLSD");
         }
+        if me.state != ReplyState::Ready { return Err("FTP 控制连接未就绪".into()); }
         Ok(me)
     }
 
     /// 开数据连接：EPSV 优先（IPv6/防火墙友好），不行再 PASV。
-    fn data_socket(&mut self) -> Result<Chan, String> {
+    fn data_socket(&mut self, transfer_id: Option<u32>) -> Result<Chan, String> {
         let sock = match self.must("EPSV", &[229]) {
             Ok(t) => {
                 // 229 Entering Extended Passive Mode (|||6446|)
@@ -381,6 +411,7 @@ impl Ftp {
                 .map_err(|e| format!("数据连接失败（{}:{port}）: {e}", self.peer))?
             }
         };
+        if let Some(id) = transfer_id { transfer::attach(id, &sock)?; }
         sock.set_read_timeout(Some(IO_TIMEOUT)).ok();
         sock.set_write_timeout(Some(IO_TIMEOUT)).ok();
         if self.data_tls {
@@ -394,7 +425,7 @@ impl Ftp {
 
     fn list(&mut self, path: &str) -> Result<Vec<Entry>, String> {
         let path = if path.trim().is_empty() { "/" } else { path };
-        let data = self.data_socket()?;
+        let data = self.data_socket(None)?;
         let use_mlsd = self.mlsd;
         let cmd = if use_mlsd { format!("MLSD {}", path) } else { format!("LIST {}", path) };
         let (c, t) = self.cmd(&cmd)?;
@@ -414,61 +445,65 @@ impl Ftp {
         Ok(if use_mlsd { parse_mlsd(&text) } else { parse_list(&text) })
     }
 
-    fn retr(&mut self, path: &str, sink: &mut dyn Write, mut on_progress: impl FnMut(u64)) -> Result<u64, String> {
-        let mut data = self.data_socket()?;
+    fn finish_transfer(
+        &mut self,
+        id: u32,
+        bytes: u64,
+        progress: &mut impl FnMut(u64),
+    ) -> Result<u64, String> {
+        transfer::detach(id);
+        transfer::check(id)?;
+        let (code, text) = self.read_reply()?;
+        if !matches!(code, 226 | 250) {
+            return Err(format!("传输没正常结束：{}", text.trim()));
+        }
+        transfer::check(id)?;
+        if bytes % transfer::STEP != 0 {
+            progress(bytes);
+            transfer::check(id)?;
+        }
+        Ok(bytes)
+    }
+
+    fn retr(
+        &mut self,
+        id: u32,
+        path: &str,
+        sink: &mut dyn Write,
+        mut on_progress: impl FnMut(u64),
+    ) -> Result<u64, String> {
+        transfer::check(id)?;
+        let mut data = self.data_socket(Some(id))?;
+        transfer::check(id)?;
         let (c, t) = self.cmd(&format!("RETR {}", path))?;
         if c != 150 && c != 125 {
             return Err(format!("取文件失败：{}", t.trim()));
         }
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut total: u64 = 0;
-        let mut last = 0u64;
-        loop {
-            let n = data.read(&mut buf).map_err(|e| io_err("读数据", e))?;
-            if n == 0 {
-                break;
-            }
-            sink.write_all(&buf[..n]).map_err(|e| io_err("写本地文件", e))?;
-            total += n as u64;
-            if total - last >= 512 * 1024 {
-                last = total;
-                on_progress(total);
-            }
-        }
+        let total = transfer::copy_checked(&mut data, sink, &mut on_progress, || transfer::check(id))?;
         drop(data);
-        let (c2, t2) = self.read_reply()?;
-        if c2 != 226 && c2 != 250 {
-            return Err(format!("传输没正常结束：{}", t2.trim()));
-        }
-        on_progress(total);
-        Ok(total)
+        self.finish_transfer(id, total, &mut on_progress)
     }
 
-    fn stor(&mut self, path: &str, src: &[u8], mut on_progress: impl FnMut(u64)) -> Result<u64, String> {
-        let mut data = self.data_socket()?;
+    fn stor(
+        &mut self,
+        id: u32,
+        path: &str,
+        src: &mut dyn Read,
+        mut on_progress: impl FnMut(u64),
+    ) -> Result<u64, String> {
+        transfer::check(id)?;
+        let mut data = self.data_socket(Some(id))?;
+        transfer::check(id)?;
         let (c, t) = self.cmd(&format!("STOR {}", path))?;
         if c != 150 && c != 125 {
             return Err(format!("发文件失败：{}", t.trim()));
         }
-        let mut sent = 0usize;
-        while sent < src.len() {
-            let n = data.write(&src[sent..]).map_err(|e| io_err("写数据", e))?;
-            if n == 0 {
-                return Err("数据连接被对端关掉了".into());
-            }
-            sent += n;
-            if sent % (512 * 1024) < n {
-                on_progress(sent as u64);
-            }
-        }
-        data.flush().ok();
-        data.finish();                     // TLS 先发 close_notify 再关连接 = 告诉服务器"发完了"
-        let (c2, t2) = self.read_reply()?;
-        if c2 != 226 && c2 != 250 {
-            return Err(format!("传输没正常结束：{}", t2.trim()));
-        }
-        on_progress(sent as u64);
-        Ok(sent as u64)
+        let sent = transfer::copy_checked(src, &mut data, &mut on_progress, || transfer::check(id))?;
+        transfer::check(id)?;
+        data.flush().map_err(|e| io_err("刷新数据连接", e))?;
+        transfer::check(id)?;
+        data.finish();
+        self.finish_transfer(id, sent, &mut on_progress)
     }
 }
 
@@ -924,8 +959,8 @@ pub fn tftp_send_from(
 static NETFS_SEQ: AtomicU32 = AtomicU32::new(1);
 static NETFS: LazyLock<Mutex<HashMap<u32, Ftp>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
-fn progress(app: &AppHandle, id: u32, path: &str, done: u64) {
-    let _ = app.emit("netfs://progress", json!({ "id": id, "path": path, "bytes": done }));
+fn progress(app: &AppHandle, id: u32, key: Option<&str>, path: &str, done: u64) {
+    let _ = app.emit("netfs://progress", json!({ "id": id, "transferId": key, "path": path, "bytes": done }));
 }
 
 /// 打开一个网络文件会话。proto: ftp / ftps（显式）/ ftps_implicit / tftp
@@ -983,6 +1018,7 @@ pub fn netfs_open(
 #[tauri::command]
 pub fn netfs_close(id: u32) {
     let mut g = NETFS.lock().expect("netfs mutex");
+    transfer::close(id);
     if let Some(mut s) = g.remove(&id) {
         let _ = s.send("QUIT"); // 好聚好散：有些服务器不 QUIT 会留半截连接
     }
@@ -995,25 +1031,33 @@ pub fn netfs_sessions() -> Vec<Value> {
         .expect("netfs mutex")
         .iter()
         .map(|(id, s)| json!({ "id": id, "label": s.label }))
+        .chain(transfer::sessions())
         .collect()
+}
+
+fn with_idle_ftp<T>(id: u32, op: impl FnOnce(&mut Ftp) -> Result<T, String>) -> Result<T, String> {
+    let mut sessions = NETFS.lock().expect("netfs mutex");
+    let ftp = sessions.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在或正在传输"))?;
+    let result = op(ftp);
+    if ftp.state != ReplyState::Ready {
+        sessions.remove(&id);
+    }
+    result
 }
 
 #[tauri::command]
 pub async fn netfs_list(id: u32, path: String) -> Result<Vec<Value>, String> {
-    let mut g = NETFS.lock().expect("netfs mutex");
-    let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在（可能已断开）"))?;
-    Ok(s.list(&path)?.iter().map(|e| e.json()).collect())
+    with_idle_ftp(id, |s| Ok(s.list(&path)?.iter().map(|e| e.json()).collect()))
 }
 
 #[tauri::command]
 pub fn netfs_stat(id: u32, path: String) -> Result<Value, String> {
-    let mut g = NETFS.lock().expect("netfs mutex");
-    let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?;
-    // SIZE 不一定支持（很多嵌入式 FTP 没有），拿不到就算了
-    match s.cmd(&format!("SIZE {}", path)) {
-        Ok((213, t)) => Ok(json!({ "size": t.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0) })),
-        _ => Ok(json!({ "size": null })),
-    }
+    with_idle_ftp(id, |s| {
+        match s.cmd(&format!("SIZE {}", path))? {
+            (213, t) => Ok(json!({ "size": t.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok()) })),
+            _ => Ok(json!({ "size": null })),
+        }
+    })
 }
 
 struct CrcWriter<W> {
@@ -1059,6 +1103,7 @@ fn session_get(
     path: &str,
     save_to: &str,
     tftp: Option<(&str, u16, &str)>,
+    transfer_id: Option<&str>,
     mut on_progress: impl FnMut(u64),
 ) -> Result<(u64, u32), String> {
     let dest = std::path::Path::new(save_to);
@@ -1066,18 +1111,24 @@ fn session_get(
         inner: temporary_for(dest)?,
         crc: crc32fast::Hasher::new(),
     };
-    let bytes = if let Some((h, p, local)) = tftp {
+    let commit = |mut sink: CrcWriter<tempfile::NamedTempFile>, bytes| {
+        sink.flush().map_err(|e| io_err("刷新下载文件", e))?;
+        commit_file(sink.inner, dest)?;
+        Ok((bytes, sink.crc.finalize()))
+    };
+    if let Some((h, p, local)) = tftp {
         let n = tftp_recv_from(local, h, p, path.trim_start_matches('/'), &mut sink)?;
         on_progress(n);
-        n
-    } else {
-        let mut g = NETFS.lock().expect("netfs mutex");
-        let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?;
-        s.retr(path, &mut sink, &mut on_progress)?
-    };
-    sink.flush().map_err(|e| io_err("刷新下载文件", e))?;
-    commit_file(sink.inner, dest)?;
-    Ok((bytes, sink.crc.finalize()))
+        return commit(sink, n);
+    }
+    check_ftp_line(path)?;
+    transfer::transfer(id, transfer_id, |ftp| {
+        transfer::check(id)?;
+        on_progress(0);
+        let bytes = ftp.retr(id, path, &mut sink, &mut on_progress)?;
+        transfer::begin_commit(id)?;
+        commit(sink, bytes)
+    })
 }
 
 /// 把数据发到服务器（FTP STOR / TFTP WRQ）——命令层和测试都走这里
@@ -1086,17 +1137,20 @@ pub fn session_put(
     path: &str,
     data: &[u8],
     tftp: Option<(&str, u16, &str)>,
+    transfer_id: Option<&str>,
     mut on_progress: impl FnMut(u64),
 ) -> Result<u64, String> {
-    let n = if let Some((h, p, local)) = tftp {
-        tftp_send_from(local, h, p, path.trim_start_matches('/'), data)?
-    } else {
-        let mut g = NETFS.lock().expect("netfs mutex");
-        let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?;
-        s.stor(path, data, &mut on_progress)?
-    };
-    on_progress(n);
-    Ok(n)
+    if let Some((h, p, local)) = tftp {
+        let n = tftp_send_from(local, h, p, path.trim_start_matches('/'), data)?;
+        on_progress(n);
+        return Ok(n);
+    }
+    check_ftp_line(path)?;
+    transfer::transfer(id, transfer_id, |ftp| {
+        transfer::check(id)?;
+        on_progress(0);
+        ftp.stor(id, path, &mut &data[..], &mut on_progress)
+    })
 }
 
 #[tauri::command]
@@ -1108,15 +1162,21 @@ pub async fn netfs_get(
     tftp_host: Option<String>,
     tftp_port: Option<u16>,
     tftp_local: Option<String>,
+    transfer_id: Option<String>,
 ) -> Result<Value, String> {
-    let local = tftp_local.as_deref().unwrap_or("");
-    let tftp = tftp_host
-        .as_deref()
-        .map(|h| (h, tftp_port.unwrap_or(69), local));
-    let (bytes, crc32) = session_get(id, &path, &save_to, tftp, |done| {
-        progress(&app, id, &path, done)
-    })?;
-    Ok(json!({ "bytes": bytes, "path": save_to, "crc32": crc32 }))
+    tauri::async_runtime::spawn_blocking(move || {
+        let local = tftp_local.as_deref().unwrap_or("");
+        let tftp = tftp_host
+            .as_deref()
+            .map(|h| (h, tftp_port.unwrap_or(69), local));
+        let key = transfer_id.as_deref();
+        let (bytes, crc32) = session_get(id, &path, &save_to, tftp, key, |done| {
+            progress(&app, id, key, &path, done)
+        })?;
+        Ok(json!({ "bytes": bytes, "path": save_to, "crc32": crc32, "transferId": key }))
+    })
+    .await
+    .map_err(|_| "下载任务中断".to_owned())?
 }
 
 /// 把一个文件发到服务器（FTP STOR / TFTP WRQ）
@@ -1129,45 +1189,78 @@ pub async fn netfs_put(
     tftp_host: Option<String>,
     tftp_port: Option<u16>,
     tftp_local: Option<String>,
+    transfer_id: Option<String>,
 ) -> Result<Value, String> {
-    let local = tftp_local.as_deref().unwrap_or("");
-    let tftp = tftp_host.as_deref().map(|h| (h, tftp_port.unwrap_or(69), local));
-    let n = session_put(id, &path, &data, tftp, |done| progress(&app, id, &path, done))?;
-    Ok(json!({ "bytes": n, "crc32": crc32fast::hash(&data) }))
+    tauri::async_runtime::spawn_blocking(move || {
+        let local = tftp_local.as_deref().unwrap_or("");
+        let tftp = tftp_host
+            .as_deref()
+            .map(|h| (h, tftp_port.unwrap_or(69), local));
+        let key = transfer_id.as_deref();
+        let n = session_put(id, &path, &data, tftp, key, |done| {
+            progress(&app, id, key, &path, done)
+        })?;
+        Ok(json!({ "bytes": n, "crc32": crc32fast::hash(&data), "transferId": key }))
+    })
+    .await
+    .map_err(|_| "上传任务中断".to_owned())?
+}
+
+/// Stream local files directly to FTP, avoiding a full-file copy through IPC.
+#[tauri::command]
+pub async fn netfs_put_file(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: u32,
+    path: String,
+    local_path: String,
+    transfer_id: Option<String>,
+) -> Result<Value, String> {
+    if window.label() != "main" {
+        return Err("仅主窗口可上传本机文件".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        check_ftp_line(&path)?;
+        let local = std::path::Path::new(&local_path);
+        if !local.is_absolute() || !local.is_file() {
+            return Err("请选择本机文件".to_string());
+        }
+        let mut file = std::fs::File::open(local).map_err(|e| e.to_string())?;
+        let key = transfer_id.as_deref();
+        let bytes = transfer::transfer(id, key, |ftp| {
+            transfer::check(id)?;
+            progress(&app, id, key, &path, 0);
+            ftp.stor(id, &path, &mut file, |done| {
+                progress(&app, id, key, &path, done)
+            })
+        })?;
+        Ok(json!({ "bytes": bytes, "transferId": key }))
+    })
+    .await
+    .map_err(|_| "上传任务中断".to_owned())?
 }
 
 #[tauri::command]
 pub fn netfs_mkdir(id: u32, path: String) -> Result<(), String> {
     check_ftp_line(&path)?;
-    let mut g = NETFS.lock().expect("netfs mutex");
-    g.get_mut(&id)
-        .ok_or_else(|| format!("会话 {id} 不存在"))?
-        .must(&format!("MKD {path}"), &[257, 250])?;
-    Ok(())
+    with_idle_ftp(id, |s| s.must(&format!("MKD {path}"), &[257, 250]).map(drop))
 }
 
 #[tauri::command]
 pub fn netfs_delete(id: u32, path: String, is_dir: bool) -> Result<(), String> {
     check_ftp_line(&path)?;
-    let mut g = NETFS.lock().expect("netfs mutex");
-    let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?;
-    if is_dir {
-        s.must(&format!("RMD {path}"), &[250])?;
-    } else {
-        s.must(&format!("DELE {path}"), &[250])?;
-    }
-    Ok(())
+    let verb = if is_dir { "RMD" } else { "DELE" };
+    with_idle_ftp(id, |s| s.must(&format!("{verb} {path}"), &[250]).map(drop))
 }
 
 #[tauri::command]
 pub fn netfs_rename(id: u32, from: String, to: String) -> Result<(), String> {
     check_ftp_line(&from)?;
     check_ftp_line(&to)?;
-    let mut g = NETFS.lock().expect("netfs mutex");
-    let s = g.get_mut(&id).ok_or_else(|| format!("会话 {id} 不存在"))?;
-    s.must(&format!("RNFR {from}"), &[350])?;
-    s.must(&format!("RNTO {to}"), &[250])?;
-    Ok(())
+    with_idle_ftp(id, |s| {
+        s.must(&format!("RNFR {from}"), &[350])?;
+        s.must(&format!("RNTO {to}"), &[250]).map(drop)
+    })
 }
 
 /* ───────────────────────── 内置 TFTP 服务端 ───────────────────────── */
@@ -1863,7 +1956,12 @@ mod tests {
                         let (mut dc, _) = l.accept()?;
                         dc.write_all(&d)?;
                         drop(dc);
-                        s.write_all(b"226 done\r\n")?;
+                        match key.as_str() {
+                            "/silent-final" => continue,
+                            "/partial-final" => return s.write_all(b"226 truncated"),
+                            "/multi-final" => return s.write_all(b"226-start\r\n250 other\r\n"),
+                            _ => s.write_all(b"226 done\r\n")?,
+                        }
                     }
                     None => s.write_all(b"550 no such file\r\n")?,
                 }
@@ -1893,6 +1991,164 @@ mod tests {
         }
     }
 
+    fn login(srv: &FakeFtp) -> u32 {
+        let session = netfs_open(
+            "ftp".into(),
+            "127.0.0.1".into(),
+            Some(srv.port),
+            Some("u".into()),
+            Some("p".into()),
+            None,
+            None,
+        )
+        .unwrap();
+        session["id"].as_u64().unwrap() as u32
+    }
+
+    fn assert_retired(faulted: u32, other: u32) {
+        assert!(!netfs_sessions().iter().any(|s| s["id"] == faulted));
+        assert!(netfs_stat(faulted, "/fw/app.bin".into()).is_err());
+        assert_eq!(
+            netfs_stat(other, "/fw/app.bin".into()).unwrap()["size"],
+            4096
+        );
+        netfs_close(other);
+    }
+
+    #[test]
+    fn ftp_upload_source_error_retires_only_its_control_session() {
+        struct FailedRead;
+        impl Read for FailedRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("source failed"))
+            }
+        }
+        let srv = fake_ftp();
+        let (id, other) = (login(&srv), login(&srv));
+        let err = transfer::transfer(id, None, |ftp| {
+            ftp.stor(id, "/fw/partial", &mut FailedRead, |_| {})
+        })
+        .unwrap_err();
+        assert!(err.contains("source failed"));
+        assert_retired(id, other);
+    }
+
+    #[test]
+    fn ftp_download_write_error_retires_only_its_control_session() {
+        let srv = fake_ftp();
+        let (id, other) = (login(&srv), login(&srv));
+        let mut full: &mut [u8] = &mut [];
+        let err = transfer::transfer(id, None, |ftp| {
+            ftp.retr(id, "/fw/app.bin", &mut full, |_| {})
+        })
+        .unwrap_err();
+        assert!(err.contains("写入"));
+        assert_retired(id, other);
+    }
+
+    fn failed_download(key: &str) {
+        let srv = fake_ftp();
+        srv.files
+            .lock()
+            .unwrap()
+            .insert(key.to_owned(), vec![1, 2, 3]);
+        let (id, other) = (login(&srv), login(&srv));
+        if key == "/silent-final" {
+            with_idle_ftp(id, |ftp| {
+                let Chan::Plain(ctrl) = &ftp.ctrl else {
+                    panic!("plain test connection")
+                };
+                ctrl.set_read_timeout(Some(Duration::from_millis(500)))
+                    .unwrap();
+                Ok(())
+            })
+            .unwrap();
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.bin");
+        std::fs::write(&path, b"old").unwrap();
+        let error = session_get(id, key, path.to_str().unwrap(), None, None, |_| {}).unwrap_err();
+        assert!(error.contains("应答"), "{error}");
+        assert_eq!(std::fs::read(path).unwrap(), b"old");
+        assert_eq!(dir.path().read_dir().unwrap().count(), 1);
+        assert_retired(id, other);
+    }
+
+    #[test]
+    fn ftp_final_reply_timeout_does_not_publish_download() {
+        failed_download("/silent-final");
+    }
+
+    #[test]
+    fn ftp_partial_226_eof_does_not_publish_download() {
+        failed_download("/partial-final");
+    }
+
+    #[test]
+    fn ftp_unterminated_multiline_226_does_not_publish_download() {
+        failed_download("/multi-final");
+    }
+
+    #[test]
+    fn ftp_reply_requires_bounded_complete_matching_terminator() {
+        let mut full = &b"226-start\r\n250 elsewhere\r\n226 ok\r\n"[..];
+        assert_eq!(ftp_reply(&mut full).unwrap().0, 226);
+        for invalid in [
+            "226".to_string(),
+            "226 OK\r".to_string(),
+            "226-\r\n250 OK\r\n".to_string(),
+            format!("226 {}\r\n", "x".repeat(4096)),
+            format!("226-start\r\n{}226 OK\r\n", "x\r\n".repeat(6000)),
+        ] {
+            assert!(ftp_reply(&mut invalid.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn cancelled_ftp_get_preserves_destination_and_retires_only_its_session() {
+        let srv = fake_ftp();
+        let session = netfs_open("ftp".into(), "127.0.0.1".into(), Some(srv.port),
+            Some("u".into()), Some("p".into()), None, None).unwrap();
+        let id = session["id"].as_u64().unwrap() as u32;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("previous.bin");
+        std::fs::write(&path, b"previous").unwrap();
+        let mut cancelled = false;
+        let result = session_get(id, "/fw/app.bin", path.to_str().unwrap(), None, Some("get-2"), |done| {
+            if done > 0 {
+                assert!(!transfer::netfs_cancel(id, Some("get-1".into())));
+                assert!(!transfer::netfs_cancel(id, None));
+                cancelled = transfer::netfs_cancel(id, Some("get-2".into()));
+                assert!(!transfer::netfs_cancel(id, Some("get-2".into())));
+            }
+        });
+        assert!(cancelled);
+        assert!(result.unwrap_err().contains("取消"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous");
+        assert_eq!(tmp.path().read_dir().unwrap().count(), 1);
+        assert!(!netfs_sessions().iter().any(|item|item["id"] == id));
+    }
+
+    #[test]
+    fn ftp_upload_cancel_at_first_chunk_is_scoped_and_releases_sockets() {
+        let srv = fake_ftp();
+        let session = netfs_open("ftp".into(), "127.0.0.1".into(), Some(srv.port),
+            Some("u".into()), Some("p".into()), None, None).unwrap();
+        let id = session["id"].as_u64().unwrap() as u32;
+        let mut chunks = Vec::new();
+        let result = session_put(id, "/fw/cancel.bin", &vec![7; 1024 * 1024], None,
+            Some("up"), |done| {
+                chunks.push(done);
+                if done == 512 * 1024 {
+                    assert!(!transfer::netfs_cancel(id, Some("other".into())));
+                    assert!(transfer::netfs_cancel(id, Some("up".into())));
+                }
+            });
+        assert!(result.unwrap_err().contains("取消"));
+        assert_eq!(chunks, [0, 512 * 1024]);
+        assert!(!transfer::netfs_cancel(id, Some("up".into())));
+    }
+
     /// 真的跟一个"服务器"跑一遍：登录 → 列目录 → 取文件 → 发文件
     #[test]
     fn ftp_client_round_trips_against_a_real_socket() {
@@ -1914,7 +2170,7 @@ mod tests {
         // 取文件（走 RETR + 临时文件改名）
         let tmp = std::env::temp_dir().join(format!("kdock_ftp_get_{}.bin", std::process::id()));
         let tmp_s = tmp.to_string_lossy().to_string();
-        let (n, crc) = session_get(id, "/fw/app.bin", &tmp_s, None, |_| {}).expect("取文件");
+        let (n, crc) = session_get(id, "/fw/app.bin", &tmp_s, None, None, |_| {}).expect("取文件");
         assert_eq!(crc, crc32fast::hash(&[7u8; 4096]));
         assert_eq!(n, 4096);
         assert_eq!(std::fs::read(&tmp).unwrap(), vec![7u8; 4096]);
@@ -1922,7 +2178,7 @@ mod tests {
 
         // 发文件（走 STOR）
         let payload = b"hello ftp".to_vec();
-        let sent = session_put(id, "/fw/new.txt", &payload, None, |_| {}).expect("发文件");
+        let sent = session_put(id, "/fw/new.txt", &payload, None, None, |_| {}).expect("发文件");
         assert_eq!(sent, payload.len() as u64);
         assert_eq!(srv.files.lock().unwrap().get("/fw/new.txt").cloned().unwrap(), payload);
 
