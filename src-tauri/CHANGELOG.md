@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.91 -->
+## v0.3.91
+
+### 修复
+
+- fix(visualize): treat ep_mm=0/[0,0]/none as no exposed pad for non-EP packages (live-LLM E2E)
+
+### Dependencies
+
+- Update kdock-core to 0.3.91.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.90 -->
 ## v0.3.90
 
