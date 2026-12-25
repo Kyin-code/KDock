@@ -534,6 +534,10 @@ try {
 
     // Seed visible #sq-log .nox line and visible error #usb-cap-state before measuring
     await gotoTab("seq");
+    await page.waitForSelector('#sq-logbox [data-dock-tab="logs"]');
+    if (await page.locator("#sq-log").isHidden()) {
+      await page.click('#sq-logbox [data-dock-tab="logs"]');
+    }
     await page.evaluate(() => {
       const log = document.getElementById("sq-log");
       if (log && !log.querySelector(".nox")) {

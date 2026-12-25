@@ -344,7 +344,7 @@ html[data-fs="1"] .capbar { display: none; }
 .adbtabs { flex: 0 0 auto; display: flex; gap: 4px; padding: 3px; border-radius: 10px; background: var(--surface-3); width: fit-content; max-width: 100%; }
 .adbtab {
   flex: 0 1 auto; min-width: 96px; padding: 0 18px; height: 32px; border: 0; border-radius: 8px; background: transparent;
-  color: hsl(var(--muted-foreground)); font: inherit; font-size: 12.5px; cursor: pointer;
+  color: color-mix(in srgb, hsl(var(--foreground)) 82%, hsl(var(--muted-foreground))); font: inherit; font-size: 12.5px; cursor: pointer;
 }
 .adbtab:hover { color: hsl(var(--foreground)); }
 .adbtab.active { background: hsl(var(--primary)); color: hsl(var(--primary-foreground)); font-weight: 600; }
@@ -4043,11 +4043,11 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .cardtitle .btn.small { margin-left: 6px; height: 25px; font-size: 11.5px; padding: 0 9px; border-radius: 7px; }
 /* Talk is a top-level peer entry next to Agent (equal height, padding, font & icon scale). */
 .navitem.talk-nav { margin-block: 0; }
-html:is([data-tab="talk"], [data-tab="link"], [data-tab="upgrade"]) .split {
+html:is([data-tab="talk"], [data-tab="link"], [data-tab="upgrade"], [data-tab="adb"], [data-tab="env"]) .split {
   grid-template-columns: var(--nav-track) 0px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
 }
-html:is([data-tab="talk"], [data-tab="link"], [data-tab="upgrade"]) :is(.split > .params, #gutter-r, #tb-params, #xfer-params-grip) { display: none; }
+html:is([data-tab="talk"], [data-tab="link"], [data-tab="upgrade"], [data-tab="adb"], [data-tab="env"]) :is(.split > .params, #gutter-r, #tb-params, #xfer-params-grip) { display: none; }
 html[data-tab="upgrade"] #upg-bottom-dock { display: flex; }
 html:not([data-tab="upgrade"]) #upg-bottom-dock { display: none !important; }
 .navsub .sess.more { color: hsl(var(--muted-foreground)); font-style: italic; }
@@ -10447,6 +10447,75 @@ pre.code-lines.code-wrap span.code-line > code { white-space: pre-wrap; overflow
 }
 
 /* Glass-scene readability boost for new surfaces */
-:root[data-scene]:not([data-scene="off"]) :is(.fl-nav-strip, .fl-preview-drawer, .term-ghost-bar, .code-block, .code-workspace, .ocr-drop, .ocr-result > textarea, .va-dialog) {
+:root[data-scene]:not([data-scene="off"]) :is(.fl-nav-strip, .fl-preview-drawer, .term-ghost-bar, .code-block, .code-workspace, .ocr-drop, .ocr-result > textarea, .va-dialog, .wb-dock) {
   backdrop-filter: blur(10px);
+}
+
+/* Unified collapsible bottom tool-window dock (ADB / Env / Seq) */
+.wb-dock {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--surface-line);
+  border-radius: 10px;
+  background: var(--surface-1);
+  overflow: hidden;
+  min-width: 0;
+}
+.wb-dock-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  min-height: 30px;
+  background: var(--surface-2);
+  border-bottom: 1px solid transparent;
+  flex-wrap: wrap;
+}
+.wb-dock[data-open="1"] .wb-dock-bar {
+  border-bottom-color: var(--surface-line-soft);
+}
+.wb-dock-tab {
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: color-mix(in srgb, hsl(var(--foreground)) 82%, hsl(var(--muted-foreground)));
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  padding: 3px 10px;
+  min-height: 24px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.wb-dock-tab:hover {
+  color: hsl(var(--foreground));
+  background: hsl(var(--primary) / 0.08);
+}
+.wb-dock-tab.active {
+  background: color-mix(in srgb, hsl(var(--primary)) 15%, var(--surface-1));
+  border-color: hsl(var(--primary) / 0.4);
+  color: color-mix(in srgb, hsl(var(--primary)) 45%, hsl(var(--foreground)));
+  font-weight: 650;
+}
+.wb-dock-toggle {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.wb-dock-toggle:hover {
+  background: hsl(var(--foreground) / 0.08);
+  color: hsl(var(--foreground));
+}
+.wb-dock-body {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.wb-dock-body[hidden] {
+  display: none !important;
 }

@@ -1,0 +1,143 @@
+/* REQ-16: Sequence/Workflow Orchestration 3-tab collapsible bottom dock & compact 2-col node inspector */
+
+.seq-topbar {
+  gap: 6px;
+  min-height: 32px;
+}
+
+#sq-logbox.seq-dock-host {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.seq-dock-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  height: 210px;
+  max-height: 240px;
+  min-height: 150px;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.seq-dock-pane[data-seq-pane="logs"] .seq-dock-inner {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  gap: 6px;
+}
+
+.seq-dock-pane[data-seq-pane="logs"] .logbar {
+  margin-top: 0;
+  flex: 0 0 auto;
+}
+
+.seq-dock-pane[data-seq-pane="logs"] .seqlog {
+  flex: 1 1 0;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+}
+
+.seq-dock-conns-grid {
+  display: grid;
+  grid-template-columns: minmax(220px, 0.9fr) minmax(280px, 1.3fr);
+  gap: 12px;
+  min-height: 0;
+  flex: 1 1 0;
+  overflow-y: auto;
+}
+
+.seq-dock-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.seq-dock-col .cardtitle {
+  margin-top: 0;
+}
+
+.seq-conn-inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.seq-conn-inline .field {
+  margin: 0;
+  flex: 0 1 auto;
+  min-width: 110px;
+}
+
+.seq-dock-plans {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  justify-content: flex-start;
+  overflow-y: auto;
+}
+
+.seq-plans-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: hsl(var(--muted-foreground));
+}
+
+/* Compact Right Sidebar: Selected Node Inspector ONLY */
+.parampane[data-param="seq"] .sq-node-badge {
+  font-family: var(--mono, Consolas, monospace);
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid hsl(var(--primary) / 0.42);
+  background: color-mix(in srgb, hsl(var(--primary)) 12%, var(--surface-1));
+  color: color-mix(in srgb, hsl(var(--primary)) 40%, hsl(var(--foreground)));
+  white-space: nowrap;
+}
+
+.nodecfg .sq-row2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.nodecfg .sq-row2 .field {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.nodecfg .sq-row2 input {
+  min-width: 0;
+  width: 100%;
+}
+
+.nodecfg .sq-empty-state {
+  padding: 12px 10px;
+  border-radius: 9px;
+  border: 1px dashed var(--surface-line);
+  background: var(--surface-2);
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+@container app (max-width: 860px) {
+  .seq-dock-conns-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -7,6 +7,7 @@ import "./agent-talk-access.css";
 export function sortTalkLeases(leases, members = []) {
   const nameOf = (lock) => {
     if (lock?.otherRoom) return "\uffff";
+    if (lock?.ownerName) return String(lock.ownerName);
     const found = members.find((m) => m.id === lock?.owner);
     return String(found?.name || lock?.owner || "");
   };
@@ -21,10 +22,72 @@ export function sortTalkLeases(leases, members = []) {
   });
 }
 
+/**
+ * Compute live remaining TTL seconds for a timed write lease.
+ * Always clamped >= 0 (never negative); returns null for reserved or untimed leases (T3).
+ */
+export function computeLeaseRemainingSeconds(lease, receivedAtMs, nowMs = Date.now()) {
+  if (!lease || lease.reserved) return null;
+  if (lease.remainingSeconds == null || !Number.isFinite(Number(lease.remainingSeconds))) return null;
+  const base = Math.max(0, Number(lease.remainingSeconds));
+  const elapsedSec = Math.max(0, (Number(nowMs) - Number(receivedAtMs || nowMs)) / 1000);
+  return Math.max(0, Math.ceil(base - elapsedSec));
+}
+
+export function formatLeaseRemaining(lease, receivedAtMs, nowMs = Date.now(), t = (zh) => zh) {
+  if (lease?.reserved) return t("任务预留", "Reserved");
+  const sec = computeLeaseRemainingSeconds(lease, receivedAtMs, nowMs);
+  if (sec == null) return t("临时占用", "Temporary");
+  if (sec <= 0) return t("剩余 0s", "0s left");
+  if (sec >= 60) {
+    const m = Math.floor(sec / 60);
+    const s = String(sec % 60).padStart(2, "0");
+    return t(`剩余 ${m}m ${s}s`, `${m}m ${s}s left`);
+  }
+  return t(`剩余 ${sec}s`, `${sec}s left`);
+}
+
+/**
+ * Monotonic revision guard for write-lock snapshots (T3):
+ * Prevents an older/stale poll snapshot from resurrecting a lock that was already released.
+ */
+export function createLeaseSnapshotGuard() {
+  let currentRoomId = null;
+  let latestRevision = -1;
+  let leases = [];
+  let receivedAtMs = Date.now();
+
+  return {
+    accept(roomId, revision, nextLeases, nowMs = Date.now(), { force = false } = {}) {
+      const rid = roomId == null ? "" : String(roomId);
+      if (force || rid !== currentRoomId) {
+        currentRoomId = rid;
+        latestRevision = -1;
+      }
+      const hasRev = revision != null && Number.isFinite(Number(revision));
+      const revNum = hasRev ? Number(revision) : null;
+      if (!force && revNum != null && latestRevision >= 0 && revNum < latestRevision) {
+        return { accepted: false, leases: leases.slice(), receivedAtMs, revision: latestRevision };
+      }
+      if (revNum != null) latestRevision = revNum;
+      leases = Array.isArray(nextLeases) ? nextLeases.slice() : [];
+      receivedAtMs = Number(nowMs) || Date.now();
+      return { accepted: true, leases: leases.slice(), receivedAtMs, revision: latestRevision };
+    },
+    snapshot: () => ({
+      roomId: currentRoomId,
+      revision: latestRevision,
+      leases: leases.slice(),
+      receivedAtMs,
+    }),
+  };
+}
+
 // Room-level controls stay mounted while polling so an open native select
 // is not torn down when another agent starts or finishes a wait.
 export function mountCoordination({$,t,node,act,confirm,getState}){
   let signature, lockSignature;
+  let liveLockTtlRefs = [];
   const scopes=[
     ["focused",t("按需接收","On demand")],
     ["review",t("CR · 只读审查","CR · Read only")],
@@ -160,12 +223,16 @@ export function mountCoordination({$,t,node,act,confirm,getState}){
     sync();
     const sortedLeases = sortTalkLeases(leases, members);
     const lockEmpty = $("locks-empty");
+    const receivedAt = getState()?.__leasesReceivedAt || Date.now();
+    const nowMs = Date.now();
     const nextLockSig = JSON.stringify(sortedLeases.map((l) => [
-      l.path, l.owner ?? null, !!l.reserved, !!l.otherRoom,
-      l.otherRoom ? "" : (members.find((m) => m.id === l.owner)?.name || ""),
+      l.path, l.owner ?? null, l.ownerName || "", !!l.reserved, !!l.otherRoom,
+      l.remainingSeconds ?? null,
+      l.otherRoom ? "" : (l.ownerName || members.find((m) => m.id === l.owner)?.name || ""),
     ]));
     if (nextLockSig !== lockSignature) {
       lockSignature = nextLockSig;
+      liveLockTtlRefs = [];
       $("locks").hidden = !sortedLeases.length;
       if (lockEmpty) lockEmpty.hidden = sortedLeases.length > 0;
       $("lock-title").textContent = t("写入占用", "Write locks") + " · " + sortedLeases.length;
@@ -173,14 +240,31 @@ export function mountCoordination({$,t,node,act,confirm,getState}){
         const row = node("div", "talk-lock-row", "");
         const name = lock.otherRoom
           ? t("同项目其他房间", "Another room in this project")
-          : (members.find((m) => m.id === lock.owner)?.name || ("#" + lock.owner));
-        row.append(
-          node("code", "", lock.path),
-          node("small", "", name + " · " + (lock.reserved ? t("任务预留", "Reserved") : t("临时占用", "Temporary"))),
-        );
+          : (lock.ownerName || members.find((m) => m.id === lock.owner)?.name || ("#" + lock.owner));
+        const meta = node("small", "", name + " · ");
+        const ttlSpan = node("span", "talk-lock-ttl", formatLeaseRemaining(lock, receivedAt, nowMs, t));
+        const remSec = computeLeaseRemainingSeconds(lock, receivedAt, nowMs);
+        if (remSec != null) {
+          ttlSpan.dataset.remaining = String(remSec);
+          liveLockTtlRefs.push({ el: ttlSpan, lock });
+        }
+        meta.append(ttlSpan);
+        row.append(node("code", "", lock.path), meta);
         return row;
       }));
     }
   }
-  return {update};
+  function tickCountdowns() {
+    if (!liveLockTtlRefs.length) return;
+    const receivedAt = getState()?.__leasesReceivedAt || Date.now();
+    const nowMs = Date.now();
+    for (const ref of liveLockTtlRefs) {
+      if (!ref.el.isConnected) continue;
+      const remSec = computeLeaseRemainingSeconds(ref.lock, receivedAt, nowMs);
+      const nextText = formatLeaseRemaining(ref.lock, receivedAt, nowMs, t);
+      if (ref.el.textContent !== nextText) ref.el.textContent = nextText;
+      if (remSec != null) ref.el.dataset.remaining = String(remSec);
+    }
+  }
+  return {update, tickCountdowns};
 }

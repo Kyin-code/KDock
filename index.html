@@ -1156,31 +1156,79 @@
           <div id="net-trace" class="usbtrace grow" hidden></div>
         </div>
 
-        <!-- 环境配置：驱动 / 工具链 一键检测与安装 -->
+        <!-- 环境配置：无右侧常驻栏，顶部双视图切换 + 独立流式分类芯片 + 底部终端输出停靠栏（REQ-10） -->
         <div class="workpane envpane" data-work="env" hidden>
-          <div class="trow envpane-head">
-            <span class="lb env-opt-badge" data-en="Optional · ~500 MB">按需可选 · 约 500 MB</span>
-            <span class="lb" data-en="Firmware runtime analyzer: Python 3.13 + angr bundled with KDock; no system Python, uv or Graphviz required">固件运行结构分析器：随 KDock 分发的 Python 3.13 + angr；不需要系统 Python / uv / Graphviz</span>
-            <span class="grow"></span>
-              <span id="env-rt-state" class="rtbadge off" data-en="Checking…">检测中…</span>
-            <button id="env-rt-prepare" class="btn small primary" data-en="Prepare / update analyzer">准备 / 更新分析器</button>
-            <button id="env-rt-open" class="btn small" title="打开分析器所在目录">定位</button>
+          <div class="env-topstrip">
+            <div class="env-tabs" role="tablist" aria-label="环境配置视图">
+              <button type="button" class="env-tab active" role="tab" aria-selected="true" data-env-tab="components">组件管理</button>
+              <button type="button" class="env-tab" role="tab" aria-selected="false" data-env-tab="analyzer">分析器与检查</button>
+            </div>
+            <div class="env-top-meta">
+              <span class="lb env-opt-badge" data-en="Optional · ~500 MB">按需可选 · 约 500 MB</span>
+              <span id="env-sum" class="lb"></span>
+              <button id="env-scan" class="btn small primary" title="重新检测驱动与工具链并刷新列表">刷新同步</button>
+            </div>
           </div>
-          <div class="trow envtoolbar">
-            <span class="lb">环境配置</span>
-            <span id="env-sum" class="lb"></span>
+
+          <div id="env-first-banner" class="env-first-banner" hidden>
+            <span id="env-banner-text" class="lb" data-help-topic="help-env-first"><span class="help-label">首次运行检查：检测到缺失必需项</span></span>
             <span class="grow"></span>
-            <input id="env-search" class="dirinput envsearch" type="search" autocomplete="off" placeholder="搜索组件、驱动、功能…" />
-            <label class="chk" title="扫描 PATH、注册表、pnputil 驱动列表及常见目录"><input type="checkbox" id="env-only-missing" /> 只看缺失</label>
-            <button id="env-scan" class="btn small primary" title="重新检测驱动与工具链并刷新列表">刷新同步</button>
+            <button id="env-fix-required" class="btn small primary" data-en="Install required">安装必需项</button>
+            <button id="env-banner-close" type="button" class="env-banner-close" title="关闭此提示" aria-label="关闭首次运行提示">×</button>
           </div>
-          <div class="trow envfilters">
-            <span class="lb">类别</span>
-            <div class="seg" id="env-kinds"></div>
-            <span class="grow"></span>
-            <span id="env-hint-line" class="lb"></span>
+
+          <section id="env-view-components" class="env-view-pane" data-env-pane="components">
+            <div class="trow envtoolbar">
+              <input id="env-search" class="dirinput envsearch" type="search" autocomplete="off" placeholder="搜索组件、驱动、功能…" />
+              <label class="chk" title="扫描 PATH、注册表、pnputil 驱动列表及常见目录"><input type="checkbox" id="env-only-missing" /> 只看缺失</label>
+              <span class="grow"></span>
+              <span id="env-hint-line" class="lb"></span>
+            </div>
+            <div class="trow envfilters">
+              <span class="lb">类别</span>
+              <div class="env-chips" id="env-kinds" role="radiogroup" aria-label="组件类别"></div>
+            </div>
+            <div id="env-grid" class="envgrid grow"></div>
+          </section>
+
+          <section id="env-view-analyzer" class="env-view-pane" data-env-pane="analyzer" hidden>
+            <div class="env-analyzer-grid">
+              <section class="env-card-box">
+                <div class="cardtitle">
+                  <span data-en="Firmware runtime analyzer">固件运行结构分析器</span>
+                  <span class="grow"></span>
+                  <span id="env-rt-state" class="rtbadge off" data-en="Checking…">检测中…</span>
+                </div>
+                <p class="hint" data-en="Python 3.13 + angr bundled with KDock; no system Python, uv or Graphviz required.">随 KDock 分发的 Python 3.13 + angr；不需要系统 Python / uv / Graphviz。</p>
+                <div class="btnrow">
+                  <button id="env-rt-prepare" class="btn small primary" data-en="Prepare / update analyzer">准备 / 更新分析器</button>
+                  <button id="env-rt-open" class="btn small" title="打开分析器所在目录">定位</button>
+                </div>
+              </section>
+
+              <section class="env-card-box">
+                <div class="cardtitle"><span>首次运行检查</span></div>
+                <div id="env-first" class="aginfo dcinfo"></div>
+                <p class="hint" data-en="Required items are core connection drivers (such as CH340). Missing items trigger a startup notice.">必需项为基础连接驱动（如 CH340 串口驱动），缺失时会在启动后提示。</p>
+              </section>
+
+              <section class="env-card-box">
+                <div class="cardtitle" data-help-topic="help-env-location"><span class="help-label">安装位置与内置驱动</span></div>
+                <div class="field"><label for="env-dir2">目录</label>
+                  <div class="inline">
+                    <input id="env-dir2" placeholder="例如 F:\ENV" />
+                    <button id="env-dir-pick2" class="btn icon" title="选目录">…</button>
+                  </div>
+                </div>
+                <p class="hint" data-en="Portable tools (archives and Git repositories) extract here; winget packages install to their system defaults. Leave blank for the default environment directory.">便携工具（压缩包与 Git 仓库）解压至此目录；winget 组件安装至系统默认路径。留空则自动使用默认环境目录。</p>
+                <p class="hint">小驱动可放入 <code id="env-bundled-path">drivers\&lt;组件id&gt;\</code>（支持 exe / msi / inf），安装时优先使用本地包。</p>
+              </section>
+            </div>
+          </section>
+
+          <div id="env-bottom-dock">
+            <span data-help-topic="help-env-progress" hidden><span class="help-label" data-en="Install progress">安装进度</span></span>
           </div>
-          <div id="env-grid" class="envgrid grow"></div>
         </div>
 
         <!-- Agent：对话 + 工具调用 -->
@@ -1862,15 +1910,69 @@
               <div class="seqhint lb" title="每个「步骤」绑一个连接（主连接#N / 中控连接 / 临时串口 / 临时 TCP·UDP / 本机命令），发完可勾「等待数据」；拖底部圆点连线，滚轮缩放，Delete 删除选中项">每个「步骤」绑一个连接（主连接#N / 中控连接 / 临时串口 / 临时 TCP·UDP / 本机命令），发完可勾「等待数据」；拖底部圆点连线，滚轮缩放，Delete 删除选中项</div>
             </div>
           </div>
-          <div class="vsplit" id="sq-log-grip" title="拖动调整日志高度"></div>
-          <div class="framebox logbox" id="sq-logbox">
-            <div class="trow logbar">
-              <span class="lb">运行日志</span>
-              <span id="sq-progress" title="已执行步数 / 最大步数" hidden></span>
-              <span class="grow"></span>
-              <button id="sq-clear-log" class="btn small">清空日志</button>
+          <!-- REQ-16: 3-Tab 可折叠底部停靠栏（运行日志 / 连接与限制 / 编排文件），收起时自动扩大画布高度 -->
+          <div id="sq-logbox" class="seq-dock-host"></div>
+          <div id="sq-dock-parking" hidden>
+            <div id="sq-pane-logs" class="seq-dock-inner">
+              <div class="trow logbar">
+                <span class="lb">运行日志</span>
+                <span id="sq-progress" title="已执行步数 / 最大步数" hidden></span>
+                <span class="grow"></span>
+                <button id="sq-clear-log" class="btn small">清空日志</button>
+              </div>
+              <div id="sq-log" class="seqlog scrollable lognum"></div>
             </div>
-            <div id="sq-log" class="seqlog scrollable lognum"></div>
+
+            <div id="sq-pane-conns" class="seq-dock-conns-grid">
+              <section class="seq-dock-col">
+                <div class="cardtitle" data-help-topic="help-seq-branch"><span class="help-label">运行限制</span></div>
+                <div class="seq-limit">
+                  <label class="ts-switch">
+                    <input id="sq-limit-enabled" type="checkbox" role="switch" checked />
+                    <span class="ts-switch-track"></span><span id="sq-limit-label">最大步数</span>
+                  </label>
+                  <input id="sq-max-steps" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
+                    aria-labelledby="sq-limit-label" aria-describedby="sq-limit-hint sq-limit-error" />
+                  <span id="sq-unlimited" hidden>不限步数</span>
+                </div>
+                <p class="hint" id="sq-limit-hint">每执行一个节点计一步，所有分支合计。</p>
+                <p class="hint" id="sq-limit-error" role="alert" hidden>最大步数必须是有效的正整数</p>
+              </section>
+              <section class="seq-dock-col">
+                <div class="cardtitle" data-help-topic="help-seq-links"><span class="help-label">中控连接</span></div>
+                <div class="seq-conn-inline">
+                  <div class="field">
+                    <label for="sq-mode">方式</label>
+                    <select id="sq-mode">
+                      <option value="serial">串口</option>
+                      <option value="tcp_client">TCP Client</option>
+                    </select>
+                  </div>
+                  <div class="seq-conn-inline" data-sqm="serial">
+                    <div class="field"><label for="sq-ports">串口</label><select id="sq-ports"></select></div>
+                    <div class="field"><label for="sq-baud">波特率</label><select id="sq-baud"></select></div>
+                  </div>
+                  <div class="seq-conn-inline" data-sqm="tcp_client" hidden>
+                    <div class="field"><label for="sq-host">目标 IP</label><input id="sq-host" value="192.168.1.100" /></div>
+                    <div class="field"><label for="sq-port">端口</label><input id="sq-port" type="number" value="6666" /></div>
+                  </div>
+                  <button id="sq-add-conn" class="btn small primary">添加连接</button>
+                </div>
+                <div id="sq-conns" class="connlist"></div>
+              </section>
+            </div>
+
+            <div id="sq-pane-plans" class="seq-dock-plans">
+              <div class="cardtitle" data-help-topic="help-seq-file"><span class="help-label">编排文件</span></div>
+              <div class="seq-plans-summary">
+                <span id="sq-plans-meta">当前画布已自动保存在本机</span>
+              </div>
+              <div class="btnrow">
+                <button id="sq-load" class="btn small">导入 JSON</button>
+                <button id="sq-save" class="btn small">导出 JSON</button>
+                <button id="sq-clear" class="btn small danger">清空画布</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -2051,13 +2153,24 @@
           <div id="cap-fs-hint" class="fshint" hidden>全屏中 · 按 F11 或 Esc 退出</div>
         </div>
 
-        <!-- 安卓 ADB：连接 / 投屏 / 详细功能 / 日志 四个子页面 -->
+        <!-- 安卓 ADB：连接 / 投屏 / 详细功能（Device Explorer + APK）/ 日志 + 底部可折叠停靠栏 -->
         <div class="workpane adbpane" data-work="adb" hidden>
-          <div class="adbtabs" role="tablist" aria-label="安卓 ADB 页面">
-            <button class="adbtab active" data-adbp="connect">连接</button>
-            <button class="adbtab" data-adbp="mirror">投屏</button>
-            <button class="adbtab" data-adbp="tools">详细功能</button>
-            <button class="adbtab" data-adbp="logs">日志</button>
+          <div class="adb-topstrip">
+            <div class="adbtabs" role="tablist" aria-label="安卓 ADB 页面">
+              <button class="adbtab active" role="tab" aria-selected="true" data-adbp="connect">连接</button>
+              <button class="adbtab" role="tab" aria-selected="false" data-adbp="mirror">投屏</button>
+              <button class="adbtab" role="tab" aria-selected="false" data-adbp="tools">详细功能</button>
+              <button class="adbtab" role="tab" aria-selected="false" data-adbp="logs">日志</button>
+            </div>
+            <div class="adb-status-pill" id="adb-status-pill">
+              <span id="adb-dot" class="dot"></span>
+              <select id="adb-dev" class="adb-top-dev" aria-label="选择设备" title="切换当前调试设备"></select>
+              <span class="adb-status-meta">
+                <b id="adb-state">未检测</b>
+                <small id="adb-side-summary">先连接设备</small>
+              </span>
+              <small id="adb-hint" class="hint"></small>
+            </div>
           </div>
 
           <div class="adbpagestack">
@@ -2068,11 +2181,11 @@
                     <span class="grow"></span>
                     <button id="adb-refresh" class="btn small" title="重新枚举 USB 与已连接的无线设备">刷新设备</button>
                   </div>
-                  <div class="field">
-                    <label for="adb-dev">选择设备</label>
-                    <select id="adb-dev"></select>
+                  <div class="adb-preset-strip">
+                    <button class="btn tiny" type="button" data-adb-preset="usb" title="刷新 USB 调试设备">USB 调试</button>
+                    <button class="btn tiny" type="button" data-adb-preset="wireless" title="扫描、配对并自动连接无线设备">无线调试</button>
                   </div>
-                  <p class="hint">USB 调试需要先在手机上允许本机；无线连接成功后也会出现在这里。</p>
+                  <p class="hint">可在顶部设备下拉框随时切换 USB 或无线调试设备；USB 调试需先在手机上允许本机。</p>
                 </section>
 
                 <section class="adbsection">
@@ -2145,6 +2258,8 @@
                     </select>
                   </div>
                   <label class="chk"><input type="checkbox" id="adb-ctl" checked /> 反向控制</label>
+                  <button class="btn tiny" type="button" data-adb-preset="smooth" title="低分辨率、较高帧率">流畅投屏</button>
+                  <button class="btn tiny" type="button" data-adb-preset="sharp" title="原始尺寸、较低帧率">清晰投屏</button>
                 </div>
               </details>
               <details class="adv">
@@ -2153,56 +2268,62 @@
               </details>
             </section>
 
-            <section class="adbpage adbtoolspage adbpagedscroll" data-adbpage="tools" hidden>
-              <div class="adbtoolgrid">
-                <section class="adbsection">
-                  <div class="cardtitle" data-help-topic="help-adb-transfer"><span class="help-label">传文件</span></div>
-                  <div class="field">
-                    <label>本机 → 设备</label>
-                    <div class="inline">
-                      <input id="adb-push-file" type="file" hidden />
-                      <button id="adb-pick" class="btn file">选择本机文件</button>
-                    </div>
+            <section class="adbpage adbtoolspage" data-adbpage="tools" hidden>
+              <div class="adb-tools-wrap">
+                <div class="adb-tools-bar">
+                  <div class="adb-subtabs" role="tablist" aria-label="设备文件与应用">
+                    <button type="button" class="adb-subtab active" role="tab" aria-selected="true" data-adb-subtab="files" data-help-topic="help-adb-transfer"><span class="help-label">设备文件</span></button>
+                    <button type="button" class="adb-subtab" role="tab" aria-selected="false" data-adb-subtab="apps" data-help-topic="help-adb-apk"><span class="help-label">已安装应用</span></button>
                   </div>
-                  <div class="field"><label for="adb-push-to">设备路径</label><input id="adb-push-to" placeholder="/sdcard/Download/x.bin" /></div>
-                  <div class="btnrow"><button id="adb-push" class="btn primary">推送</button></div>
-                  <div class="field"><label for="adb-pull-from">设备上的路径</label><input id="adb-pull-from" placeholder="/sdcard/Download/x.bin" /></div>
-                  <div class="btnrow">
-                    <button id="adb-pull" class="btn">取回本机</button>
-                    <button id="adb-shot-save" class="btn">截图存盘</button>
-                  </div>
-                </section>
+                  <button id="adb-push" type="button" class="btn small primary" title="上传本机文件到当前目录 (Push)">上传文件</button>
+                  <button id="adb-pull" type="button" class="btn small" title="拉取选中的设备文件到本机 (Pull)">拉取选中</button>
+                  <button id="adb-exp-mkdir" type="button" class="btn small">新建文件夹</button>
+                  <span class="grow"></span>
+                  <label class="chk" title="安装 APK 时允许覆盖已有应用"><input type="checkbox" id="adb-apk-r" checked /> 覆盖安装</label>
+                  <button id="adb-apk-go" type="button" class="btn small">安装 APK</button>
+                  <button id="adb-shot-save" type="button" class="btn small">截图存盘</button>
+                  <button id="adb-exp-refresh" type="button" class="btn small">刷新</button>
+                </div>
 
-                <section class="adbsection">
-                  <div class="cardtitle" data-help-topic="help-adb-apk"><span class="help-label">APK</span></div>
-                  <div class="field">
-                    <label>安装包</label>
-                    <div class="inline">
-                      <input id="adb-apk-file" type="file" hidden />
-                      <button id="adb-apk-pick" class="btn file">选择 APK</button>
+                <div id="adb-explorer-pane" class="adb-exp-shell">
+                  <div class="adb-exp-nav">
+                    <button id="adb-exp-up" type="button" class="btn tiny" title="返回上级目录">↑</button>
+                    <div id="adb-exp-crumbs" class="adb-exp-crumbs" aria-label="设备路径面包屑"></div>
+                    <div class="adb-exp-roots">
+                      <button type="button" class="btn tiny" data-adb-root="/sdcard">/sdcard</button>
+                      <button type="button" class="btn tiny" data-adb-root="/sdcard/Download">Download</button>
+                      <button type="button" class="btn tiny" data-adb-root="/data/local/tmp">/data/local/tmp</button>
                     </div>
+                    <input id="adb-exp-path" class="adb-exp-path-input" aria-label="设备目录路径" placeholder="/sdcard" />
                   </div>
-                  <div class="trow">
-                    <label class="chk"><input type="checkbox" id="adb-apk-r" checked /> 覆盖安装</label>
+                  <div class="adb-exp-head" aria-hidden="true">
+                    <span>名称（右键操作）</span>
+                    <span>类型</span>
+                    <span>大小</span>
+                    <span>修改时间</span>
+                  </div>
+                  <div id="adb-exp-list" class="adb-exp-list" role="treegrid" aria-label="设备文件树"></div>
+                  <div class="adb-exp-status">
+                    <span id="adb-exp-status-text">未连接设备</span>
                     <span class="grow"></span>
-                    <button id="adb-apk-go" class="btn small primary">安装</button>
+                    <span>右键文件/目录支持上传、拉取、新建、删除与复制路径</span>
                   </div>
-                  <div class="field"><label for="adb-pkg">卸载包名</label>
-                    <div class="inline"><input id="adb-pkg" placeholder="com.example.app" /><button id="adb-pkg-list" class="btn small">列表</button></div>
-                  </div>
-                  <div class="btnrow"><button id="adb-pkg-rm" class="btn small">卸载</button></div>
-                </section>
-              </div>
+                </div>
 
-              <section class="adbsection">
-                <div class="cardtitle" data-help-topic="help-adb-commands"><span class="help-label">常用命令</span></div>
-                <div class="chips" id="adb-quick"></div>
-              </section>
+                <div id="adb-apk-pane" class="adb-exp-shell" hidden>
+                  <div class="adb-apk-toolbar">
+                    <input id="adb-pkg" placeholder="过滤或输入包名（如 com.example.app），右键列表可卸载" />
+                    <button id="adb-pkg-list" type="button" class="btn small primary">刷新包列表</button>
+                    <button id="adb-pkg-rm" type="button" class="btn small danger">卸载选中</button>
+                  </div>
+                  <div id="adb-pkg-rows" class="adb-pkg-list" role="list" aria-label="第三方已安装应用"></div>
+                </div>
+              </div>
             </section>
 
             <section class="adbpage adblogpage" data-adbpage="logs" hidden>
               <div class="trow">
-                <span class="lb">shell</span>
+                <span class="lb" data-help-topic="help-adb-commands"><span class="help-label">shell</span></span>
                 <input id="adb-cmd" class="grow" placeholder="getprop ro.product.model / ls -l /sdcard / dumpsys battery …" />
                 <button id="adb-run" class="btn small primary">执行</button>
                 <button id="adb-clear" class="btn small">清空</button>
@@ -2210,6 +2331,7 @@
               <pre id="adb-log" class="dbgout adblog"></pre>
             </section>
           </div>
+          <div id="adb-bottom-dock"></div>
         </div>
 
         <!-- 内嵌调试：GDB（MI）+ GDB Server -->
@@ -2523,31 +2645,7 @@
           <div id="usb-list" class="usblist grow"></div>
         </div>
 
-        <!-- 环境配置参数 -->
-        <div class="parampane" data-param="env" hidden>
-          <div class="cardtitle" data-help-topic="help-env-first"><span class="help-label">首次运行检查</span></div>
-          <div id="env-first" class="aginfo dcinfo"></div>
-          <div class="btnrow">
-            <button id="env-fix-required" class="btn primary" data-en="Install required">安装必需项</button>
-          </div>
-          <p class="hint" data-en="Required items are core connection drivers (such as CH340). Missing items trigger a startup notice.">必需项为基础连接驱动（如 CH340 串口驱动），缺失时会在启动后提示。</p>
-
-          <details class="adv">
-            <summary data-help-topic="help-env-location"><span class="help-label">安装位置与内置驱动</span></summary>
-            <div class="field"><label for="env-dir2">目录</label>
-              <div class="inline">
-                <input id="env-dir2" placeholder="例如 F:\ENV" />
-                <button id="env-dir-pick2" class="btn icon" title="选目录">…</button>
-              </div>
-            </div>
-            <p class="hint" data-en="Portable tools (archives and Git repositories) extract here; winget packages install to their system defaults. Leave blank for the default environment directory.">便携工具（压缩包与 Git 仓库）解压至此目录；winget 组件安装至系统默认路径。留空则自动使用默认环境目录。</p>
-            <p class="hint">小驱动可放入 <code id="env-bundled-path">drivers\&lt;组件id&gt;\</code>（支持 exe / msi / inf），安装时优先使用本地包。</p>
-          </details>
-
-          <div class="cardtitle" data-help-topic="help-env-progress"><span class="help-label">安装进度</span><span class="grow"></span><span id="env-prog-name" class="lb"></span></div>
-          <div class="envbar"><div id="env-bar"></div></div>
-          <pre id="env-log" class="envlog"></pre>
-        </div>
+        <!-- 环境配置已移除常驻右侧栏（REQ-10），首次检查/路径/输出已收敛至主视图与底部终端停靠栏 -->
 
         <!-- 传输连接参数停泊区（由 Xshell 风格浮动连接小窗按需挂载，不再常驻右侧边栏；快捷发送已移除） -->
         <div id="xfer-conn-parking" hidden>
@@ -2959,48 +3057,14 @@
           <div class="field"><label>数据源</label><span id="ch-src" class="lb">等待数据…</span></div>
         </div>
 
-        <!-- 中控参数 -->
+        <!-- 中控参数（REQ-16 收敛为紧凑选中节点检查器；运行限制/连接/文件均已移入底部 3-Tab 停靠栏） -->
         <div class="parampane" data-param="seq" hidden>
-          <div class="cardtitle" data-help-topic="help-seq-branch"><span class="help-label">运行限制</span></div>
-          <div class="seq-limit">
-            <label class="ts-switch">
-              <input id="sq-limit-enabled" type="checkbox" role="switch" checked />
-              <span class="ts-switch-track"></span><span id="sq-limit-label">最大步数</span>
-            </label>
-            <input id="sq-max-steps" type="text" inputmode="numeric" autocomplete="off" spellcheck="false"
-              aria-labelledby="sq-limit-label" aria-describedby="sq-limit-hint sq-limit-error" />
-            <span id="sq-unlimited" hidden>不限步数</span>
+          <div class="cardtitle" data-help-topic="help-seq-node">
+            <span class="help-label">选中节点</span>
+            <span class="grow"></span>
+            <span id="sq-node-badge" class="sq-node-badge" hidden></span>
           </div>
-          <p class="hint" id="sq-limit-hint">每执行一个节点计一步，所有分支合计。</p>
-          <p class="hint" id="sq-limit-error" role="alert" hidden>最大步数必须是有效的正整数</p>
-          <div class="cardtitle" data-help-topic="help-seq-links"><span class="help-label">中控连接</span></div>
-          <div class="field">
-            <label for="sq-mode">方式</label>
-            <select id="sq-mode">
-              <option value="serial">串口</option>
-              <option value="tcp_client">TCP Client</option>
-            </select>
-          </div>
-          <div data-sqm="serial">
-            <div class="field"><label for="sq-ports">串口</label><select id="sq-ports"></select></div>
-            <div class="field"><label for="sq-baud">波特率</label><select id="sq-baud"></select></div>
-          </div>
-          <div data-sqm="tcp_client" hidden>
-            <div class="field"><label for="sq-host">目标 IP</label><input id="sq-host" value="192.168.1.100" /></div>
-            <div class="field"><label for="sq-port">端口</label><input id="sq-port" type="number" value="6666" /></div>
-          </div>
-          <div class="btnrow"><button id="sq-add-conn" class="btn primary">添加连接</button></div>
-          <div id="sq-conns" class="connlist"></div>
-          <div class="cardtitle" data-help-topic="help-seq-node"><span class="help-label">选中节点</span></div>
-          <div id="sq-node-cfg" class="nodecfg"><p class="hint">在中间点一下节点，这里改它的参数。</p></div>
-          <div class="cardtitle" data-help-topic="help-seq-file"><span class="help-label">编排文件</span></div>
-          <div class="btnrow">
-            <button id="sq-load" class="btn small">导入 JSON</button>
-            <button id="sq-save" class="btn small">导出 JSON</button>
-          </div>
-          <div class="btnrow">
-            <button id="sq-clear" class="btn small">清空画布</button>
-          </div>
+          <div id="sq-node-cfg" class="nodecfg"><div class="sq-empty-state">未选中节点：在画布点选一个节点或连线，这里改参数。</div></div>
         </div>
 
         <!-- 运行结构参数 -->
@@ -3412,34 +3476,7 @@
           <p class="hint">全屏：点上面的【⛶ 全屏】或按 F11；退出按 Esc 或 F11。VNC 全屏后鼠标键盘直接作用到被控端（「允许控制键鼠」打开时）。</p>
         </div>
 
-        <!-- 安卓 ADB 右栏：只留状态、预设与子页面入口 -->
-        <div class="parampane adbside" data-param="adb" hidden>
-          <div class="adbside-status">
-            <span id="adb-dot" class="dot"></span>
-            <div>
-              <b id="adb-state">未检测</b>
-              <small id="adb-side-summary">先连接设备</small>
-            </div>
-          </div>
-
-          <div class="cardtitle">预设</div>
-          <div class="adbpresets">
-            <button class="adbentry" data-adb-preset="usb">
-              <b>USB 调试</b><small>打开连接页并刷新设备</small>
-            </button>
-            <button class="adbentry" data-adb-preset="wireless">
-              <b>无线调试</b><small>扫描、配对并自动连接</small>
-            </button>
-            <button class="adbentry" data-adb-preset="smooth">
-              <b>流畅投屏</b><small>低分辨率、较高帧率</small>
-            </button>
-            <button class="adbentry" data-adb-preset="sharp">
-              <b>清晰投屏</b><small>原始尺寸、较低帧率</small>
-            </button>
-          </div>
-
-          <p class="hint" id="adb-hint">参数在各子页面内调整，右栏保留状态与常用预设。</p>
-        </div>
+        <!-- 安卓 ADB 已移除常驻右侧栏（REQ-13），状态与预设已收敛至主区顶部 -->
 
         <!-- 逻辑分析仪参数 -->
         <div class="parampane" data-param="logic" hidden>
