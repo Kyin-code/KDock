@@ -186,7 +186,7 @@ mod tests {
     }
 
     #[test]
-    fn history_rejects_urls_credentials_and_unexpected_fields() {
+    fn history_rejects_urls_and_credentials_in_host_or_alias() {
         for bad in [
             "vnc://host",
             "user:pass@host",
@@ -200,9 +200,39 @@ mod tests {
         let mut item = target("host");
         item.alias = "password=not-stored".into();
         assert!(item.normalize().is_err());
-        let mut dto = serde_json::to_value(target("host")).unwrap();
-        dto["password"] = serde_json::json!("not-stored");
-        assert!(serde_json::from_value::<Target>(dto).is_err());
+    }
+
+    #[test]
+    fn history_persists_only_endpoint_metadata_and_rejects_secrets_and_recordings() {
+        use serde_json::{json, Value};
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("recent.json");
+        history(&path, Change::Save(target("HOST"), 12)).unwrap();
+        let stored: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            stored,
+            json!([{
+                "target":{"host":"host","port":5900,"mode":"vnc","alias":"测试机"},
+                "lastUsed":12
+            }])
+        );
+        for key in [
+            "password",
+            "privateKey",
+            "token",
+            "secret",
+            "url",
+            "frame",
+            "recording",
+            "recordPath",
+        ] {
+            let mut dto = stored[0]["target"].clone();
+            dto[key] = json!("not-stored");
+            assert!(serde_json::from_value::<Target>(dto).is_err(), "{key}");
+            let mut row = stored[0].clone();
+            row[key] = json!("not-stored");
+            assert!(serde_json::from_value::<Entry>(row).is_err(), "{key}");
+        }
     }
 
     #[test]

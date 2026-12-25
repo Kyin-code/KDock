@@ -238,6 +238,38 @@ mod tests {
     }
 
     #[test]
+    fn remote_file_commands_validate_paths_and_keep_shell_syntax_literal() {
+        fn actions(path: &str) -> [Action<'_>; 4] {
+            [
+                Action::List(path),
+                Action::Mkdir(path),
+                Action::Delete(path, false),
+                Action::Delete(path, true),
+            ]
+        }
+        for path in [
+            "", "-flag", "relative", r"C:\temp", "/a/../b", "//root", "/a/./b", "/x\nz", "/x\0z",
+            "/a\\b",
+        ] {
+            for action in actions(path) {
+                assert!(arguments("usb:1", action).is_err(), "{path:?}");
+            }
+        }
+        assert!(arguments("usb:1", Action::List("/")).is_ok());
+        for action in actions("/").into_iter().skip(1) {
+            assert!(arguments("usb:1", action).is_err());
+        }
+        // Only the quoted operand may change, including for a literal single quote.
+        let name = "/sdcard/a'; $(echo x) & *";
+        for (plain, special) in actions("/sdcard/a").into_iter().zip(actions(name)) {
+            let mut expected = arguments("usb:1", plain).unwrap();
+            let operand = expected.iter_mut().find(|s| *s == "'/sdcard/a'").unwrap();
+            *operand = r"'/sdcard/a'\''; $(echo x) & *'".into();
+            assert_eq!(arguments("usb:1", special).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn file_actions_scope_serial_and_quote_remote_operands() {
         let args = arguments("usb:1", Action::Mkdir("/sdcard/it's $ok")).unwrap();
         assert_eq!(
@@ -251,9 +283,6 @@ mod tests {
                 "'/sdcard/it'\\''s $ok'"
             ]
         );
-        for bad in ["", "/", "/a/../b", "//root", "/a/./b", "/x\nz", "relative"] {
-            assert!(arguments("usb:1", Action::Delete(bad, true)).is_err());
-        }
         assert!(arguments("", Action::List("/")).is_err());
         assert!(arguments("d", Action::Uninstall("-k")).is_err());
         assert!(arguments("d", Action::Uninstall("app.id;other")).is_err());
