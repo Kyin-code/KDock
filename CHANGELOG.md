@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.92 -->
+## v0.3.92
+
+### 修复
+
+- fix(frontend): merge Track F3 (composer transparent tri-level chrome, 640x480 Talk strip, updated smoke assertions)
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.91 -->
 ## v0.3.91
 
