@@ -1234,6 +1234,7 @@ function renderWave() {
     JSON.stringify(LA.dec),
   ].join("~");
   if (LA.renderKey !== key) {
+    showDecodeHover(null);
     if (waveCanvas.width !== bw || waveCanvas.height !== bh) {
       waveCanvas.width = bw;
       waveCanvas.height = bh;
@@ -1998,6 +1999,41 @@ export function shouldApplyDecodeClick(drag, releaseX, releaseY) {
   return isPointInsideDecodeHit(releaseX, releaseY, drag.hit);
 }
 
+// offsetX/Y, scrollTop and client dimensions all use logical stage pixels.
+// Use the opposite corner of the visible area, including vertically scrolled tracks.
+export function placeDecodeReadout(x, y, viewport, bubble) {
+  const { clientWidth: width, clientHeight: height, scrollTop } = viewport;
+  const left = x < width / 2 ? width - bubble.offsetWidth - 6 : 6;
+  const top = y < scrollTop + height / 2 ? height - bubble.offsetHeight - 6 : 6;
+  return { left: Math.max(6, left), top: scrollTop + Math.max(6, top) };
+}
+
+function showDecodeHover(hit, x, y) {
+  if (!hit && !LA.hoverDec) return;
+  LA.hoverDec = hit || null;
+  const text = hit
+    ? `${DECODERS[hit.kind] ? T(DECODERS[hit.kind].name) : hit.kind}: ${hit.it.text}`
+    : (LA.msgText || "");
+  const status = $id("la-msg");
+  if (status && status.textContent !== text) {
+    status.textContent = text;
+    status.title = text;
+  }
+  if (!hit) {
+    const bubble = $id("la-decode-hover");
+    if (bubble) bubble.hidden = true;
+    return;
+  }
+  const wrap = $id("la-wrap");
+  const bubble = ensureHtmlLayer("la-decode-hover", "la-decode-hover");
+  if (!bubble || !wrap) return;
+  if (bubble.textContent !== text) bubble.textContent = text;
+  bubble.hidden = false;
+  const pos = placeDecodeReadout(x, y, wrap, bubble);
+  bubble.style.left = pos.left + "px";
+  bubble.style.top = pos.top + "px";
+}
+
 function bindInteract() {
   const c = cv();
   if (!c || c.__bound) return;
@@ -2015,6 +2051,10 @@ function bindInteract() {
       syncing = false;
     }, { passive: true });
     wrap.addEventListener("scroll", () => {
+      if (LA.hoverDec) {
+        showDecodeHover(null);
+        renderOverlayCanvas();
+      }
       if (syncing) return;
       syncing = true;
       labels.scrollTop = wrap.scrollTop;
@@ -2059,20 +2099,10 @@ function bindInteract() {
     LA.hoverX = e.offsetX;
     LA.hover = x2t(e.offsetX);
     const hit = LA.decHits.find((h) => isPointInsideDecodeHit(e.offsetX, e.offsetY, h));
-    LA.hoverDec = hit || null;
+    showDecodeHover(hit, e.offsetX, e.offsetY);
     const onLine = !!cursorAt(e.offsetX, W) || markerAt(e.offsetX, W) >= 0;
     const nextCursor = hit ? "pointer" : onLine ? "ew-resize" : "crosshair";
     if (c.style.cursor !== nextCursor) c.style.cursor = nextCursor;
-    const msgEl = $id("la-msg");
-    if (msgEl) {
-      const nextMsg = hit
-        ? `${DECODERS[hit.kind] ? T(DECODERS[hit.kind].name) : hit.kind}: ${hit.it.text}`
-        : (LA.msgText || "");
-      if (msgEl.textContent !== nextMsg) {
-        msgEl.textContent = nextMsg;
-        msgEl.title = nextMsg;
-      }
-    }
     if (LA.drag && LA.drag.kind === "cur") {
       if (Math.abs(e.offsetX - LA.drag.x) > 1) LA.drag.moved = true;
       LA.cur[LA.drag.key] = Math.max(0, Math.min(LA.n / LA.rate, x2t(e.offsetX)));
@@ -2135,9 +2165,8 @@ function bindInteract() {
   c.addEventListener("pointercancel", cancelDrag);
   c.addEventListener("lostpointercapture", cancelDrag);
   c.addEventListener("pointerleave", () => {
-    LA.hover = null; LA.hoverX = null; LA.hoverDec = null;
-    const mEl = $id("la-msg");
-    if (mEl) { mEl.textContent = LA.msgText || ""; mEl.title = LA.msgText || ""; }
+    LA.hover = null; LA.hoverX = null;
+    showDecodeHover(null);
     renderOverlayCanvas(); updateHoverDom();
   });
   c.addEventListener("dblclick", () => { fitView(); renderAll(); });
@@ -2645,7 +2674,7 @@ function mountLogicDock() {
   };
   layoutSelect.onchange = () => {
     LA.decodeLayout = layoutSelect.value === "nearby" ? "nearby" : "separate";
-    LA.hoverDec = null;
+    showDecodeHover(null);
     try { localStorage.setItem("kdock_la_decode_layout", LA.decodeLayout); } catch {}
     renderViewport();
   };

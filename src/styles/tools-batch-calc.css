@@ -931,7 +931,9 @@
   max-height:46%; color: var(--tool-muted);
 }
 .workpane[data-work="calc"] .calcview {
-  flex: 0 1 32%;
+  /* Reserve room for the keypad and return surplus height to results.
+     A user-set flex-basis on the splitter still takes precedence. */
+  flex: 0 1 clamp(32%, 100% - 496px, 70%);
   min-height: 64px;
 }
 .workpane[data-work="calc"] .calcops {
@@ -947,12 +949,12 @@
   gap: 8px;
 }
 .workpane[data-work="calc"] .calcexprctl .calcexprin {
-  height: clamp(1.95rem, 4.6cqh, 3.1rem);
+  height: min(46px, clamp(1.95rem, 4.6cqh, 3.1rem));
   font-size: clamp(0.95rem, 2.2cqh, 1.55rem);
   padding: 0 0.7rem;
 }
 .workpane[data-work="calc"] .calcexprctl #calc-go {
-  height: clamp(1.95rem, 4.6cqh, 3.1rem);
+  height: min(46px, clamp(1.95rem, 4.6cqh, 3.1rem));
   min-width: clamp(3.2rem, 6vw, 5.2rem);
   font-size: clamp(1.05rem, 2.5cqh, 1.8rem);
   padding: 0 0.85rem;
@@ -973,7 +975,8 @@
   padding: 6px 7px;
 }
 .workpane[data-work="calc"] .calcpadcard > .calcgrid {
-  grid-auto-rows: minmax(12px, 1fr);
+  grid-auto-rows: minmax(12px, 46px);
+  align-content: space-evenly;
   gap: 2.5px;
 }
 .workpane[data-work="calc"] .calcprog {
@@ -988,6 +991,9 @@
   gap: 5px;
   margin: 2px 0 0;
 }
+.workpane[data-work="calc"] .bitgrid { justify-content: space-evenly; }
+.workpane[data-work="calc"] .bitrow2 { max-height: 94px; }
+.workpane[data-work="calc"] .bitgrp { max-height: 54px; }
 .workpane[data-work="calc"] .bitboard .bit {
   min-height: 18px;
   font-size: clamp(10.5px, 1.6cqh, 18px);

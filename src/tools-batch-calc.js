@@ -3230,12 +3230,29 @@ function calcRenderRadix(v) {
   if (r2) { r2.innerHTML = ""; rows.forEach((r) => r2.appendChild(r)); }
 }
 
-/** 32 位控制板：**按半字节分组**（一个半字节 = 一个十六进制位），8 个半字节分两行、MSB 在左，
- *  读法就是 0xDEAD / 0xBEEF 那样两行四个十六进制位；每一组上面标这一组的十六进制值 + 序号，
- *  底下标位号。点一下就能翻那一位（组内 4 个位 MSB 在左）。 */
-/** 位板按可用高度自动折叠：4 行（32 位）放不下时只留 2 行（低 16 位），高 16 位用小字标在上面。
+function calcSplitAvailable(view) {
+  const parent = view.parentElement;
+  const style = getComputedStyle(parent);
+  return parent.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+}
+
+function calcSplitPercent(view) {
+  if (view.style.flexBasis) return parseFloat(view.style.flexBasis);
+  if (!view.offsetHeight || !view.parentElement) return 32;
+  const available = calcSplitAvailable(view);
+  return available > 0 ? Math.max(18, Math.min(70, Math.round(1000 * view.offsetHeight / available) / 10)) : 32;
+}
+
+// Null means all 32 bits are visible. Zero is still a valid folded high word.
+export function calcFoldedHighWord(availableHeight, narrow, value) {
+  return narrow || availableHeight < 168 ? "0x" + u32hex(value).slice(2, 6) : null;
+}
+
+/** 位板按宽度和可用高度自动折叠：4 行（32 位）放不下时只留 2 行（低 16 位），高 16 位用小字标在上面。
  *  REQ-18：键盘卡与位板卡在 1920x1032 / 1296x869 / 窄窗 / 最小窗下等高铺满、无失衡空白与裁切溢出。 */
 function calcFitBits() {
+  const view = $id("calc-view");
+  if (view && !view.style.flexBasis) $id("calc-split")?.setAttribute("aria-valuenow", String(calcSplitPercent(view)));
   const pane = document.querySelector('.workpane[data-work="calc"]');
   const ops = pane && pane.querySelector(".calcops");
   const body = pane && pane.querySelector(".calcbody");
@@ -3260,16 +3277,14 @@ function calcFitBits() {
   if (!box || !card) return;
   const others = [...card.children].filter((c) => c !== box).reduce((a, c) => a + c.offsetHeight, 0);
   const avail = card.clientHeight - others - 16;
-  const fold = avail < 168;
+  const narrow = getComputedStyle(box).getPropertyValue("--calc-narrow").trim() === "1";
+  const highWord = calcFoldedHighWord(avail, narrow, calcValue);
+  const fold = highWord !== null;
   if (box.classList.contains("fold16") !== fold) box.classList.toggle("fold16", fold);
   const tag = $id("calc-fold-tag");
   if (tag) {
-    if (fold) {
-      const hi = u32(calcValue) >>> 16;
-      tag.textContent = T("已折叠高 16 位") + " 0x" + hi.toString(16).toUpperCase().padStart(4, "0");
-    } else {
-      tag.textContent = T("32 位全显示");
-    }
+    const summary = fold ? T("已折叠高 16 位") + " " + highWord : T("32 位全显示");
+    if (tag.textContent !== summary) tag.textContent = summary;
   }
 }
 
@@ -4876,7 +4891,7 @@ export function initCalc() {
   // ☆ 标记这个数据：右侧历史高亮 + 写进本机（没标记的不写盘）
   const markBtn = $id("calc-mark");                 // 老位置（已搬进键盘），有就还绑
   if (markBtn) markBtn.onclick = () => { $id("calc-pad-hint").textContent = calcMarkCurrent(); };
-  // 上下比例（默认 1/3，拖动改、双击复位）
+  // 上下比例默认自适应，支持拖动、键盘调整和双击复位。
   (function bindCalcSplit() {
     const view = $id("calc-view"), grip = $id("calc-split");
     if (!view || !grip) return;
@@ -4885,6 +4900,7 @@ export function initCalc() {
     grip.setAttribute("role", "separator");
     grip.setAttribute("aria-orientation", "horizontal");
     grip.setAttribute("aria-controls", "calc-view");
+    grip.title = uiText("拖动调整上下比例，双击恢复自适应", "Drag to resize, double-click to restore automatic sizing");
     grip.setAttribute("aria-valuemin", "18");
     grip.setAttribute("aria-valuemax", "70");
     const resize = value => {
@@ -4893,10 +4909,10 @@ export function initCalc() {
       grip.setAttribute("aria-valuenow", String(pct));
     };
     if (saved >= 18 && saved <= 70) resize(saved);
-    else grip.setAttribute("aria-valuenow", "33.3");
+    else grip.setAttribute("aria-valuenow", String(calcSplitPercent(view)));
     grip.addEventListener("keydown", e => {
       if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-      const now = parseFloat(view.style.flexBasis) || 33.3;
+      const now = calcSplitPercent(view);
       const step = e.shiftKey ? 10 : 2;
       const target = { ArrowUp: now - step, ArrowDown: now + step, Home: 18, End: 70 }[e.key];
       if (!Number.isFinite(target)) return;
@@ -4907,9 +4923,7 @@ export function initCalc() {
     let drag = null;
     grip.addEventListener("pointerdown", e => {
       if (drag || e.button !== 0 || e.isPrimary === false) return;
-      const parent = view.parentElement;
-      const style = getComputedStyle(parent);
-      const available = parent.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+      const available = calcSplitAvailable(view);
       if (available <= 0) return;
       // Track the pointer delta from the actual display height. This keeps
       // the original grab point inside the gutter, including margins and gaps.
@@ -4933,7 +4947,7 @@ export function initCalc() {
     grip.addEventListener("pointercancel", done);
     grip.addEventListener("dblclick", () => {
       view.style.flexBasis = "";
-      grip.setAttribute("aria-valuenow", "33.3");
+      grip.setAttribute("aria-valuenow", String(calcSplitPercent(view)));
       localStorage.removeItem(CALC_SPLIT_KEY);
     });
   })();

@@ -6588,15 +6588,11 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
   .params .parampane[data-param="flash"]:where(:not(.expanded)) input { max-width: 8rem; }
 }
 
-/* ============ 窄窗：计算器 ============
-   小窗口里只留"基本计算器 + 进制/标记 + 位板前 8 位"：
-   · 收起整行位板运算键，保持数字键对齐。
-   · 32 位板缩成 8 位（只留最低那个字节，位号 7..0 看得更清）。
-   宽窗口一个字都不动。 */
+/* calcFitBits combines this width signal and the available height. Only
+   .fold16 hides rows, so the summary always agrees with the bit board. */
 @container app (max-width: 980px) {
-  /* Hide only the complete bit operations row. Preserve the seven-column keypad. */
-  #calc-pad .bit { display:none; }
-  #calc-bits .bitrow2:nth-child(-n+2) { display: none; }   /* 32 位板 → 16 位（收掉高两个字节，留低两行） */
+  #calc-pad .bit { display: none; }
+  #calc-bits { --calc-narrow: 1; }
 }
 
 /* ============ 窄窗第四轮：shell 面板（传输/升级共用）+ 文件管理 + 命令表 + 计算器 ============ */

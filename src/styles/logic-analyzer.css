@@ -237,6 +237,28 @@
   white-space: nowrap;
   flex-shrink: 1;
 }
+.workpane[data-work="logic"] .lacurbar > #la-msg:not(:empty) {
+  flex: 1 1 auto;
+  min-width: min(18rem, 42%);
+  max-width: 42rem;
+}
+.la-decode-hover {
+  position: absolute;
+  z-index: 5;
+  pointer-events: none;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: calc(100% - 12px);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 5px 9px;
+  border: 1px solid hsl(var(--primary) / .65);
+  border-radius: 6px;
+  background: hsl(var(--background));
+  color: hsl(var(--foreground));
+  box-shadow: var(--shadow-2);
+  font: 600 12px/1.45 "Cascadia Mono", Consolas, var(--font-ui), monospace;
+}
 .workpane[data-work="logic"] .lamarks {
   flex-wrap: nowrap;
   min-height: 22px;

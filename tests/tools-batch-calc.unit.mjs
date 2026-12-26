@@ -25,11 +25,12 @@ test("invalid video inputs and derived timing never yield a supported interface"
   }
 });
 import { batchSearch, nextBatchHit } from "../src/search-modes.js";
-import { batchDiagnostics, formatBatchJson, formatBatchStatus, calcEval, createBatchLinkMonitor, dcParse, formatToolJson, jsonErrorLocation, wordView, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
+import { batchDiagnostics, formatBatchJson, formatBatchStatus, calcEval, calcFoldedHighWord, createBatchLinkMonitor, dcParse, formatToolJson, jsonErrorLocation, wordView, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
 import {
   computeLogicCanvasMetrics,
   computeDecodeTracks,
   placeDecodeLabel,
+  placeDecodeReadout,
   logicMinSpan,
   logicTotalDuration,
   sampleColumnEnvelope,
@@ -363,6 +364,13 @@ test("calculator and JSON events mark old values, recover and update history lan
   });
   const view = get("calc-view");
   view.parentElement = { clientHeight: 514 };
+  view.offsetHeight = 300;
+  grip.handlers.dblclick();
+  assert.equal(grip.attrs["aria-valuenow"], "60");
+  grip.handlers.keydown({ key: "ArrowUp", preventDefault() {} });
+  assert.equal(view.style.flexBasis, "58%", "keyboard starts at the actual automatic split");
+  view.offsetHeight = 150;
+  grip.handlers.dblclick();
   view.getBoundingClientRect = () => ({ height: 150 });
   grip.handlers.pointerdown({ button: 0, pointerId: 3, clientY: 157, preventDefault() {} });
   grip.handlers.pointermove({ pointerId: 3, clientY: 157 });
@@ -699,4 +707,26 @@ test("dense I2C, clipped labels and DS18B20 callouts never share space", () => {
   assert.equal(external.kind, "callout");
   assert.equal(placeDecodeLabel(60, 200, 220, 400, external.x + external.width, 106), null);
   assert.equal(placeDecodeLabel(380, 400, 500, 400, -Infinity, 27), null);
+});
+
+test("calculator folding follows narrow layout or low height and always reports the high word", () => {
+  assert.equal(calcFoldedHighWord(168, false, 0x12345678), null);
+  assert.equal(calcFoldedHighWord(167, false, 0x12345678), "0x1234");
+  assert.equal(calcFoldedHighWord(380, true, 0xabcd0000n), "0xABCD");
+  assert.equal(calcFoldedHighWord(100, true, 0x1234), "0x0000");
+  assert.equal(calcFoldedHighWord(200, true, -1), "0xFFFF");
+});
+
+test("decoder hover stays inside the scrolled viewport and away from the pointer", () => {
+  for (const scrollTop of [0, 210.5]) {
+    const viewport = { clientWidth: 320, clientHeight: 120, scrollTop };
+    const bubble = { offsetWidth: 290, offsetHeight: 48 };
+    for (const x of [1, 150, 319]) for (const dy of [1, 59, 60, 119]) {
+      const y = scrollTop + dy;
+      const { left, top } = placeDecodeReadout(x, y, viewport, bubble);
+      assert.ok(left >= 6 && left + bubble.offsetWidth <= viewport.clientWidth - 6);
+      assert.ok(top >= scrollTop + 6 && top + bubble.offsetHeight <= scrollTop + viewport.clientHeight - 6);
+      assert.ok(y < top || y > top + bubble.offsetHeight);
+    }
+  }
 });
