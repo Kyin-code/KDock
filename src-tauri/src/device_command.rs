@@ -17,7 +17,7 @@ pub(crate) struct Output {
 // AssignProcessToJobObject. Start suspended and resume only our own primary
 // thread. Rust 1.95 does not yet expose Child::main_thread_handle.
 #[cfg(windows)]
-fn resume_primary(child: &Child) -> Result<(), String> {
+pub(crate) fn resume_primary(child: &Child) -> Result<(), String> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
@@ -56,7 +56,7 @@ fn resume_primary(child: &Child) -> Result<(), String> {
                 }
                 let thread = OwnedHandle::from_raw_handle(thread);
                 if GetProcessIdOfThread(thread.as_raw_handle()) != child.id() {
-                    return Err("硬件命令的线程归属已变化".into());
+                    return Err("受控命令的线程归属已变化".into());
                 }
                 if ResumeThread(thread.as_raw_handle()) != 1 {
                     return Err(failure());
@@ -66,7 +66,7 @@ fn resume_primary(child: &Child) -> Result<(), String> {
             ok = Thread32Next(snapshot.as_raw_handle(), &mut entry);
         }
     }
-    Err("未找到硬件命令的主线程".into())
+    Err("未找到受控命令的主线程".into())
 }
 
 struct Guard {

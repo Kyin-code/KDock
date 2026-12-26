@@ -225,6 +225,29 @@ impl Drop for CommandJob {
     }
 }
 
+/// A stdio launcher can spawn its server and exit immediately. It must not
+/// execute user code until its private kill-on-close job owns it.
+#[cfg(windows)]
+pub(crate) fn spawn_interactive(cmd: &mut Command) -> Result<(Child, OwnedHandle), String> {
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+    cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
+    let mut child = spawn(cmd).map_err(|e| e.to_string())?;
+    let started = interactive_job(child.as_raw_handle()).and_then(|job| {
+        crate::device_command::resume_primary(&child)?;
+        Ok(job)
+    });
+    match started {
+        Ok(job) => Ok((child, job)),
+        Err(error) => {
+            // Assignment failed or the initial thread is still suspended.
+            // Do not wait on its pipes or on an external taskkill invocation.
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(format!("启动受控进程失败：{error}"))
+        }
+    }
+}
+
 #[cfg(windows)]
 pub(crate) fn interactive_job(process: HANDLE) -> Result<std::os::windows::io::OwnedHandle, String> {
     use std::os::windows::io::{FromRawHandle, OwnedHandle};

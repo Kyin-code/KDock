@@ -203,6 +203,21 @@ struct ServerProcess {
     job: Option<std::os::windows::io::OwnedHandle>,
 }
 
+impl ServerProcess {
+    fn spawn(cmd: &mut Command) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            let (child, job) = crate::process_guard::spawn_interactive(cmd)?;
+            Ok(Self { child, job: Some(job) })
+        }
+        #[cfg(not(windows))]
+        {
+            let child = crate::process_guard::spawn(cmd).map_err(|e| e.to_string())?;
+            Ok(Self { child })
+        }
+    }
+}
+
 impl Drop for ServerProcess {
     fn drop(&mut self) {
         // The launcher may already be gone while a descendant still holds our pipes.
@@ -310,8 +325,6 @@ struct Client {
 
 impl Client {
     fn spawn_stdio(srv: &McpServer, extra: &[String]) -> Result<Self, String> {
-        #[cfg(windows)]
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         if srv.command.trim().is_empty() {
             return Err(format!(
                 "「{}」没写 command（本地 stdio 类型必须有要启动的命令）",
@@ -370,29 +383,8 @@ impl Client {
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = crate::process_guard::spawn(&mut cmd)
+        let mut process = ServerProcess::spawn(&mut cmd)
             .map_err(|e| format!("起 {} 失败: {e}", srv.command))?;
-        #[cfg(windows)]
-        let job = {
-            use std::os::windows::io::AsRawHandle;
-            match crate::process_guard::interactive_job(child.as_raw_handle()) {
-                Ok(job) => Some(job),
-                Err(e) => {
-                    crate::process_guard::terminate_tree(&mut child);
-                    return Err(format!("无法保护 MCP 进程树：{e}"));
-                }
-            }
-        };
-        let mut process = ServerProcess {
-            child,
-            #[cfg(windows)]
-            job,
-        };
         let stdin = process.child.stdin.take().ok_or("拿不到 stdin")?;
         let stdout = process.child.stdout.take().ok_or("拿不到 stdout")?;
         let stderr = process.child.stderr.take();
@@ -900,6 +892,60 @@ pub fn tool_schemas(srv: &McpServer, tools: &[Value]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    fn fixture_command(mode: &str, path: &std::path::Path) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["--exact", "agent::mcp::tests::fast_exit_fixture", "--nocapture"])
+            .env("KDOCK_TEST_STDIO_MODE", mode)
+            .env("KDOCK_TEST_STDIO_PID", path);
+        command
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fast_exit_fixture() {
+        use std::os::windows::process::CommandExt;
+        let Some(file) = std::env::var_os("KDOCK_TEST_STDIO_PID") else { return };
+        let file = PathBuf::from(file);
+        match std::env::var("KDOCK_TEST_STDIO_MODE").as_deref() {
+            Ok("launcher") => {
+                // No delay before spawning, no wait for the server at exit.
+                let server = fixture_command("server", &file)
+                    .creation_flags(0x0800_0000)
+                    .spawn().unwrap();
+                std::fs::write(file, server.id().to_string()).unwrap();
+            }
+            Ok("server") => std::thread::sleep(Duration::from_secs(30)),
+            _ => panic!("unexpected test mode"),
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn dropping_server_reaps_grandchild_after_launcher_exits_immediately() {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+        use windows_sys::Win32::{
+            Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+            System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("server.pid");
+        let mut cmd = fixture_command("launcher", &path);
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut process = ServerProcess::spawn(&mut cmd).unwrap();
+        let status = unsafe { WaitForSingleObject(process.child.as_raw_handle(), 15_000) };
+        assert_eq!(status, WAIT_OBJECT_0, "launcher did not exit");
+        assert!(process.child.wait().unwrap().success());
+        let pid = std::fs::read_to_string(path).unwrap().parse::<u32>().unwrap();
+        // Keep a handle to this exact instance across Drop, even if the PID is reused.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+        assert!(!handle.is_null());
+        let server = unsafe { OwnedHandle::from_raw_handle(handle) };
+        assert_eq!(unsafe { WaitForSingleObject(server.as_raw_handle(), 0) }, WAIT_TIMEOUT);
+        drop(process);
+        assert_eq!(unsafe { WaitForSingleObject(server.as_raw_handle(), 5000) }, WAIT_OBJECT_0);
+    }
 
     #[test]
     fn config_mutation_requires_intact_server_list() {
