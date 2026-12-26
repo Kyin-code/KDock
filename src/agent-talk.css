@@ -1161,3 +1161,19 @@ button.talk-sum-chip:disabled {
   .talk-access-mode { margin-inline-end: auto; }
   .talk-access-people { order: 1; flex-basis: 100%; }
 }
+
+/* Keep the grant controls and active conversation in view on short screens. */
+@container talk (max-height: 550px) {
+  #talk-room { row-gap: 3px; }
+  .talk-room-head > .talk-bar { padding-block: 1px 3px; gap: 4px; }
+  .talk-access-strip { flex-wrap: nowrap; gap: 4px; padding: 2px 4px; font-size: 11px; }
+  .talk-access-people { flex: 1 1 0; order: 0; scrollbar-width: none; }
+  .talk-access-chip { padding: 2px 5px; }
+  #talk-root .talk-access-preset { height: 23px; max-width: 9em; padding-block: 0; font-size: 11px; }
+  #talk-root .talk-access-strip .btn { height: 23px; min-height: 23px; padding: 1px 6px; font-size: 11px; }
+}
+@container talk-stage (max-height: 390px) {
+  .talk-briefs { max-height: 18%; overflow-y: auto; }
+  #talk-view-tools { margin-block: 0; }
+  #talk-report-bar { padding-block: 1px; margin-bottom: 2px; }
+}

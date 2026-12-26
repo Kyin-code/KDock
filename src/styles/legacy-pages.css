@@ -4741,21 +4741,16 @@ input.num.ag-token-input,
 .agselect-option[data-level="caution"] .agselect-mark,
 .agselect-option[data-level="caution"] b { color: hsl(25 100% 67%); font-weight: 700; }
 .agcomposer :is(#ag-perm-wrap, #ag-sandbox-wrap) .agselect-trigger {
-  background: var(--surface-2); color: hsl(var(--foreground)); font-weight: 550;
-  border: 1px solid var(--surface-line);
+  color: hsl(var(--foreground));
+  font-weight: 550;
 }
-.agcomposer :is(#ag-perm-wrap, #ag-sandbox-wrap)[data-level="warn"] .agselect-trigger::before {
-  background: hsl(var(--primary));
+.agcomposer :is(#ag-perm-wrap, #ag-sandbox-wrap)[data-level="warn"] .agselect-trigger {
+  color: color-mix(in srgb, hsl(var(--primary)) 70%, hsl(var(--foreground)));
+  font-weight: 600;
 }
 .agcomposer :is(#ag-perm-wrap, #ag-sandbox-wrap)[data-level="caution"] .agselect-trigger {
-  background: color-mix(in srgb, hsl(var(--warning)) 12%, var(--surface-1));
-  border-color: hsl(var(--warning) / .46);
-}
-.agcomposer :is(#ag-perm-wrap, #ag-sandbox-wrap)[data-level="caution"] .agselect-trigger::before {
-  background: hsl(var(--warning));
-}
-.agcomposer :is(#ag-perm-wrap, #ag-sandbox-wrap) .agselect-trigger:is(:hover, [aria-expanded="true"]) {
-  border-color: hsl(var(--primary) / .7);
+  color: color-mix(in srgb, hsl(var(--warning)) 65%, hsl(var(--foreground)));
+  font-weight: 700;
 }
 [data-resolved-theme="light"] .agselect-option[data-level="warn"] :is(.agselect-mark, b) { color: hsl(34 86% 32%); }
 [data-resolved-theme="light"] .agselect-option[data-level="caution"] :is(.agselect-mark, b) { color: hsl(16 82% 38%); }

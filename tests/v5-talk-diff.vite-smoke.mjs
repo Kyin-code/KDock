@@ -460,7 +460,7 @@ try {
   }));
   assert.deepEqual(t5Check.inserted, [
     "@UI/UX龙娘 src/my dir/panel view.js:L3 ",
-    "@UI/UX龙娘 src/my dir/panel view.js:L2 ",
+    "@UI/UX龙娘 HEAD:src/my dir/panel view.js:L2 ",
     "src/my dir/panel view.js:L4 ",
   ]);
   assert.equal(t5Check.sendCalls, 0, "Clicking line numbers must NEVER auto-send");

@@ -275,7 +275,9 @@ try {
   assert.match(radixOut.text, /4,660/);
 
   await page.click('#dc-tabs .dc-tab[data-dc-tab="baud"]');
-  const baudRows = await page.locator("#calc-baud .row").count();
+  const baudHeaders = await page.locator("#calc-baud thead th").allTextContents();
+  assert.deepEqual(baudHeaders, ["波特率", "每位 μs", "8N1 每字节 μs"]);
+  const baudRows = await page.locator("#calc-baud tbody tr, #calc-baud .row").count();
   assert.ok(baudRows >= 6, `REQ-21: UART baud reference should be accessible in baud tab, got ${baudRows}`);
 
   // Contrast >= 4.5 verification in BOTH Paper (light) & Nord (dark)
