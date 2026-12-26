@@ -375,12 +375,18 @@ impl Client {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
-        let child = crate::process_guard::spawn(&mut cmd)
+        let mut child = crate::process_guard::spawn(&mut cmd)
             .map_err(|e| format!("起 {} 失败: {e}", srv.command))?;
         #[cfg(windows)]
         let job = {
             use std::os::windows::io::AsRawHandle;
-            crate::process_guard::interactive_job(child.as_raw_handle()).ok()
+            match crate::process_guard::interactive_job(child.as_raw_handle()) {
+                Ok(job) => Some(job),
+                Err(e) => {
+                    crate::process_guard::terminate_tree(&mut child);
+                    return Err(format!("无法保护 MCP 进程树：{e}"));
+                }
+            }
         };
         let mut process = ServerProcess {
             child,

@@ -11,14 +11,70 @@ extern "system" {
     fn IsZoomed(hwnd: isize) -> i32;
     fn IsIconic(hwnd: isize) -> i32;
     fn ShowWindow(hwnd: isize, cmd: i32) -> i32;
+    fn GetDpiForWindow(hwnd: isize) -> u32;
+    fn MonitorFromWindow(hwnd: isize, flags: u32) -> isize;
+    fn GetMonitorInfoW(mon: isize, info: *mut MonitorInfo) -> i32;
 }
 
 pub(super) fn zoomed(hwnd: isize) -> bool {
     unsafe { IsZoomed(hwnd) != 0 }
 }
 
-pub(super) fn epoch() -> u64 {
-    EPOCH.load(Ordering::SeqCst)
+#[repr(C)]
+#[derive(Default)]
+struct Rect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MonitorInfo {
+    size: u32,
+    bounds: Rect,
+    work: Rect,
+    flags: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct FrameEpoch {
+    epoch: u64,
+    monitor: isize,
+    dpi: u32,
+    work: [i32; 4],
+}
+
+pub(super) fn epoch(h: isize) -> FrameEpoch {
+    let epoch = EPOCH.load(Ordering::SeqCst);
+    let mut info = MonitorInfo {
+        size: std::mem::size_of::<MonitorInfo>() as u32,
+        ..MonitorInfo::default()
+    };
+    unsafe {
+        let monitor = MonitorFromWindow(h, 2);
+        if monitor != 0 {
+            GetMonitorInfoW(monitor, &mut info);
+        }
+        let Rect { left, top, right, bottom } = info.work;
+        FrameEpoch {
+            epoch, monitor, dpi: GetDpiForWindow(h),
+            work: [left, top, right, bottom],
+        }
+    }
+}
+
+impl FrameEpoch {
+    pub(super) fn minimum(self) -> (i32, i32) {
+        let scale = if self.dpi == 0 { 1.0 } else { self.dpi as f64 / 96.0 };
+        let (width, height) = minimum(scale);
+        let [left, top, right, bottom] = self.work;
+        (
+            if right > left { width.min(right - left) } else { width },
+            if bottom > top { height.min(bottom - top) } else { height },
+        )
+    }
 }
 
 pub(super) fn invalidate() {
@@ -61,10 +117,11 @@ fn still_current(queued: u64, current: u64, was_max: bool, is_max: bool) -> bool
     queued == current && was_max == is_max
 }
 
-pub(super) fn refit(w: &tauri::Window, queued: u64, was_max: bool, clamp: bool) {
+pub(super) fn refit(w: &tauri::Window, queued: FrameEpoch, was_max: bool, clamp: bool) {
     let Some(h) = w.native_hwnd() else { return };
     let valid = || {
-        still_current(queued, epoch(), was_max, zoomed(h))
+        let current = epoch(h);
+        queued == current && still_current(queued.epoch, current.epoch, was_max, zoomed(h))
             && unsafe { IsIconic(h) == 0 }
             && !w.is_fullscreen().unwrap_or(true)
     };
@@ -93,6 +150,15 @@ pub(super) fn minimum(scale: f64) -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scale_and_display_changes_invalidate_queued_work_and_cap_minimum() {
+        let frame = FrameEpoch { epoch: 3, monitor: 1, dpi: 144, work: [-1280, 0, 0, 688] };
+        assert_eq!(frame.minimum(), (1280, 688));
+        assert!(frame != FrameEpoch { monitor: 2, ..frame });
+        assert!(frame != FrameEpoch { dpi: 96, ..frame });
+        assert!(frame != FrameEpoch { work: [0, 0, 1920, 1040], ..frame });
+    }
 
     #[test]
     fn queued_watchdog_cannot_undo_a_user_resize_or_a_later_maximize() {

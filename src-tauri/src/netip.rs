@@ -170,6 +170,7 @@ fn network_snapshot() -> String {
     #[cfg(windows)]
     {
         let script = r#"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $ErrorActionPreference = 'SilentlyContinue'
 $out = New-Object System.Collections.Generic.List[string]
 Get-NetIPAddress -AddressFamily IPv4 |

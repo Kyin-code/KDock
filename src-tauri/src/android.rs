@@ -120,7 +120,14 @@ pub fn adb_status() -> Value {
 /// 列设备（`adb devices -l` 解析成结构）
 #[tauri::command]
 pub fn adb_devices() -> Result<Vec<Value>, String> {
-    let (_, out, err) = adb_run(&["devices", "-l"], 15_000)?;
+    let (code, out, err) = adb_run(&["devices", "-l"], 15_000)?;
+    parse_devices(code, &out, &err)
+}
+
+fn parse_devices(code: i32, out: &str, err: &str) -> Result<Vec<Value>, String> {
+    if code != 0 {
+        return Err(format!("adb devices 失败 ({code})：{} {}", err.trim(), out.trim()));
+    }
     let mut list = Vec::new();
     for line in out.lines().skip(1) {
         let line = line.trim();
@@ -540,6 +547,11 @@ fn begin_mirror(serial: &str) -> Result<(u64, Arc<AtomicBool>), String> {
         replace_mirror(&mut active, stop.clone());
         MIR_SESSION.fetch_add(1, Ordering::Relaxed) + 1
     };
+    Ok((session, stop))
+}
+
+#[cfg(windows)]
+fn probe_mirror(serial: &str, stop: Arc<AtomicBool>) -> Result<(), String> {
     // Register before the probe so stop or another start also cancels a
     // pending probe. A late failure cannot clear the new owner's flag.
     if let Err(e) = screencap(serial, 20_000, Some(&stop)) {
@@ -552,7 +564,7 @@ fn begin_mirror(serial: &str) -> Result<(u64, Arc<AtomicBool>), String> {
     if stop.load(Ordering::Acquire) {
         return Err("投屏已停止".into());
     }
-    Ok((session, stop))
+    Ok(())
 }
 
 /// 抓一帧（PNG 字节）
@@ -584,7 +596,7 @@ pub fn adb_screenshot(serial: String, save_to: String) -> Result<Value, String> 
 
 #[cfg(windows)]
 #[tauri::command]
-pub fn adb_mirror_start(
+pub async fn adb_mirror_start(
     app: AppHandle,
     serial: String,
     fps: u32,
@@ -592,6 +604,11 @@ pub fn adb_mirror_start(
     scale: f32,
 ) -> Result<u64, String> {
     let (session, stop) = begin_mirror(&serial)?;
+    let probe_stop = stop.clone();
+    let probe_serial = serial.clone();
+    tauri::async_runtime::spawn_blocking(move || probe_mirror(&probe_serial, probe_stop))
+        .await
+        .map_err(|e| format!("投屏首帧任务失败：{e}"))??;
     let app2 = app.clone();
     let fps = fps.clamp(1, 30);
     let frame_ms = (1000 / fps.max(1)) as u64;
@@ -821,6 +838,50 @@ fn probe_scrcpy(
     }
 }
 
+// Keep Windows paths intact. Backslashes only escape double quotes in
+// pairs according to the Windows argv convention. No shell expansion.
+fn scrcpy_args(input: &str) -> Result<Vec<String>, String> {
+    let mut args = Vec::new();
+    let mut arg = String::new();
+    let mut quoted = false;
+    let mut active = false;
+    let mut slashes = 0;
+    for ch in input.chars() {
+        if ch == '\\' {
+            slashes += 1;
+            active = true;
+            continue;
+        }
+        let count = if ch == '"' { slashes / 2 } else { slashes };
+        arg.extend(std::iter::repeat_n('\\', count));
+        if ch == '"' {
+            if slashes % 2 == 0 {
+                quoted = !quoted;
+            } else {
+                arg.push('"');
+            }
+            active = true;
+        } else if !quoted && ch.is_whitespace() {
+            if active {
+                args.push(std::mem::take(&mut arg));
+                active = false;
+            }
+        } else {
+            arg.push(ch);
+            active = true;
+        }
+        slashes = 0;
+    }
+    if quoted {
+        return Err("scrcpy 参数双引号未闭合".into());
+    }
+    arg.extend(std::iter::repeat_n('\\', slashes));
+    if active {
+        args.push(arg);
+    }
+    Ok(args)
+}
+
 /// 起 scrcpy（独立窗口）。参数原样透传，方便用户自己加 --max-size / --bit-rate 这些。
 #[tauri::command]
 pub async fn adb_scrcpy_run(serial: String, args: Option<String>) -> Result<Value, String> {
@@ -838,9 +899,7 @@ fn start_scrcpy(serial: String, args: Option<String>) -> Result<Value, String> {
     let mut c = std::process::Command::new(&exe);
     c.args(selected);
     if let Some(a) = args.filter(|a| !a.trim().is_empty()) {
-        for x in a.split_whitespace() {
-            c.arg(x);
-        }
+        c.args(scrcpy_args(&a)?);
     }
     c.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
@@ -920,6 +979,13 @@ mod tests {
     fn mdns_rejects_nonzero_exit_even_with_valid_service() {
         let err = mdns_result(1, SERVICE, "daemon error").unwrap_err();
         assert!(err.contains("退出码 1"));
+    }
+
+    #[test]
+    fn failed_device_query_never_reports_a_partial_device_list() {
+        let text = "List of devices attached\nabc device model:Demo";
+        assert!(parse_devices(1, text, "failed").unwrap_err().contains("failed"));
+        assert_eq!(parse_devices(0, text, "").unwrap()[0]["serial"], "abc");
     }
 
     #[test]
@@ -1031,6 +1097,13 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn scrcpy_quotes_preserve_spaces_and_windows_paths() {
+        let args = scrcpy_args(r#"--record="D:\my clips\one.mp4" "" "a\"b" --no-audio"#).unwrap();
+        assert_eq!(args, [r"--record=D:\my clips\one.mp4", "", "a\"b", "--no-audio"]);
+        assert!(scrcpy_args("\"oops").is_err());
+    }
+
     #[test]
     fn scrcpy_fast_exit_and_startup_errors_fail_the_probe() {
         let flag = AtomicBool::new(false);

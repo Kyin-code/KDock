@@ -18,7 +18,7 @@ use std::sync::Mutex;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 #[cfg(windows)]
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
 
 #[cfg(windows)]
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -31,7 +31,18 @@ use windows_sys::Win32::System::JobObjects::{
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
+#[cfg(windows)]
+static TRACKED_PIDS: Mutex<Vec<(u32, OwnedHandle)>> = Mutex::new(Vec::new());
+#[cfg(not(windows))]
 static TRACKED_PIDS: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+#[cfg(windows)]
+fn same_live_process(pid: u32, handle: HANDLE) -> bool {
+    use windows_sys::Win32::System::Threading::{GetProcessId, WaitForSingleObject};
+    use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
+    // Keep the process object alive, and never fall back to a bare recycled PID.
+    unsafe { GetProcessId(handle) == pid && WaitForSingleObject(handle, 0) == WAIT_TIMEOUT }
+}
 static JOB_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
@@ -114,10 +125,40 @@ pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
     let track_pid = true;
     if track_pid {
         if let Ok(mut pids) = TRACKED_PIDS.lock() {
+            #[cfg(windows)]
+            if let Ok(handle) = child.as_handle().try_clone_to_owned() {
+                pids.retain(|(pid, h)| same_live_process(*pid, h.as_raw_handle()));
+                pids.push((child.id(), handle));
+            }
+            #[cfg(not(windows))]
             pids.push(child.id());
         }
     }
     Ok(child)
+}
+
+#[cfg(windows)]
+fn terminate_tracked_tree(pid: u32, handle: HANDLE) {
+    let mut cmd = Command::new("taskkill");
+    cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+        .creation_flags(0x0800_0000)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    if !same_live_process(pid, handle) {
+        return;
+    }
+    if let Ok(mut helper) = cmd.spawn() {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if matches!(helper.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = helper.kill();
+        let _ = helper.wait();
+    }
 }
 
 /// Stop one spawned command and every process below it.
@@ -129,16 +170,7 @@ pub fn spawn(cmd: &mut Command) -> io::Result<Child> {
 /// the direct kill remains as a fallback when taskkill is unavailable.
 pub fn terminate_tree(child: &mut Child) {
     #[cfg(windows)]
-    {
-        let pid = child.id().to_string();
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid, "/T", "/F"])
-            .creation_flags(0x0800_0000)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
+    terminate_tracked_tree(child.id(), child.as_raw_handle());
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -199,6 +231,15 @@ pub(crate) fn interactive_job(process: HANDLE) -> Result<std::os::windows::io::O
     let job = create_command_job()?;
     // create_command_job returns a fresh handle. OwnedHandle also closes it on assignment failure.
     let owned = unsafe { OwnedHandle::from_raw_handle(job) };
+    let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if unsafe {
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+            &info as *const _ as *const std::ffi::c_void,
+            std::mem::size_of_val(&info) as u32)
+    } == 0 {
+        return Err(io::Error::last_os_error().to_string());
+    }
     if unsafe { AssignProcessToJobObject(job, process) } == 0 {
         return Err(io::Error::last_os_error().to_string());
     }
@@ -239,17 +280,8 @@ pub fn cleanup_all() {
         .map(|mut p| std::mem::take(&mut *p))
         .unwrap_or_default();
     #[cfg(windows)]
-    {
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        for pid in pids {
-            let _ = Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(CREATE_NO_WINDOW)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
-        }
+    for (pid, handle) in pids {
+        terminate_tracked_tree(pid, handle.as_raw_handle());
     }
     #[cfg(not(windows))]
     {
@@ -273,6 +305,13 @@ mod tests {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
     };
+
+    #[test]
+    fn fallback_rejects_wrong_or_exited_process_handles() {
+        let handle = unsafe { GetCurrentProcess() };
+        assert!(same_live_process(std::process::id(), handle));
+        assert!(!same_live_process(0, handle));
+    }
 
     struct TestJob(HANDLE);
     impl Drop for TestJob {
@@ -336,6 +375,7 @@ mod tests {
 
         drop(job); // kill-on-close: launcher and its ping.exe child
         let _ = launcher.wait();
+        assert!(!same_live_process(launcher.id(), launcher.as_raw_handle()));
         let deadline = Instant::now() + Duration::from_secs(10);
         while process_alive(pid) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(50));

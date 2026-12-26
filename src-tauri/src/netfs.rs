@@ -1098,22 +1098,54 @@ fn commit_file(tmp: tempfile::NamedTempFile, path: &std::path::Path) -> Result<(
     Ok(())
 }
 
+fn commit_download(tmp: tempfile::NamedTempFile, path: &std::path::Path, overwrite: bool) -> Result<(), String> {
+    if overwrite { return commit_file(tmp, path); }
+    tmp.as_file().sync_all().map_err(|e| io_err("同步下载文件", e))?;
+    tmp.persist_noclobber(path).map_err(|e| {
+        if e.error.kind() == std::io::ErrorKind::AlreadyExists {
+            "目标文件已存在，请确认覆盖".to_owned()
+        } else {
+            io_err("保存下载文件", e.error)
+        }
+    })?;
+    Ok(())
+}
+
+#[test]
+fn download_rechecks_destination_atomically() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("existing");
+    let mut temp = temporary_for(&path).unwrap();
+    temp.write_all(b"new").unwrap();
+    std::fs::write(&path, b"other").unwrap();
+    assert!(commit_download(temp, &path, false).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"other");
+    let mut temp = temporary_for(&path).unwrap();
+    temp.write_all(b"new").unwrap();
+    commit_download(temp, &path, true).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"new");
+}
+
 fn session_get(
     id: u32,
     path: &str,
     save_to: &str,
+    overwrite: bool,
     tftp: Option<(&str, u16, &str)>,
     transfer_id: Option<&str>,
     mut on_progress: impl FnMut(u64),
 ) -> Result<(u64, u32), String> {
     let dest = std::path::Path::new(save_to);
+    if !overwrite && (dest.try_exists().map_err(|e| io_err("检查下载路径", e))? || dest.is_symlink()) {
+        return Err("目标文件已存在，请确认覆盖".into());
+    }
     let mut sink = CrcWriter {
         inner: temporary_for(dest)?,
         crc: crc32fast::Hasher::new(),
     };
     let commit = |mut sink: CrcWriter<tempfile::NamedTempFile>, bytes| {
         sink.flush().map_err(|e| io_err("刷新下载文件", e))?;
-        commit_file(sink.inner, dest)?;
+        commit_download(sink.inner, dest, overwrite)?;
         Ok((bytes, sink.crc.finalize()))
     };
     if let Some((h, p, local)) = tftp {
@@ -1163,6 +1195,7 @@ pub async fn netfs_get(
     tftp_port: Option<u16>,
     tftp_local: Option<String>,
     transfer_id: Option<String>,
+    overwrite_confirmed: Option<bool>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let local = tftp_local.as_deref().unwrap_or("");
@@ -1170,7 +1203,7 @@ pub async fn netfs_get(
             .as_deref()
             .map(|h| (h, tftp_port.unwrap_or(69), local));
         let key = transfer_id.as_deref();
-        let (bytes, crc32) = session_get(id, &path, &save_to, tftp, key, |done| {
+        let (bytes, crc32) = session_get(id, &path, &save_to, overwrite_confirmed.unwrap_or(false), tftp, key, |done| {
             progress(&app, id, key, &path, done)
         })?;
         Ok(json!({ "bytes": bytes, "path": save_to, "crc32": crc32, "transferId": key }))
@@ -2067,7 +2100,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("old.bin");
         std::fs::write(&path, b"old").unwrap();
-        let error = session_get(id, key, path.to_str().unwrap(), None, None, |_| {}).unwrap_err();
+        let error = session_get(id, key, path.to_str().unwrap(), true, None, None, |_| {}).unwrap_err();
         assert!(error.contains("应答"), "{error}");
         assert_eq!(std::fs::read(path).unwrap(), b"old");
         assert_eq!(dir.path().read_dir().unwrap().count(), 1);
@@ -2114,7 +2147,7 @@ mod tests {
         let path = tmp.path().join("previous.bin");
         std::fs::write(&path, b"previous").unwrap();
         let mut cancelled = false;
-        let result = session_get(id, "/fw/app.bin", path.to_str().unwrap(), None, Some("get-2"), |done| {
+        let result = session_get(id, "/fw/app.bin", path.to_str().unwrap(), true, None, Some("get-2"), |done| {
             if done > 0 {
                 assert!(!transfer::netfs_cancel(id, Some("get-1".into())));
                 assert!(!transfer::netfs_cancel(id, None));
@@ -2170,7 +2203,7 @@ mod tests {
         // 取文件（走 RETR + 临时文件改名）
         let tmp = std::env::temp_dir().join(format!("kdock_ftp_get_{}.bin", std::process::id()));
         let tmp_s = tmp.to_string_lossy().to_string();
-        let (n, crc) = session_get(id, "/fw/app.bin", &tmp_s, None, None, |_| {}).expect("取文件");
+        let (n, crc) = session_get(id, "/fw/app.bin", &tmp_s, false, None, None, |_| {}).expect("取文件");
         assert_eq!(crc, crc32fast::hash(&[7u8; 4096]));
         assert_eq!(n, 4096);
         assert_eq!(std::fs::read(&tmp).unwrap(), vec![7u8; 4096]);

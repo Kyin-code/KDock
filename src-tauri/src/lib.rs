@@ -529,8 +529,8 @@ fn flash_scripts_blocking(kind: String, scripts_dir: Option<String>) -> Result<V
         roots.push(std::path::PathBuf::from(d));
     }
     // 1) 从 PATH 里的 openocd 推它的 scripts 目录
-    if let Ok(o) = std::process::Command::new("where").arg("openocd").output() {
-        if let Some(line) = String::from_utf8_lossy(&o.stdout).lines().next() {
+    if let Some(o) = run_capture(std::path::Path::new("where"), &["openocd"], 3000) {
+        if let Some(line) = o.lines().next() {
             if let Some(bin) = std::path::Path::new(line.trim()).parent() {
                 roots.push(bin.join("..").join("share").join("openocd").join("scripts"));
             }
@@ -772,6 +772,9 @@ unsafe extern "system" fn kdock_wndproc(hwnd: isize, msg: u32, wparam: usize, lp
     // WM_GETMINMAXINFO：**必须**一起接管。非客户区归零之后 Windows 会"以为"这窗口没有边框，
     // 最大化时按整块显示器算尺寸 → 窗口盖住任务栏（任务栏还看得见，但点不动）。
     // 这里把最大化的尺寸/位置按显示器工作区给回去，系统自己就会精确贴好，不用事后补正。
+    if matches!(msg, 0x02E0 | 0x007E) { // WM_DPICHANGED / WM_DISPLAYCHANGE
+        window_frame::invalidate();
+    }
     if msg == WM_GETMINMAXINFO && lparam != 0 {
         unsafe {
             let mon = MonitorFromWindow(hwnd, 2); // MONITOR_DEFAULTTONEAREST
@@ -788,6 +791,9 @@ unsafe extern "system" fn kdock_wndproc(hwnd: isize, msg: u32, wparam: usize, lp
                     (*mmi).pt_max_position.y = mi.work.t - mi.rc.t;
                     (*mmi).pt_max_size.x = mi.work.r - mi.work.l;
                     (*mmi).pt_max_size.y = mi.work.b - mi.work.t;
+                    let (width, height) = window_frame::epoch(hwnd).minimum();
+                    (*mmi).pt_min_track.x = width;
+                    (*mmi).pt_min_track.y = height;
                 }
                 return 0;
             }
@@ -844,7 +850,7 @@ fn spawn_frame_watcher(window: tauri::WebviewWindow) {
             if warming {
                 startup -= 1;
             }
-            let queued = window_frame::epoch();
+            let queued = window_frame::epoch(h);
             let now_max = window_frame::zoomed(h);
             let changed = now_max != last_max;
             let periodic = last_fix.elapsed() >= Duration::from_secs(30);
@@ -977,7 +983,8 @@ fn win_resize(app: tauri::AppHandle, edge: String, dx: i32, dy: i32) -> Result<(
         let w = app.get_window("main").ok_or("找不到主窗口")?;
         let h = w.hwnd().map_err(|e| e.to_string())?.0 as isize;
         window_frame::set_zoom(&w, h, false)?;
-        let (min_w, min_h) = window_frame::minimum(w.scale_factor().map_err(|e| e.to_string())?);
+        let queued = window_frame::epoch(h);
+        let (min_w, min_h) = queued.minimum();
         unsafe {
             let mut r = RECT { l: 0, t: 0, r: 0, b: 0 };
             if GetWindowRect(h, &mut r) == 0 { return Err("GetWindowRect 失败".into()); }
@@ -988,6 +995,9 @@ fn win_resize(app: tauri::AppHandle, edge: String, dx: i32, dy: i32) -> Result<(
             if edge.contains('s') { b += dy; }
             if rr - l < min_w { if edge.contains('w') { l = rr - min_w; } else { rr = l + min_w; } }
             if b - t < min_h { if edge.contains('n') { t = b - min_h; } else { b = t + min_h; } }
+            if queued != window_frame::epoch(h) {
+                return Err("显示器或缩放比例已改变，请重新拖动".into());
+            }
             SetWindowPos(h, 0, l, t, rr - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
         }
         Ok(())
@@ -1104,53 +1114,13 @@ fn win_ctl(app: tauri::AppHandle, action: String) -> Result<serde_json::Value, S
 
 /// 跑个命令抓输出（带超时、不弹黑框）；用来取工具版本。
 fn run_capture(exe: &std::path::Path, args: &[&str], timeout_ms: u64) -> Option<String> {
-    use std::io::Read;
-    let mut c = std::process::Command::new(exe);
-    c.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000);
-    }
-    let mut child = process_guard::spawn(&mut c).ok()?;
-    let out_reader = child.stdout.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let err_reader = child.stderr.take().map(|mut s| {
-        std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = s.read_to_end(&mut buf);
-            buf
-        })
-    });
-    let t0 = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) => {}
-            Err(_) => {
-                crate::process_guard::terminate_tree(&mut child);
-                return None;
-            }
-        }
-        if t0.elapsed().as_millis() as u64 > timeout_ms {
-            crate::process_guard::terminate_tree(&mut child);
-            return None;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-    let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
-    let mut s = crate::shell::decode(&stdout);
-    s.push_str(&crate::shell::decode(&stderr));
-    Some(s)
+    // Version switches on some vendor tools intentionally return nonzero.
+    let (_, mut out) = device_command::run_status(
+        std::process::Command::new(exe).args(args), "工具探测",
+        std::time::Duration::from_millis(timeout_ms), 1024 * 1024, None, || false,
+    ).ok()?;
+    out.stdout.push_str(&out.stderr);
+    Some(out.stdout)
 }
 
 /// 在 PATH 里找可执行文件（用 where / which）。
@@ -1896,9 +1866,7 @@ fn extra_open(app: AppHandle, endpoint: Endpoint) -> Result<serde_json::Value, S
                 }
                 Ok(n) => {
                     fast_idle_streak = 0;
-                    if stop.load(Ordering::SeqCst) {
-                        break;
-                    }
+                    // Bytes already returned by the OS belong to this connection.
                     if stream_like {
                         carry.extend_from_slice(&buf[..n]);
                         let safe = RxFramer::utf8_safe_len(&carry);
@@ -1940,7 +1908,7 @@ fn extra_open(app: AppHandle, endpoint: Endpoint) -> Result<serde_json::Value, S
                 }
             }
         }
-        if !carry.is_empty() && !stop.load(Ordering::SeqCst) {
+        if !carry.is_empty() {
             emit_seq(&carry);
         }
         // 先释放克隆的串口/Socket 句柄，再置位 done，保证 extra_close 返回时同端口可立即重开
@@ -2204,11 +2172,9 @@ fn workspace_git(path: String) -> serde_json::Value {
             use std::os::windows::process::CommandExt;
             c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：别弹黑框
         }
-        let out = c.output().ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        let out = device_command::run(&mut c, "Git 状态", std::time::Duration::from_secs(10),
+            4 * 1024 * 1024, None, || false).ok()?;
+        Some(out.stdout.trim().to_string())
     };
     let Some(branch) = run(&["rev-parse", "--abbrev-ref", "HEAD"]) else {
         return serde_json::json!({ "repo": false, "path": path });
@@ -2253,14 +2219,9 @@ fn refresh_friendly() {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .creation_flags(0x0800_0000);
-    let out = match cmd.output() {
-        Ok(o) => o,
-        Err(_) => return,
-    };
-    // Windows PowerShell 5.1 writes redirected output using the active OEM/ANSI
-    // code page on Chinese systems. Decoding those bytes as UTF-8 turns device
-    // names such as "USB 串行设备 (COM3)" into replacement characters.
-    let text = crate::shell::decode(&out.stdout);
+    let Ok(out) = device_command::run(&mut cmd, "串口名称", std::time::Duration::from_secs(12),
+        1024 * 1024, None, || false) else { return };
+    let text = out.stdout;
     let mut map = FRIENDLY.lock().expect("friendly mutex");
     map.clear();
     for line in text.lines() {
@@ -2387,6 +2348,7 @@ pub struct AppState {
     /// TCP Server accept 线程退出并释放监听 socket 后置为 true，避免 close 后立即重开同端口 EADDRINUSE。
     listener_done: Mutex<Option<Arc<AtomicBool>>>,
     reader_stop: Mutex<Option<Arc<AtomicBool>>>,
+    reader_done: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// Logical connection generation. User open/close invalidate it; automatic
     /// reconnect keeps the same generation.
     link_session: AtomicU64,
@@ -2433,6 +2395,7 @@ impl AppState {
             listener: Mutex::new(None),
             listener_done: Mutex::new(None),
             reader_stop: Mutex::new(None),
+            reader_done: Mutex::new(None),
             link_session: AtomicU64::new(0),
             reader_seq: AtomicU64::new(0),
             reconnecting: AtomicBool::new(false),
@@ -2468,6 +2431,31 @@ impl AppState {
     fn take_rx_tail(&self) -> Option<RxRecord> {
         let mut framer = self.rx_framer.lock().expect("rx framer mutex");
         (!framer.pending.is_empty()).then(|| framer.take_all())
+    }
+
+    // Called under lifecycle. The reader releases its handle and signals
+    // completion BEFORE attempting reader_exit_guard (which needs lifecycle).
+    fn stop_reader(&self) -> Result<(), String> {
+        if let Some(stop) = self.reader_stop.lock().expect("stop mutex").take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        let mut done = self.reader_done.lock().expect("reader completion");
+        if let Some(rx) = done.as_ref() {
+            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                rx.recv_timeout(Duration::from_secs(2))
+            {
+                return Err("读线程未能及时释放设备，已取消接管".into());
+            }
+        }
+        done.take();
+        Ok(())
+    }
+
+    fn handoff_reader(&self, finish: impl FnOnce(Option<RxRecord>)) -> Result<(), String> {
+        self.stop_reader()?;
+        self.reader_seq.fetch_add(1, Ordering::SeqCst);
+        finish(self.take_rx_tail());
+        Ok(())
     }
 
     /// Caller holds lifecycle. Never wait for a blocking socket read here.
@@ -2899,6 +2887,13 @@ fn log_rx(app: &AppHandle, state: &Arc<AppState>, data: &[u8], ts_ms: i64) {
     let _ = app.emit("link://data", payload);
 }
 
+fn finish_rx(app: &AppHandle, st: &Arc<AppState>, tail: Option<RxRecord>) {
+    if let Some(record) = tail {
+        log_rx(app, st, &record.data, record.ts_ms);
+    }
+    emit_link_tail_clear(app, st.slot_id);
+}
+
 fn emit_rx_tail(app: &AppHandle, slot_id: u32, framer: &RxFramer) {
     let chunk = if framer.pending.is_empty() {
         None
@@ -2934,7 +2929,7 @@ impl AppState {
         interactive: bool,
         startup: Option<ReaderStart<'_>>,
         mut emit: impl FnMut(&str, serde_json::Value),
-    ) -> Result<u64, String> {
+    ) -> Result<(u64, std::sync::mpsc::Sender<()>), String> {
         let _lifecycle = self.lifecycle.lock().expect("lifecycle mutex");
         if self.link_session.load(Ordering::SeqCst) != session || self.closing.load(Ordering::Acquire) {
             return Err("连接已取消或已切换".into());
@@ -2971,7 +2966,9 @@ impl AppState {
             }
             None => {}
         }
-        Ok(reader_id)
+        let (release, done) = std::sync::mpsc::channel();
+        *self.reader_done.lock().expect("reader completion") = Some(done);
+        Ok((reader_id, release))
     }
 }
 
@@ -2998,7 +2995,7 @@ fn start_reader(
     reader
         .set_read_timeout(initial_poll)
         .map_err(|e| format!("设置读超时失败: {e}"))?;
-    let reader_id = st.install_reader(
+    let (reader_id, released) = st.install_reader(
         conn, session, stop.clone(), initial_interactive, startup,
         |event, payload| { let _ = app.emit(event, payload); },
     )?;
@@ -3163,6 +3160,8 @@ fn start_reader(
                 }
             }
         }
+        drop(reader);
+        let _ = released.send(());
         let (_disconnected, will_reconnect) = {
             let Some(_lifecycle) = st.reader_exit_guard(session, reader_id) else {
                 return;
@@ -3512,12 +3511,6 @@ fn close_main_checked(
         if st.closing.swap(true, Ordering::SeqCst) {
             return Err("正在断开，请稍候".into());
         }
-        // Invalidate readers and reconnect loops first. A stale reader must not
-        // clear or revive a connection after the user asked to disconnect.
-        if let Some(record) = st.invalidate_and_drain_reader() {
-            log_rx(app, &st, &record.data, record.ts_ms);
-        }
-        emit_link_tail_clear(app, st.slot_id);
         st.reconnecting.store(false, Ordering::SeqCst);
         st.reconnect_attempt.store(0, Ordering::SeqCst);
         if let Some(flag) = st.reader_stop.lock().expect("stop mutex").take() {
@@ -3535,6 +3528,10 @@ fn close_main_checked(
             conn.shutdown();
         }
         drop(link);
+        // Let the last completed read reach the framer before invalidation.
+        // A broken driver must still allow the user to disconnect.
+        let _ = st.stop_reader();
+        finish_rx(app, &st, st.invalidate_and_drain_reader());
         label = st
             .endpoint
             .lock()
@@ -3549,10 +3546,6 @@ fn close_main_checked(
         while !done.load(Ordering::Acquire) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
-    } else if had_link || listening {
-        // Reader polls every 50 ms. Wait for its clone to leave the
-        // OS handle before another open attempt can race the same COM/socket.
-        std::thread::sleep(std::time::Duration::from_millis(70));
     }
     if !had_connection {
         st.closing.store(false, Ordering::SeqCst);
@@ -3766,7 +3759,7 @@ pub(crate) fn local_ips() -> Vec<String> {
 
 #[tauri::command]
 fn net_interfaces() -> Vec<serde_json::Value> {
-    let script = "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | \
+    let script = "[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop | \
         Where-Object { $_.IPAddress -ne '127.0.0.1' -and $_.IPAddress -notlike '169.254.*' } | \
         Select-Object InterfaceAlias,IPAddress,InterfaceIndex | ConvertTo-Json -Compress";
     let mut cmd = std::process::Command::new("powershell");
@@ -3779,10 +3772,9 @@ fn net_interfaces() -> Vec<serde_json::Value> {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    let Ok(out) = cmd.output() else {
-        return Vec::new();
-    };
-    let text = String::from_utf8_lossy(&out.stdout);
+    let Ok(out) = device_command::run(&mut cmd, "网络接口", std::time::Duration::from_secs(12),
+        1024 * 1024, None, || false) else { return Vec::new() };
+    let text = out.stdout;
     let Ok(v) = serde_json::from_str::<serde_json::Value>(text.trim()) else {
         return Vec::new();
     };
@@ -4101,12 +4093,9 @@ fn save_session(
 ) -> Result<usize, String> {
     let st = pool.slot(slot_id);
     let header = st.endpoint.lock().expect("endpoint mutex").as_ref().map(|e| e.label());
-    let log = st.log.lock().expect("log mutex");
-    let lines = log.lines().to_vec();
-    let jsonl = log.to_jsonl();
-    let n = lines.len();
-    drop(log);
-    write_session_pair(&lines, &jsonl, std::path::Path::new(&path), header.as_deref())?;
+    let log = st.log.lock().expect("log mutex").clone();
+    let n = log.len();
+    write_session_pair(log.lines(), &log.to_jsonl(), std::path::Path::new(&path), header.as_deref())?;
     Ok(n)
 }
 
@@ -4128,23 +4117,26 @@ fn sync_session_archive(
     }
     let st = pool.slot(slot_id);
     let ep_label = st.endpoint.lock().expect("endpoint mutex").as_ref().map(|e| e.label());
-    let log = st.log.lock().expect("log mutex");
+    let log = st.log.lock().expect("log mutex").clone();
     if log.is_empty() {
         return Ok(None);
     }
-    let lines = log.lines().to_vec();
-    let jsonl = log.to_jsonl();
-    drop(log);
 
     let stem_path = std::path::PathBuf::from(clean_dir).join(clean_stem);
-    let jsonl_path = stem_path.with_extension("jsonl");
+    let jsonl_path = archive_file(&stem_path, ".jsonl");
     let hdr = header
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .or(ep_label.as_deref());
-    archive_and_retire(&lines, &jsonl, &jsonl_path, hdr, prev_stem_path.as_deref())?;
+    archive_and_retire(log.lines(), &log.to_jsonl(), &jsonl_path, hdr, prev_stem_path.as_deref())?;
     Ok(Some(stem_path.to_string_lossy().to_string()))
+}
+
+fn archive_file(stem: &std::path::Path, suffix: &str) -> std::path::PathBuf {
+    let mut path = stem.as_os_str().to_owned();
+    path.push(suffix);
+    path.into()
 }
 
 fn archive_and_retire(
@@ -4157,21 +4149,33 @@ fn archive_and_retire(
     let _guard = ARCHIVE_WRITE.lock().map_err(|_| "归档锁不可用")?;
     write_session_pair_locked(lines, jsonl, target, header)?;
     if let Some(prev) = previous.map(str::trim).filter(|s| !s.is_empty()) {
-        let old = std::path::Path::new(prev).with_extension("jsonl");
-        // Distinct stems (e.g. foo.1 and foo.2) can resolve to the same
-        // archive after with_extension, as can case and directory aliases.
+        let old = archive_file(std::path::Path::new(prev), ".jsonl");
+        // Directory aliases and case-only moves may resolve to the same file.
         let (Ok(src), Ok(dst)) = (old.canonicalize(), target.canonicalize()) else {
             return Ok(());
         };
         if !src.as_os_str().eq_ignore_ascii_case(dst.as_os_str()) {
             let _ = std::fs::remove_file(&old);
-            let _ = std::fs::remove_file(old.with_extension("log"));
+            let _ = std::fs::remove_file(archive_file(std::path::Path::new(prev), ".log"));
             if let Some(dir) = old.parent().filter(|d| Some(*d) != target.parent()) {
                 let _ = std::fs::remove_dir(dir);
             }
         }
     }
     Ok(())
+}
+
+#[test]
+fn dotted_serial_stems_keep_both_archive_pairs() {
+    let tmp = tempfile::tempdir().unwrap();
+    for name in ["串口.1", "串口.2"] {
+        let path = archive_file(&tmp.path().join(name), ".jsonl");
+        archive_and_retire(&[], name, &path, None, None).unwrap();
+    }
+    for name in ["串口.1", "串口.2"] {
+        assert_eq!(std::fs::read_to_string(tmp.path().join(format!("{name}.jsonl"))).unwrap(), name);
+        assert!(tmp.path().join(format!("{name}.log")).exists());
+    }
 }
 
 #[test]
@@ -4226,10 +4230,9 @@ fn export_csv(
     slot_id: Option<u32>,
 ) -> Result<usize, String> {
     let st = pool.slot(slot_id);
-    let log = st.log.lock().expect("log mutex");
+    let log = st.log.lock().expect("log mutex").clone();
     let csv = log.to_csv();
     let n = log.len();
-    drop(log);
     if let Some(parent) = std::path::Path::new(&path).parent() {
         if !parent.as_os_str().is_empty() {
             let _ = std::fs::create_dir_all(parent);
@@ -4507,24 +4510,18 @@ fn with_link<T>(
 ) -> Result<T, String> {
     let _serial = st.op_lock.lock().unwrap_or_else(|e| e.into_inner());
     let session = st.link_session.load(Ordering::SeqCst);
-    {
+    let conn = {
+        // op_lock prevents new writes. Drain any writer which already passed
+        // its probe before stopping the reader and handing off the link.
+        let _writer = st.write_lock.lock().expect("write mutex");
         let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
         if st.link_session.load(Ordering::SeqCst) != session {
             return Err("连接已切换，请重试".into());
         }
-        st.reader_seq.fetch_add(1, Ordering::SeqCst);
-        if let Some(stop) = st.reader_stop.lock().expect("stop mutex").take() {
-            stop.store(true, Ordering::SeqCst);
+        if st.link.lock().expect("link mutex").is_none() {
+            return Err("还没有连接，请先连上设备".into());
         }
-    }
-    // Reader poll timeout is 50 ms; leave enough room for the old read clone to
-    // leave the OS handle before an exclusive operation takes ownership.
-    std::thread::sleep(std::time::Duration::from_millis(200));
-    let conn = {
-        let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
-        if st.link_session.load(Ordering::SeqCst) != session {
-            return Err("连接已断开，独占操作已取消".into());
-        }
+        st.handoff_reader(|tail| finish_rx(app, st, tail))?;
         st.link
             .lock()
             .expect("link mutex")
@@ -4542,7 +4539,6 @@ fn with_taken_link<T>(
     f: impl FnOnce(Conn) -> (Result<T, String>, Conn),
 ) -> Result<T, String> {
     let (res, back) = f(conn);
-    std::thread::sleep(std::time::Duration::from_millis(100));
     if st.link_session.load(Ordering::SeqCst) == session {
         let stop = Arc::new(AtomicBool::new(false));
         if let Err(e) = start_reader(app.clone(), st.clone(), back, session, stop, None) {
@@ -5108,32 +5104,18 @@ impl MainLinks {
 
     // The caller holds op_lock. Reject a new reader even when the logical
     // session survived an automatic reconnect during firmware preparation.
-    fn take_upgrade_link(&self, target: &WriteTarget) -> Result<Conn, String> {
+    fn take_upgrade_link(&self, target: &WriteTarget, finish: impl FnOnce(Option<RxRecord>)) -> Result<Conn, String> {
         let st = &target.state;
-        let stopped = {
-            let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
-            if !self.contains_slot(st)
-                || !target.current()
-                || st.reconnecting.load(Ordering::SeqCst)
-                || st.link.lock().expect("link mutex").is_none()
-            {
-                return Err("升级目标已断开或切换，升级已取消".into());
-            }
-            let stopped = st.reader_seq.fetch_add(1, Ordering::SeqCst) + 1;
-            if let Some(stop) = st.reader_stop.lock().expect("stop mutex").take() {
-                stop.store(true, Ordering::SeqCst);
-            }
-            stopped
-        };
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let _writer = st.write_lock.lock().expect("write mutex");
         let _lifecycle = st.lifecycle.lock().expect("lifecycle mutex");
         if !self.contains_slot(st)
-            || st.closing.load(Ordering::Acquire)
-            || st.link_session.load(Ordering::SeqCst) != target.session
-            || st.reader_seq.load(Ordering::SeqCst) != stopped
+            || !target.current()
+            || st.reconnecting.load(Ordering::SeqCst)
+            || st.link.lock().expect("link mutex").is_none()
         {
             return Err("升级目标已断开或切换，升级已取消".into());
         }
+        st.handoff_reader(finish)?;
         st.link
             .lock()
             .expect("link mutex")
@@ -5254,7 +5236,7 @@ fn start_upgrade(
             //    串口 -> 停 reader 拿串口; 网口 -> 停 reader 复用那条 TCP
             //    (F4 只有一条服务 socket, 再开第二条会被静默丢掉)
             let mut take_link = || {
-                let conn = pool.take_upgrade_link(&target)?;
+                let conn = pool.take_upgrade_link(&target, |tail| finish_rx(&app, &st, tail))?;
                 link_taken = true;
                 Ok::<Conn, String>(conn)
             };
@@ -5439,7 +5421,7 @@ async fn upgrade_delete_firmwares(
         let st = target.state.clone();
         let _serial = st.op_lock.lock().unwrap_or_else(|e| e.into_inner());
         let _run = CleanupRun::claim(&UPG, &plan)?;
-        let conn = pool.take_upgrade_link(&target)?;
+        let conn = pool.take_upgrade_link(&target, |tail| finish_rx(&app, &st, tail))?;
         let mut deleted: Vec<String> = Vec::new();
         let mut failed: Vec<serde_json::Value> = Vec::new();
         match ep {
@@ -5922,8 +5904,10 @@ mod tests {
         assert!(pool.upgrade_target(Some(0), None).is_err());
         assert!(pool.upgrade_target(Some(99), None).is_err());
         assert_eq!(pool.list_summaries().len(), 2);
+        target.state.reader_framer(target.session, target.reader_id).unwrap()
+            .push(b"tail", 42, RxFramingMode::Line);
         assert!(matches!(
-            pool.take_upgrade_link(&target),
+            pool.take_upgrade_link(&target, |tail| assert_eq!(tail.unwrap().data, b"tail")),
             Ok(super::Conn::Tcp(_))
         ));
         assert!(other.link.lock().unwrap().is_some());
@@ -5940,13 +5924,13 @@ mod tests {
         assert!(pool.upgrade_target(Some(1), Some(&id)).is_err());
         let _b = upgrade_test_slot(&pool, 1);
         assert!(pool.upgrade_target(Some(1), Some(&id)).is_err());
-        assert!(pool.take_upgrade_link(&target).is_err());
+        assert!(pool.take_upgrade_link(&target, |_| panic!("stale link")).is_err());
         assert!(slot.link.lock().unwrap().is_some());
         let (replaced, _) = pool.upgrade_target(Some(1), None).unwrap();
         pool.remove(1);
         let _c = upgrade_test_slot(&pool, 1);
         assert!(pool.upgrade_target(Some(1), Some(&id)).is_err());
-        assert!(pool.take_upgrade_link(&replaced).is_err());
+        assert!(pool.take_upgrade_link(&replaced, |_| panic!("stale link")).is_err());
         assert!(pool.slot(Some(1)).link.lock().unwrap().is_some());
     }
 
@@ -6143,7 +6127,7 @@ mod tests {
         slot.reconnecting.store(true, Ordering::SeqCst);
         slot.reconnect_attempt.store(3, Ordering::SeqCst);
         let mut events = Vec::new();
-        let id = slot.install_reader(
+        let (id, _released) = slot.install_reader(
             conn, 0, Arc::new(AtomicBool::new(false)), false,
             Some(ReaderStart::Reconnected(3)),
             |name, payload| {
@@ -6457,7 +6441,7 @@ fn ui_ready_impl(app: &AppHandle) {
                     fit_work_area(&w);   // 立刻补一次（多半能贴上）
                 }
                 let w2 = w.clone();
-                let queued = window_frame::epoch();
+                let queued = window_frame::epoch(w.native_hwnd().unwrap_or_default());
                 std::thread::spawn(move || {
                     for ms in [60u64, 200, 500, 1200] {
                         std::thread::sleep(Duration::from_millis(ms));
