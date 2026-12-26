@@ -16,7 +16,26 @@ fn storage_error<T>(_: T) -> String {
     "storage".to_owned()
 }
 
+// Undo only edits staged under the room mutex. Revocation, expiry and
+// disconnection are fail-closed security transitions, never grant rollbacks.
+struct PendingEdit {
+    revision: u64,
+    last: u64,
+    evicted: Vec<Value>,
+    receipts: std::collections::BTreeMap<u64, [u8; 32]>,
+    jobs: Vec<tasks::Job>,
+    goal: Option<goal::Goal>,
+    speaker: Option<u64>,
+    stop: Option<Arc<AtomicBool>>,
+    policy_revision: u64,
+    reporter: Option<u64>,
+    errors: Vec<String>,
+    signals: Vec<Arc<AtomicBool>>,
+    identities: Option<(u64, Vec<Member>, HashMap<String, mcp::Binding>)>,
+}
+
 pub(super) struct Store {
+    pending: Option<Box<PendingEdit>>,
     db: Database,
     id: String,
     pub(super) project: String,
@@ -241,6 +260,7 @@ impl Hub {
         };
         let seen_version = memory.lock().map_err(storage_error)?.0;
         Ok(Store {
+            pending: None,
             db: self.db.clone(),
             id: id.to_owned(),
             // A .git file is a hint only. Keep lock and memory scopes intact.
@@ -380,8 +400,9 @@ impl Hub {
     fn archive(&mut self, id: &str) -> Result<()> {
         if let Some(room) = self.rooms.get(id) {
             let mut d = room.data.lock().map_err(storage_error)?;
+            d.begin_edit();
             d.end_goal("stopped");
-            d.cancel_jobs(None, None, "cancelled");
+            d.stage_archive_jobs();
             d.cancel();
             d.persist(true)?;
             room.closed.store(true, Ordering::Release);
@@ -515,6 +536,56 @@ impl Data {
         self.revision += 1;
     }
 
+    // Snapshot small mutable fields once per transaction. Keep a journal
+    // of evicted posts instead of copying the entire 500-message window.
+    pub(super) fn begin_edit(&mut self) {
+        let Some(store) = self.store.as_mut() else { return };
+        if store.pending.is_none() {
+            store.pending = Some(Box::new(PendingEdit {
+                revision: self.revision,
+                last: self.last,
+                evicted: Vec::new(),
+                receipts: self.receipts.clone(),
+                jobs: self.jobs.clone(),
+                goal: self.goal.clone(),
+                speaker: self.speaker,
+                stop: self.stop.clone(),
+                policy_revision: self.policy_revision,
+                reporter: self.reporter,
+                errors: self.errors.clone(),
+                signals: Vec::new(),
+                identities: None,
+            }));
+        }
+    }
+
+    pub(super) fn stage_identity(&mut self) {
+        self.begin_edit();
+        if let Some(edit) = self.store.as_mut().and_then(|s| s.pending.as_mut()) {
+            if edit.identities.is_none() {
+                edit.identities = Some((self.next_id, self.members.clone(), self.bindings.clone()));
+            }
+        }
+    }
+
+    pub(super) fn signal_on_commit(&mut self, stop: Arc<AtomicBool>) {
+        if let Some(edit) = self.store.as_mut().and_then(|s| s.pending.as_mut()) {
+            edit.signals.push(stop);
+        } else {
+            stop.store(true, Ordering::Release);
+        }
+    }
+
+    pub(super) fn evict_post(&mut self) {
+        if let Some(post) = self.messages.pop_front() {
+            if let Some(edit) = self.store.as_mut().and_then(|s| s.pending.as_mut()) {
+                if post["id"].as_u64().is_some_and(|seq| seq <= edit.last) {
+                    edit.evicted.push(post);
+                }
+            }
+        }
+    }
+
     pub(super) fn save(&mut self) -> Result<()> {
         self.persist(false)
     }
@@ -523,7 +594,39 @@ impl Data {
         self.commit_snapshot(archive, None)
     }
 
-    fn commit_snapshot(&mut self, archive: bool, attachment: Option<(&[u8], &str)>) -> Result<()> {
+    fn commit_snapshot(&mut self, archive: bool, attachment: Option<rusqlite::Transaction<'_>>) -> Result<()> {
+        let result = self.write_snapshot(archive, attachment);
+        if let Some(edit) = self.store.as_mut().and_then(|s| s.pending.take()) {
+            if result.is_err() {
+                self.revision = edit.revision;
+                self.last = edit.last;
+                self.messages.retain(|m| m["id"].as_u64().is_some_and(|id| id <= self.last));
+                for post in edit.evicted.into_iter().rev() {
+                    self.messages.push_front(post);
+                }
+                self.receipts = edit.receipts;
+                self.jobs = edit.jobs;
+                self.goal = edit.goal;
+                self.speaker = edit.speaker;
+                self.stop = edit.stop;
+                self.errors = edit.errors;
+                self.policy_revision = edit.policy_revision;
+                self.reporter = edit.reporter;
+                if let Some((next, members, bindings)) = edit.identities {
+                    self.next_id = next;
+                    self.members = members;
+                    self.bindings = bindings;
+                }
+            } else {
+                for signal in edit.signals {
+                    signal.store(true, Ordering::Release);
+                }
+            }
+        }
+        result
+    }
+
+    fn write_snapshot(&mut self, archive: bool, attachment: Option<rusqlite::Transaction<'_>>) -> Result<()> {
         let Some(store) = self.store.as_mut() else {
             return Ok(());
         };
@@ -571,8 +674,14 @@ impl Data {
             goal: self.goal.as_ref().map(goal::Goal::view),
         };
         let state = serde_json::to_string(&snapshot).map_err(storage_error)?;
-        let mut db = store.db.lock().map_err(storage_error)?;
-        let tx = db.transaction().map_err(storage_error)?;
+        let mut db;
+        let tx = match attachment {
+            Some(tx) => tx,
+            None => {
+                db = store.db.lock().map_err(storage_error)?;
+                db.transaction().map_err(storage_error)?
+            }
+        };
         tx.execute(
             "INSERT INTO rooms(id,topic,project,scope,updated,members,last,archived,snapshot)
                     VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
@@ -626,13 +735,6 @@ impl Data {
                 )
                 .map_err(storage_error)?;
             }
-        }
-        if let Some((bytes, readers)) = attachment {
-            tx.execute(
-                "INSERT INTO resources(room,seq,readers,content) VALUES(?1,?2,?3,?4)",
-                params![store.id, self.last, readers, bytes],
-            )
-            .map_err(storage_error)?;
         }
         // The live task board holds at most 64 jobs. Keep terminal outcomes
         // with the transcript even when a later batch displaces those jobs.
@@ -796,6 +898,125 @@ mod tests {
         member.goals = true;
         id
     }
+    #[test]
+    fn failed_completion_and_cancel_keep_the_task_and_reservation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&tmp.path().join("db")).unwrap();
+        let id = create(&mut hub, tmp.path(), "Rollback");
+        let mut d = hub.room(&id).unwrap().data.lock().unwrap();
+        let owner = agent(&mut d, "Writer");
+        d.publish_files("write", &[json!(owner)], &json!(["file.rs"])).unwrap();
+        let task = d.jobs[0].id;
+        d.task_update(owner, task, "working", "").unwrap();
+        let before = d.view(true, 0);
+        hub.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON completed BEGIN SELECT RAISE(ABORT,'test'); END;"
+        ).unwrap();
+        for status in ["done", "blocked"] {
+            assert_eq!(d.task_update(owner, task, status, "result").unwrap_err(), "storage");
+            assert_eq!(d.view(true, 0), before);
+            assert!(d.leases.has_owner(owner));
+        }
+        assert!(d.cancel_task(task, "cancelled").is_err());
+        assert_eq!(d.view(true, 0), before);
+        assert!(d.leases.has_owner(owner));
+        hub.db.lock().unwrap().execute_batch("DROP TRIGGER fail").unwrap();
+        d.task_update(owner, task, "done", "retry").unwrap();
+        assert!(!d.leases.has_owner(owner));
+        assert_eq!(d.last, 2);
+    }
+
+    #[test]
+    fn archive_failure_keeps_active_tasks_and_their_file_locks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&tmp.path().join("db")).unwrap();
+        let id = create(&mut hub, tmp.path(), "Archive");
+        let room = hub.room(&id).unwrap().clone();
+        let owner = {
+            let mut d = room.data.lock().unwrap();
+            let owner = agent(&mut d, "Writer");
+            d.publish_files("write", &[json!(owner)], &json!(["file.rs"])).unwrap();
+            owner
+        };
+        hub.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER fail BEFORE UPDATE ON rooms BEGIN SELECT RAISE(ABORT,'test'); END;"
+        ).unwrap();
+        assert_eq!(hub.archive(&id).unwrap_err(), "storage");
+        let d = room.data.lock().unwrap();
+        assert!(d.jobs[0].active());
+        assert!(d.leases.has_owner(owner));
+        assert!(!room.closed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn failed_send_rolls_back_full_window_and_deduplication_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&tmp.path().join("db")).unwrap();
+        let id = create(&mut hub, tmp.path(), "Receipts");
+        let mut d = hub.room(&id).unwrap().data.lock().unwrap();
+        for _ in 0..500 { d.post(1, "old").unwrap(); }
+        d.save().unwrap();
+        let request = json!({"text":"pending", "clientMessageId":"retry-1"});
+        let before = d.view(true, 0);
+        hub.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER fail BEFORE INSERT ON chat_receipts BEGIN SELECT RAISE(ABORT,'test'); END;"
+        ).unwrap();
+        assert_eq!(d.send_chat(1, delivery::Channel::Host, &request).unwrap(), 501);
+        assert_eq!(d.save().unwrap_err(), "storage");
+        assert_eq!(d.view(true, 0), before);
+        assert!(d.receipts.is_empty());
+        hub.db.lock().unwrap().execute_batch("DROP TRIGGER fail").unwrap();
+        assert_eq!(d.send_chat(1, delivery::Channel::Host, &request).unwrap(), 501);
+        d.save().unwrap();
+        assert_eq!(d.send_chat(1, delivery::Channel::Host, &request).unwrap(), 501);
+        assert_eq!(d.last, 501);
+    }
+
+    #[test]
+    fn read_grant_satisfies_fileless_work_and_scoped_reservations_require_current_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&tmp.path().join("db")).unwrap();
+        let id = create(&mut hub, tmp.path(), "Grants");
+        let mut d = hub.room(&id).unwrap().data.lock().unwrap();
+        let owner = agent(&mut d, "Reader");
+        assert_eq!(d.policy(owner)["authorizationRequired"], false);
+        assert!(d.policy(owner)["rules"]["authorization"].as_str().unwrap().contains("No additional"));
+        let grant = |mode: &str, version: u64| json!({"op":"grant","memberId":owner,
+            "version":version,"mode":mode,"worktreeRoot":tmp.path(),"paths":["file.rs"],"ttlSeconds":300});
+        d.manage_authorization(&grant("read", 0)).unwrap();
+        d.publish_request(&json!({"text":"Review","targets":[owner],"files":[]})).unwrap();
+        let member = d.view(true, 0)["members"][1].clone();
+        assert_eq!(member["status"], "working");
+        assert_eq!(member["authorizationSummary"]["mode"], "read");
+        assert_eq!(member["authorizationSummary"]["active"], true);
+        assert_eq!(member["authorizationSummary"]["version"], 1);
+        let task = d.jobs[0].id;
+        d.task_update(owner, task, "done", "reviewed").unwrap();
+        d.manage_authorization(&grant("write", 1)).unwrap();
+        let mut req = json!({"text":"Edit","targets":[owner],"files":["file.rs"]});
+        assert_eq!(d.publish_request(&req).unwrap_err(), "authorizationChanged");
+        req["authorizationVersion"] = json!(1);
+        assert_eq!(d.publish_request(&req).unwrap_err(), "authorizationChanged");
+        assert!(!d.leases.has_owner(owner));
+        req["authorizationVersion"] = json!(2);
+        let root = d.policy(owner)["authorization"]["worktreeRoot"].clone();
+        assert_eq!(d.publish_request(&req).unwrap_err(), "worktreeRoot");
+        req["worktreeRoot"] = json!("wrong");
+        assert_eq!(d.publish_request(&req).unwrap_err(), "worktreeRoot");
+        assert!(!d.leases.has_owner(owner));
+        assert!(d.assignment(owner).is_null());
+        req["worktreeRoot"] = root.clone();
+        d.publish_request(&req).unwrap();
+        let mut renew = json!({"taskId":d.assignment(owner)["id"],"paths":["file.rs"]});
+        assert_eq!(d.lease_request(owner, "lock", &renew).unwrap_err(), "authorizationChanged");
+        renew["authorizationVersion"] = json!(2);
+        assert_eq!(d.lease_request(owner, "lock", &renew).unwrap_err(), "worktreeRoot");
+        renew["worktreeRoot"] = json!("wrong");
+        assert_eq!(d.lease_request(owner, "lock", &renew).unwrap_err(), "worktreeRoot");
+        renew["worktreeRoot"] = root;
+        assert_eq!(d.lease_request(owner, "lock", &renew).unwrap()["ok"], true);
+    }
+
     #[test]
     fn rooms_share_only_curated_memory_and_project_lock_namespace() {
         let dir = tempfile::tempdir().unwrap();

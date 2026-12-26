@@ -324,6 +324,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scoped_lock_rejects_missing_or_wrong_root_without_acquiring_or_extending() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut d = Data::new("Test", "Host").unwrap();
+        let owner = d.add("Writer", "agent", None, "", "").unwrap();
+        d.manage_authorization(&json!({
+            "op":"grant", "memberId":owner, "version":0, "mode":"write",
+            "worktreeRoot":tmp.path(), "paths":["file.rs"], "ttlSeconds":300
+        })).unwrap();
+        let missing = json!({"paths":["file.rs"], "authorizationVersion":1});
+        let mut wrong = missing.clone();
+        wrong["worktreeRoot"] = json!("wrong");
+        let mut valid = missing.clone();
+        valid["worktreeRoot"] = d.policy(owner)["authorization"]["worktreeRoot"].clone();
+        for bad in [&missing, &wrong] {
+            assert_eq!(d.lease_request(owner, "lock", bad).unwrap_err(), "worktreeRoot");
+            assert!(!d.leases.has_owner(owner));
+        }
+        assert_eq!(d.lease_request(owner, "lock", &valid).unwrap()["ok"], true);
+        let until = Instant::now() + Duration::from_secs(30);
+        lock(&d.leases.project).files.get_mut("FILE.RS").unwrap().until = Some(until);
+        for bad in [&missing, &wrong] {
+            assert_eq!(d.lease_request(owner, "lock", bad).unwrap_err(), "worktreeRoot");
+            assert_eq!(lock(&d.leases.project).files["FILE.RS"].until, Some(until));
+        }
+        assert_eq!(d.lease_request(owner, "lock", &valid).unwrap()["ok"], true);
+        assert!(lock(&d.leases.project).files["FILE.RS"].until.unwrap() > until);
+    }
+
+    #[test]
     fn project_scopes_owner_ids_and_redacts_foreign_conflicts() {
         let mut a = Leases::project("lock-tests:scope", "one");
         let mut b = Leases::project("lock-tests:scope", "two");

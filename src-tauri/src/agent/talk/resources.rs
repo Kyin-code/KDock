@@ -5,8 +5,16 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 
 const MAX: usize = 8 * 1024 * 1024;
 const CHUNK: usize = 24 * 1024;
+
+pub(in super::super) struct Share {
+    db: Database,
+    room_id: String,
+    post: Value,
+    readers: Vec<u64>,
+}
+
 impl Data {
-    pub(in super::super) fn share_resource(&mut self, req: &Value) -> Result<()> {
+    pub(in super::super) fn plan_share(&self, req: &Value) -> Result<Share> {
         let store = self.store.as_ref().ok_or("storage")?;
         let name = field(req, "name");
         let encoded = field(req, "data");
@@ -20,56 +28,110 @@ impl Data {
         {
             return Err("resource".into());
         }
+        let text = field(req, "text");
+        let text = if text.is_empty() { "📎" } else { text };
+        let post = if let Some(group) = req.get("groupId") {
+            let id = group.as_u64().ok_or("group")?;
+            self.check_group_members(id, req)?;
+            self.group_post(1, id, text)?
+        } else {
+            self.build_post(1, text)?
+        };
+        let readers: Vec<_> = self
+            .members
+            .iter()
+            .filter(|m| self.visible_to(m.id, &post))
+            .map(|m| m.id)
+            .collect();
+        Ok(Share { db: store.db.clone(), room_id: store.id.clone(), post, readers })
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn share_resource(&mut self, req: &Value) -> Result<()> {
+        let plan = self.plan_share(req)?;
+        let bytes = Share::decode(req)?;
+        let db = plan.db.clone();
+        let mut db = db.lock().map_err(storage_error)?;
+        let tx = db.transaction().map_err(storage_error)?;
+        let size = plan.insert(&bytes, &tx)?;
+        plan.finish(self, req, size, tx)
+    }
+}
+
+impl Share {
+    fn decode(req: &Value) -> Result<Vec<u8>> {
+        let encoded = field(req, "data");
         let bytes = STANDARD.decode(encoded).map_err(|_| "resource")?;
         if bytes.is_empty() || bytes.len() > MAX {
             return Err("resource".into());
         }
-        let used: u64 = store
-            .db
-            .lock()
-            .map_err(storage_error)?
-            .query_row(
-                "SELECT coalesce(sum(length(content)),0) FROM resources WHERE room=?1",
-                [&store.id],
-                |row| row.get(0),
-            )
-            .map_err(storage_error)?;
+        Ok(bytes)
+    }
+
+    fn insert(&self, bytes: &[u8], tx: &rusqlite::Transaction<'_>) -> Result<usize> {
+        // Two previews can share a sequence. Check committed progress before
+        // quota/INSERT without masking unrelated SQLite failures as conflicts.
+        let seq = self.post["id"].as_u64().ok_or("storage")?;
+        let (last, used): (u64, u64) = tx.query_row(
+            "SELECT last, (SELECT coalesce(sum(length(content)),0) FROM resources WHERE room=?1)
+             FROM rooms WHERE id=?1",
+            [&self.room_id], |row| Ok((row.get(0)?, row.get(1)?)),
+        ).map_err(storage_error)?;
+        if seq <= last { return Err("changed".into()); }
         if used + bytes.len() as u64 > 256 * 1024 * 1024 {
             return Err("resourceQuota".into());
         }
-        let text = field(req, "text");
-        let text = if text.is_empty() { "📎" } else { text };
-        let first = (self.messages.len() == 500).then(|| self.messages[0].clone());
-        let rev = self.revision;
-        if let Some(group) = req.get("groupId") {
-            let id = group.as_u64().ok_or("group")?;
-            self.check_group_members(id, req)?;
-            self.send_in_group(1, id, text)?;
-        } else {
-            self.post(1, text)?;
+        tx.execute(
+            "INSERT INTO resources(room,seq,readers,content) VALUES(?1,?2,?3,?4)",
+            params![self.room_id, seq, json!(self.readers).to_string(), bytes],
+        ).map_err(storage_error)?;
+        Ok(bytes.len())
+    }
+    fn finish(self, data: &mut Data, req: &Value, size: usize, tx: rusqlite::Transaction<'_>) -> Result<()> {
+        // Concurrent sends, renames and group/visibility changes invalidate the preview.
+        let mut fresh = data.plan_share(req)?;
+        fresh.post["time"] = self.post["time"].clone();
+        if fresh.post != self.post || fresh.readers != self.readers || fresh.room_id != self.room_id {
+            return Err("changed".into());
         }
-        let meta = json!({"name":name,"size":bytes.len(),"messageId":self.last});
-        self.messages.back_mut().unwrap()["resource"] = meta;
-        let post = self.messages.back().unwrap();
-        let readers: Vec<_> = self
-            .members
-            .iter()
-            .filter(|m| self.visible_to(m.id, post))
-            .map(|m| m.id)
-            .collect();
-        if let Err(err) = self.commit_snapshot(false, Some((&bytes, &json!(readers).to_string()))) {
-            self.messages.pop_back();
-            if let Some(item) = first {
-                self.messages.push_front(item);
-            }
-            self.revision = rev;
-            self.last -= 1;
-            return Err(err);
-        }
-        Ok(())
+        let mut post = self.post;
+        let mime = field(req, "mime");
+        let mime = if mime.is_empty() || mime.len() > 128 || mime.chars().any(char::is_control) {
+            "application/octet-stream"
+        } else { mime };
+        let seq = data.last + 1;
+        post["resource"] = json!({"messageId":seq,"id":seq,"size":size,
+            "name":field(req, "name"),"mime":mime});
+        data.append_post(post);
+        data.commit_snapshot(false, Some(tx))
     }
 
-    pub(in super::super) fn read_resource(&self, id: u64, req: &Value) -> Result<Value> {
+    pub(in super::super) fn publish(self, room: &Room, req: &Value) -> Result<Value> {
+        let bytes = Self::decode(req)?;
+        let db = self.db.clone();
+        let mut db = db.lock().map_err(storage_error)?;
+        let tx = db.transaction().map_err(storage_error)?;
+        let size = self.insert(&bytes, &tx)?;
+        // Never wait in reverse lock order: dropping tx cancels the upload.
+        let mut data = room.data.try_lock().map_err(|_| "changed")?;
+        if room.closed.load(Ordering::Acquire) { return Err("missing".into()); }
+        self.finish(&mut data, req, size, tx)?;
+        drop(db);
+        Ok(data.view(true, req["after"].as_u64().unwrap_or(0)))
+    }
+}
+
+pub(in super::super) struct ResourceQuery {
+    db: Database,
+    room_id: String,
+    id: u64,
+    seq: u64,
+    off: u64,
+    groups: bool,
+}
+
+impl Data {
+    pub(in super::super) fn resource_query(&self, id: u64, req: &Value) -> Result<ResourceQuery> {
         let store = self.store.as_ref().ok_or("resourceMissing")?;
         let seq = req["messageId"]
             .as_u64()
@@ -79,17 +141,29 @@ impl Data {
             None => 0,
             Some(v) => v.as_u64().filter(|n| *n < MAX as u64).ok_or("resource")?,
         };
-        let db = store.db.lock().map_err(storage_error)?;
+        Ok(ResourceQuery { db: store.db.clone(), room_id: store.id.clone(),
+            id, seq, off, groups: req["groups"] == true })
+    }
+
+    #[cfg(test)]
+    pub(in super::super) fn read_resource(&self, id: u64, req: &Value) -> Result<Value> {
+        let query = self.resource_query(id, req)?;
+        let (post, chunk) = query.fetch()?;
+        query.validate(self, &post)?;
+        Ok(chunk)
+    }
+}
+
+impl ResourceQuery {
+    fn fetch(&self) -> Result<(Value, Value)> {
+        let (id, seq, off) = (self.id, self.seq, self.off);
+        let db = self.db.lock().map_err(storage_error)?;
         let (post, readers, size):(String,String,u64)=db.query_row(
             "SELECT p.body,r.readers,length(r.content) FROM posts p JOIN resources r ON p.seq=r.seq AND p.room=r.room WHERE p.room=?1 AND p.seq=?2",
-            params![store.id,seq],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(storage_error)?.ok_or("resourceMissing")?;
+            params![self.room_id,seq],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(storage_error)?.ok_or("resourceMissing")?;
         let post: Value = serde_json::from_str(&post).map_err(storage_error)?;
         let readers: Vec<u64> = serde_json::from_str(&readers).map_err(storage_error)?;
-        if !readers.contains(&id)
-            || !self.visible_to(id, &post)
-            || !self.members.iter().any(|m| m.id == id)
-            || (id != 1 && post.get("groupId").is_some() && req["groups"] != true)
-        {
+        if !readers.contains(&id) || (id != 1 && post.get("groupId").is_some() && !self.groups) {
             return Err("resourceMissing".into());
         }
         if off >= size {
@@ -99,20 +173,99 @@ impl Data {
         let bytes: Vec<u8> = db
             .query_row(
                 "SELECT substr(content,?3,?4) FROM resources WHERE room=?1 AND seq=?2",
-                params![store.id, seq, off + 1, chunk],
+                params![self.room_id, seq, off + 1, chunk],
                 |r| r.get(0),
             )
             .map_err(storage_error)?;
+        drop(db);
         let next = off + bytes.len() as u64;
-        Ok(
-            json!({"messageId":seq,"name":post["resource"]["name"],"size":size,"offset":off,"nextOffset":(next<size).then_some(next),"data":STANDARD.encode(bytes)}),
-        )
+        let chunk = json!({"messageId":seq,"name":post["resource"]["name"],"size":size,
+            "offset":off,"nextOffset":(next<size).then_some(next),"data":STANDARD.encode(bytes)});
+        Ok((post, chunk))
+    }
+
+    fn validate(&self, data: &Data, post: &Value) -> Result<()> {
+        if !data.members.iter().any(|m| m.id == self.id) || !data.visible_to(self.id, post) {
+            return Err("resourceMissing".into());
+        }
+        Ok(())
+    }
+
+    pub(in super::super) fn read(self, room: &Room, current: impl FnOnce(&Data) -> bool) -> Result<Value> {
+        let (post, chunk) = self.fetch()?;
+        let data = room.data.lock().map_err(storage_error)?;
+        if room.closed.load(Ordering::Acquire) || !current(&data) {
+            return Err("resourceMissing".into());
+        }
+        self.validate(&data, &post)?;
+        Ok(chunk)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_upload_previews_require_replanning_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&dir.path().join("test.db")).unwrap();
+        let created = hub.manage(&json!({"op":"create","topic":"Files","name":"Host"})).unwrap().unwrap();
+        let room = hub.room(field(&created, "roomId")).unwrap();
+        let a = json!({"name":"a.txt", "text":"first", "data":"YWJj"});
+        let b = json!({"name":"b.txt", "text":"second", "data":"ZGVm"});
+        let (first, second) = {
+            let d = room.data.lock().unwrap();
+            (d.plan_share(&a).unwrap(), d.plan_share(&b).unwrap())
+        };
+        first.publish(room, &a).unwrap();
+        assert_eq!(second.publish(room, &b).unwrap_err(), "changed");
+        let fresh = {
+            let d = room.data.lock().unwrap();
+            assert_eq!(d.last, 1);
+            assert_eq!(d.messages.len(), 1);
+            assert_eq!(d.messages[0]["text"], "first");
+            assert_eq!(d.read_resource(1, &json!({"messageId":1})).unwrap()["data"], a["data"]);
+            d.plan_share(&b).unwrap()
+        };
+        fresh.publish(room, &b).unwrap();
+        let d = room.data.lock().unwrap();
+        assert_eq!(d.last, 2);
+        for (idx, req) in [a, b].iter().enumerate() {
+            let chunk = d.read_resource(1, &json!({"messageId":idx + 1})).unwrap();
+            assert_eq!(chunk["data"], req["data"]);
+            assert_eq!(chunk["name"], req["name"]);
+            assert_eq!(d.messages[idx]["text"], req["text"]);
+        }
+    }
+
+    #[test]
+    fn attachment_commit_aborts_if_room_changed_or_post_insert_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&dir.path().join("test.db")).unwrap();
+        let created = hub.manage(&json!({"op":"create","topic":"Files","name":"Host"})).unwrap().unwrap();
+        let room = hub.room(field(&created, "roomId")).unwrap();
+        let req = json!({"name":"sample.txt", "data":"YWJj"});
+        let preview = room.data.lock().unwrap().plan_share(&req).unwrap();
+        {
+            let mut d = room.data.lock().unwrap();
+            d.post(1, "concurrent").unwrap();
+            d.save().unwrap();
+        }
+        assert_eq!(preview.publish(room, &req).unwrap_err(), "changed");
+        let preview = room.data.lock().unwrap().plan_share(&req).unwrap();
+        hub.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER fail_post BEFORE INSERT ON posts BEGIN SELECT RAISE(ABORT,'test'); END;"
+        ).unwrap();
+        assert_eq!(preview.publish(room, &req).unwrap_err(), "storage");
+        let d = room.data.lock().unwrap();
+        assert_eq!(d.last, 1);
+        assert_eq!(d.messages[0]["text"], "concurrent");
+        let count: i64 = hub.db.lock().unwrap()
+            .query_row("SELECT count(*) FROM resources", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 0);
+    }
+
     #[test]
     fn resources_are_scoped_persisted_and_deleted() {
         let dir = tempfile::tempdir().unwrap();

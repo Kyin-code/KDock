@@ -23,6 +23,7 @@ impl Data {
         {
             return Err("reporter".into());
         }
+        self.begin_edit();
         self.reporter = (id != 0).then_some(id);
         self.policy_changed();
         Ok(())
@@ -55,6 +56,7 @@ impl Data {
 
     pub(super) fn set_access(&mut self, id: u64, mode: &str) -> Result<()> {
         let (index, access) = self.access_change(id, mode)?;
+        self.stage_identity();
         self.members[index].access = access;
         self.policy_changed();
         Ok(())
@@ -174,12 +176,18 @@ impl Data {
         }
         if action == "lock" {
             let m = self.members.iter().find(|m| m.id == id).ok_or("access")?;
+            if request.get("authorizationVersion").is_none() && m.authorization.writable() {
+                self.authorize_write(id, &request["paths"])?;
+            }
             m.authorization.check_echo(request)?;
         }
         self.file_action(id, action, &request["paths"])
     }
 
     pub(super) fn file_action(&mut self, id: u64, action: &str, paths: &Value) -> Result<Value> {
+        // Leases are process-local. Flush durable changes before mutating the
+        // shared lease table so an unrelated failed save cannot release a file.
+        self.save()?;
         let m = self
             .members
             .iter()
@@ -198,7 +206,7 @@ impl Data {
             if action == "lock" {
                 self.mark_write_job(id);
             }
-            self.revision += 1;
+            self.transient_change();
         }
         Ok(result)
     }
