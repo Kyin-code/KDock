@@ -78,6 +78,21 @@ fn external_task_name(id: &str) -> String {
     format!("KDock\\AgentSchedule-{id}")
 }
 
+fn repeat_minutes(step: i64) -> Result<i64, String> {
+    if step < 60_000 {
+        return Err(
+            "Windows 外部调度最小重复间隔是 1 分钟；当前任务仍可在 KDock 打开时执行".into(),
+        );
+    }
+    // Rounding a 90s interval to /MO 2 would miss every fourth occurrence.
+    Ok(if step % 60_000 == 0 { step / 60_000 } else { 1 })
+}
+
+fn skip_minute_poll(task: &ScheduleTask, now: i64) -> bool {
+    !task.daily && task.repeat_ms >= 60_000 && task.repeat_ms % 60_000 != 0
+        && task.next_at_ms > now
+}
+
 fn register_external(task: &ScheduleTask) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("读取当前程序路径失败：{e}"))?;
     let task_name = external_task_name(&task.id);
@@ -102,15 +117,10 @@ fn register_external(task: &ScheduleTask) -> Result<String, String> {
     if task.daily {
         cmd.arg("/SC").arg("DAILY");
     } else if task.repeat_ms > 0 {
-        if task.repeat_ms < 60_000 {
-            return Err(
-                "Windows 外部调度最小重复间隔是 1 分钟；当前任务仍可在 KDock 打开时执行".into(),
-            );
-        }
         cmd.arg("/SC")
             .arg("MINUTE")
             .arg("/MO")
-            .arg((task.repeat_ms.saturating_add(59_999) / 60_000).to_string());
+            .arg(repeat_minutes(task.repeat_ms)?.to_string());
     } else {
         cmd.arg("/SC")
             .arg("ONCE")
@@ -366,7 +376,7 @@ fn wake_delay(due: i64, now: i64) -> Result<u64, String> {
     Ok(remaining as u64)
 }
 
-fn claim_external(app: &AppHandle, id: &str) -> Result<ScheduleTask, String> {
+fn claim_external(app: &AppHandle, id: &str) -> Result<Option<ScheduleTask>, String> {
     let mut expected = None;
     loop {
         let guard = IO_LOCK.lock().map_err(|_| "定时任务锁失效".to_string())?;
@@ -381,6 +391,8 @@ fn claim_external(app: &AppHandle, id: &str) -> Result<ScheduleTask, String> {
         if expected.is_some_and(|due| due != task.next_at_ms) {
             return Err(format!("定时任务 {id} 已被领取"));
         }
+        // A polling wake before the next occurrence is a normal no-op.
+        if skip_minute_poll(&task, now) { return Ok(None); }
         let delay = wake_delay(task.next_at_ms, now)?;
         if delay > 0 {
             expected = Some(task.next_at_ms);
@@ -393,7 +405,7 @@ fn claim_external(app: &AppHandle, id: &str) -> Result<ScheduleTask, String> {
         save(app, &tasks)?;
         drop(guard);
         if !repeats { delete_external(&task.external_task); }
-        return Ok(task);
+        return Ok(Some(task));
     }
 }
 
@@ -409,7 +421,11 @@ pub fn handle_cli_argv(app: &AppHandle, argv: &[String]) -> bool {
     std::thread::spawn(move || {
         let exit_after = std::env::var("KDOCK_AUTOMATION_RUN").ok().as_deref() == Some(id.as_str());
         let task = match claim_external(&app2, &id) {
-            Ok(t) => t,
+            Ok(Some(t)) => t,
+            Ok(None) => {
+                if exit_after { app2.exit(0); }
+                return;
+            }
             Err(e) => {
                 let _ = app2.emit("agent://toast", json!({ "text": e }));
                 if exit_after {
@@ -599,6 +615,30 @@ mod tests {
         assert_eq!(wake_delay(59_999, 10).unwrap(), 59_989);
         assert_eq!(wake_delay(59_999, 60_000).unwrap(), 0);
         assert!(wake_delay(125_000, 60_100).is_err());
+    }
+
+    #[test]
+    fn ninety_second_external_repeats_use_minute_polls_without_skipping() {
+        assert!(repeat_minutes(59_999).is_err());
+        assert_eq!(repeat_minutes(120_000).unwrap(), 2);
+        let mut task: ScheduleTask = serde_json::from_value(json!({
+            "id": "a", "session_id": "s", "prompt": "test",
+            "kind": "countdown", "next_at_ms": 95_000, "repeat_ms": 90_000
+        })).unwrap();
+        let step = repeat_minutes(task.repeat_ms).unwrap() * 60_000;
+        assert_eq!(step, 60_000);
+        let mut now = external_minute(task.next_at_ms);
+        let mut fired = Vec::new();
+        while now <= 480_000 {
+            if !skip_minute_poll(&task, now) {
+                assert!(task.next_at_ms <= now);
+                fired.push(task.next_at_ms);
+                assert!(advance(&mut task, now));
+            }
+            now += step;
+        }
+        assert_eq!(fired, [95_000, 185_000, 275_000, 365_000, 455_000]);
+        assert_eq!(task.next_at_ms, 545_000);
     }
 
     #[test]

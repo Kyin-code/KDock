@@ -125,6 +125,13 @@ impl RunHandle {
     }
 }
 
+enum SlotEnd {
+    Stale,
+    Idle,
+    Stopped(Vec<String>),
+    Continue(Arc<RunHandle>, Vec<String>),
+}
+
 /// Finish a run atomically with respect to `agent_send`: either remove its slot
 /// or replace it with a new run carrying messages that arrived after the last
 /// turn boundary. `agent_send` uses the same runs→pending lock order, so a
@@ -133,31 +140,28 @@ fn finish_run_slot(
     st: &AgentState,
     session: &str,
     handle: &Arc<RunHandle>,
-) -> Option<(Arc<RunHandle>, Vec<String>)> {
-    let mut runs = st.runs.lock().ok()?;
+) -> SlotEnd {
+    let mut runs = st.runs.lock().unwrap_or_else(|e| e.into_inner());
     let mine = runs
         .get(session)
         .map(|h| Arc::ptr_eq(h, handle))
         .unwrap_or(false);
     if !mine {
-        return None;
+        return SlotEnd::Stale;
     }
+    // Take the queue under the same lock as both enqueue and Stop.
+    let pending = std::mem::take(&mut *handle.pending.lock().unwrap_or_else(|e| e.into_inner()));
     if handle.stop.load(Ordering::Relaxed) {
         runs.remove(session);
-        return None;
+        return SlotEnd::Stopped(pending);
     }
-    let pending = handle
-        .pending
-        .lock()
-        .map(|mut p| std::mem::take(&mut *p))
-        .unwrap_or_default();
     if pending.is_empty() {
         runs.remove(session);
-        return None;
+        return SlotEnd::Idle;
     }
     let next = Arc::new(RunHandle::new());
     runs.insert(session.to_string(), next.clone());
-    Some((next, pending))
+    SlotEnd::Continue(next, pending)
 }
 
 /// Mark every matching run while holding the same lock used by agent_send and
@@ -2726,7 +2730,11 @@ fn drain_pending(
         let mut g = pending.lock().map_err(|_| "pending mutex".to_string())?;
         std::mem::take(&mut *g)
     };
-    for text in items.iter() {
+    persist_users(app, session_id, &items)
+}
+
+fn persist_users(app: &AppHandle, session_id: &str, items: &[String]) -> Result<usize, String> {
+    for text in items {
         store::session_append(
             app,
             session_id,
@@ -3163,12 +3171,53 @@ impl Drop for RunSlotGuard {
     }
 }
 
+// Builder::spawn drops the closure on failure. Retain the initial batch until
+// launch succeeds, including a possible handoff from the preceding turn.
+fn launch_registered(
+    st: &AgentState, session: &str, handle: &Arc<RunHandle>, messages: Vec<String>,
+    start: impl FnOnce(Arc<Vec<String>>) -> std::io::Result<()>,
+) -> Result<(), (std::io::Error, Vec<String>)> {
+    let batch = Arc::new(messages);
+    start(batch.clone()).map_err(|error| {
+        release_run_slot(st, session, handle);
+        let mut unsent = Arc::unwrap_or_clone(batch);
+        let mut queued = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+        unsent.append(&mut queued);
+        (error, unsent)
+    })
+}
+
+fn spawn_turn(
+    app: &AppHandle, session: &str, provider: Provider, key: String, messages: Vec<String>,
+    announce: bool, handle: Arc<RunHandle>,
+) -> Result<(), String> {
+    let st = app.state::<Arc<AgentState>>();
+    let app2 = app.clone();
+    let sid = session.to_string();
+    let worker_handle = handle.clone();
+    launch_registered(&st, session, &handle, messages, move |batch| {
+        std::thread::Builder::new().name("agent-turn".into()).spawn(move || {
+            run_turn(app2, sid, provider, key, batch, announce, worker_handle)
+        }).map(|_| ())
+    }).map_err(|(error, unsent)| {
+        let detail = match persist_users(app, session, &unsent) {
+            Ok(n) => format!("已保存 {n} 条消息"),
+            Err(e) => format!("保存消息失败：{e}"),
+        };
+        if !st.running(Some(session)) {
+            emit(app, "agent://state", json!({ "session": session, "running": false }));
+            emit(app, "agent://done", json!({ "session": session }));
+        }
+        format!("启动 Agent 线程失败：{error}，{detail}")
+    })
+}
+
 fn run_turn(
     app: AppHandle,
     session_id: String,
     provider: Provider,
     key: String,
-    messages: Vec<String>,
+    messages: Arc<Vec<String>>,
     announce_users: bool,
     handle: Arc<RunHandle>,
 ) {
@@ -3194,7 +3243,7 @@ fn run_turn(
     let vision_turn = messages.first().cloned().unwrap_or_default();
     let mut completed_response = false;
     let result: Result<(), String> = (|| {
-        for text in &messages {
+        for text in messages.iter() {
             store::session_append(
                 &app,
                 &session_id,
@@ -3666,24 +3715,27 @@ fn run_turn(
         let prov = provider.clone();
         let k = key.clone();
         let cancelled = stop.clone();
-        std::thread::spawn(move || maybe_auto_title(&app2, &sid, &prov, &k, &cancelled));
+        let _ = std::thread::Builder::new().name("agent-title".into())
+            .spawn(move || maybe_auto_title(&app2, &sid, &prov, &k, &cancelled));
     }
-    if stop.load(Ordering::Relaxed) {
-        // Stop must not erase text the user already queued. Persist those
-        // messages as ordinary user turns, but do not auto-start another run.
-        let _ = drain_pending(&app, &handle.pending, &session_id);
-    }
+    let end = finish_run_slot(&st, &session_id, &handle);
     slot_guard.disarmed = true;
-    if let Some((next_handle, pending_messages)) = finish_run_slot(&st, &session_id, &handle) {
-        let app2 = app.clone();
-        let sid = session_id.clone();
-        let prov = provider.clone();
-        let k = key.clone();
-        std::thread::spawn(move || {
-            run_turn(app2, sid, prov, k, pending_messages, true, next_handle)
-        });
-        return;
+    match end {
+        SlotEnd::Stale => return,
+        SlotEnd::Stopped(messages) => {
+            if let Err(e) = persist_users(&app, &session_id, &messages) {
+                emit(&app, "agent://error", json!({ "session": session_id, "text": e }));
+            }
+        }
+        SlotEnd::Continue(next, messages) => {
+            if let Err(e) = spawn_turn(&app, &session_id, provider, key, messages, true, next) {
+                emit(&app, "agent://error", json!({ "session": session_id, "text": e }));
+            }
+            return;
+        }
+        SlotEnd::Idle => {}
     }
+    if st.running(Some(&session_id)) { return; }
     emit(
         &app,
         "agent://state",
@@ -3772,10 +3824,7 @@ fn send_message(
         g.insert(session_id.clone(), handle.clone());
     }
     STOPPED.store(false, Ordering::Relaxed);
-    let app2 = app.clone();
-    std::thread::spawn(move || {
-        run_turn(app2, session_id, provider, key, vec![text], announce, handle)
-    });
+    spawn_turn(&app, &session_id, provider, key, vec![text], announce, handle)?;
     Ok(json!({ "ok": true }))
 }
 
@@ -4524,6 +4573,44 @@ mod tests {
     }
 
     #[test]
+    fn spawn_failure_preserves_initial_and_queued_text_for_both_entry_points() {
+        for rollover in [false, true] {
+            let st = AgentState::default();
+            let initial = Arc::new(RunHandle::new());
+            st.runs.lock().unwrap().insert("s".into(), initial.clone());
+            let (handle, batch) = if rollover {
+                initial.pending.lock().unwrap().push("first".into());
+                let SlotEnd::Continue(next, messages) = finish_run_slot(&st, "s", &initial)
+                    else { panic!("expected rollover") };
+                (next, messages)
+            } else {
+                (initial, vec!["first".into()])
+            };
+            let (_, saved) = launch_registered(&st, "s", &handle, batch, |_| {
+                let runs = st.runs.lock().unwrap();
+                runs["s"].pending.lock().unwrap().push("second".into());
+                Err(std::io::Error::other("injected spawn failure"))
+            }).unwrap_err();
+            assert_eq!(saved, ["first", "second"]);
+            assert!(!st.running(Some("s")));
+        }
+    }
+
+    #[test]
+    fn failed_launch_cannot_remove_a_replacement() {
+        let st = AgentState::default();
+        let old = Arc::new(RunHandle::new());
+        let next = Arc::new(RunHandle::new());
+        st.runs.lock().unwrap().insert("s".into(), old.clone());
+        let (_, saved) = launch_registered(&st, "s", &old, vec!["old".into()], |_| {
+            st.runs.lock().unwrap().insert("s".into(), next.clone());
+            Err(std::io::Error::other("injected spawn failure"))
+        }).unwrap_err();
+        assert_eq!(saved, ["old"]);
+        assert!(Arc::ptr_eq(&st.runs.lock().unwrap()["s"], &next));
+    }
+
+    #[test]
     fn finishing_run_carries_pending_messages_into_next_slot() {
         let st = AgentState::default();
         let old = Arc::new(RunHandle::new());
@@ -4534,7 +4621,8 @@ mod tests {
         old.pending.lock().unwrap().push("补充一".into());
         old.pending.lock().unwrap().push("补充二".into());
 
-        let (next, messages) = finish_run_slot(&st, "session-a", &old).expect("next run");
+        let SlotEnd::Continue(next, messages) = finish_run_slot(&st, "session-a", &old)
+            else { panic!("expected next run") };
         assert_eq!(messages, vec!["补充一".to_string(), "补充二".to_string()]);
         let current = st.runs.lock().unwrap().get("session-a").cloned().unwrap();
         assert!(Arc::ptr_eq(&current, &next), "运行槽必须原子切换到下一轮");
@@ -4546,7 +4634,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert("session-b".into(), stopped.clone());
-        assert!(finish_run_slot(&st, "session-b", &stopped).is_none());
+        assert!(matches!(finish_run_slot(&st, "session-b", &stopped), SlotEnd::Stopped(_)));
         assert!(!st.running(Some("session-b")), "停止后不能自动续跑");
     }
 
@@ -4735,24 +4823,30 @@ mod tests {
 
         // The finishing turn swaps to a new run handle before Stop acquires the
         // runs lock. mark_runs_stopped must still stop the handle now in the map.
-        let (next, _) = finish_run_slot(&st, "session", &old).expect("pending turn");
+        let SlotEnd::Continue(next, _) = finish_run_slot(&st, "session", &old)
+            else { panic!("expected pending turn") };
         let wanted = std::collections::HashSet::from(["session".to_string()]);
         let stopped = mark_runs_stopped(&st, Some(&wanted)).unwrap();
         assert_eq!(stopped, vec!["session".to_string()]);
         assert!(next.stop.load(Ordering::Relaxed));
-        assert!(finish_run_slot(&st, "session", &next).is_none());
+        assert!(matches!(finish_run_slot(&st, "session", &next), SlotEnd::Stopped(_)));
     }
 
     #[test]
     fn stopping_keeps_queued_supplements_for_user_event_flush() {
         let st = AgentState::default();
         let handle = Arc::new(RunHandle::new());
-        handle.pending.lock().unwrap().push("补充不能丢".into());
         st.runs
             .lock()
             .unwrap()
             .insert("session".into(), handle.clone());
 
+        // The old implementation could read false here and skip the final drain.
+        assert!(!handle.stop.load(Ordering::Relaxed));
+        {
+            let runs = st.runs.lock().unwrap();
+            runs["session"].pending.lock().unwrap().push("补充不能丢".into());
+        }
         let wanted = std::collections::HashSet::from(["session".to_string()]);
         mark_runs_stopped(&st, Some(&wanted)).unwrap();
         assert_eq!(
@@ -4760,7 +4854,12 @@ mod tests {
             vec!["补充不能丢".to_string()],
             "stop must leave queued text available for persistence",
         );
-        assert!(finish_run_slot(&st, "session", &handle).is_none());
+        let SlotEnd::Stopped(messages) = finish_run_slot(&st, "session", &handle)
+            else { panic!("stop must return the pending batch") };
+        assert_eq!(messages, ["补充不能丢"]);
+        assert!(handle.pending.lock().unwrap().is_empty());
+        assert!(!st.running(Some("session")));
+        assert!(matches!(finish_run_slot(&st, "session", &handle), SlotEnd::Stale));
     }
 
     #[test]
@@ -4798,7 +4897,11 @@ mod tests {
                 }
             });
             barrier.wait();
-            let carried = finish.join().unwrap().map(|(_, messages)| messages);
+            let carried = match finish.join().unwrap() {
+                SlotEnd::Continue(_, messages) => Some(messages),
+                SlotEnd::Idle => None,
+                _ => panic!("unexpected stop or slot replacement"),
+            };
             send.join().unwrap();
 
             let current = st.runs.lock().unwrap().get("race").cloned().unwrap();
