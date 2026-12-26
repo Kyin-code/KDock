@@ -191,6 +191,12 @@ impl Data {
     }
 
     pub(super) fn send_in_group(&mut self, id: u64, group_id: u64, text: &str) -> Result<()> {
+        let msg = self.group_post(id, group_id, text)?;
+        self.append_post(msg);
+        Ok(())
+    }
+
+    pub(super) fn group_post(&self, id: u64, group_id: u64, text: &str) -> Result<Value> {
         let group = self.group(group_id)?;
         let audience = self.group_ids(group);
         if !audience.contains(&id) {
@@ -200,14 +206,13 @@ impl Data {
             return Err("groupArchived".into());
         }
         let mentions = self.group_mentions(group_id, text)?;
-        self.post(id, text)?;
-        let msg = self.messages.back_mut().unwrap();
+        let mut msg = self.build_post(id, text)?;
         msg.as_object_mut().unwrap().remove("reportTo");
         msg["groupId"] = json!(group_id);
         msg["audience"] = json!(audience);
         if !mentions.is_empty() {
             msg["mentions"] = json!(mentions);
         }
-        Ok(())
+        Ok(msg)
     }
 }

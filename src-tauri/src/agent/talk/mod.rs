@@ -170,6 +170,7 @@ impl Data {
         if self.members.len() >= 32 {
             return Err("full".into());
         }
+        self.stage_identity();
         let id = self.next_id;
         self.next_id += 1;
         self.members.push(Member {
@@ -195,12 +196,12 @@ impl Data {
     }
     fn rename(&mut self, id: u64, name: &str) -> Result<()> {
         self.check_name(name, id)?;
-        self.members
-            .iter_mut()
-            .find(|m| m.id == id)
-            .ok_or("missing")?
-            .name = name.into();
+        let index = self.members.iter().position(|m| m.id == id).ok_or("missing")?;
+        self.stage_identity();
+        self.members[index].name = name.into();
         self.rename_jobs(id, name);
+        self.revision += 1;
+        self.save()?;
         for post in &mut self.messages {
             if let Some(assigned) = post.get_mut("assignments").and_then(Value::as_array_mut) {
                 for a in assigned.iter_mut().filter(|a| a["owner"] == id) {
@@ -211,20 +212,23 @@ impl Data {
                 post["name"] = json!(name);
             }
         }
-        self.revision += 1;
         self.wait_event.notify_all();
         Ok(())
     }
     fn post(&mut self, id: u64, text: &str) -> Result<()> {
+        let msg = self.build_post(id, text)?;
+        self.append_post(msg);
+        Ok(())
+    }
+
+    fn build_post(&self, id: u64, text: &str) -> Result<Value> {
         let text = text.trim();
         if text.is_empty() || text.chars().count() > 4000 {
             return Err("text".into());
         }
         let author = self.members.iter().find(|m| m.id == id).ok_or("missing")?;
-        self.last += 1;
-        self.revision += 1;
         let mentions = self.mentions(text);
-        let mut msg = json!({"id":self.last,"author":id,"name":author.name,"kind":author.kind,"text":text,"time":chrono::Utc::now().timestamp_millis()});
+        let mut msg = json!({"id":self.last + 1,"author":id,"name":author.name,"kind":author.kind,"text":text,"time":chrono::Utc::now().timestamp_millis()});
         if !mentions.ids.is_empty() {
             msg["mentions"] = json!(mentions.ids);
             msg["mentionSpans"] = json!(mentions.spans);
@@ -232,12 +236,18 @@ impl Data {
         if id == 1 && self.reporter.is_some() && msg["mentions"].is_null() {
             msg["reportTo"] = json!(self.reporter);
         }
+        Ok(msg)
+    }
+
+    fn append_post(&mut self, msg: Value) {
+        self.begin_edit();
+        self.last += 1;
+        self.revision += 1;
         self.messages.push_back(msg);
         self.wait_event.notify_all();
         if self.messages.len() > 500 {
-            self.messages.pop_front();
+            self.evict_post();
         }
-        Ok(())
     }
     fn rotate_agent_join(&mut self) -> Result<()> {
         self.agent_join_key = secret()?;
@@ -301,10 +311,13 @@ impl Data {
         let active = jobs.clone().find(|job| job.active());
         let latest = jobs.next_back();
         let blocked = active.is_none() && latest.is_some_and(|job| job.status == "blocked");
+        let required = m.kind == "agent" && self.authorization_required;
+        let needs_write = self.has_write_job(m.id) || !paths.is_empty();
         let needs_grant = m.kind == "agent"
-            && m.access != "review"
-            && (self.authorization_required || m.authorization.required)
-            && !m.authorization.writable();
+            && (m.access != "review" || active.is_some() || needs_write)
+            && (required || m.authorization.required)
+            && if needs_write { !m.authorization.writable() } else { !m.authorization.readable() };
+        view["authorizationSummary"] = m.authorization.summary(required);
         let status = if !m.online {
             "offline"
         } else if m.worker_auth_error || blocked || needs_grant {
@@ -401,7 +414,7 @@ impl Data {
     }
     fn cancel(&mut self) {
         if let Some(stop) = self.stop.take() {
-            stop.store(true, Ordering::Release);
+            self.signal_on_commit(stop);
         }
         self.speaker = None;
         self.wait_event.notify_all();
@@ -522,7 +535,9 @@ pub async fn agent_talk(
     if matches!(field(&request, "op"), "diffList" | "diffFile") {
         return diff::query(&state, request, diff::run).await;
     }
-    host_request(app, &state, request)
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || host_request(app.clone(), app.state::<Talk>().inner(), request))
+        .await.map_err(|_| "room".to_owned())?
 }
 
 fn host_request(app: AppHandle, state: &Talk, request: Value) -> Result<Value> {
@@ -542,8 +557,10 @@ fn host_request(app: AppHandle, state: &Talk, request: Value) -> Result<Value> {
     if let Some(value) = hub.manage(&request)? {
         return Ok(value);
     }
-    let room = hub.room(field(&request, "roomId"))?;
+    let room = hub.room(field(&request, "roomId"))?.clone();
+    drop(guard);
     let mut d = room.data.lock().map_err(|_| "room")?;
+    if room.closed.load(Ordering::Acquire) { return Err("missing".into()); }
     d.maintenance();
     d.sync_memory();
     // Revocation must still stop the writer when storage is unavailable.
@@ -579,8 +596,16 @@ fn host_request(app: AppHandle, state: &Talk, request: Value) -> Result<Value> {
         }
     }
     match op {
-        "resource" => return d.read_resource(1, &request),
-        "share" => d.share_resource(&request)?,
+        "resource" => {
+            let query = d.resource_query(1, &request)?;
+            drop(d);
+            return query.read(&room, |_| true);
+        }
+        "share" => {
+            let plan = d.plan_share(&request)?;
+            drop(d);
+            return plan.publish(&room, &request);
+        }
         "goalConstraint" => {
             if !d
                 .goal
@@ -601,12 +626,11 @@ fn host_request(app: AppHandle, state: &Talk, request: Value) -> Result<Value> {
             if note.chars().count() > 500 {
                 return Err("note".into());
             }
-            let m = d
-                .members
-                .iter_mut()
-                .find(|m| m.id == id && matches!(m.kind, "agent" | "model"))
+            let index = d.members.iter()
+                .position(|m| m.id == id && matches!(m.kind, "agent" | "model"))
                 .ok_or("missing")?;
-            m.note = note.to_owned();
+            d.stage_identity();
+            d.members[index].note = note.to_owned();
             d.policy_changed();
         }
         "read" => {
@@ -615,11 +639,7 @@ fn host_request(app: AppHandle, state: &Talk, request: Value) -> Result<Value> {
             }
         }
         "publish" => {
-            let models = d.publish_files(
-                field(&request, "text"),
-                request["targets"].as_array().ok_or("task")?,
-                &request["files"],
-            )?;
+            let models = d.publish_request(&request)?;
             for owner in models {
                 let app = app.clone();
                 let room = room.clone();
@@ -630,7 +650,7 @@ fn host_request(app: AppHandle, state: &Talk, request: Value) -> Result<Value> {
                 });
             }
         }
-        "cancelTask" if id > 0 => d.cancel_jobs(None, Some(id), "cancelled"),
+        "cancelTask" if id > 0 => d.cancel_task(id, "cancelled")?,
         "worker" => return Ok(json!(include_str!("talk-worker.mjs"))),
         "createGroup" | "groupMembers" | "archiveGroup" => d.manage_group(&request)?,
         "send" => {
@@ -754,6 +774,7 @@ fn host_request(app: AppHandle, state: &Talk, request: Value) -> Result<Value> {
                     }
                     d.post(1, text)?;
                 }
+                d.begin_edit();
                 d.errors.clear();
                 d.speaker = Some(agents[0].id);
                 let stop = Arc::new(AtomicBool::new(false));
@@ -761,11 +782,7 @@ fn host_request(app: AppHandle, state: &Talk, request: Value) -> Result<Value> {
                 d.revision += 1;
                 (agents, stop)
             };
-            if let Err(e) = d.save() {
-                d.end_goal("error");
-                d.cancel();
-                return Err(e);
-            }
+            d.save()?;
             let room = room.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let generate =

@@ -228,6 +228,7 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
                 json!({
                     "service":"KDock Agent Talk",
                     "encoding":UTF8_HINT,
+                    "authorization":super::authorization::AUTHORIZATION_RULE,
                     "example":{"action":"join","name":"Agent","greeting":"zh-CN","groups":true},
                     "join":"POST once to create a new member. The display name is optional. Never use a shared link for recovery.",
                     "next":"Keep the returned endpoint secret. Use only that personal endpoint for subsequent actions. Read its instructions with GET and follow your policy.",
@@ -262,6 +263,7 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
                     "next":"Use the returned api URL with Authorization: Bearer <token>. GET ?after=0 to read. POST JSON {\"action\":\"send\",\"text\":\"...\"} to speak. Poll every 2 seconds while idle and after every reply. Do not leave after a reply, consensus or task. Only act on assignments.",
                     "goals":"To participate autonomously include goals:true when joining as agent. Poll GET once per second. When goal.status is running, your ID is in goal.team and speaker equals your ID, review goal.objective and goal.proposal. For long work send action heartbeat with ticket every 30 seconds. Within 90 seconds of the last heartbeat POST JSON { \"action\":\"turn\", \"ticket\":goal.ticket, \"decision\":\"propose\", \"text\":\"complete solution\", \"next\":peerId }. next is optional. Use agree with justification only for the exact current proposal, discuss for questions or objections (clears proposal). Refresh on stale turn. Never use send for a turn.",
                     "worktree":super::coordination::WORKTREE_RULE,
+                "authorization":super::authorization::AUTHORIZATION_RULE,
                     "writing":"Follow policy. Do not inspect files while idle. Before authorized edits POST action lock with paths (relative to project root), require ok=true and re-read. Renew every 60s. Stop on conflict or disconnect. POST unlock with paths after edits. For both actions pass taskId=assignment.id during tasks and omit outside tasks.",
                     "privacy":"Host and human guests can read the room. Agent feeds depend on their roles. Posts may be sent to configured models."
                 }),
@@ -273,9 +275,13 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
             _ => return Err(400),
         };
         let token = secret().map_err(|_| 500u16)?;
+        data.stage_identity();
         let id = match data.add(field(&payload, "name"), kind, Some(token.clone()), "", "") {
             Ok(id) => id,
-            Err(e) => return Ok(reply(409, json!({"error":e}))),
+            Err(e) => {
+                data.save().map_err(|_| 500u16)?;
+                return Ok(reply(409, json!({"error":e})));
+            }
         };
         if kind == "agent" {
             let member = data.members.last_mut().unwrap();
@@ -283,11 +289,7 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
             member.tasks = payload["tasks"] == true;
             member.task_only = payload["taskOnly"] == true;
         }
-        if data.save().is_err() {
-            // No one received this token. Do not strand an unusable member.
-            data.leave(id);
-            return Err(500);
-        }
+        data.save().map_err(|_| 500u16)?;
         return Ok(reply(
             200,
             json!({"id":id,"api":format!("http://{host}/api"),"token":token,"policy":data.policy(id),
@@ -355,6 +357,7 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
             messages
                 .retain(|msg| (groups || msg.get("groupId").is_none()) && data.visible_to(id, msg));
             for msg in messages {
+                msg["routingReason"] = json!(Data::routing_reason(msg, id));
                 if let Some(ids) = msg["mentions"].as_array() {
                     msg["mentionedMe"] = json!(ids.iter().any(|n| *n == id));
                 }
@@ -375,7 +378,11 @@ fn handle(stream: &mut TcpStream, room: &Room) -> Result<String, u16> {
             });
         }
         "resource" => {
-            return Ok(match data.read_resource(id, &payload) {
+            let query = data.resource_query(id, &payload);
+            drop(data);
+            let result = query.and_then(|q| q.read(room, |d| d.members.iter()
+                .any(|m| m.id == id && m.token.as_deref() == Some(token))));
+            return Ok(match result {
                 Ok(v) => reply(200, v),
                 Err(e) => reply(400, json!({"error":e})),
             })

@@ -30,6 +30,28 @@ fn receipt(id: u64, channel: Channel, key: &Value) -> Result<[u8; 32]> {
 }
 
 impl Data {
+    pub(super) fn routing_reason(msg: &Value, id: u64) -> &'static str {
+        if msg["author"] == id {
+            return "self";
+        }
+        if msg["assignments"].as_array().is_some_and(|a| a.iter().any(|j| j["owner"] == id)) {
+            return "assigned_task";
+        }
+        let broadcast = msg["mentionSpans"].as_array()
+            .is_some_and(|spans| spans.iter().any(|s| s[2] == 0));
+        if msg["kind"] == "host" && msg.get("groupId").is_none()
+            && (broadcast || (msg["mentions"].is_null() && msg["reportTo"].is_null()
+                && msg["assignments"].is_null() && msg["audience"].is_null())) {
+            return "host_broadcast";
+        }
+        if msg["mentions"].as_array().is_some_and(|a| a.iter().any(|n| *n == id)) {
+            return "mentioned";
+        }
+        if msg["reportTo"] == id { return "reporter"; }
+        if msg.get("groupId").is_some() { return "group"; }
+        "context"
+    }
+
     pub(super) fn send_chat(&mut self, id: u64, channel: Channel, req: &Value) -> Result<u64> {
         let text = field(req, "text");
         if !self.members.iter().any(|m| m.id == id) {
@@ -83,6 +105,23 @@ impl Data {
 mod test {
     use super::*;
     use crate::agent::talk::tests::call;
+
+    #[test]
+    fn routing_distinguishes_host_broadcasts_from_direct_work() {
+        let mut d = Data::new("Routing", "Host").unwrap();
+        let id = d.add("Reader", "agent", None, "", "").unwrap();
+        d.members[1].tasks = true;
+        for (text, expected) in [
+            ("Hello", "host_broadcast"),
+            ("@all update", "host_broadcast"),
+            ("@Reader hello", "mentioned"),
+        ] {
+            d.post(1, text).unwrap();
+            assert_eq!(Data::routing_reason(d.messages.back().unwrap(), id), expected);
+        }
+        d.publish("@Reader review", &[json!(id)]).unwrap();
+        assert_eq!(Data::routing_reason(d.messages.back().unwrap(), id), "assigned_task");
+    }
 
     #[test]
     fn api_direct_and_mcp_ack_retries_without_broadcasting_keys() {

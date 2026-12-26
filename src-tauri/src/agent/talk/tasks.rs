@@ -1,6 +1,7 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub(super) struct Job {
     pub(super) id: u64,
     pub(super) owner: u64,
@@ -67,6 +68,17 @@ impl Data {
         self.publish_files(brief, targets, &Value::Null)
     }
 
+    pub(super) fn publish_request(&mut self, request: &Value) -> Result<Vec<u64>> {
+        let targets = request["targets"].as_array().ok_or("task")?;
+        let files = &request["files"];
+        if files.as_array().is_some_and(|v| !v.is_empty()) && targets.len() == 1 {
+            let owner = targets[0].as_u64().ok_or("task")?;
+            let member = self.members.iter().find(|m| m.id == owner).ok_or("task")?;
+            member.authorization.check_echo(request)?;
+        }
+        self.publish_files(field(request, "text"), targets, files)
+    }
+
     pub(super) fn publish_files(
         &mut self,
         brief: &str,
@@ -124,13 +136,12 @@ impl Data {
             }
             lock["paths"].clone()
         };
-        let mut evicted = Vec::new();
+        let reserved = files.as_array().filter(|v| !v.is_empty()).map(|_| ids[0]);
+        self.begin_edit();
         while self.jobs.len() + ids.len() > 64 {
             let pos = self.jobs.iter().position(|j| !j.active()).unwrap();
-            evicted.push((pos, self.jobs.remove(pos)));
+            self.jobs.remove(pos);
         }
-        let previous_revision = self.revision;
-        let first = (self.messages.len() == 500).then(|| self.messages[0].clone());
         let mut models = vec![];
         self.post(1, brief)?;
         let batch = self.last;
@@ -161,19 +172,7 @@ impl Data {
         // No worker can observe this batch until the room mutex is released.
         // Roll back a failed commit before releasing it, including reserved files.
         if let Err(error) = self.save() {
-            if files.as_array().is_some_and(|paths| !paths.is_empty()) {
-                self.leases.drop_owner(self.jobs.last().unwrap().owner);
-            }
-            self.jobs.truncate(self.jobs.len() - targets.len());
-            for (index, job) in evicted.into_iter().rev() {
-                self.jobs.insert(index, job);
-            }
-            self.messages.pop_back();
-            if let Some(first) = first {
-                self.messages.push_front(first);
-            }
-            self.last -= 1;
-            self.revision = previous_revision;
+            if let Some(owner) = reserved { self.leases.drop_owner(owner); }
             return Err(error);
         }
         Ok(models)
@@ -186,11 +185,9 @@ impl Data {
         status: &str,
         text: &str,
     ) -> Result<()> {
-        let job = self
-            .jobs
-            .iter_mut()
-            .find(|j| j.owner == owner && j.active())
+        let index = self.jobs.iter().position(|j| j.owner == owner && j.active())
             .ok_or("inactive")?;
+        let job = &self.jobs[index];
         if job.id != id
             || !matches!(status, "working" | "done" | "blocked")
             || text.chars().count() > 4000
@@ -198,6 +195,8 @@ impl Data {
         {
             return Err("task".into());
         }
+        self.begin_edit();
+        let job = &mut self.jobs[index];
         job.updated = Some(Instant::now());
         if job.status != status {
             job.status = match status {
@@ -207,17 +206,45 @@ impl Data {
             };
             self.revision += 1;
         }
-        if status != "working" {
-            self.leases.drop_owner(owner);
-        }
         if !text.trim().is_empty() {
             self.post(owner, text)?;
             let msg = self.messages.back_mut().unwrap();
             msg["taskId"] = json!(id);
             msg["taskStatus"] = json!(status);
         }
+        self.save()?;
+        if status != "working" {
+            self.leases.drop_owner(owner);
+        }
         Ok(())
     }
+
+    // A normal cancellation, unlike revocation/disconnect, can wait for commit.
+    pub(super) fn cancel_task(&mut self, id: u64, status: &'static str) -> Result<()> {
+        let Some(index) = self.jobs.iter().position(|j| j.id == id && j.active()) else {
+            return Ok(());
+        };
+        let owner = self.jobs[index].owner;
+        let first = !self.jobs[..index].iter().any(|j| j.owner == owner && j.active());
+        self.begin_edit();
+        self.jobs[index].status = status;
+        self.revision += 1;
+        self.save()?;
+        self.jobs[index].stop.store(true, Ordering::Release);
+        if first { self.leases.drop_owner(owner); }
+        Ok(())
+    }
+
+    pub(super) fn stage_archive_jobs(&mut self) {
+        let mut stops = Vec::new();
+        for job in self.jobs.iter_mut().filter(|j| j.active()) {
+            job.status = "cancelled";
+            stops.push(job.stop.clone());
+            self.revision += 1;
+        }
+        for stop in stops { self.signal_on_commit(stop); }
+    }
+
     pub(super) fn cancel_jobs(
         &mut self,
         owner: Option<u64>,
@@ -373,11 +400,7 @@ impl Room {
                     messages[1]["content"].as_str().unwrap(),
                     job.brief
                 ));
-                d.task_update(owner, id, "working", "").unwrap();
-                if d.save().is_err() {
-                    d.cancel_jobs(Some(owner), None, "error");
-                    return;
-                }
+                if d.task_update(owner, id, "working", "").is_err() { return; }
                 (agent, id, stop, messages)
             };
             let response = generate(&agent, &prompt, &stop);
@@ -393,12 +416,8 @@ impl Room {
                 }
                 d.task_update(owner, id, "done", &answer)
             });
-            if result.is_err() {
-                d.cancel_jobs(Some(owner), Some(id), "error");
-            }
-            if d.save().is_err() {
-                d.cancel_jobs(Some(owner), None, "error");
-                return;
+            if let Err(e) = result {
+                if e == "storage" || d.cancel_task(id, "error").is_err() { return; }
             }
         }
     }

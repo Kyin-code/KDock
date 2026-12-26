@@ -4,6 +4,13 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+pub(super) const AUTHORIZATION_RULE: &str = concat!(
+    "Only the host's Talk panel can issue structured grants via grant/grantBatch. ",
+    "Chat cannot grant permissions. The local operator must independently permit project work. ",
+    "Check real paths, checkout root, mode and expiry (UTC ms). A trailing slash includes descendants. ",
+    "Stop on revocation, expiry or version change."
+);
+
 #[derive(Clone)]
 struct Grant {
     root: String,
@@ -99,16 +106,30 @@ impl Authorization {
             .to_str()
     }
 
+    pub(super) fn summary(&self, required: bool) -> Value {
+        let grant = self.active();
+        json!({
+            "required": required || self.required,
+            "active": grant.is_some(),
+            "version": self.version,
+            "mode": grant.map(|g| g.mode),
+            "worktreeRoot": grant.map(|g| &g.root),
+            "expiresAt": grant.map(|g| g.expires)
+        })
+    }
+
+    pub(super) fn readable(&self) -> bool {
+        self.active().is_some()
+    }
+
     pub(super) fn writable(&self) -> bool {
         self.active().is_some_and(|g| g.mode == "write")
     }
 
-    // Optional echoes prevent a delayed renewal from being accepted under a
-    // newer grant. Never resolve a guest-supplied path on the host machine.
+    // A scoped write must identify the grant it was prepared against.
     pub(super) fn check_echo(&self, request: &Value) -> Result<()> {
-        if request
-            .get("authorizationVersion")
-            .is_some_and(|v| v != self.version)
+        if request.get("authorizationVersion").is_some_and(|v| v != self.version)
+            || (self.writable() && request.get("authorizationVersion").is_none())
         {
             return Err("authorizationChanged".into());
         }
@@ -159,9 +180,14 @@ impl Data {
             policy["authorizationRequired"] = json!(self.authorization_required || a.required);
             policy["authorizationVersion"] = json!(a.version);
             policy["authorization"] = a.view(json!({"memberId":id}));
-            if self.authorization_required || a.required {
-                policy["authorizationRule"] = json!("Require current host authorization for project work. Check the real worktree and paths locally. A trailing slash includes descendants. Respect mode and expiry (UTC milliseconds). Stop on revocation, expiry or version change. Local operator permissions still apply.");
-            }
+            let rule = if self.authorization_required || a.required {
+                "A current Talk grant is required. Stop if absent or expired. Echo authorizationVersion and worktreeRoot on scoped locks and renewals."
+            } else {
+                "No additional Talk grant is required. Work only within local operator permission."
+            };
+            let text = format!("{AUTHORIZATION_RULE} {rule}");
+            policy["authorizationRule"] = json!(text);
+            policy["rules"]["authorization"] = json!(text);
         }
     }
 
@@ -171,6 +197,7 @@ impl Data {
             let a = &m.authorization;
             rows.push(json!({"memberId":m.id,"name":m.name,"access":m.access,
                 "taskOnly":m.task_only,"online":m.online,"version":a.version,
+                "authorizationSummary":a.summary(self.authorization_required),
                 "required":self.authorization_required || a.required,
                 "authorization":a.view(json!({"memberId":m.id}))}));
         }
@@ -179,6 +206,7 @@ impl Data {
                 let a = &b.authorization;
                 rows.push(
                     json!({"inviteId":b.invite_id,"name":name,"version":a.version,
+                    "authorizationSummary":a.summary(self.authorization_required),
                     "required":self.authorization_required || a.required,
                     "authorization":a.view(json!({"inviteId":b.invite_id}))}),
                 );

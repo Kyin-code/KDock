@@ -1,6 +1,7 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+#[derive(Clone)]
 pub(super) struct Goal {
     objective: String,
     team: Vec<u64>,
@@ -108,6 +109,7 @@ impl Data {
         {
             return Err("goal".into());
         }
+        self.begin_edit();
         self.errors.clear();
         self.speaker = Some(team[0]);
         self.wait_event.notify_all();
