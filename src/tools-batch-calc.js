@@ -1,5 +1,6 @@
 // ── 工具页：批量文本 / 计算器 ─────────────────────────────────────────
 // 两个纯本地页（不进 agent、不需要设备）。main.js 只在切页时调 init。
+import { positionViewportOverlay } from "./viewport-overlay.js";
 import { save as dlgSave, open as dlgOpen } from "@tauri-apps/plugin-dialog";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { invoke } from "@tauri-apps/api/core";
@@ -1444,10 +1445,7 @@ function btDiffEnsureToolbar() {
   moreDet.append(moreSum, morePanel);
   moreDet.addEventListener("toggle", () => {
     if (!moreDet.open) return;
-    const r = moreSum.getBoundingClientRect();
-    const panelW = Math.max(204, morePanel.offsetWidth || 204);
-    morePanel.style.top = `${Math.round(r.bottom + 4)}px`;
-    morePanel.style.left = `${Math.max(8, Math.min(window.innerWidth - panelW - 8, Math.round(r.right - panelW)))}px`;
+    positionViewportOverlay(morePanel, moreSum, { preferredAlign: "end", gap: 4, margin: 8 });
   });
 
   const prevBtn = $id("bt-diff-prev");
@@ -3232,12 +3230,29 @@ function calcRenderRadix(v) {
   if (r2) { r2.innerHTML = ""; rows.forEach((r) => r2.appendChild(r)); }
 }
 
-/** 32 位控制板：**按半字节分组**（一个半字节 = 一个十六进制位），8 个半字节分两行、MSB 在左，
- *  读法就是 0xDEAD / 0xBEEF 那样两行四个十六进制位；每一组上面标这一组的十六进制值 + 序号，
- *  底下标位号。点一下就能翻那一位（组内 4 个位 MSB 在左）。 */
-/** 位板按可用高度自动折叠：4 行（32 位）放不下时只留 2 行（低 16 位），高 16 位用小字标在上面。
+function calcSplitAvailable(view) {
+  const parent = view.parentElement;
+  const style = getComputedStyle(parent);
+  return parent.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+}
+
+function calcSplitPercent(view) {
+  if (view.style.flexBasis) return parseFloat(view.style.flexBasis);
+  if (!view.offsetHeight || !view.parentElement) return 32;
+  const available = calcSplitAvailable(view);
+  return available > 0 ? Math.max(18, Math.min(70, Math.round(1000 * view.offsetHeight / available) / 10)) : 32;
+}
+
+// Null means all 32 bits are visible. Zero is still a valid folded high word.
+export function calcFoldedHighWord(availableHeight, narrow, value) {
+  return narrow || availableHeight < 168 ? "0x" + u32hex(value).slice(2, 6) : null;
+}
+
+/** 位板按宽度和可用高度自动折叠：4 行（32 位）放不下时只留 2 行（低 16 位），高 16 位用小字标在上面。
  *  REQ-18：键盘卡与位板卡在 1920x1032 / 1296x869 / 窄窗 / 最小窗下等高铺满、无失衡空白与裁切溢出。 */
 function calcFitBits() {
+  const view = $id("calc-view");
+  if (view && !view.style.flexBasis) $id("calc-split")?.setAttribute("aria-valuenow", String(calcSplitPercent(view)));
   const pane = document.querySelector('.workpane[data-work="calc"]');
   const ops = pane && pane.querySelector(".calcops");
   const body = pane && pane.querySelector(".calcbody");
@@ -3252,26 +3267,24 @@ function calcFitBits() {
     } else {
       const cs = getComputedStyle(pane);
       const inner = pane.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom);
-      const outside = [...pane.children].filter((c) => c !== ops).reduce((a, c) => a + c.getBoundingClientRect().height, 0);
-      const rows = [".calcexprctl", ".calcctl"].map((sel) => { const e = ops.querySelector(sel); return e ? e.getBoundingClientRect().height : 0; }).reduce((a, b) => a + b, 0);
+      const outside = [...pane.children].filter((c) => c !== ops).reduce((a, c) => a + c.offsetHeight, 0);
+      const rows = [".calcexprctl", ".calcctl"].map((sel) => { const e = ops.querySelector(sel); return e ? e.offsetHeight : 0; }).reduce((a, b) => a + b, 0);
       const h = Math.max(168, Math.floor((inner - outside - rows) * 0.56));
-      if (Math.abs(pad.getBoundingClientRect().height - h) > 1) pad.style.height = h + "px";
+      if (Math.abs(pad.offsetHeight - h) > 1) pad.style.height = h + "px";
     }
   }
   const box = $id("calc-bits");
   if (!box || !card) return;
-  const others = [...card.children].filter((c) => c !== box).reduce((a, c) => a + c.getBoundingClientRect().height, 0);
-  const avail = card.getBoundingClientRect().height - others - 16;
-  const fold = avail < 168;
+  const others = [...card.children].filter((c) => c !== box).reduce((a, c) => a + c.offsetHeight, 0);
+  const avail = card.clientHeight - others - 16;
+  const narrow = getComputedStyle(box).getPropertyValue("--calc-narrow").trim() === "1";
+  const highWord = calcFoldedHighWord(avail, narrow, calcValue);
+  const fold = highWord !== null;
   if (box.classList.contains("fold16") !== fold) box.classList.toggle("fold16", fold);
   const tag = $id("calc-fold-tag");
   if (tag) {
-    if (fold) {
-      const hi = u32(calcValue) >>> 16;
-      tag.textContent = T("已折叠高 16 位") + " 0x" + hi.toString(16).toUpperCase().padStart(4, "0");
-    } else {
-      tag.textContent = T("32 位全显示");
-    }
+    const summary = fold ? T("已折叠高 16 位") + " " + highWord : T("32 位全显示");
+    if (tag.textContent !== summary) tag.textContent = summary;
   }
 }
 
@@ -3395,6 +3408,8 @@ function flFromFloat() {
     : (low === "-inf" || low === "-infinity") ? -Infinity
     : Number(raw.replace(/[,\s]/g, ""));
   if (!isSpecial && !Number.isFinite(v)) {
+    if (bitsIn) bitsIn.value = "";
+    if (binIn) binIn.value = "";
     out.appendChild(el("div", "sub", T("这不是个数：") + raw));
     return;
   }
@@ -3449,6 +3464,8 @@ function flFromBits() {
     fd64.setFloat64(0, v, false);
     flDetail(v, flHex(fd32.buffer), flHex(fd64.buffer));
   } catch (e) {
+    if (flIn) flIn.value = "";
+    if (binIn) binIn.value = "";
     out.appendChild(el("div", "sub", String(e.message || e)));
   }
 }
@@ -3704,23 +3721,39 @@ function jsonWarning(duplicate) {
     + uiText("，已保留全部值。", ". All values preserved.");
 }
 
-/** JSON 报错里那句 "at position 12 (line 3 column 4)" → 顺手把出错那一行也带出来 */
+/** Normalize the location formats used by V8 and other JSON parsers. */
+export function jsonErrorLocation(error, source) {
+  const msg = String(error?.message || error);
+  const at = /position\s+(\d+)/i.exec(msg);
+  const lc = /line\s+(\d+)\s*,?\s*column\s+(\d+)/i.exec(msg);
+  if (!at && lc) {
+    const rows = source.split("\n");
+    const offset = rows.slice(0, +lc[1] - 1).reduce((n, row) => n + row.length + 1, 0);
+    return { line: +lc[1], column: +lc[2], offset: Math.min(source.length, offset + +lc[2] - 1) };
+  }
+  const badToken = /Unexpected token ['"](.+?)['"]/.exec(msg)?.[1];
+  const tokenOffset = badToken ? source.indexOf(badToken) : -1;
+  const offset = Math.min(source.length, at ? +at[1] : tokenOffset >= 0 ? tokenOffset : source.length);
+  const rows = source.slice(0, offset).split(/\r\n?|\n/);
+  return { line: rows.length, column: rows.at(-1).length + 1, offset };
+}
+
 function dcJsonErrMsg(e, src) {
-  const msg = String((e && e.message) || e);
-  const m = /position (\d+)/.exec(msg);
-  if (!m) return msg;
-  const pos = Number(m[1]);
-  const upto = src.slice(0, pos);
-  const line = upto.split(/\r?\n/).length;
-  const col = pos - upto.lastIndexOf("\n");
-  const bad = src.split(/\r?\n/)[line - 1] || "";
-  return `${msg}\n${T("第")} ${line} ${T("行第")} ${col} ${T("列")}${bad ? "：" + bad.trim().slice(0, 80) : ""}`;
+  const { line, column, offset } = jsonErrorLocation(e, src);
+  const reason = /property name|double-quoted/i.test(e.message)
+    ? uiText("请检查属性名的双引号和多余的逗号", "Check property quotes and trailing commas")
+    : /unexpected end|unterminated/i.test(e.message)
+      ? uiText("内容不完整，请检查引号或括号", "Incomplete input. Check quotes and brackets")
+      : uiText("请检查分隔符、引号和数值", "Check separators, quotes and values");
+  return { offset, text: uiText("JSON 语法错误，第 " + line + " 行第 " + column + " 列。",
+    "Invalid JSON at line " + line + ", column " + column + ". ") + reason };
 }
 
 function dcJson(mode) {
   const inp = $id("dc-json-in"), out = $id("dc-json-out"), hint = $id("dc-json-hint");
   if (!inp || !out) return;
   const src = String(inp.value || "");
+  clearFieldError(inp);
   try {
     if (!src && mode !== "esc") { out.value = ""; if (hint) hint.textContent = T("先粘点 JSON"); return; }
     if (mode === "un") {                       // 反转义：把 \n \" \uXXXX 还原
@@ -3755,7 +3788,12 @@ function dcJson(mode) {
     }
   } catch (e) {
     out.value = "";
-    if (hint) hint.textContent = dcJsonErrMsg(e, src);
+    const problem = dcJsonErrMsg(e, src);
+    if (hint) hint.textContent = problem.text;
+    inp.setAttribute("aria-invalid", "true");
+    inp.setAttribute("aria-errormessage", "dc-json-hint");
+    inp.focus();
+    inp.setSelectionRange(problem.offset, Math.min(problem.offset + 1, src.length));
   } finally { dcJsonActions(); }
 }
 
@@ -3768,7 +3806,13 @@ function dcJsonActions() {
 
 /* --------------------------- 文本哈希 / HMAC --------------------------- */
 
+let hashRequest = 0;
+function invalidateTextHash() {
+  hashRequest++;
+  $id("hm-out")?.replaceChildren();
+}
 async function dcHashGo() {
+  const request = ++hashRequest;
   const out = $id("hm-out");
   if (!out) return;
   out.innerHTML = "";
@@ -3778,16 +3822,19 @@ async function dcHashGo() {
   try {
     for (const alg of ["SHA-1", "SHA-256", "SHA-384", "SHA-512"]) {
       const buf = await crypto.subtle.digest(alg, data);
+      if (request !== hashRequest) return;
       const hex = dcBytesHex(new Uint8Array(buf));
       out.appendChild(digestRow(alg, hex, true));
     }
     if (key) {
       const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
       const sig = await crypto.subtle.sign("HMAC", k, data);
+      if (request !== hashRequest) return;
       out.appendChild(digestRow("HMAC-SHA256", dcBytesHex(new Uint8Array(sig)), true));
     }
     out.appendChild(el("div", "sub", T("点一行复制")));
   } catch (e) {
+    if (request !== hashRequest) return;
     out.appendChild(el("div", "sub", String(e.message || e)));
   }
 }
@@ -3867,12 +3914,20 @@ function calcRenderBaud() {
   const box = $id("calc-baud");
   if (!box) return;
   box.innerHTML = "";
+  const table = el("table", "dc-baud-table");
+  const head = table.createTHead().insertRow();
+  for (const label of [T("波特率"), uiText("每位 μs", "μs per bit"), uiText("8N1 每字节 μs", "8N1 μs per byte")]) {
+    const th = el("th", "", label);
+    th.scope = "col";
+    head.appendChild(th);
+  }
+  const body = table.createTBody();
   for (const b of [9600, 57600, 115200, 230400, 460800, 921600]) {
     const us = 1e6 / b;
-    const r = el("div", "row");
-    r.append(el("span", "k", String(b)), el("span", "v", `${us.toFixed(2)} µs/${T("位")} · ${T("一字节约")} ${(us * 10).toFixed(0)} µs`));
-    box.appendChild(r);
+    const row = body.insertRow();
+    for (const value of [String(b), us.toFixed(3), (us * 10).toFixed(2)]) row.insertCell().textContent = value;
   }
+  box.appendChild(table);
 }
 
 
@@ -3919,18 +3974,63 @@ export function dcParse(str, defRadix = 10) {
   return neg ? -v : v;
 }
 
+export function wordView(value, width) {
+  if (![8, 16, 32, 64].includes(width)) throw new RangeError("8 / 16 / 32 / 64");
+  const unsigned = BigInt.asUintN(width, value);
+  const signed = BigInt.asIntN(width, value);
+  const binary = unsigned.toString(2).padStart(width, "0");
+  return { unsigned, signed, binary, truncated: value !== unsigned && value !== signed };
+}
+
+function bitTable(binary) {
+  const table = el("div", "dc-word-grid");
+  table.setAttribute("role", "group");
+  table.setAttribute("aria-label", uiText("位号与位值", "Bit indices and values"));
+  for (let i = 0; i < binary.length; i++) {
+    const bit = el("span", binary[i] === "1" ? "dc-bit is-one" : "dc-bit");
+    bit.append(el("small", "", String(binary.length - i - 1)), el("b", "", binary[i]));
+    table.appendChild(bit);
+  }
+  return table;
+}
+
+function clearFieldError(input) {
+  if (!input) return;
+  input.removeAttribute("aria-invalid");
+  input.removeAttribute("aria-errormessage");
+  $id(input.id + "-error")?.remove();
+}
+
+function showFieldError(input, message, focus = true) {
+  if (!input) return;
+  clearFieldError(input);
+  const error = el("span", "dc-field-error", message);
+  error.id = input.id + "-error";
+  error.setAttribute("role", "alert");
+  input.setAttribute("aria-invalid", "true");
+  input.setAttribute("aria-errormessage", error.id);
+  input.parentElement.appendChild(error);
+  if (focus) input.focus();
+}
+
 function dcGo() {
   const out = $id("dc-out");
   if (!out) return;
   out.innerHTML = "";
   const bits = Number(dcChipVal("dc-bits") || ($id("dc-bits") && $id("dc-bits").dataset && $id("dc-bits").dataset.val)) || 32;
   let v;
-  try { v = dcParse($id("dc-num").value, 10); } catch (e) { out.append(digestRow(T("出错"), String(e.message || e))); return; }
-  const mask = (1n << BigInt(bits)) - 1n;
-  const u = v & mask;
-  const signed = (u >> BigInt(bits - 1)) & 1n ? u - (1n << BigInt(bits)) : u;
+  const input = $id("dc-num");
+  clearFieldError(input);
+  try { v = dcParse(input.value, 10); }
+  catch (e) { showFieldError(input, String(e.message || e)); return; }
+  const { unsigned: u, signed, binary: bin, truncated } = wordView(v, bits);
+  if (truncated) {
+    const warning = el("div", "dc-word-warning", uiText(
+      "超出所选位宽，结果仅保留低 " + bits + " 位。", "Value truncated to the low " + bits + " bits."));
+    warning.setAttribute("role", "status");
+    out.appendChild(warning);
+  }
   const hex = u.toString(16).toUpperCase().padStart(bits / 4, "0");
-  const bin = u.toString(2).padStart(bits, "0");
   const oct = u.toString(8).padStart(Math.ceil(bits / 3), "0");
   const nbytes = bits / 8;
   const be = [];
@@ -3941,6 +4041,7 @@ function dcGo() {
   push("DEC（" + T("无符号") + "）", calcGroup(u.toString(), 3, ","));
   push("OCT", calcGroup(oct, 3, " "));
   push("BIN", calcGroup(bin, 4, " "));
+  out.appendChild(bitTable(bin));
   const beUp = be.map((b) => b.toUpperCase());
   push(T("字节序") + "（大端）", "0x" + beUp.join(" "));
   push(T("字节序") + "（小端）", "0x" + beUp.slice().reverse().join(" "));
@@ -4049,7 +4150,18 @@ function dcKeyBytes(s, nbytes) {
 }
 const dcRandomBytes = (n) => { const u = new Uint8Array(n); crypto.getRandomValues(u); return u; };
 
+let aesRequest = 0;
+function resetAesFeedback() {
+  aesRequest++;
+  for (const id of ["aes-key", "aes-iv", "aes-in"]) clearFieldError($id(id));
+  $id("aes-out")?.replaceChildren();
+  $id("aes-hint")?.replaceChildren();
+}
+
 async function dcAes(dir) {
+  resetAesFeedback();
+  const request = aesRequest;
+  let field = $id("aes-key");
   const out = $id("aes-out"), hint = $id("aes-hint");
   if (!out) return;
   out.innerHTML = "";
@@ -4057,33 +4169,44 @@ async function dcAes(dir) {
     const mode = dcChipVal("aes-mode") || "GCM";        // CBC / CTR / GCM
     const bits = Number(dcChipVal("aes-bits") || 256);
     const keyBytes = dcKeyBytes($id("aes-key").value, bits / 8);
-    const iv = dcBytes($id("aes-iv").value, "IV");
+    field = $id("aes-iv");
+    const iv = dcBytes(field.value, "IV");
     const okIv = mode === "GCM" ? [8, 12, 16] : [16];
     if (!okIv.includes(iv.length)) {
       throw new Error("IV " + T("长度不对") + "：" + iv.length + " " + T("字节") +
         (mode === "GCM" ? "（GCM 要 12 字节，8/16 也收）" : "（" + mode + " 要 16 字节）"));
     }
+    field = $id("aes-in");
+    const infmt = dcChipVal("aes-infmt") || "auto";
+    const outfmt = dcChipVal("aes-outfmt") || "both";
+    const data = dcParseBytes(field.value, dir === "enc" && infmt === "auto" ? "text" : infmt,
+      dir === "enc" ? T("明文") : T("密文"));
     const alg = { name: "AES-" + mode };
     const key = await crypto.subtle.importKey("raw", keyBytes, alg, false, [dir === "enc" ? "encrypt" : "decrypt"]);
     // 注意：CTR 的参数叫 counter（不是 iv），而且还要给 length —— 传错 WebCrypto 直接抛错
     const params = mode === "GCM" ? { name: "AES-GCM", iv, tagLength: 128 }
       : mode === "CTR" ? { name: "AES-CTR", counter: iv, length: 64 }
       : { name: "AES-CBC", iv };
-    const infmt = dcChipVal("aes-infmt") || "auto";
-    const outfmt = dcChipVal("aes-outfmt") || "both";
+    if (request !== aesRequest) return;
     if (dir === "enc") {
-      const data = dcParseBytes($id("aes-in").value, infmt === "auto" ? "text" : infmt, T("明文"));
       const buf = await crypto.subtle.encrypt(params, key, data);
+      if (request !== aesRequest) return;
       dcAesOut(out, new Uint8Array(buf), outfmt);
       if (hint) hint.textContent = T("加密完成") + `：${data.length} → ${buf.byteLength} ${T("字节")}`;
     } else {
-      const buf = await crypto.subtle.decrypt(params, key, dcParseBytes($id("aes-in").value, infmt, T("密文")));
+      const buf = await crypto.subtle.decrypt(params, key, data);
+      if (request !== aesRequest) return;
       dcAesOut(out, new Uint8Array(buf), outfmt === "text" ? "text" : outfmt, true);
       if (hint) hint.textContent = T("解密完成") + `：${buf.byteLength} ${T("字节")}`;
     }
   } catch (e) {
-    const msg = String((e && e.name) === "OperationError" ? T("解密失败：密钥 / IV / 密文对不上，或者数据被改过") : (e.message || e));
-    out.append(digestRow(T("出错"), msg, true));
+    if (request !== aesRequest) return;
+    const msg = e?.name === "OperationError"
+      ? uiText("操作失败，请核对密钥、IV 和输入格式。", "Check the key, IV and input format.")
+      : e?.name === "InvalidCharacterError"
+        ? uiText("请输入有效的 HEX 或 Base64 数据。", "Enter valid HEX or Base64 data.")
+        : String(e.message || e);
+    showFieldError(field, msg);
     if (hint) hint.textContent = "";
   }
 }
@@ -4443,6 +4566,10 @@ function initDataCalc() {
 
   // 文件校验
   if ($id("dc-go")) $id("dc-go").onclick = dcGo;
+  $id("dc-num")?.addEventListener("input", event => {
+    clearFieldError(event.target);
+    $id("dc-out")?.replaceChildren();
+  });
   if ($id("dc-num")) $id("dc-num").onkeydown = (e) => { if (!e.isComposing && e.keyCode !== 229 && e.key === "Enter") { e.preventDefault(); dcGo(); } };
   dcFileClear();
   for (const id of ["calc-file-path","calc-file-off","calc-file-len"]) $id(id)?.addEventListener("input",dcFileClear);
@@ -4472,6 +4599,7 @@ function initDataCalc() {
   // JSON
   dcJsonActions();
   $id("dc-json-in")?.addEventListener("input",() => {
+    clearFieldError($id("dc-json-in"));
     $id("dc-json-out").value = "";
     $id("dc-json-hint").textContent = "";
     dcJsonActions();
@@ -4516,15 +4644,19 @@ function initDataCalc() {
   }
 
   // AES
+  for (const id of ["aes-key", "aes-iv", "aes-in"]) $id(id)?.addEventListener("input", resetAesFeedback);
+  for (const id of ["aes-mode", "aes-bits", "aes-infmt", "aes-outfmt"]) $id(id)?.addEventListener("click", resetAesFeedback);
   if ($id("aes-enc")) $id("aes-enc").onclick = () => dcAes("enc");
   if ($id("aes-dec")) $id("aes-dec").onclick = () => dcAes("dec");
   if ($id("aes-key-gen")) $id("aes-key-gen").onclick = () => {
     const bits = Number(dcChipVal("aes-bits") || 256);
+    resetAesFeedback();
     $id("aes-key").value = dcBytesHex(dcRandomBytes(bits / 8));
     toastMini(T("随机密钥已生成（hex）"));
   };
   if ($id("aes-iv-gen")) $id("aes-iv-gen").onclick = () => {
     const n = dcChipVal("aes-mode") === "GCM" ? 12 : 16;
+    resetAesFeedback();
     $id("aes-iv").value = dcBytesHex(dcRandomBytes(n));
     toastMini(T("随机 IV 已生成（hex）"));
   };
@@ -4534,6 +4666,7 @@ function initDataCalc() {
 
   // 文本哈希 / HMAC
   if ($id("hm-go")) $id("hm-go").onclick = dcHashGo;
+  for (const id of ["hm-in", "hm-key"]) $id(id)?.addEventListener("input", invalidateTextHash);
 
   // RSA
   for (const [id, op] of [["rsa-enc", "enc"], ["rsa-dec", "dec"], ["rsa-sign", "sign"], ["rsa-verify", "verify"]]) {
@@ -4758,7 +4891,7 @@ export function initCalc() {
   // ☆ 标记这个数据：右侧历史高亮 + 写进本机（没标记的不写盘）
   const markBtn = $id("calc-mark");                 // 老位置（已搬进键盘），有就还绑
   if (markBtn) markBtn.onclick = () => { $id("calc-pad-hint").textContent = calcMarkCurrent(); };
-  // 上下比例（默认 1/3，拖动改、双击复位）
+  // 上下比例默认自适应，支持拖动、键盘调整和双击复位。
   (function bindCalcSplit() {
     const view = $id("calc-view"), grip = $id("calc-split");
     if (!view || !grip) return;
@@ -4767,6 +4900,7 @@ export function initCalc() {
     grip.setAttribute("role", "separator");
     grip.setAttribute("aria-orientation", "horizontal");
     grip.setAttribute("aria-controls", "calc-view");
+    grip.title = uiText("拖动调整上下比例，双击恢复自适应", "Drag to resize, double-click to restore automatic sizing");
     grip.setAttribute("aria-valuemin", "18");
     grip.setAttribute("aria-valuemax", "70");
     const resize = value => {
@@ -4775,10 +4909,10 @@ export function initCalc() {
       grip.setAttribute("aria-valuenow", String(pct));
     };
     if (saved >= 18 && saved <= 70) resize(saved);
-    else grip.setAttribute("aria-valuenow", "33.3");
+    else grip.setAttribute("aria-valuenow", String(calcSplitPercent(view)));
     grip.addEventListener("keydown", e => {
       if (e.isComposing || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
-      const now = parseFloat(view.style.flexBasis) || 33.3;
+      const now = calcSplitPercent(view);
       const step = e.shiftKey ? 10 : 2;
       const target = { ArrowUp: now - step, ArrowDown: now + step, Home: 18, End: 70 }[e.key];
       if (!Number.isFinite(target)) return;
@@ -4789,19 +4923,18 @@ export function initCalc() {
     let drag = null;
     grip.addEventListener("pointerdown", e => {
       if (drag || e.button !== 0 || e.isPrimary === false) return;
-      const parent = view.parentElement;
-      const style = getComputedStyle(parent);
-      const available = parent.clientHeight - (parseFloat(style.paddingTop) || 0) - (parseFloat(style.paddingBottom) || 0);
+      const available = calcSplitAvailable(view);
       if (available <= 0) return;
       // Track the pointer delta from the actual display height. This keeps
       // the original grab point inside the gutter, including margins and gaps.
-      drag = { id: e.pointerId, y: e.clientY, height: view.getBoundingClientRect().height, available };
+      const zoom = Number(window.kdockUiScale?.()) || 1;
+      drag = { id: e.pointerId, y: e.clientY, height: view.getBoundingClientRect().height / zoom, available, zoom };
       try { grip.setPointerCapture(e.pointerId); } catch (_) {}
       e.preventDefault();
     });
     grip.addEventListener("pointermove", e => {
       if (!drag || drag.id !== e.pointerId) return;
-      resize(100 * (drag.height + e.clientY - drag.y) / drag.available);
+      resize(100 * (drag.height + (e.clientY - drag.y) / drag.zoom) / drag.available);
     });
     const done = e => {
       if (!drag || drag.id !== e.pointerId) return;
@@ -4814,7 +4947,7 @@ export function initCalc() {
     grip.addEventListener("pointercancel", done);
     grip.addEventListener("dblclick", () => {
       view.style.flexBasis = "";
-      grip.setAttribute("aria-valuenow", "33.3");
+      grip.setAttribute("aria-valuenow", String(calcSplitPercent(view)));
       localStorage.removeItem(CALC_SPLIT_KEY);
     });
   })();

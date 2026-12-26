@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {
   computeSeriesStats,
+  scalePlotCanvas,
   createLineStreamBuffer,
   decodeHexBytesToText,
   formatChartCsv,
@@ -237,3 +238,12 @@ for (const noisy of [
 }
 
 console.log(JSON.stringify({ ok: true, suites: 12 }));
+
+for (const zoom of [1, 1.25, 1.5, 1.6]) {
+  const canvas = { width: 0, height: 0 };
+  const plot = { width: 700, height: 300, ctx: { canvas, setTransform(...matrix) { this.matrix = matrix; } } };
+  scalePlotCanvas(plot, 2 * zoom, 2);
+  assert.equal(canvas.width, 1400 * zoom);
+  assert.equal(canvas.height, 600 * zoom);
+  assert.deepEqual(plot.ctx.matrix, [zoom, 0, 0, zoom, 0, 0]);
+}

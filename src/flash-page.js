@@ -970,12 +970,14 @@ export function createFlashPage({
     moveInto(actionsBar, $("fl-verify"));
     moveInto(actionsBar, $("fl-reset"));
     moveInto(actionsBar, $("fl-erase"));
-    fwCard.appendChild(actionsBar);
+    actionsBar.setAttribute("role", "group");
+    actionsBar.setAttribute("aria-label", $("fl-do")?.textContent || "Flash");
 
     grid.append(progCard, fwCard);
     moveInto(footer, toolsBox);
     moveInto(footer, cmdDetails);
-    pCfg.append(grid, footer);
+    if (cmdDetails) cmdDetails.open = true;
+    pCfg.append(grid, actionsBar, footer);
 
     // Panel 2: Device Catalog (streamlined single-row toolbar + clean card grid)
     const pDev = mk("section", "fl-tabpanel");

@@ -54,15 +54,24 @@
   width:26px; height:26px; border-radius:999px; font-weight:700;
   border:1px solid var(--surface-line-soft);
 }
-.talk-invite-dialog {
-  width:min(680px, 94vw); max-height:86vh; overflow:auto; padding:18px 20px;
+.talk-dialog.talk-invite-dialog[open] {
+  display:flex; flex-direction:column; overflow:hidden; box-sizing:border-box;
+  width:min(680px, calc(var(--app-vw, 1vw) * 94));
+  max-height:calc(var(--app-vh, 1vh) * 92); padding:12px 16px;
+}
+.talk-invite-dialog > :is(.talk-invite-dlg-head, footer) { flex:none; }
+.talk-invite-content { min-height:0; overflow:auto; overscroll-behavior:contain; padding:2px; }
+@container app (max-height:520px) {
+  .talk-dialog.talk-invite-dialog[open] { padding:6px 10px; }
+  .talk-invite-dialog .talk-invite-dlg-head { margin-bottom:4px; padding-bottom:4px; }
+  .talk-dialog.talk-invite-dialog footer { margin-top:4px; }
 }
 .talk-invite-dlg-head {
   display:flex; align-items:center; justify-content:space-between; gap:8px;
   padding-bottom:10px; margin-bottom:12px; border-bottom:1px solid var(--surface-line-soft);
 }
 .talk-invite-grid {
-  display:grid; grid-template-columns:repeat(auto-fit, minmax(250px, 1fr)); gap:12px;
+  display:grid; grid-template-columns:repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap:12px;
 }
 .talk-invite-card {
   display:grid; gap:8px; align-content:start; padding:12px;

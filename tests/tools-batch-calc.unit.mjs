@@ -25,9 +25,12 @@ test("invalid video inputs and derived timing never yield a supported interface"
   }
 });
 import { batchSearch, nextBatchHit } from "../src/search-modes.js";
-import { batchDiagnostics, formatBatchJson, formatBatchStatus, calcEval, createBatchLinkMonitor, dcParse, formatToolJson, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
+import { batchDiagnostics, formatBatchJson, formatBatchStatus, calcEval, calcFoldedHighWord, createBatchLinkMonitor, dcParse, formatToolJson, jsonErrorLocation, wordView, initCalc, parseBatchGap, runBatchQueue } from "../src/tools-batch-calc.js";
 import {
   computeLogicCanvasMetrics,
+  computeDecodeTracks,
+  placeDecodeLabel,
+  placeDecodeReadout,
   logicMinSpan,
   logicTotalDuration,
   sampleColumnEnvelope,
@@ -255,6 +258,10 @@ test("calculator and JSON events mark old values, recover and update history lan
       addEventListener(key, handler) { this.handlers[key] = handler; },
       querySelectorAll(key) { return key === "button" ? this.children : []; },
       setAttribute(name, value) { this.attrs[name] = value; },
+      removeAttribute(name) { delete this.attrs[name]; },
+      replaceChildren(...nodes) { this.children = nodes; },
+      focus() { document.activeElement = this; },
+      setSelectionRange(start, end) { this.selection = [start, end]; },
       toggleAttribute(name, value) { this.attrs[name] = value; },
       append(...items) { this.children.push(...items); },
       appendChild(item) { this.append(item); },
@@ -307,6 +314,14 @@ test("calculator and JSON events mark old values, recover and update history lan
   pressMode("float");
   assert.equal(pad().find(b=>b.dataset.act === "float").attrs["aria-pressed"],"false");
   const inputJson = get("dc-json-in"), resultJson = get("dc-json-out");
+  inputJson.value = '{\n  "bad": }';
+  get("dc-json-check").onclick();
+  assert.equal(document.activeElement, inputJson);
+  assert.equal(inputJson.attrs["aria-invalid"], "true");
+  assert.match(get("dc-json-hint").textContent, /第 2 行第 10 列/);
+  assert.equal(inputJson.selection[0], inputJson.value.indexOf("}"));
+  inputJson.handlers.input();
+  assert.equal(inputJson.attrs["aria-invalid"], undefined);
   for (const src of [" \t hi \n ", " \t ", '""', '{"v":-0,"n":1e10}', ""]) {
     inputJson.value = src;
     get("dc-json-esc").onclick();
@@ -349,6 +364,13 @@ test("calculator and JSON events mark old values, recover and update history lan
   });
   const view = get("calc-view");
   view.parentElement = { clientHeight: 514 };
+  view.offsetHeight = 300;
+  grip.handlers.dblclick();
+  assert.equal(grip.attrs["aria-valuenow"], "60");
+  grip.handlers.keydown({ key: "ArrowUp", preventDefault() {} });
+  assert.equal(view.style.flexBasis, "58%", "keyboard starts at the actual automatic split");
+  view.offsetHeight = 150;
+  grip.handlers.dblclick();
   view.getBoundingClientRect = () => ({ height: 150 });
   grip.handlers.pointerdown({ button: 0, pointerId: 3, clientY: 157, preventDefault() {} });
   grip.handlers.pointermove({ pointerId: 3, clientY: 157 });
@@ -631,5 +653,80 @@ test("logic search handles any-channel (-1), exact boundaries, /g /y regex, mixe
     assert.ok(m.scaleX > 0 && m.scaleY > 0);
     assert.ok(Math.abs(m.scaleX - m.bw / w) <= 1e-12, `${w}x${h}@${dpr} scaleX mismatch`);
     assert.ok(Math.abs(m.scaleY - m.bh / h) <= 1e-12, `${w}x${h}@${dpr} scaleY mismatch`);
+  }
+});
+
+test("word view preserves full 64-bit values and warns only when bits are lost", () => {
+  for (const width of [8, 16, 32, 64]) {
+    const limit = 1n << BigInt(width);
+    const max = wordView(limit - 1n, width);
+    assert.equal(max.truncated, false);
+    assert.equal(max.signed, -1n);
+    assert.equal(max.binary, "1".repeat(width));
+    assert.equal(wordView(-limit / 2n, width).truncated, false);
+    assert.equal(wordView(-limit / 2n - 1n, width).truncated, true);
+    assert.equal(wordView(limit, width).truncated, true);
+    assert.equal(wordView(limit + 3n, width).unsigned, 3n);
+  }
+});
+
+test("JSON diagnostic offsets include CRLF and unexpected EOF", () => {
+  const source = "{\r\n  x";
+  for (const message of ["at position 5", "at line 2 column 3"]) {
+    assert.deepEqual(jsonErrorLocation(new Error(message), source), { line: 2, column: 3, offset: 5 });
+  }
+  assert.equal(jsonErrorLocation(new Error("Unexpected end of JSON input"), source).offset, source.length);
+});
+
+test("decoder tracks have distinct rows with identical sample coordinates", () => {
+  const channels = [{ on: true }, { on: true }, { on: true }];
+  const spi = { kind: "spi", mosi: 0, miso: 2, clk: 1 };
+  const i2c = { kind: "i2c", sda: 2, scl: 1 };
+  const normal = computeDecodeTracks(channels, [spi, i2c]);
+  assert.deepEqual(normal.channelRows, [0, 1, 2]);
+  assert.deepEqual(normal.tracks.map(t => t.row), [3, 4]);
+  const near = computeDecodeTracks(channels, [spi, i2c], "nearby");
+  assert.deepEqual(near.tracks.map(t => t.signal), ["mosi", "miso", "sda"]);
+  assert.deepEqual(near.channelRows, [1, 2, 5]);
+  assert.deepEqual(near.tracks.map(t => t.row), [0, 3, 4]);
+  assert.ok(near.tracks.every(t => t.row < near.channelRows[t.channel]));
+  assert.equal(near.tracks[0].decoder, spi);
+  channels[2].on = false;
+  const hidden = computeDecodeTracks(channels, [spi, i2c], "nearby");
+  assert.equal(hidden.tracks.at(-1).channel, null);
+  assert.equal(computeDecodeTracks(channels, [], "nearby").rows, 3);
+});
+
+test("dense I2C, clipped labels and DS18B20 callouts never share space", () => {
+  assert.equal(placeDecodeLabel(0, 3, 400, 400, -Infinity, 35), null);
+  assert.equal(placeDecodeLabel(0, 38, 39, 400, -Infinity, 83), null);
+  assert.equal(placeDecodeLabel(-80, 55, 60, 400, -Infinity, 106), null);
+  const full = placeDecodeLabel(50, 180, 183, 400, -Infinity, 106);
+  assert.equal(full.kind, "inside");
+  const external = placeDecodeLabel(0, 20, 130, 400, -Infinity, 74);
+  assert.equal(external.kind, "callout");
+  assert.equal(placeDecodeLabel(60, 200, 220, 400, external.x + external.width, 106), null);
+  assert.equal(placeDecodeLabel(380, 400, 500, 400, -Infinity, 27), null);
+});
+
+test("calculator folding follows narrow layout or low height and always reports the high word", () => {
+  assert.equal(calcFoldedHighWord(168, false, 0x12345678), null);
+  assert.equal(calcFoldedHighWord(167, false, 0x12345678), "0x1234");
+  assert.equal(calcFoldedHighWord(380, true, 0xabcd0000n), "0xABCD");
+  assert.equal(calcFoldedHighWord(100, true, 0x1234), "0x0000");
+  assert.equal(calcFoldedHighWord(200, true, -1), "0xFFFF");
+});
+
+test("decoder hover stays inside the scrolled viewport and away from the pointer", () => {
+  for (const scrollTop of [0, 210.5]) {
+    const viewport = { clientWidth: 320, clientHeight: 120, scrollTop };
+    const bubble = { offsetWidth: 290, offsetHeight: 48 };
+    for (const x of [1, 150, 319]) for (const dy of [1, 59, 60, 119]) {
+      const y = scrollTop + dy;
+      const { left, top } = placeDecodeReadout(x, y, viewport, bubble);
+      assert.ok(left >= 6 && left + bubble.offsetWidth <= viewport.clientWidth - 6);
+      assert.ok(top >= scrollTop + 6 && top + bubble.offsetHeight <= scrollTop + viewport.clientHeight - 6);
+      assert.ok(y < top || y > top + bubble.offsetHeight);
+    }
   }
 });

@@ -1444,7 +1444,11 @@ export function createLiveChart(ctx) {
       "color-mix(in srgb, hsl(var(--foreground)) 86%, hsl(var(--muted-foreground)))",
       "#cbd5e1",
     );
-    const gridStroke = resolveCanvasColor("hsl(var(--border) / 0.42)", "rgba(139,152,168,0.20)");
+    const glass = document.documentElement.dataset.glass === "1";
+    const gridStroke = resolveCanvasColor(
+      glass ? "hsl(var(--muted-foreground) / 0.38)" : "hsl(var(--border) / 0.56)",
+      "rgba(139,152,168,0.30)",
+    );
     const tickStroke = resolveCanvasColor("hsl(var(--border) / 0.65)", "rgba(139,152,168,0.34)");
     const pxRatio = chartPxRatio();
     return { axisStroke, gridStroke, tickStroke, pxRatio, sig: `${axisStroke}|${gridStroke}|${tickStroke}|${pxRatio}` };
@@ -1524,12 +1528,10 @@ export function createLiveChart(ctx) {
     }
   }
 
+  // uPlot 1.x lays out its bbox and valToPos in native device pixels. CSS
+  // zoom only changes our canvas backing size, never the cursor coordinates.
   function actualPlotPxRatio(u) {
-    if (u?.ctx?.canvas && u.width > 0) {
-      const r = u.ctx.canvas.width / u.width;
-      if (Number.isFinite(r) && r > 0) return r;
-    }
-    return Math.max(1, (u?.constructor && u.constructor.pxRatio) || window.devicePixelRatio || 1);
+    return Number(u?.constructor?.pxRatio) || window.devicePixelRatio || 1;
   }
 
   /** HTML 刻度层与 PNG 导出共用同一套基于实际实例倍率的刻度几何（uPlot valToPos(..., true) 已含 bbox.left/top） */
@@ -1639,7 +1641,6 @@ export function createLiveChart(ctx) {
     return {
       width: w,
       height: h,
-      pxRatio,
       scales: {
         x: { time: false },
       },
@@ -1676,6 +1677,8 @@ export function createLiveChart(ctx) {
         drag: { x: true, y: false, uni: 12 },
       },
       hooks: {
+        drawClear: [u => scalePlotCanvas(u, pxRatio, actualPlotPxRatio(u))],
+        draw: [u => u.ctx.resetTransform()],
         drawAxes: [
           (u) => {
             syncAxisTicksOverlay(u);
@@ -2265,7 +2268,9 @@ export function createLiveChart(ctx) {
     if (!chart || !chart.ctx || !chart.ctx.canvas) return;
     const srcCanvas = chart.ctx.canvas;
     const geom = computeAxisTickGeometry(chart);
-    const pxR = geom.pxR;
+    const pxR = srcCanvas.width / chart.width;
+    const sx = pxR / geom.pxR;
+    const sy = srcCanvas.height / chart.height / geom.pxR;
     const pad = Math.round(18 * pxR);
     const headerH = Math.round(28 * pxR);
     const out = document.createElement("canvas");
@@ -2299,7 +2304,7 @@ export function createLiveChart(ctx) {
     c.textAlign = "center";
     c.textBaseline = "top";
     for (const t of geom.xTicks) {
-      c.fillText(t.text, pad + t.canX, pad + headerH + t.canY);
+      c.fillText(t.text, pad + t.canX * sx, pad + headerH + t.canY * sy);
     }
     c.textAlign = "right";
     c.textBaseline = "alphabetic";
@@ -2308,7 +2313,7 @@ export function createLiveChart(ctx) {
       const dy = (Number.isFinite(m.actualBoundingBoxAscent) && Number.isFinite(m.actualBoundingBoxDescent))
         ? (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2
         : 4 * pxR;
-      c.fillText(t.text, pad + t.canX, pad + headerH + t.canY + dy);
+      c.fillText(t.text, pad + t.canX * sx, pad + headerH + t.canY * sy + dy);
     }
     const dataUrl = out.toDataURL("image/png");
     const binStr = atob(dataUrl.split(",")[1]);
@@ -2577,4 +2582,16 @@ export function createLiveChart(ctx) {
     },
     destroy,
   };
+}
+
+// drawClear runs after native resize/clear, before grid and series paths.
+// Avoid resizing unchanged canvases since assigning width resets the context.
+export function scalePlotCanvas(plot, targetRatio, nativeRatio) {
+  const { ctx, width, height } = plot;
+  if (!(width > 0 && height > 0 && nativeRatio > 0 && targetRatio > 0)) return;
+  const w = Math.max(1, Math.round(width * targetRatio));
+  const h = Math.max(1, Math.round(height * targetRatio));
+  if (ctx.canvas.width !== w) ctx.canvas.width = w;
+  if (ctx.canvas.height !== h) ctx.canvas.height = h;
+  ctx.setTransform(w / (width * nativeRatio), 0, 0, h / (height * nativeRatio), 0, 0);
 }

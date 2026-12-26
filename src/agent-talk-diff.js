@@ -15,6 +15,7 @@
  * 5. Special/error states (`binary`, `tooLarge`, `git: false`, `diffTimeout`, `diffGit`, `diffRoot`,
  *    `diffPath`, `diffRead`) immediately clear stale line numbers so stale rows can never be clicked.
  */
+import { positionViewportOverlay } from "./viewport-overlay.js";
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import {
   buildSyncScrollModel,
@@ -1345,10 +1346,7 @@ export function createTalkDiffDrawer({
   };
   moreDet.addEventListener("toggle", () => {
     if (!moreDet.open) return;
-    const r = moreSum.getBoundingClientRect();
-    const panelW = Math.max(196, morePanel.offsetWidth || 196);
-    morePanel.style.top = `${Math.round(r.bottom + 4)}px`;
-    morePanel.style.left = `${Math.max(8, Math.min(window.innerWidth - panelW - 8, Math.round(r.right - panelW)))}px`;
+    positionViewportOverlay(morePanel, moreSum, { preferredAlign: "end", gap: 4, margin: 8 });
   });
   refreshBtn.onclick = () => { void loadList({ keepSelection: true }); };
   closeBtn.onclick = () => close();

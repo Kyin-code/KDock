@@ -73,6 +73,7 @@ const LA = {
   drag: null,
   dataVer: 0,                 // 数据版本号（用于解码缓存失效）
   decCache: new Map(),        // `${dataVer}|${rate}|${JSON.stringify(d)}` -> items[]
+  decodeLayout: "separate",
   foldDecTracks: false,       // 波形区协议解码轨道折叠状态
   dockOpen: false,            // 底部标签页抽屉（默认收起保持低密度）
   dockTab: "decoders",        // 当前激活的底部标签页
@@ -948,10 +949,42 @@ function measure(chIdx, i0, i1) {
  *  这样左边那个小眼睛能再点回来（以前一隐藏就从列表里消失，回不去了），
  *  而且左边通道列永远和右边波形行的行高对得上。
  *  返回值里 on/vis 都是"当前显示的那些"，测量/读数用它。 */
+export function computeDecodeTracks(channels, decoders, mode = "separate") {
+  const channelRows = [];
+  const tracks = [];
+  const anchors = channels.map(() => []);
+  const separate = [];
+  for (const decoder of decoders) {
+    if (decoder.on === false) continue;
+    const attached = new Set();
+    if (mode === "nearby") {
+      const spec = DECODERS[decoder.kind];
+      const firstInput = spec?.params.find(p => p.t === "ch")?.k;
+      // Choose the data line before testing visibility. A hidden SDA must not attach to SCL.
+      const dataInput = ["sda", "ch", "data", "sd", "dio"].find(key => Number.isInteger(decoder[key]));
+      const signals = decoder.kind === "spi" ? ["mosi", "miso"] : [dataInput ?? firstInput];
+      for (const signal of signals) {
+        const channel = decoder[signal];
+        if (!Number.isInteger(channel) || !channels[channel]?.on || attached.has(channel)) continue;
+        anchors[channel].push({ decoder, channel, signal });
+        attached.add(channel);
+      }
+    }
+    if (!attached.size) separate.push({ decoder, channel: null, signal: null });
+  }
+  let row = 0;
+  for (let i = 0; i < channels.length; i++) {
+    for (const track of anchors[i]) tracks.push({ ...track, row: row++ });
+    channelRows.push(row++);
+  }
+  for (const track of separate) tracks.push({ ...track, row: row++ });
+  return { channelRows, tracks, rows: row };
+}
+
 function rowsOut() {
   const vis = LA.chans.filter((c) => c.on);
   const dec = LA.foldDecTracks ? [] : LA.dec.filter((d) => d.on !== false);
-  return { vis, on: vis, dec, rows: LA.chans.length + dec.length };
+  return { vis, on: vis, ...computeDecodeTracks(LA.chans, dec, LA.decodeLayout) };
 }
 
 /** 时间轴的"好看刻度"：1/2/5 × 10^k */
@@ -1117,6 +1150,43 @@ function laGeom(H) {
   });
   return { AXIS, PAD, rows, rowH };
 }
+// Widths are measured in the same logical CSS pixels as t2x and the DOM.
+// Quantize outwards at the physical-pixel boundary, without scaling twice.
+function decodeLabelMeasurer(ctx, layer, dpr) {
+  const probe = el("span", "la-declabel inside");
+  layer?.appendChild(probe);
+  const style = getComputedStyle(probe);
+  ctx.font = style.fontWeight + " " + style.fontSize + " " + style.fontFamily;
+  probe.remove();
+  const widths = new Map();
+  return text => {
+    if (!widths.has(text)) {
+      const metrics = ctx.measureText(text);
+      const ink = (metrics.actualBoundingBoxLeft || 0) + (metrics.actualBoundingBoxRight || 0);
+      const width = Math.max(ink, metrics.width);
+      widths.set(text, Math.ceil(Math.ceil(width * dpr) / dpr) + 3);
+    }
+    return widths.get(text);
+  };
+}
+
+// Both label types share one occupied interval. No forced truncation, and
+// external labels are allowed only in a real gap before the next event.
+export function placeDecodeLabel(start, end, next, viewport, occupied, textWidth) {
+  const left = Math.max(0, Math.ceil(start));
+  const right = Math.min(viewport, Math.floor(end));
+  const room = right - left;
+  if (room < 8 || left < occupied + 4) return null;
+  const inside = textWidth + 10;
+  if (room >= inside + 2) {
+    return { kind: "inside", x: left + Math.floor((room - inside) / 2), width: inside };
+  }
+  const width = textWidth + 14;
+  const x = Math.ceil(end) + 4;
+  if (room < 12 || x + width + 4 > Math.min(next, viewport)) return null;
+  return { kind: "callout", x, width };
+}
+
 function renderWave() {
   const c = cv();
   const wrap = $id("la-wrap");
@@ -1126,7 +1196,7 @@ function renderWave() {
   if (!waveCanvas) return;
   const textLayer = ensureHtmlLayer("la-text-layer", "latextlayer");
   const curLayer = ensureHtmlLayer("la-cur-layer", "latextlayer lawave-overlay");
-  const { rows } = rowsOut();
+  const { rows, tracks, channelRows } = rowsOut();
   const availH = wrap.clientHeight || (wrap.parentElement ? wrap.parentElement.clientHeight : 0);
   const layout = computeLogicContentLayout({
     rows,
@@ -1143,7 +1213,6 @@ function renderWave() {
   const isLight = laIsLight();
   const AXIS = layout.axis;
   const rowH = layout.rowH;
-  const { dec } = rowsOut();
   const { bw, bh, scaleX, scaleY } = computeLogicCanvasMetrics(W, H, dpr);
   LA.stageW = W;
   LA.stageH = H;
@@ -1158,13 +1227,14 @@ function renderWave() {
 
   const key = [
     LA.dataVer, W, H, bw, bh, LA.view.t0, LA.view.span, LA.n, LA.rate, LA.rowScale,
-    LA.foldDecTracks ? 1 : 0,
+    LA.foldDecTracks ? 1 : 0, LA.decodeLayout,
     isLight ? "L" : "D", document.documentElement.dataset.scheme || "",
     document.documentElement.dataset.preset || "",
     LA.chans.map((ch, idx) => `${ch.name}:${chanColor(ch, idx)}:${ch.on ? 1 : 0}`).join("|"),
     JSON.stringify(LA.dec),
   ].join("~");
   if (LA.renderKey !== key) {
+    showDecodeHover(null);
     if (waveCanvas.width !== bw || waveCanvas.height !== bh) {
       waveCanvas.width = bw;
       waveCanvas.height = bh;
@@ -1184,7 +1254,7 @@ function renderWave() {
       ctx.fillRect(0, 0, W, AXIS);
 
       // 行斑马底色 + 1px 清晰分隔线
-      const allRows = LA.chans.length + dec.length;
+      const allRows = rows;
       for (let r = 0; r < allRows; r++) {
         const y = AXIS + r * rowH;
         if (r % 2) {
@@ -1200,7 +1270,7 @@ function renderWave() {
         ctx.lineTo(W, y + rowH - 0.5);
         ctx.stroke();
       }
-      if (dec.length && LA.chans.length) {
+      if (tracks.length && LA.chans.length && LA.decodeLayout === "separate") {
         const sepY = AXIS + LA.chans.length * rowH - 0.5;
         ctx.strokeStyle = pal.line;
         ctx.globalAlpha = 0.95;
@@ -1257,7 +1327,7 @@ function renderWave() {
       const x1i = Math.min(LA.n - 1, Math.max(x0i, Math.ceil((LA.view.t0 + LA.view.span) * LA.rate - 1e-9) - 1));
       LA.chans.forEach((ch, r) => {
         if (!ch.on || !LA.n) return;
-        const top = AXIS + r * rowH;
+        const top = AXIS + channelRows[r] * rowH;
         const padV = Math.max(3, Math.round(rowH * 0.16));
         const yHi = top + padV + 0.5;
         const yLo = top + rowH - padV - 0.5;
@@ -1319,52 +1389,50 @@ function renderWave() {
       });
 
       // 解码器行：静态 Canvas 画清晰胶囊，原生 HTML 渲染文字
-      const estLabelW = (s) => {
-        let w = 12;
-        for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) > 127 ? 11.5 : 6.8;
-        return Math.ceil(w);
-      };
+      const measure = decodeLabelMeasurer(ctx, textLayer, dpr);
       LA.decHits = [];
-      dec.forEach((d, k) => {
-        const top = AXIS + (LA.chans.length + k) * rowH;
+      tracks.forEach(({ decoder: d, signal, row }) => {
+        const top = AXIS + row * rowH;
         const padV = Math.max(3, Math.round(rowH * 0.14));
         const ry = top + padV;
         const rh = Math.max(12, rowH - padV * 2);
-        let lastCalloutRight = -Infinity;
-        for (const it of decodeOf(d)) {
+        let occupied = -Infinity;
+        const items = decodeOf(d);
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
           const xa = t2x(it.i0 / LA.rate), xb = t2x(it.i1 / LA.rate);
-          if (xb < -20 || xa > W + 20) continue;
+          if (xb < 0 || xa >= W) continue;
           const rx = Math.round(xa);
-          const rw = Math.max(4, Math.round(xb) - rx);
+          const rw = Math.max(1, Math.round(xb) - rx);
           const col = CLS_COLOR[it.cls] || "#4ea1ff";
-          const label = String(it.text);
-          const fullW = estLabelW(label);
-          drawRoundedRectPath(ctx, rx + 0.5, ry + 0.5, Math.max(3, rw - 1), Math.max(10, rh - 1), 3);
           ctx.fillStyle = col;
-          ctx.globalAlpha = isLight ? 0.14 : 0.20;
-          ctx.fill();
-          ctx.strokeStyle = col;
-          ctx.globalAlpha = 0.84;
-          ctx.lineWidth = 1;
-          ctx.stroke();
-
-          if (rw >= fullW || rw >= 54) {
-            const lx = Math.max(0, rx + 1);
-            const maxW = Math.min(W - lx, Math.max(10, rx + rw - lx - 1));
-            if (maxW >= 18) {
-              textHtml.push(`<span class="la-declabel inside" style="left:${lx}px;top:${ry}px;max-width:${maxW}px;height:${rh}px">${svgEsc(label)}</span>`);
-              lastCalloutRight = Math.max(lastCalloutRight, rx + rw);
-            }
-          } else if (rx + rw >= lastCalloutRight + 6 && rx + rw < W - 26) {
-            const lx = Math.max(2, rx + rw + 4);
-            const maxW = Math.min(200, W - lx - 4);
-            const estW = Math.min(maxW, fullW + 4);
-            if (maxW >= 24) {
-              textHtml.push(`<span class="la-declabel callout" style="left:${lx}px;top:${ry}px;max-width:${maxW}px;height:${rh}px;--la-col:${col}">${svgEsc(label)}</span>`);
-              lastCalloutRight = lx + estW;
-            }
+          if (rw < 4) {
+            ctx.globalAlpha = 0.75;
+            ctx.fillRect(rx, ry, rw, rh);
+          } else {
+            drawRoundedRectPath(ctx, rx + 0.5, ry + 0.5, rw - 1, rh - 1, 3);
+            ctx.globalAlpha = isLight ? 0.14 : 0.20;
+            ctx.fill();
+            ctx.strokeStyle = col;
+            ctx.globalAlpha = 0.84;
+            ctx.lineWidth = 1;
+            ctx.stroke();
           }
-          LA.decHits.push({ x0: xa, x1: Math.max(xa + 8, xb), y0: ry, y1: ry + rh, it, kind: d.kind, col });
+
+          const hit = { x0: xa, x1: Math.max(xa + 1, xb), y0: ry, y1: ry + rh, it, kind: d.kind, col };
+          LA.decHits.push(hit);
+          if (rw < 8) continue;
+          const label = String(signal && it.aux?.[signal] != null ? it.aux[signal] : it.text);
+          const next = i + 1 < items.length ? t2x(items[i + 1].i0 / LA.rate) : W;
+          const position = placeDecodeLabel(xa, xb, next, W, occupied, measure(label));
+          if (!position) continue;
+          const { x, width, kind } = position;
+          occupied = x + width;
+          if (kind === "callout") {
+            hit.labelLeft = x;
+            hit.labelRight = occupied;
+          }
+          textHtml.push(`<span class="la-declabel ${kind}" style="left:${x}px;top:${ry}px;width:${width}px;height:${rh}px;--la-col:${col}">${svgEsc(label)}</span>`);
         }
       });
       ctx.restore();
@@ -1492,7 +1560,8 @@ function renderOverlayCanvas() {
 function renderLabels() {
   const box = $id("la-labels");
   if (!box) return;
-  const { rows, dec } = rowsOut();
+  const { rows, tracks, channelRows } = rowsOut();
+  const labels = new Array(rows);
   const wrap = $id("la-wrap");
   const availH = wrap ? wrap.clientHeight : 300;
   const { axis: AXIS, pad: PAD, rowH } = computeLogicContentLayout({
@@ -1535,10 +1604,10 @@ function renderLabels() {
     const valEl = el("span", "laval" + (valText === "0/1" ? " la-toggle-val" : ""), valText);
     r.append(eye, dot, el("span", "laname", ch.name), valEl);
     r.onclick = () => { LA.sel = i; renderAll(); };
-    box.appendChild(r);
+    labels[channelRows[i]] = r;
   });
-  dec.forEach((d, k) => {
-    const r = el("div", "lalabel ladec" + (k === 0 && LA.chans.length ? " ladec-first" : ""));
+  tracks.forEach(({ decoder: d, signal, row }) => {
+    const r = el("div", "lalabel ladec" + (row === LA.chans.length && !signal ? " ladec-first" : ""));
     r.style.height = rowH + "px";
     const del = el("button", "laeye", "✕"); del.title = T("删掉这个解码器");
     del.onclick = () => {
@@ -1547,9 +1616,12 @@ function renderLabels() {
       renderAll();
     };
     const spec = DECODERS[d.kind];
-    r.append(del, el("span", "laname", spec ? T(spec.name) : String(d.kind)));
-    box.appendChild(r);
+    const name = spec ? T(spec.name) : String(d.kind);
+    const suffix = signal && d.kind === "spi" ? " " + signal.toUpperCase() : "";
+    r.append(del, el("span", "laname", name + suffix));
+    labels[row] = r;
   });
+  box.append(...labels);
   if (PAD > 0) {
     const tail = el("div", "lalabel-pad");
     tail.style.height = PAD + "px";
@@ -1917,13 +1989,49 @@ function updateCursorDom() {
 /* ============================ 交互 ============================ */
 
 export function isPointInsideDecodeHit(x, y, hit) {
-  return Boolean(hit && x >= hit.x0 && x <= hit.x1 && y >= hit.y0 && y <= hit.y1);
+  return Boolean(hit && y >= hit.y0 && y <= hit.y1 &&
+    ((x >= hit.x0 && x <= hit.x1) || (x >= hit.labelLeft && x <= hit.labelRight)));
 }
 
 export function shouldApplyDecodeClick(drag, releaseX, releaseY) {
   if (!drag || drag.kind !== "dec" || drag.moved) return false;
   if (Math.hypot(releaseX - drag.x, releaseY - drag.y) > 4) return false;
   return isPointInsideDecodeHit(releaseX, releaseY, drag.hit);
+}
+
+// offsetX/Y, scrollTop and client dimensions all use logical stage pixels.
+// Use the opposite corner of the visible area, including vertically scrolled tracks.
+export function placeDecodeReadout(x, y, viewport, bubble) {
+  const { clientWidth: width, clientHeight: height, scrollTop } = viewport;
+  const left = x < width / 2 ? width - bubble.offsetWidth - 6 : 6;
+  const top = y < scrollTop + height / 2 ? height - bubble.offsetHeight - 6 : 6;
+  return { left: Math.max(6, left), top: scrollTop + Math.max(6, top) };
+}
+
+function showDecodeHover(hit, x, y) {
+  if (!hit && !LA.hoverDec) return;
+  LA.hoverDec = hit || null;
+  const text = hit
+    ? `${DECODERS[hit.kind] ? T(DECODERS[hit.kind].name) : hit.kind}: ${hit.it.text}`
+    : (LA.msgText || "");
+  const status = $id("la-msg");
+  if (status && status.textContent !== text) {
+    status.textContent = text;
+    status.title = text;
+  }
+  if (!hit) {
+    const bubble = $id("la-decode-hover");
+    if (bubble) bubble.hidden = true;
+    return;
+  }
+  const wrap = $id("la-wrap");
+  const bubble = ensureHtmlLayer("la-decode-hover", "la-decode-hover");
+  if (!bubble || !wrap) return;
+  if (bubble.textContent !== text) bubble.textContent = text;
+  bubble.hidden = false;
+  const pos = placeDecodeReadout(x, y, wrap, bubble);
+  bubble.style.left = pos.left + "px";
+  bubble.style.top = pos.top + "px";
 }
 
 function bindInteract() {
@@ -1943,6 +2051,10 @@ function bindInteract() {
       syncing = false;
     }, { passive: true });
     wrap.addEventListener("scroll", () => {
+      if (LA.hoverDec) {
+        showDecodeHover(null);
+        renderOverlayCanvas();
+      }
       if (syncing) return;
       syncing = true;
       labels.scrollTop = wrap.scrollTop;
@@ -1987,20 +2099,10 @@ function bindInteract() {
     LA.hoverX = e.offsetX;
     LA.hover = x2t(e.offsetX);
     const hit = LA.decHits.find((h) => isPointInsideDecodeHit(e.offsetX, e.offsetY, h));
-    LA.hoverDec = hit || null;
+    showDecodeHover(hit, e.offsetX, e.offsetY);
     const onLine = !!cursorAt(e.offsetX, W) || markerAt(e.offsetX, W) >= 0;
     const nextCursor = hit ? "pointer" : onLine ? "ew-resize" : "crosshair";
     if (c.style.cursor !== nextCursor) c.style.cursor = nextCursor;
-    const msgEl = $id("la-msg");
-    if (msgEl) {
-      const nextMsg = hit
-        ? `${DECODERS[hit.kind] ? T(DECODERS[hit.kind].name) : hit.kind}: ${hit.it.text}`
-        : (LA.msgText || "");
-      if (msgEl.textContent !== nextMsg) {
-        msgEl.textContent = nextMsg;
-        msgEl.title = nextMsg;
-      }
-    }
     if (LA.drag && LA.drag.kind === "cur") {
       if (Math.abs(e.offsetX - LA.drag.x) > 1) LA.drag.moved = true;
       LA.cur[LA.drag.key] = Math.max(0, Math.min(LA.n / LA.rate, x2t(e.offsetX)));
@@ -2063,9 +2165,8 @@ function bindInteract() {
   c.addEventListener("pointercancel", cancelDrag);
   c.addEventListener("lostpointercapture", cancelDrag);
   c.addEventListener("pointerleave", () => {
-    LA.hover = null; LA.hoverX = null; LA.hoverDec = null;
-    const mEl = $id("la-msg");
-    if (mEl) { mEl.textContent = LA.msgText || ""; mEl.title = LA.msgText || ""; }
+    LA.hover = null; LA.hoverX = null;
+    showDecodeHover(null);
     renderOverlayCanvas(); updateHoverDom();
   });
   c.addEventListener("dblclick", () => { fitView(); renderAll(); });
@@ -2561,6 +2662,24 @@ function mountLogicDock() {
   const addBtn = $id("la-add-dec");
   if (protoSel) decHead.appendChild(protoSel);
   if (addBtn) decHead.appendChild(addBtn);
+  const layoutSelect = el("select", "tight");
+  layoutSelect.id = "la-decode-layout";
+  const syncLayoutSelect = () => {
+    layoutSelect.setAttribute("aria-label", pick("解码布局", "Decoder layout"));
+    layoutSelect.replaceChildren(
+      new Option(pick("独立解码行", "Separate rows"), "separate"),
+      new Option(pick("波形上方", "Above channel"), "nearby"),
+    );
+    layoutSelect.value = LA.decodeLayout;
+  };
+  layoutSelect.onchange = () => {
+    LA.decodeLayout = layoutSelect.value === "nearby" ? "nearby" : "separate";
+    showDecodeHover(null);
+    try { localStorage.setItem("kdock_la_decode_layout", LA.decodeLayout); } catch {}
+    renderViewport();
+  };
+  syncLayoutSelect();
+  decHead.appendChild(layoutSelect);
   const decFoldBtn = el("button", "btn small", pick("展开全部配置", "Expand All Configs"));
   decFoldBtn.type = "button";
   decFoldBtn.id = "la-dec-fold-all";
@@ -2678,6 +2797,7 @@ function mountLogicDock() {
   pSearch.append(form, sRes);
 
   const refreshDockLabels = () => {
+    syncLayoutSelect();
     const labelMap = {
       decoders: pick("解码器", "Decoders"),
       results: pick("解码结果", "Results"),
@@ -2765,6 +2885,7 @@ export function initLogic() {
   if (laBound) disposeLogic();
   laBound = true;
   laCanvasRef = curCanvas;
+  LA.decodeLayout = localStorage.getItem("kdock_la_decode_layout") === "nearby" ? "nearby" : "separate";
   mountLogicDock();
   LA.rowScale = Math.max(0.75, Math.min(1.8, Number(localStorage.getItem("kdock_la_row_scale") || "1") || 1));
   const btn = (id, fn) => { const b = $id(id); if (b) b.onclick = fn; };
