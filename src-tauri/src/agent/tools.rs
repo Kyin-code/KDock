@@ -789,8 +789,9 @@ fn build_catalog() -> Vec<ToolDef> {
     );
     push(
         "runtime_graph_query",
-        "查询最近一次 runtime_graph_analyze 的函数图。按函数名或地址查匹配节点，返回大小、基本块、被调用者 calls、调用者 callers 和调用点地址。用于回答“谁调用了这个函数”“这个中断往下走到哪”等。",
+        "查询当前会话最近一次 runtime_graph_analyze 的函数图。按函数名或地址查匹配节点，返回大小、基本块、被调用者 calls、调用者 callers 和调用点地址。用于回答“谁调用了这个函数”“这个中断往下走到哪”等。",
         json!({"type":"object","properties":{
+            "graphId":{"type":"string","description":"本会话分析结果中的 graphId，默认取本会话最近一次成功分析"},
             "query":{"type":"string","description":"函数名的一部分或地址，如 HAL_UART_Transmit / 0x80549fd"},
             "limit":{"type":"integer","description":"最多返回几个匹配，默认 8，最多 50"}
         },"required":["query"]}),
@@ -3012,6 +3013,7 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             }
             crate::runtime_graph::agent_analyze(
                 ctx.app,
+                ctx.session,
                 &path.to_string_lossy(),
                 &scope,
                 &arg_str(args, "base").unwrap_or_default(),
@@ -3021,6 +3023,8 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
             )
         }
         "runtime_graph_query" => crate::runtime_graph::agent_query(
+            ctx.session,
+            arg_str(args, "graphId").as_deref(),
             &arg_str(args, "query").ok_or("缺少 query")?,
             arg_u64(args, "limit", 8) as usize,
         ),
@@ -3998,16 +4002,18 @@ fn screen_shot(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
 }
 
 fn image_ocr(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
+    if super::stop_requested() { return Err("OCR 已取消".into()); }
     let rel = arg_str(args, "path").ok_or("缺少 path")?;
     let path = tool_read_path(ctx, &rel)?;
     if !path.is_file() {
         return Err(format!("图片不存在：{}", path.display()));
     }
-    let text = crate::ocr::ocr_image(&path)?;
+    let text = crate::ocr::ocr_image_with_stop(&path, super::stop_requested)?;
     Ok(format!("图片：{}\n--- OCR ---\n{}", path.display(), text))
 }
 
 fn screen_ocr(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
+    if super::stop_requested() { return Err("OCR 已取消".into()); }
     let id = args
         .get("session")
         .and_then(|v| v.as_u64())
@@ -4016,7 +4022,7 @@ fn screen_ocr(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
     let rel = arg_str(args, "save_as").unwrap_or_else(|| format!("ocr_{}.png", crate::now_ms()));
     let path = tool_write_path(ctx, &rel)?;
     let v = crate::remote_screen::rs_snapshot(id, Some(path.to_string_lossy().to_string()))?;
-    let text = crate::ocr::ocr_image(&path)?;
+    let text = crate::ocr::ocr_image_with_stop(&path, super::stop_requested)?;
     Ok(format!(
         "屏幕会话 #{}（{}）\nPNG：{}（{}x{}，{}ms 前）\n--- OCR ---\n{}",
         id,

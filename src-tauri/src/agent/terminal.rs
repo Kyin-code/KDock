@@ -16,7 +16,19 @@ use tauri::{AppHandle, Webview};
 
 const CAP: usize = 128 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(1);
-static TERMS: LazyLock<Mutex<HashMap<String, Shell>>> = LazyLock::new(Default::default);
+type Slots<T> = Mutex<HashMap<String, Arc<Mutex<Option<T>>>>>;
+static TERMS: LazyLock<Slots<Shell>> = LazyLock::new(Default::default);
+
+fn session_slot<T>(terms: &Slots<T>, id: &str, opening: bool) -> Result<Arc<Mutex<Option<T>>>, String> {
+    let mut all = terms.lock().map_err(|_| "terminal lock")?;
+    // Only retire empty slots without outstanding operations. Never wait
+    // for a session lock inside the registry lock.
+    all.retain(|_, slot| Arc::strong_count(slot) > 1 || !slot.try_lock().is_ok_and(|s| s.is_none()));
+    if opening && all.len() + usize::from(!all.contains_key(id)) > 12 {
+        return Err("Close unused terminals first".into());
+    }
+    Ok(all.entry(id.to_owned()).or_default().clone())
+}
 
 #[derive(Default)]
 struct Ring {
@@ -146,18 +158,17 @@ impl Drop for Shell {
     }
 }
 pub fn shutdown() {
-    if let Ok(mut all) = TERMS.lock() {
-        all.clear();
-    }
+    let detached = TERMS.lock().map(|mut all| std::mem::take(&mut *all));
+    drop(detached);
 }
 pub fn close(id: &str) {
-    if let Ok(mut all) = TERMS.lock() {
-        all.remove(id);
+    if let Ok(slot) = session_slot(&TERMS, id, false) {
+        let old = slot.lock().ok().and_then(|mut shell| shell.take());
+        drop(old);
     }
 }
 
-// dispatch holds TERMS from the workspace lookup through shell insertion.
-// Commit the new binding and detach the old instance under that same lock.
+// Serialize workspace lookup, creation and rebinding for this id only.
 pub(super) fn rebind(
     id: &str,
     commit: impl FnOnce() -> Result<bool, String>,
@@ -166,16 +177,17 @@ pub(super) fn rebind(
 }
 
 fn rebind_in<T>(
-    terms: &Mutex<HashMap<String, T>>,
+    terms: &Slots<T>,
     id: &str,
     commit: impl FnOnce() -> Result<bool, String>,
 ) -> Result<bool, String> {
-    let mut all = terms.lock().map_err(|_| "terminal lock")?;
+    let slot = session_slot(terms, id, false)?;
+    let mut shell = slot.lock().map_err(|_| "terminal session lock")?;
     if !commit()? {
         return Ok(false);
     }
-    let old = all.remove(id);
-    drop(all);
+    let old = shell.take();
+    drop(shell);
     drop(old);
     Ok(true)
 }
@@ -190,13 +202,16 @@ fn check_close(current: Option<u64>, requested: Option<&Value>, agent: bool) -> 
 }
 
 fn dispatch(app: &AppHandle, id: &str, op: &str, a: &Value, agent: bool) -> Result<Value, String> {
-    let mut all = TERMS.lock().map_err(|_| "terminal lock")?;
-    if agent && all.get(id).is_some_and(|t| !t.agent) {
+    let slot = session_slot(&TERMS, id, op == "open")?;
+    let mut current = slot.lock().map_err(|_| "terminal session lock")?;
+    if agent && current.as_ref().is_some_and(|t| !t.agent) {
         return Err("User terminal is private".into());
     }
     if op == "close" {
-        check_close(all.get(id).map(|shell| shell.id), a.get("id"), agent)?;
-        all.remove(id);
+        check_close(current.as_ref().map(|shell| shell.id), a.get("id"), agent)?;
+        let old = current.take();
+        drop(current);
+        drop(old);
         return Ok(json!({"closed":true}));
     }
     if op == "open" || op == "input" {
@@ -206,19 +221,16 @@ fn dispatch(app: &AppHandle, id: &str, op: &str, a: &Value, agent: bool) -> Resu
         }
     }
     if op == "open" {
-        if all.contains_key(id) {
+        if current.is_some() {
             return Err("Terminal already exists".into());
-        }
-        if all.len() >= 12 {
-            return Err("Close unused terminals first".into());
         }
         let shell = Shell::start(&workspace_of(app, id), agent)?;
         if agent {
             shell.write(&format!("{}\r", a["cmd"].as_str().ok_or("cmd required")?))?
         }
-        all.insert(id.into(), shell);
+        *current = Some(shell);
     }
-    let Some(shell) = all.get_mut(id) else {
+    let Some(shell) = current.as_mut() else {
         if !agent && op == "poll" {
             return Ok(Value::Null);
         }
@@ -295,11 +307,14 @@ mod tests {
         let (new, live) = std::sync::mpsc::channel::<()>();
         std::thread::scope(|scope| {
             // An old open has read its path, but has not inserted the shell yet.
-            let mut opening = terms.lock().unwrap();
+            let slot = session_slot(&terms, "s", true).unwrap();
+            let mut opening = slot.lock().unwrap();
+            let other = session_slot(&terms, "another", true).unwrap();
+            assert!(other.try_lock().is_ok());
             scope.spawn(|| {
                 start.wait();
                 assert!(rebind_in(&terms, "s", || {
-                    let serialized = terms.try_lock().is_err();
+                    let serialized = session_slot(&terms, "s", false).unwrap().try_lock().is_err();
                     committed.wait();
                     assert!(serialized);
                     Ok(true)
@@ -307,11 +322,11 @@ mod tests {
                 .unwrap());
             });
             start.wait();
-            opening.insert("s".into(), old);
+            *opening = Some(old);
             drop(opening);
             // A default open can only insert once the old instance is detached.
             committed.wait();
-            assert!(terms.lock().unwrap().insert("s".into(), new).is_none());
+            assert!(slot.lock().unwrap().replace(new).is_none());
         });
         use std::sync::mpsc::TryRecvError;
         assert_eq!(closed.try_recv(), Err(TryRecvError::Disconnected));

@@ -172,15 +172,32 @@ fn mark_runs_stopped(
     st: &AgentState,
     wanted: Option<&std::collections::HashSet<String>>,
 ) -> Result<Vec<String>, String> {
+    Ok(stop_and_collect(st, wanted, None)?.0)
+}
+
+fn stop_and_collect(
+    st: &AgentState,
+    wanted: Option<&std::collections::HashSet<String>>,
+    take_for: Option<&str>,
+) -> Result<(Vec<String>, Vec<String>), String> {
+    let mut batch = Vec::new();
     let runs = st.runs.lock().map_err(|_| "run mutex".to_string())?;
     let mut stopped = Vec::new();
     for (sid, handle) in runs.iter() {
         if wanted.map(|set| set.contains(sid)).unwrap_or(true) {
-            handle.stop.store(true, Ordering::Relaxed);
+            if take_for == Some(sid.as_str()) {
+                // The turn also drains pending without locking runs. Publish
+                // stop and take this queue under the same pending lock.
+                let mut pending = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+                handle.stop.store(true, Ordering::Relaxed);
+                batch = std::mem::take(&mut *pending);
+            } else {
+                handle.stop.store(true, Ordering::Relaxed);
+            }
             stopped.push(sid.clone());
         }
     }
-    Ok(stopped)
+    Ok((stopped, batch))
 }
 
 fn rescan_stopped_family(
@@ -1138,7 +1155,7 @@ pub async fn agent_session_load(app: AppHandle, id: String) -> Result<Value, Str
 #[tauri::command]
 pub fn agent_session_delete(app: AppHandle, id: String) -> Result<Value, String> {
     store::session_delete_with_cleanup(&app, &id, || {
-        let _ = stop_sessions(app.clone(), Some(id.clone()), "deleted");
+        let _ = stop_sessions(app.clone(), Some(id.clone()), "deleted", false);
         if let Some(st) = app.try_state::<Arc<AgentState>>() {
             st.link_close_session(&id);
             st.cache_clear(&id);
@@ -3853,11 +3870,17 @@ pub async fn agent_running(app: AppHandle, session: Option<String>) -> Value {
 
 /// 停止指定会话（不传 session 时兼容旧行为：停止所有会话）。
 #[tauri::command]
-pub fn agent_stop(app: AppHandle, session: Option<String>) -> Result<Value, String> {
-    stop_sessions(app, session, "stopped")
+pub fn agent_stop(
+    app: AppHandle, session: Option<String>, discard_pending: Option<bool>,
+) -> Result<Value, String> {
+    stop_sessions(app, session, "stopped", discard_pending.unwrap_or(false))
 }
 
-fn stop_sessions(app: AppHandle, session: Option<String>, reason: &str) -> Result<Value, String> {
+fn stop_sessions(
+    app: AppHandle, session: Option<String>, reason: &str, discard: bool,
+) -> Result<Value, String> {
+    let take_for = session.as_deref().filter(|_| discard);
+    let mut batch = Vec::new();
     let st = app.state::<Arc<AgentState>>().inner().clone();
     let family = |root: &str| {
         let metas: Vec<_> = store::sessions_list(&app)
@@ -3868,7 +3891,7 @@ fn stop_sessions(app: AppHandle, session: Option<String>, reason: &str) -> Resul
     };
     let mut wanted = session.as_deref().map(family);
     let n = st.update_approvals(&app, |pending, events| {
-        mark_runs_stopped(&st, wanted.as_ref())?;
+        batch = stop_and_collect(&st, wanted.as_ref(), take_for)?.1;
         if let (Some(root), Some(ids)) = (session.as_deref(), wanted.as_mut()) {
             // A child may have appeared between the first scan and the stop signal.
             rescan_stopped_family(&st, ids, family(root))?;
@@ -3886,7 +3909,9 @@ fn stop_sessions(app: AppHandle, session: Option<String>, reason: &str) -> Resul
     cancel_host_waiters(&st, wanted.as_ref(), |id, sid| {
         emit_host_cancel(&app, id, sid)
     })?;
-    Ok(json!({ "ok": true, "approvalsResolved": n }))
+    let mut result = json!({ "ok": true, "approvalsResolved": n });
+    if take_for.is_some() { result["pending"] = json!(batch); }
+    Ok(result)
 }
 
 /// 前端把 host 工具的结果送回来
@@ -4830,6 +4855,23 @@ mod tests {
         assert_eq!(stopped, vec!["session".to_string()]);
         assert!(next.stop.load(Ordering::Relaxed));
         assert!(matches!(finish_run_slot(&st, "session", &next), SlotEnd::Stopped(_)));
+    }
+
+    #[test]
+    fn stop_returns_only_unconsumed_text_from_the_requested_session() {
+        let st = AgentState::default();
+        let parent = Arc::new(RunHandle::new());
+        let child = Arc::new(RunHandle::new());
+        for (sid, h) in [("parent", &parent), ("child", &child)] {
+            h.pending.lock().unwrap().push(sid.into());
+            st.runs.lock().unwrap().insert(sid.into(), h.clone());
+        }
+        let wanted = std::collections::HashSet::from(["parent".into(), "child".into()]);
+        let (_, batch) = stop_and_collect(&st, Some(&wanted), Some("parent")).unwrap();
+        assert_eq!(batch, ["parent"]);
+        assert!(matches!(finish_run_slot(&st, "parent", &parent), SlotEnd::Stopped(v) if v.is_empty()));
+        assert!(matches!(finish_run_slot(&st, "child", &child), SlotEnd::Stopped(v) if v == ["child"]));
+        assert!(stop_and_collect(&st, Some(&wanted), Some("parent")).unwrap().1.is_empty());
     }
 
     #[test]

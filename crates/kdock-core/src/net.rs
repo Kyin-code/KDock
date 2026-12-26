@@ -195,18 +195,29 @@ pub fn connect_tcp_from(
         })?;
     // 本机选的是 IPv4 就只连 IPv4，选 IPv6 就只连 IPv6：
     // 双栈主机名（比如 localhost）解析出的第一个地址未必同族，bind 会直接报 family 不支持。
-    let remote = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| NetError::BadAddress {
-            text: format!("{host}:{port}"),
-            msg: e.to_string(),
-        })?
-        .find(|a| a.is_ipv4() == local_ip.is_ipv4())
-        .ok_or_else(|| NetError::BadAddress {
-            text: format!("{host}:{port}"),
-            msg: format!("没有与本机地址 {local_ip} 同族的地址"),
-        })?;
+    let addrs = resolve_all(host, port)?;
+    connect_resolved(local_ip, host, port, addrs, timeout)
+}
+
+fn connect_resolved(
+    local_ip: IpAddr, host: &str, port: u16, addrs: Vec<SocketAddr>, timeout: Duration,
+) -> Result<TcpStream, NetError> {
     let local = SocketAddr::new(local_ip, 0);
+    let mut last = None;
+    for remote in addrs.into_iter().filter(|a| a.is_ipv4() == local.is_ipv4()) {
+        match connect_bound(local, remote, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(e @ NetError::Connect { .. }) => last = Some(e),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| NetError::BadAddress {
+        text: format!("{host}:{port}"),
+        msg: format!("没有与本机地址 {local_ip} 同族的地址"),
+    }))
+}
+
+fn connect_bound(local: SocketAddr, remote: SocketAddr, timeout: Duration) -> Result<TcpStream, NetError> {
     let domain = if local.is_ipv4() {
         Domain::IPV4
     } else {
@@ -385,6 +396,18 @@ fn disable_udp_connreset(socket: &UdpSocket) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bound_tcp_skips_other_family_and_retries_a_failed_peer() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let loopback = addr.ip();
+        let peers = vec!["[::1]:0".parse().unwrap(), "127.0.0.1:0".parse().unwrap(), addr];
+        let stream = connect_resolved(loopback, "fixture", addr.port(), peers,
+            Duration::from_millis(500)).unwrap();
+        assert_eq!(stream.peer_addr().unwrap(), addr);
+        assert_eq!(stream.local_addr().unwrap().ip(), loopback);
+    }
 
     #[test]
     fn connect_tcp_localhost_reaches_ipv4_only_server() {

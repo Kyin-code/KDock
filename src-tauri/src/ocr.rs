@@ -262,6 +262,7 @@ pub(crate) fn recognize_path(
     lang: Option<&str>,
     stop: impl Fn() -> bool,
 ) -> Result<OcrOutput, String> {
+    if stop() { return Err("OCR 已取消".into()); }
     let ext = extension(path)?;
     format_for(ext)?;
     run(&read_limited(path, MAX_IMAGE)?, ext, lang, stop)
@@ -269,7 +270,11 @@ pub(crate) fn recognize_path(
 
 /// Compatibility for existing material and screenshot commands.
 pub fn ocr_image(path: &Path) -> Result<String, String> {
-    let result = recognize_path(path, None, || false)?;
+    ocr_image_with_stop(path, || false)
+}
+
+pub(crate) fn ocr_image_with_stop(path: &Path, stop: impl Fn() -> bool) -> Result<String, String> {
+    let result = recognize_path(path, None, stop)?;
     Ok(if result.text.trim().is_empty() {
         "（OCR 没有识别出文字）".into()
     } else {
@@ -287,6 +292,12 @@ mod tests {
             .write_to(&mut data, ImageFormat::Png)
             .unwrap();
         data.into_inner()
+    }
+
+    #[test]
+    fn cancelled_path_returns_before_touching_the_image() {
+        let err = recognize_path(Path::new("unreachable.invalid"), None, || true).err().unwrap();
+        assert!(err.contains("取消"));
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! `break main`、`continue`…）；面板则用 MI 的结构化输出（`-stack-list-frames`、
 //! `-data-list-register-values`、`-stack-list-variables`、`-break-list`）。
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use tauri::{AppHandle, Emitter, Manager};
@@ -19,9 +19,43 @@ pub struct DebugState {
     server: Mutex<Option<Child>>,
 }
 
+fn request_exit(input: &std::sync::mpsc::SyncSender<String>) -> bool {
+    input.try_send("-gdb-exit".into()).is_ok()
+}
+
+impl Drop for GdbProc {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        // The writer may be blocked in WriteFile. Never wait for it on Stop,
+        // replacement or shutdown. Only allow a grace period if enqueued.
+        if request_exit(&self.stdin) {
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(120);
+            while std::time::Instant::now() < until {
+                if matches!(self.child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        crate::process_guard::terminate_tree(&mut self.child);
+    }
+}
+
+#[test]
+fn gdb_exit_falls_back_immediately_on_a_saturated_writer() {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    tx.send("pending".to_string()).unwrap();
+    assert!(!request_exit(&tx));
+    assert_eq!(rx.try_recv().unwrap(), "pending");
+    assert!(request_exit(&tx));
+    assert_eq!(rx.try_recv().unwrap(), "-gdb-exit");
+}
+
 struct GdbProc {
     child: Child,
-    stdin: ChildStdin,
+    stdin: std::sync::mpsc::SyncSender<String>,
 }
 
 fn state(app: &AppHandle) -> Arc<DebugState> {
@@ -72,7 +106,19 @@ pub fn debug_gdb_start(
     }
     let mut child = crate::process_guard::spawn(&mut cmd)
         .map_err(|e| format!("起 gdb 失败（{exe}）：{e}"))?;
-    let stdin = child.stdin.take().ok_or("拿不到 gdb 的 stdin")?;
+    let Some(mut pipe) = child.stdin.take() else {
+        crate::process_guard::terminate_tree(&mut child);
+        return Err("拿不到 gdb 的 stdin".into());
+    };
+    let (stdin, rx) = std::sync::mpsc::sync_channel::<String>(32);
+    if let Err(e) = std::thread::Builder::new().name("gdb-stdin".into()).spawn(move || {
+        for line in rx {
+            if writeln!(pipe, "{line}").and_then(|_| pipe.flush()).is_err() { break; }
+        }
+    }) {
+        crate::process_guard::terminate_tree(&mut child);
+        return Err(format!("启动 GDB 写入线程失败：{e}"));
+    }
     if let Some(out) = child.stdout.take() {
         spawn_reader(app.clone(), out, "debug://gdb");
     }
@@ -87,11 +133,8 @@ pub fn debug_gdb_start(
 #[tauri::command]
 pub fn debug_gdb_stop(app: AppHandle) -> Result<(), String> {
     let proc = state(&app).gdb.lock().expect("gdb mutex").take();
-    if let Some(mut p) = proc {
-        let _ = p.stdin.write_all(b"-gdb-exit\n");
-        let _ = p.stdin.flush();
-        std::thread::sleep(std::time::Duration::from_millis(120));
-        crate::process_guard::terminate_tree(&mut p.child);
+    if let Some(p) = proc {
+        drop(p);
         let _ = app.emit("debug://gdb", "\n[kdock] gdb 已关闭");
     }
     Ok(())
@@ -114,14 +157,11 @@ pub fn debug_gdb_cmd(app: AppHandle, line: String) -> Result<(), String> {
         )
     };
     let st = state(&app);
-    let mut g = st.gdb.lock().expect("gdb mutex");
-    let Some(p) = g.as_mut() else { return Err("gdb 还没起来（先点「启动 gdb」）".into()) };
+    let tx = st.gdb.lock().map_err(|_| "gdb mutex")?.as_ref()
+        .map(|p| p.stdin.clone()).ok_or("gdb 还没起来（先点「启动 gdb」）")?;
+    tx.try_send(mi).map_err(|e| format!("GDB 输入队列已满或已关闭：{e}"))?;
     let _ = app.emit("debug://gdb", format!("(gdb) {l}"));
-    p.stdin
-        .write_all(mi.as_bytes())
-        .and_then(|_| p.stdin.write_all(b"\n"))
-        .and_then(|_| p.stdin.flush())
-        .map_err(|e| format!("发给 gdb 失败: {e}"))
+    Ok(())
 }
 
 /// 起 GDB Server（openocd / JLinkGDBServerCL / pyocd gdbserver…）

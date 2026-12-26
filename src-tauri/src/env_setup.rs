@@ -1200,30 +1200,34 @@ pub static ITEMS: &[Item] = &[
 /* ───────────────────────── 检测 ───────────────────────── */
 
 fn run_out_status(prog: &str, args: &[&str]) -> Option<(i32, String)> {
-    run_checked(prog, args).ok()
+    run_timed(prog, args, 1800).ok()
 }
 
 fn run_checked(prog: &str, args: &[&str]) -> std::io::Result<(i32, String)> {
-    let mut c = Command::new(prog);
-    c.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        c.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：别闪黑框
-    }
-    let child = crate::process_guard::spawn(&mut c)?;
-    let out = child.wait_with_output()?;
-    let mut s = crate::shell::decode(&out.stdout);
-    s.push_str(&crate::shell::decode(&out.stderr));
-    Ok((out.status.code().unwrap_or(-1), s))
+    run_timed(prog, args, 20)
+}
+
+fn run_timed(prog: &str, args: &[&str], seconds: u64) -> std::io::Result<(i32, String)> {
+    let (code, mut output) = crate::device_command::run_status(
+        Command::new(prog).args(args), prog, std::time::Duration::from_secs(seconds),
+        8 * 1024 * 1024, None, || false,
+    )?;
+    output.stdout.push_str(&output.stderr);
+    Ok((code, output.stdout))
 }
 
 fn run_out(prog: &str, args: &[&str]) -> Option<String> {
-    let (_, s) = run_out_status(prog, args)?;
-    if s.trim().is_empty() { None } else { Some(s) }
+    let (code, s) = run_checked(prog, args).ok()?;
+    (code == 0 && !s.trim().is_empty()).then_some(s)
+}
+
+fn run_git(args: &[&str]) -> Result<String, String> {
+    let mut output = crate::device_command::run(
+        Command::new("git.exe").env("GIT_TERMINAL_PROMPT", "0").args(args),
+        "git", std::time::Duration::from_secs(1800), 8 * 1024 * 1024, None, || false,
+    )?;
+    output.stdout.push_str(&output.stderr);
+    Ok(output.stdout)
 }
 
 /// 从安装路径里抠版本（JLink_V952 变成 9.52、gcc-arm-none-eabi-10.3-2021.10 变成 10.3）
@@ -2200,13 +2204,12 @@ pub async fn env_install(
             if dst.join(".git").is_dir() {
                 emit(&app, it.id, "install", 70, "已有仓库，执行 git pull");
                 if dry { format!("（模拟）会在 {} 里跑 git pull", dst.display()) }
-                else { run_out("git.exe", &["-C", &dst.to_string_lossy(), "pull", "--ff-only"]).unwrap_or_default() }
+                else { run_git(&["-C", &dst.to_string_lossy(), "pull", "--ff-only"])? }
             } else {
                 std::fs::create_dir_all(Path::new(&target)).map_err(|e| e.to_string())?;
                 if dry { format!("（模拟）会 git clone {} {}", repo, dst.display()) }
                 else {
-                    run_out("git.exe", &["clone", "--depth", "1", repo, &dst.to_string_lossy()])
-                        .ok_or_else(|| "git clone 失败（PATH 里有 git 吗？）".to_string())?
+                    run_git(&["clone", "--depth", "1", repo, &dst.to_string_lossy()])?
                 }
             }
         }
@@ -2221,12 +2224,8 @@ pub async fn env_install(
                 if dry {
                     format!("（模拟）会在 {} 里跑 git pull && git submodule update --init --recursive", dst.display())
                 } else {
-                    let a = run_out("git.exe", &["-C", &dst.to_string_lossy(), "pull", "--ff-only"]).unwrap_or_default();
-                    let b = run_out(
-                        "git.exe",
-                        &["-C", &dst.to_string_lossy(), "submodule", "update", "--init", "--recursive"],
-                    )
-                    .unwrap_or_default();
+                    let a = run_git(&["-C", &dst.to_string_lossy(), "pull", "--ff-only"])?;
+                    let b = run_git(&["-C", &dst.to_string_lossy(), "submodule", "update", "--init", "--recursive"])?;
                     format!("{a}\n{b}")
                 }
             } else {
@@ -2235,11 +2234,7 @@ pub async fn env_install(
                     format!("（模拟）会 git clone --recursive {} {}", repo, dst.display())
                 } else {
                     emit(&app, it.id, "install", 60, "克隆仓库（含 submodule，可能要几分钟）…");
-                    run_out(
-                        "git.exe",
-                        &["clone", "--recursive", repo, &dst.to_string_lossy()],
-                    )
-                    .ok_or_else(|| "git clone 失败（PATH 里有 git 吗？）".to_string())?
+                    run_git(&["clone", "--recursive", repo, &dst.to_string_lossy()])?
                 }
             }
         }
@@ -2692,6 +2687,7 @@ Original Name:      wchlinkwdm.inf
     #[test]
     fn run_out_status_preserves_native_exit_code() {
         let (code, _) = run_out_status("cmd.exe", &["/C", "exit 7"]).expect("cmd should run");
+        assert!(run_out("cmd.exe", &["/C", "echo misleading & exit 7"]).is_none());
         assert_eq!(code, 7);
     }
 

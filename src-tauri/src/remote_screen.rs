@@ -47,10 +47,25 @@ struct RsSession {
     kind: String,
     label: String,
     evt: Option<Sender<VncEvt>>,
+    socket: Option<TcpStream>,
     /// 最近一帧（agent 的 screen_shot 要用；界面那条路走 rs://frame 事件）
     last: Arc<Mutex<Option<LastFrame>>>,
     /// FFmpeg 子进程句柄：rs_stop 时立刻终止子进程以解除 stdout read_exact 阻塞
     child: Arc<Mutex<Option<std::process::Child>>>,
+}
+
+impl RsSession {
+    fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(socket) = &self.socket {
+            let _ = socket.shutdown(std::net::Shutdown::Both);
+        }
+        if let Ok(mut slot) = self.child.lock() {
+            if let Some(mut c) = slot.take() {
+                crate::process_guard::terminate_tree(&mut c);
+            }
+        }
+    }
 }
 
 /// 线程退出守卫：无论正常停止还是握手/解码失败退出，都从全局 RS 表移除死会话释放 LastFrame 内存。
@@ -428,6 +443,26 @@ fn vnc_thread(
         }
     };
     tcp.set_nodelay(true).ok();
+    // Publish a shutdown handle before the first handshake read. Removal and
+    // registration share the registry lock so a racing stop cannot be lost.
+    let shutdown = tcp.set_write_timeout(Some(Duration::from_secs(5)))
+        .and_then(|_| tcp.try_clone());
+    match shutdown {
+        Ok(socket) => {
+            let mut sessions = RS.lock().expect("rs mutex");
+            if let Some(current) = sessions.get_mut(&session).filter(|s| Arc::ptr_eq(&s.stop, &stop)) {
+                current.socket = Some(socket);
+            } else {
+                let _ = tcp.shutdown(std::net::Shutdown::Both);
+                return;
+            }
+        }
+        Err(e) => {
+            emit_error(&app, session, &format!("VNC 套接字初始化失败：{e}"));
+            let _ = app.emit("rs://stopped", json!({ "session": session }));
+            return;
+        }
+    }
     // 握手阶段与消息体读取用 10s 超时，避免 1080p RAW 帧在弱网下被 300ms 截断或错位
     const IDLE_POLL: Duration = Duration::from_millis(300);
     const BODY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -932,7 +967,7 @@ pub fn rs_open(
             let last = Arc::new(Mutex::new(None));
             let last2 = last.clone();
             let child = Arc::new(Mutex::new(None));
-            RS.lock().expect("rs mutex").insert(id, RsSession { stop: stop.clone(), kind: kind.clone(), label: format!("VNC {host}:{port}"), evt: Some(tx), last, child });
+            RS.lock().expect("rs mutex").insert(id, RsSession { stop: stop.clone(), kind: kind.clone(), label: format!("VNC {host}:{port}"), evt: Some(tx), last, child, socket: None });
             std::thread::spawn(move || vnc_thread(a2, id, st2, h2, port, pw, fps, quality, sc, vo, last2, rx));
             format!("VNC {host}:{port}")
         }
@@ -949,7 +984,7 @@ pub fn rs_open(
             let last2 = last.clone();
             let child = Arc::new(Mutex::new(None));
             let child2 = child.clone();
-            RS.lock().expect("rs mutex").insert(id, RsSession { stop: stop.clone(), kind: kind.clone(), label: format!("{} {url}", kind.to_uppercase()), evt: None, last, child });
+            RS.lock().expect("rs mutex").insert(id, RsSession { stop: stop.clone(), kind: kind.clone(), label: format!("{} {url}", kind.to_uppercase()), evt: None, last, child, socket: None });
             std::thread::spawn(move || ffmpeg_thread(a2, id, st2, u2, tr, w, h, fps, quality, last2, child2));
             format!("{kind} {url}")
         }
@@ -965,12 +1000,7 @@ pub fn rs_open(
 pub fn rs_stop(id: u32) {
     let removed = RS.lock().expect("rs mutex").remove(&id);
     if let Some(s) = removed {
-        s.stop.store(true, Ordering::Relaxed);
-        if let Ok(mut slot) = s.child.lock() {
-            if let Some(mut c) = slot.take() {
-                crate::process_guard::terminate_tree(&mut c);
-            }
-        }
+        s.stop();
     }
 }
 
@@ -978,12 +1008,7 @@ pub fn rs_stop(id: u32) {
 pub fn rs_stop_all() {
     let all: Vec<RsSession> = RS.lock().expect("rs mutex").drain().map(|(_, s)| s).collect();
     for s in all {
-        s.stop.store(true, Ordering::Relaxed);
-        if let Ok(mut slot) = s.child.lock() {
-            if let Some(mut c) = slot.take() {
-                crate::process_guard::terminate_tree(&mut c);
-            }
-        }
+        s.stop();
     }
 }
 
@@ -1076,6 +1101,31 @@ pub fn rs_ffmpeg() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vnc_stop_unblocks_a_silent_peer() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut socket = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (_peer, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let session = RsSession {
+            stop: Arc::new(AtomicBool::new(false)),
+            kind: "vnc".into(),
+            label: String::new(),
+            socket: Some(socket.try_clone().unwrap()),
+            evt: None,
+            last: Default::default(),
+            child: Default::default(),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            tx.send(socket.read(&mut [0; 1])).unwrap();
+        });
+        session.stop();
+        let result = rx.recv_timeout(Duration::from_secs(2)).expect("read did not unblock");
+        assert!(matches!(result, Ok(0) | Err(_)));
+        reader.join().unwrap();
+    }
 
     #[test]
     fn vnc_des_response_matches_reference() {

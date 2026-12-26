@@ -29,7 +29,8 @@ struct GraphSnapshot {
 struct RuntimeState {
     generation: u64,
     process: Option<RuntimeProc>,
-    last_graph: Option<Arc<GraphSnapshot>>,
+    // Bounded history for Agent queries. UI results stay with their caller.
+    graphs: std::collections::VecDeque<(String, u64, Arc<GraphSnapshot>)>,
 }
 
 impl RuntimeState {
@@ -53,10 +54,19 @@ impl RuntimeState {
     fn publish(
         &mut self,
         generation: u64,
+        session: &str,
         snapshot: &Arc<GraphSnapshot>,
     ) -> Result<Option<Arc<GraphSnapshot>>, String> {
         self.check(generation)?;
-        Ok(self.last_graph.replace(Arc::clone(snapshot)))
+        let evicted = if self.graphs.len() >= 8 { self.graphs.pop_front() } else { None };
+        self.graphs.push_back((session.to_owned(), generation, snapshot.clone()));
+        Ok(evicted.map(|(_, _, graph)| graph))
+    }
+
+    fn lookup(&self, session: &str, graph_id: Option<&str>) -> Option<(u64, Arc<GraphSnapshot>)> {
+        self.graphs.iter().rev()
+            .find(|(owner, id, _)| owner == session && graph_id.is_none_or(|key| key == id.to_string()))
+            .map(|(_, id, graph)| (*id, graph.clone()))
     }
 
     fn stop(&mut self) -> Option<RuntimeProc> {
@@ -404,6 +414,7 @@ fn filepath_url(filepath: &str) -> String {
 fn analyze_sync(
     app: &tauri::AppHandle,
     generation: u64,
+    session: Option<&str>,
     root: &str,
     filepath: &str,
     scope: &str,
@@ -461,21 +472,24 @@ fn analyze_sync(
         obj.insert("analyzerPort".into(), json!(port));
         obj.insert("root".into(), json!(root));
         obj.insert("scope".into(), json!(scope));
+        obj.insert("graphId".into(), json!(generation.to_string()));
     }
-    // Clone and release potentially large JSON values outside the runtime lock.
-    let snapshot = Arc::new(GraphSnapshot {
-        root: root.to_string(),
-        filepath: filepath.to_string(),
-        scope: scope.to_string(),
-        data: data.clone(),
-    });
-    let old = runtime()?.publish(generation, &snapshot)?;
-    drop(old);
+    if let Some(owner) = session {
+        let snapshot = Arc::new(GraphSnapshot {
+            root: root.to_string(),
+            filepath: filepath.to_string(),
+            scope: scope.to_string(),
+            data: data.clone(),
+        });
+        let old = runtime()?.publish(generation, owner, &snapshot)?;
+        drop(old);
+    }
     Ok(data)
 }
 
 pub(crate) fn agent_analyze(
     app: &tauri::AppHandle,
+    session: &str,
     path: &str,
     scope: &str,
     blob_base: &str,
@@ -502,6 +516,7 @@ pub(crate) fn agent_analyze(
     let data = analyze_sync(
         app,
         generation,
+        Some(session),
         &root_s,
         &filepath,
         scope,
@@ -565,6 +580,7 @@ pub(crate) fn agent_analyze(
         })
         .unwrap_or_default();
     let summary = json!({
+        "graphId": generation.to_string(),
         "file": file.to_string_lossy(),
         "scope": scope,
         "entry": data.get("entry").cloned().unwrap_or(Value::Null),
@@ -580,11 +596,9 @@ pub(crate) fn agent_analyze(
     serde_json::to_string_pretty(&summary).map_err(|e| e.to_string())
 }
 
-pub(crate) fn agent_query(query: &str, limit: usize) -> Result<String, String> {
-    let graph = runtime()?
-        .last_graph
-        .clone()
-        .ok_or_else(|| "还没有运行结构数据；先调用 runtime_graph_analyze".to_string())?;
+pub(crate) fn agent_query(session: &str, graph_id: Option<&str>, query: &str, limit: usize) -> Result<String, String> {
+    let (id, graph) = runtime()?.lookup(session, graph_id)
+        .ok_or_else(|| "当前会话未找到此运行图，请先调用 runtime_graph_analyze".to_string())?;
     let nodes = graph
         .data
         .get("nodes")
@@ -659,6 +673,7 @@ pub(crate) fn agent_query(query: &str, limit: usize) -> Result<String, String> {
         return Err(format!("没有找到函数：{query}（先 runtime_graph_analyze）"));
     }
     serde_json::to_string_pretty(&json!({
+        "graphId": id.to_string(),
         "file": graph.filepath,
         "root": graph.root,
         "scope": graph.scope,
@@ -705,17 +720,8 @@ pub async fn runtime_prepare(app: tauri::AppHandle) -> Result<Value, String> {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000);
         }
-        let out = cmd.output().map_err(|e| format!("启动分析器准备失败：{e}"))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            let detail = if stderr.trim().is_empty() {
-                String::from_utf8_lossy(&out.stdout).into_owned()
-            } else {
-                stderr.into_owned()
-            };
-            let tail = detail.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
-            return Err(format!("分析器准备失败：{tail}"));
-        }
+        crate::device_command::run(&mut cmd, "分析器准备", std::time::Duration::from_secs(600),
+            8 * 1024 * 1024, None, || false)?;
         Ok(json!({ "installed": true, "path": dir.to_string_lossy(), "message": "便携分析器已安装" }))
     }).await.map_err(|e| format!("准备任务失败：{e}"))?
 }
@@ -736,6 +742,7 @@ pub async fn runtime_analyze(
         analyze_sync(
             &app,
             generation,
+            None,
             &root,
             &filepath,
             scope.as_deref().unwrap_or("runtime"),
@@ -796,11 +803,14 @@ mod tests {
         let mut state = RuntimeState::default();
         let old = state.begin();
         let current = state.begin();
-        state.publish(current, &snapshot("new.elf")).unwrap();
-        assert!(state.publish(old, &snapshot("old.elf")).is_err());
+        state.publish(current, "one", &snapshot("new.elf")).unwrap();
+        assert!(state.publish(old, "one", &snapshot("old.elf")).is_err());
         state.stop();
-        assert!(state.publish(current, &snapshot("late.elf")).is_err());
-        assert_eq!(state.last_graph.unwrap().filepath, "new.elf");
+        assert!(state.publish(current, "one", &snapshot("late.elf")).is_err());
+        assert_eq!(state.lookup("one", None).unwrap().1.filepath, "new.elf");
+        assert!(state.lookup("two", None).is_none());
+        assert!(state.lookup("two", Some(&current.to_string())).is_none());
+        assert!(state.lookup("one", Some(&old.to_string())).is_none());
     }
 
     #[test]
@@ -822,7 +832,7 @@ mod tests {
     #[test]
     fn agent_query_returns_calls_and_callers() {
         if let Ok(mut g) = runtime() {
-            g.last_graph = Some(Arc::new(GraphSnapshot {
+            g.graphs.push_back(("query-test".into(), 123, Arc::new(GraphSnapshot {
                 root: r"D:\fw".into(),
                 filepath: "demo.elf".into(),
                 scope: "all".into(),
@@ -834,15 +844,15 @@ mod tests {
                         {"addr":"20","name":"worker","size":16,"blocks":1,"calls":[]}
                     ]
                 }),
-            }));
+            })));
         }
-        let text = agent_query("worker", 8).unwrap();
+        let text = agent_query("query-test", Some("123"), "worker", 8).unwrap();
         let value: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["matches"][0]["name"], "worker");
         assert_eq!(value["matches"][0]["callers"][0]["name"], "main");
-        assert_eq!(agent_query("main", 8).unwrap().contains("\"worker\""), true);
+        assert_eq!(agent_query("query-test", None, "main", 8).unwrap().contains("\"worker\""), true);
         if let Ok(mut g) = runtime() {
-            g.last_graph = None;
+            g.graphs.retain(|(owner, _, _)| owner != "query-test");
         }
     }
 }

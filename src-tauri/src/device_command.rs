@@ -17,7 +17,7 @@ pub(crate) struct Output {
 // AssignProcessToJobObject. Start suspended and resume only our own primary
 // thread. Rust 1.95 does not yet expose Child::main_thread_handle.
 #[cfg(windows)]
-fn resume_primary(child: &Child) -> Result<(), String> {
+pub(crate) fn resume_primary(child: &Child) -> Result<(), String> {
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::{
         Foundation::INVALID_HANDLE_VALUE,
@@ -56,7 +56,7 @@ fn resume_primary(child: &Child) -> Result<(), String> {
                 }
                 let thread = OwnedHandle::from_raw_handle(thread);
                 if GetProcessIdOfThread(thread.as_raw_handle()) != child.id() {
-                    return Err("硬件命令的线程归属已变化".into());
+                    return Err("受控命令的线程归属已变化".into());
                 }
                 if ResumeThread(thread.as_raw_handle()) != 1 {
                     return Err(failure());
@@ -66,7 +66,7 @@ fn resume_primary(child: &Child) -> Result<(), String> {
             ok = Thread32Next(snapshot.as_raw_handle(), &mut entry);
         }
     }
-    Err("未找到硬件命令的主线程".into())
+    Err("未找到受控命令的主线程".into())
 }
 
 struct Guard {
@@ -141,16 +141,29 @@ pub(crate) fn run(
     binary: Option<(&Path, u64)>,
     cancelled: impl Fn() -> bool,
 ) -> Result<Output, String> {
+    let (code, output) = run_status(cmd, label, timeout, max_stdout, binary, cancelled).map_err(|e| e.to_string())?;
+    validate(label, code, output)
+}
+
+pub(crate) fn run_status(
+    cmd: &mut Command,
+    label: &str,
+    timeout: Duration,
+    max_stdout: u64,
+    binary: Option<(&Path, u64)>,
+    cancelled: impl Fn() -> bool,
+) -> std::io::Result<(i32, Output)> {
+    use std::io::Error;
     let started = Instant::now();
-    let check = || check_running(label, cancelled(), started.elapsed() >= timeout);
+    let check = || check_running(label, cancelled(), started.elapsed() >= timeout).map_err(Error::other);
     check()?;
     // File-backed streams cannot deadlock on a full pipe or on EOF held by
     // a descendant. Private handles are dropped on all early-return paths.
-    let stdout = tempfile::tempfile().map_err(|e| e.to_string())?;
-    let stderr = tempfile::tempfile().map_err(|e| e.to_string())?;
+    let stdout = tempfile::tempfile()?;
+    let stderr = tempfile::tempfile()?;
     cmd.stdin(Stdio::null())
-        .stdout(Stdio::from(stdout.try_clone().map_err(|e| e.to_string())?))
-        .stderr(Stdio::from(stderr.try_clone().map_err(|e| e.to_string())?));
+        .stdout(Stdio::from(stdout.try_clone()?))
+        .stderr(Stdio::from(stderr.try_clone()?));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -158,38 +171,38 @@ pub(crate) fn run(
         cmd.creation_flags(CREATE_NO_WINDOW | CREATE_SUSPENDED);
     }
     check()?;
-    let child = cmd.spawn().map_err(|e| format!("启动 {label} 失败，{e}"))?;
+    let child = cmd.spawn().map_err(|e| Error::new(e.kind(), format!("启动 {label} 失败，{e}")))?;
     let mut guard = Guard { child, job: None };
     let job = crate::process_guard::CommandJob::assign(&guard.child)
-        .map_err(|e| format!("{label} 无法纳入进程 Job，已取消执行，{e}"))?;
+        .map_err(|e| Error::other(format!("{label} 无法纳入进程 Job，已取消执行，{e}")))?;
     guard.job = Some(job);
     check()?;
     #[cfg(windows)]
-    resume_primary(&guard.child)?;
+    resume_primary(&guard.child).map_err(Error::other)?;
     let status = loop {
         check()?;
         check_limit(
-            stdout.metadata().map_err(|e| e.to_string())?.len(),
+            stdout.metadata()?.len(),
             max_stdout,
             label,
-        )?;
+        ).map_err(Error::other)?;
         check_limit(
-            stderr.metadata().map_err(|e| e.to_string())?.len(),
+            stderr.metadata()?.len(),
             MAX_LOG,
             label,
-        )?;
+        ).map_err(Error::other)?;
         if let Some((p, max)) = binary {
             match std::fs::symlink_metadata(p) {
-                Ok(meta) if meta.is_file() => check_limit(meta.len(), max, "采样数据")?,
-                Ok(_) => return Err("采样结果不是常规文件".into()),
+                Ok(meta) if meta.is_file() => check_limit(meta.len(), max, "采样数据").map_err(Error::other)?,
+                Ok(_) => return Err(Error::other("采样结果不是常规文件")),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("检查采样文件失败，{e}")),
+                Err(e) => return Err(Error::other(format!("检查采样文件失败，{e}"))),
             }
         }
         if let Some(status) = guard
             .child
             .try_wait()
-            .map_err(|e| format!("等待 {label} 失败，{e}"))?
+            .map_err(|e| Error::other(format!("等待 {label} 失败，{e}")))?
         {
             break status;
         }
@@ -197,11 +210,11 @@ pub(crate) fn run(
     };
     drop(guard);
     let out = Output {
-        stdout: read(stdout, max_stdout)?,
-        stderr: read(stderr, MAX_LOG)?,
+        stdout: read(stdout, max_stdout).map_err(Error::other)?,
+        stderr: read(stderr, MAX_LOG).map_err(Error::other)?,
     };
     check()?;
-    validate(label, status.code().unwrap_or(-1), out)
+    Ok((status.code().unwrap_or(-1), out))
 }
 
 #[cfg(test)]
