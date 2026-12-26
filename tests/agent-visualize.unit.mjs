@@ -369,10 +369,10 @@ for (const width of [300, 480, 3840]) {
   const grid = draw({ type: "pinout", package: "BGA-64", pins: [longName] }, width);
   assert.equal(grid.svg.find(".agviz-bga-lbl").textContent, "A1");
   const wave = draw({ type: "timing", signals: [{ name: longName, wave: "P..=..", data: [longName] }] }, width);
-  assert.match(wave.svg.find(".agviz-timing-trace").getAttribute("data-tip"), /↑/);
+  assert.match(wave.svg.find(".agviz-timing-trace").getAttribute("data-viz-tip"), /↑/);
   assert.ok(wave.svg.find(".agviz-timing-name").textContent.endsWith("…"));
   const reg = draw({ type: "register", bits: 32, fields: [{ bit: 0, name: longName, reset: 0 }] }, width);
-  assert.ok(reg.svg.querySelectorAll("[data-tip]").some(el => el.getAttribute("data-tip").includes("Reset=0")));
+  assert.ok(reg.svg.querySelectorAll("[data-viz-tip]").some(el => el.getAttribute("data-viz-tip").includes("Reset=0")));
   assert.ok(parseInt(reg.svg.style.minWidth, 10) >= 352);
 }
 // Live-LLM regression: LLMs frequently emit ep_mm: 0 / [0, 0] / "none" for non-EP packages like LQFP-100.
@@ -396,6 +396,40 @@ for (const badEp of [-1, [0, 3], [3, 0], "bad"]) {
   badMount.clientWidth = 680;
   renderVisualization(badMount, { type: "pinout", package: "LQFP-100", ep_mm: badEp });
   assert.ok(badMount.querySelectorAll(".agviz-error").length > 0, `ep_mm=${JSON.stringify(badEp)} must fail`);
+}
+
+{
+  const config = {
+    type: "pinout", package: "LQFP-100",
+    pins: ["SCK", "MISO", "MOSI"].map((suffix, i) => ({
+      pin: i + 10, name: "SPI2_" + suffix, group: "SPI2",
+    })),
+  };
+  const layout = buildPinoutLayout(config);
+  assert.equal(layout.pins[0].group, "unnamed");
+  assert.notEqual(layout.pins[9].color, layout.pins[0].color);
+  assert.equal(layout.pins.filter(p => p.highlight).length, 3);
+  const ic = draw(config);
+  assert.equal(ic.svg.querySelectorAll(".agviz-pin-flag").length, 3);
+  assert.equal(ic.svg.querySelectorAll(".is-highlight").length, 3);
+  assert.equal(ic.svg.querySelectorAll("title").length, 0);
+  assert.equal(ic.svg.querySelectorAll("[data-tip]").length, 0);
+  const lead = ic.svg.find(".agviz-pin-lead");
+  assert.match(lead.getAttribute("aria-label"), /Pin 1 /);
+  ic.stage.events.pointermove({ target: lead, clientX: 6, clientY: 20 });
+  assert.equal(ic.mount.querySelectorAll(".agviz-tip").length, 1);
+  const exported = serializeSvgForExport(ic.svg);
+  assert.equal(exported.querySelectorAll(".is-highlight").length, 3);
+  assert.equal(exported.querySelectorAll(".agviz-pin-outline").length, 3);
+  assert.equal(exported.querySelectorAll("[data-agviz-overlay]").length, 0);
+  assert.ok(exported.querySelectorAll("title").some(node => node.textContent.includes("SPI2_SCK")));
+  const grouped = buildPinoutLayout({ ...config, groups: [
+    { name: "spi2", pins: [7, "9"] },
+  ], highlight: [90] });
+  assert.equal(grouped.pins[6].group, grouped.pins[10].group);
+  assert.equal(grouped.pins[8].highlight, true);
+  assert.equal(grouped.pins[89].highlight, true);
+  assert.equal(grouped.pins[7].highlight, false);
 }
 delete globalThis.document;
 delete globalThis.DOMPoint;

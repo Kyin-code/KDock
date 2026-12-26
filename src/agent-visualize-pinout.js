@@ -255,6 +255,7 @@ function normalizePinMap(rawPins) {
           name: String(entry.name || entry.label || "").trim(),
           group: String(entry.group || "").trim().toLowerCase(),
           color: String(entry.color || "").trim(),
+          highlight: typeof entry.highlight === "boolean" ? entry.highlight : undefined,
           desc: String(entry.desc || entry.note || "").trim(),
         });
       }
@@ -269,6 +270,7 @@ function normalizePinMap(rawPins) {
           name: String(entry.name || entry.label || "").trim(),
           group: String(entry.group || "").trim().toLowerCase(),
           color: String(entry.color || "").trim(),
+          highlight: typeof entry.highlight === "boolean" ? entry.highlight : undefined,
           desc: String(entry.desc || entry.note || "").trim(),
         });
       }
@@ -281,7 +283,20 @@ export function buildPinoutLayout(config, { isEnglish = false } = {}) {
   const spec = resolvePackageSpec(config);
   const pinMap = normalizePinMap(config.pins);
   const hasNamedPins = [...pinMap.values()].some((p) => p.name);
-  const customGroups = Array.isArray(config.groups) ? config.groups : [];
+  const keyOf = value => String(value).trim().toUpperCase();
+  const keySet = values => new Set(Array.isArray(values) ? values.map(keyOf) : []);
+  const highlighted = keySet(config.highlight);
+  const customGroups = (Array.isArray(config.groups) ? config.groups : []).map(group => ({
+    ...group, members: keySet(group?.pins),
+  }));
+  const annotated = hasNamedPins || customGroups.length || highlighted.size ||
+    [...pinMap.values()].some(p => p.group || p.highlight || p.color);
+  const accents = ["palette:4", "--success", "palette:6", "--warning", "palette:7"];
+  const customColors = new Map();
+  const accentFor = key => {
+    if (!customColors.has(key)) customColors.set(key, accents[customColors.size % accents.length]);
+    return customColors.get(key);
+  };
   const pins = [];
   const usedGroups = new Map();
 
@@ -290,24 +305,29 @@ export function buildPinoutLayout(config, { isEnglish = false } = {}) {
     const name = info?.name || "";
     const desc = info?.desc || "";
 
-    // Check explicit custom range group
+    const selected = highlighted.has(keyOf(pinKey)) || highlighted.has(String(pinNum));
+    const highlight = info?.highlight ?? (selected || config.highlight === true ? true : undefined);
     for (let gi = 0; gi < customGroups.length; gi++) {
       const g = customGroups[gi];
-      if (Array.isArray(g?.range) && g.range.length === 2 && pinNum >= g.range[0] && pinNum <= g.range[1]) {
-        const gColor = g.color || `palette:${gi % 9}`;
-        const gName = String(g.name || `Group ${gi + 1}`);
-        usedGroups.set(`custom:${gi}`, { name: gName, color: gColor });
-        return { name, desc, group: `custom:${gi}`, color: info?.color || gColor };
-      }
+      const range = Array.isArray(g.range) && g.range.length === 2 &&
+        pinNum >= g.range[0] && pinNum <= g.range[1];
+      const member = g.members.has(keyOf(pinKey)) || g.members.has(String(pinNum));
+      const matches = info?.group && [g.id, g.name].some(v => v && keyOf(v) === keyOf(info.group));
+      if (!range && !member && !matches) continue;
+      const group = "custom:" + gi;
+      const color = g.color || accentFor(group);
+      usedGroups.set(group, { name: String(g.name || g.id || ("Group " + (gi + 1))), color });
+      return { name, desc, group, color: info?.color || color, highlight: highlight ?? (g.highlight !== false) };
     }
-
-    if (hasNamedPins || info?.group) {
-      const groupKey = info?.group || classifyPinGroup(name) || "gpio";
-      const preset = PIN_GROUPS[groupKey];
-      const gColor = info?.color || preset?.color || "--primary";
-      const gName = preset ? (isEnglish ? preset.en : preset.zh) : groupKey.toUpperCase();
-      usedGroups.set(groupKey, { name: gName, color: gColor });
-      return { name, desc, group: groupKey, color: gColor };
+    if (annotated || highlight) {
+      const group = info?.group || classifyPinGroup(name) || (highlight ? "highlight" : "unnamed");
+      const preset = Object.hasOwn(PIN_GROUPS, group) ? PIN_GROUPS[group] : null;
+      const unnamed = group === "unnamed";
+      const color = info?.color || preset?.color || (unnamed ? "--muted-foreground" : accentFor(group));
+      const groupName = unnamed ? (isEnglish ? "Unassigned" : "未定义") :
+        preset ? (isEnglish ? preset.en : preset.zh) : group.toUpperCase();
+      usedGroups.set(group, { name: groupName, color });
+      return { name, desc, group, color, highlight: highlight ?? (!preset && !unnamed) };
     }
 
     // Default side-based grouping when showing generic mechanical package
@@ -491,7 +511,8 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
   const courtyardExtraMm = spec.landPattern ? 0.28 : 0;
   const landExtraPx = landExtraMm * pxPerMm;
   const courtyardExtraPx = courtyardExtraMm * pxPerMm;
-  const labelRing = pinNumW + pinNameW + landExtraPx + courtyardExtraPx + 16;
+  const labelRing = pinNumW + pinNameW + landExtraPx + courtyardExtraPx +
+    (pins.some(pin => pin.highlight) ? 24 : 16);
 
   const padLeft = labelRing + 26;
   const padRight = labelRing + 38;
@@ -604,59 +625,81 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
       }));
     }
 
+    const active = pin.highlight;
+    if (active) {
+      leadGroup.appendChild(el("rect", {
+        x: lx, y: ly, width: lw, height: lh, rx: 1, fill: "none",
+        class: "agviz-pin-outline", stroke: color("--foreground"), "stroke-width": 3,
+        "vector-effect": "non-scaling-stroke", "pointer-events": "none",
+      }));
+    }
     const lead = el("rect", {
       x: lx, y: ly, width: lw, height: lh,
       rx: isLeadless ? Math.min(2, leadWpx / 2) : 0.9,
-      fill: strokeColor, "fill-opacity": pin.group === "nc" ? 0.35 : 0.88,
-      stroke: pin.num === 1 ? pin1Color : strokeColor,
-      "stroke-width": pin.num === 1 ? 1.4 : 0.6,
+      fill: strokeColor, "fill-opacity": active ? 1 : pin.group === "unnamed" ? 0.38 : pin.group === "nc" ? 0.35 : 0.88,
+      stroke: pin.num === 1 ? pin1Color : active ? color("--background") : strokeColor,
+      "stroke-width": pin.num === 1 ? 1.4 : active ? 1 : 0.6,
+      "vector-effect": "non-scaling-stroke",
       class: "agviz-mark agviz-pin-lead",
-      "data-tip": tip,
+      "data-viz-tip": tip,
     });
     lead.appendChild(el("title", {}, tip));
     leadGroup.appendChild(lead);
 
     // Pin number + optional pin name
     const name = fitLabel(pin.name || "", pinNameW, fontSize);
+    const labelClass = "agviz-pin-txt" + (pin.num === 1 ? " is-pin1" : "") + (active ? " is-highlight" : "");
+    if (active) {
+      const horizontal = pin.side === "left" || pin.side === "right";
+      const tx = horizontal ? (pin.side === "left" ? lx - 2 : lx + lw + 2) : px;
+      const ty = horizontal ? py : (pin.side === "top" ? ly - 2 : ly + lh + 2);
+      const angle = { left: 0, right: 180, top: 90, bottom: -90 }[pin.side];
+      labelGroup.appendChild(el("path", {
+        d: "M0 0 L-6 -4 V4 Z", transform: `translate(${tx} ${ty}) rotate(${angle})`,
+        class: "agviz-pin-flag", fill: color("--foreground"), "pointer-events": "none",
+      }));
+    }
     const labelText = name ? `${pin.num} ${name}` : String(pin.num);
     const numFirstLeft = name ? `${name} ${pin.num}` : String(pin.num);
-    const gapOut = spec.landPattern ? (landExtraPx + courtyardExtraPx + 6) : 5;
+    const appendPinLabel = text => {
+      if (active && pin.num !== 1) {
+        text.setAttribute("style", "fill:color-mix(in srgb, " + strokeColor + " 35%, " + color("--foreground") + ")");
+      }
+      labelGroup.appendChild(text);
+    };
+    const gapOut = (spec.landPattern ? landExtraPx + courtyardExtraPx + 6 : 5) + (active ? 6 : 0);
 
     if (pin.side === "left") {
       const tx = (isLeadless ? bx : bx - leadLenPx) - gapOut;
       const t = el("text", {
         x: tx, y: py + fontSize * 0.34, "text-anchor": "end",
-        "font-size": fontSize, class: pin.num === 1 ? "agviz-pin-txt is-pin1" : "agviz-pin-txt",
-        "data-tip": tip,
+        "font-size": fontSize, class: labelClass,
+        "data-viz-tip": tip,
       }, numFirstLeft);
-      t.appendChild(el("title", {}, tip));
-      labelGroup.appendChild(t);
+      appendPinLabel(t);
     } else if (pin.side === "right") {
       const tx = (isLeadless ? bx + bodyWpx : bx + bodyWpx + leadLenPx) + gapOut;
       const t = el("text", {
         x: tx, y: py + fontSize * 0.34, "text-anchor": "start",
-        "font-size": fontSize, class: "agviz-pin-txt", "data-tip": tip,
+        "font-size": fontSize, class: labelClass, "data-viz-tip": tip,
       }, labelText);
-      t.appendChild(el("title", {}, tip));
-      labelGroup.appendChild(t);
+      appendPinLabel(t);
     } else if (pin.side === "bottom") {
       const ty = (isLeadless ? by + bodyHpx : by + bodyHpx + leadLenPx) + gapOut;
       const t = el("text", {
         x: px, y: ty, "text-anchor": "end",
         transform: `rotate(-90 ${px} ${ty}) translate(0 ${fontSize * 0.34})`,
-        "font-size": fontSize, class: "agviz-pin-txt", "data-tip": tip,
+        "font-size": fontSize, class: labelClass, "data-viz-tip": tip,
       }, labelText);
-      t.appendChild(el("title", {}, tip));
-      labelGroup.appendChild(t);
+      appendPinLabel(t);
     } else {
       const ty = (isLeadless ? by : by - leadLenPx) - gapOut;
       const t = el("text", {
         x: px, y: ty, "text-anchor": "start",
         transform: `rotate(-90 ${px} ${ty}) translate(0 ${fontSize * 0.34})`,
-        "font-size": fontSize, class: "agviz-pin-txt", "data-tip": tip,
+        "font-size": fontSize, class: labelClass, "data-viz-tip": tip,
       }, labelText);
-      t.appendChild(el("title", {}, tip));
-      labelGroup.appendChild(t);
+      appendPinLabel(t);
     }
   }
 
@@ -701,7 +744,7 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
     const epEl = el("rect", {
       x: cx - epW / 2, y: cy - epH / 2, width: epW, height: epH,
       rx: 2, class: "agviz-ic-ep agviz-mark",
-      "data-tip": `EP (${spec.ep[0]}×${spec.ep[1]} mm)`,
+      "data-viz-tip": `EP (${spec.ep[0]}×${spec.ep[1]} mm)`,
     });
     epEl.appendChild(el("title", {}, `Exposed Pad ${spec.ep[0]}×${spec.ep[1]} mm`));
     bodyGroup.appendChild(epEl);
@@ -713,7 +756,7 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
   const pin1Dot = el("circle", {
     cx: bx + p1Offset, cy: by + p1Offset, r: p1r,
     fill: pin1Color, class: "agviz-mark",
-    "data-tip": isEnglish ? "Pin 1 Orientation Marker" : "Pin 1 方向标记",
+    "data-viz-tip": isEnglish ? "Pin 1 Orientation Marker" : "Pin 1 方向标记",
   });
   pin1Dot.appendChild(el("title", {}, isEnglish ? "Pin 1 Orientation Marker" : "Pin 1 方向标记"));
   bodyGroup.appendChild(pin1Dot);
@@ -724,11 +767,11 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
   const typeWidth = Math.max(16, bodyWpx - 2 * (isLeadless ? spec.leadL * pxPerMm : 0) - 18);
   bodyGroup.appendChild(el("text", {
     x: cx, y: cy - (spec.ep ? 0 : 4), "text-anchor": "middle",
-    "font-size": titleSize, class: "agviz-ic-title", "data-tip": spec.chipLabel,
+    "font-size": titleSize, class: "agviz-ic-title", "data-viz-tip": spec.chipLabel,
   }, fitLabel(spec.chipLabel, typeWidth, titleSize)));
   bodyGroup.appendChild(el("text", {
     x: cx, y: cy + titleSize * 1.05, "text-anchor": "middle",
-    "font-size": Math.max(9.5, titleSize * 0.68), class: "agviz-ic-sub", "data-tip": chipInfo,
+    "font-size": Math.max(9.5, titleSize * 0.68), class: "agviz-ic-sub", "data-viz-tip": chipInfo,
   }, fitLabel(chipInfo, typeWidth, Math.max(10, titleSize * 0.68))));
 
   // Put body on top of leads for QFP/DIP/SOIC, leads on top of body for leadless QFN/DFN
@@ -754,7 +797,7 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
   svg.appendChild(el("desc", {}, String(config.source || warning)));
   const footText = `${spec.displayName} · ${spec.bodyW}×${spec.bodyH} mm · Pitch ${spec.pitch} mm${!isLeadless ? ` · Lead Span ${spec.leadSpan} mm` : ""}${spec.ep ? ` · EP ${spec.ep[0]}×${spec.ep[1]} mm` : ""}${spec.landPattern ? (isEnglish ? " · Land Pattern" : " · 含焊盘") : ""}`;
   svg.appendChild(el("text", {
-    x: cx, y: viewH - 8, "text-anchor": "middle", class: "agviz-dim-text", "data-tip": footText,
+    x: cx, y: viewH - 8, "text-anchor": "middle", class: "agviz-dim-text", "data-viz-tip": footText,
   }, fitLabel(footText, viewW - 22, 10)));
 
   const finalLegend = [...legendItems, { name: isEnglish ? "Pin 1 Marker" : "Pin 1 标记", color: "palette:5" }];
@@ -821,12 +864,16 @@ function drawBga(config, layout, { color, isEnglish = false }) {
     const py = startY + pin.row * step;
     const fill = color(pin.color);
     const tip = pin.name ? `${pin.key} · ${pin.name}${pin.desc ? ` · ${pin.desc}` : ""}` : pin.key;
+    if (pin.highlight) svg.appendChild(el("circle", {
+      cx: px, cy: py, r: ballR + 2, fill: "none", stroke: color("--foreground"),
+      class: "agviz-pin-outline", "stroke-width": 1.5, "vector-effect": "non-scaling-stroke",
+    }));
     const circle = el("circle", {
       cx: px, cy: py, r: ballR,
-      fill, "fill-opacity": pin.group === "nc" ? 0.22 : 0.85,
+      fill, "fill-opacity": pin.group === "unnamed" || pin.group === "nc" ? 0.22 : 0.85,
       stroke: pin.key === "A1" ? color("palette:5") : fill,
       "stroke-width": pin.key === "A1" ? 1.8 : 0.8,
-      class: "agviz-mark", "data-tip": tip,
+      class: "agviz-mark", "data-viz-tip": tip,
     });
     circle.appendChild(el("title", {}, tip));
     svg.appendChild(circle);
@@ -843,7 +890,7 @@ function drawBga(config, layout, { color, isEnglish = false }) {
 
   const caption = `${spec.displayName} (${spec.rows}×${spec.cols}) · ${spec.bodyW}×${spec.bodyH} mm · Pitch ${spec.pitch} mm · ${isEnglish ? "Top View" : "俯视图"}`;
   svg.appendChild(el("text", {
-    x: bx + bodyW / 2, y: viewH - 10, "text-anchor": "middle", class: "agviz-dim-text", "data-tip": caption,
+    x: bx + bodyW / 2, y: viewH - 10, "text-anchor": "middle", class: "agviz-dim-text", "data-viz-tip": caption,
   }, fitLabel(caption, viewW - 18, 10)));
 
   return {

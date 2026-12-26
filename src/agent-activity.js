@@ -82,6 +82,21 @@ function isTurnErrorEvent(event) {
   return event.type === "note" && /^出错:\s*/.test(String(event.text || ""));
 }
 
+// Metadata, drafts and status notes can exist before the first conversation.
+export function hasConversationContent(events) {
+  return events.some(event => {
+    switch (event?.type) {
+      case "assistant": return !!(String(event.text || "").trim() || String(event.reasoning || "").trim());
+      case "user":
+      case "tool_call":
+      case "tool_result":
+      case "summary":
+      case "err": return true;
+      default: return false;
+    }
+  });
+}
+
 export function partitionAgentTurns(events, runningLast = false) {
   const input = Array.isArray(events) ? events : [];
   const parts = [];

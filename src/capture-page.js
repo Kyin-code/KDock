@@ -252,13 +252,20 @@ export function createCapturePage({
     } catch (e) { toast(String(e)); }
   }
 
-  async function capSetFullscreen(on) {
+  // Keep window commands in order even if the user leaves during F11.
+  let fullscreenTransition = Promise.resolve();
+  function capSetFullscreen(on) {
+    if (on && document.documentElement.dataset.tab !== "capture") return;
     capFs = !!on;
-    try { await invoke("win_ctl", { action: on ? "fullscreen" : "unfullscreen" }); } catch (_) {}
-    document.documentElement.dataset.fs = on ? "1" : "0";
+    if (capFs) document.documentElement.dataset.fs = "1";
+    else delete document.documentElement.dataset.fs;
     const hint = $("cap-fs-hint");
     if (hint) hint.hidden = !on;
     if ($("cap-fs")) $("cap-fs").textContent = on ? en("⛶ 退出全屏") : en("⛶ 全屏");
+    fullscreenTransition = fullscreenTransition
+      .then(() => invoke("win_ctl", { action: on ? "fullscreen" : "unfullscreen" }))
+      .catch(() => { /* Web preview has no native window controls. */ });
+    return fullscreenTransition;
   }
 
   function capRemoteXY(ev) {
@@ -965,6 +972,9 @@ export function createCapturePage({
       void ensureListeners().catch(() => {});
       void refresh();
       void refreshHistory();
+    },
+    onLeaveTab() {
+      if (capFs || document.documentElement.dataset.fs === "1") capSetFullscreen(false);
     },
     toggleFullscreen() {
       void capSetFullscreen(!capFs);

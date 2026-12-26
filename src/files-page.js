@@ -1906,6 +1906,7 @@ export function createFilesPage({
     remoteHead.dataset.helpTopic = "help-files-dir";
     const remoteTag = bindLabel(mk("span", "fz-pane-tag help-label"), "远端站点", "Remote");
     remoteHead.append(remoteTag);
+    if ($("fl-reconnect")) bindLabel($("fl-reconnect"), "重新连接", "Reconnect");
     for (const id of ["fl-up", "fl-dir", "fl-list", "fl-mkdir", "fl-del", "fl-reconnect"]) {
       if ($(id)) remoteHead.appendChild($(id));
     }

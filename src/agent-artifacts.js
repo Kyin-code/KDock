@@ -71,8 +71,9 @@ export async function diagramAction(label,sid,config,svg){
 export function editor(sid,record){
   const viz=record.kind==="viz";
   const d=panel(tr("成果编辑器","Report editor"));
-  const controls=el("div","","ag-paper-row");
-  const title=el("input");
+  d.classList.add("ag-paper-editor");
+  const controls=el("div","","ag-paper-row ag-paper-actions");
+  const title=el("input","","ag-paper-name");
   title.value=record.title;
   title.setAttribute("aria-label",tr("名称","Title"));
   const status=el("pre","","ag-paper-log");
@@ -117,7 +118,9 @@ export function editor(sid,record){
   setup.append(el("summary",tr("编译环境与限制","Compiler requirements")),
     el("p",tr("需要在 PATH 中安装 Tectonic，或设置 KDOCK_TECTONIC。首次准备只下载内置模板依赖。正式编译离线执行，仅支持模板中的包、常用排版、公式与 figure.png。","Install Tectonic on PATH or set KDOCK_TECTONIC. Setup fetches the built-in template dependencies only. Offline compilation supports a restricted set of packages, formatting, math and figure.png.")),
     btn(tr("联网准备内置模板","Download template dependencies"),()=>run(true)));
-  d.append(controls,setup,status);
+  d.querySelector("header").append(controls);
+  status.setAttribute("role","status");
+  d.append(status);
   if(viz){
     source.rows=7;
     const redraw=btn(tr("更新图形","Redraw"),draw);
@@ -144,9 +147,9 @@ export function editor(sid,record){
     });
     d.append(el("strong","visualize JSON"),source,redraw);
     if(/"type"\s*:\s*"(pinout|package)"/.test(source.value)) d.append(importPins);
-    d.append(view,el("strong","LaTeX"),tex);
+    d.append(view,el("strong","LaTeX"),setup,tex);
     draw().catch(e=>status.textContent=String(e));
-  } else {source.rows=16;d.append(source);}
+  } else {source.rows=16;d.append(setup,source);}
 }
 
 export async function library(sid){

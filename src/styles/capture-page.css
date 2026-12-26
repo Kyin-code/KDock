@@ -32,12 +32,12 @@
   border: 1px solid var(--surface-line-soft);
   background: var(--cap-card);
   flex: 0 0 auto;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
+  flex-wrap: wrap;
+  overflow: visible;
 }
-.workpane[data-work="capture"] .capbar::-webkit-scrollbar {
-  display: none;
+.workpane[data-work="capture"] .cap-inline-group {
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 .workpane[data-work="capture"] .capbar > * {
   flex: 0 0 auto;

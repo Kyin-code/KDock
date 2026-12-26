@@ -27,9 +27,11 @@ import {
   sessionMetaDisplayChanged,
   sessionSpeaker,
 } from "./agent-session.js";
+import { workspacePolicy, beginPolicyChange, clearWorkspacePolicy } from "./agent-workspace-policy.js";
 import {
   buildActivityItems,
   partitionAgentTurns,
+  hasConversationContent,
   summarizeActivity,
   summarizeToolArgs,
 } from "./agent-activity.js";
@@ -2378,6 +2380,10 @@ function showPane(tab, markRead = true) {
   if (prevTab === "files" || tab === "files") {
     filesVisitGen += 1;
   }
+  if (prevTab === "capture" && tab !== "capture") {
+    capturePageApi?.onLeaveTab();
+    delete document.documentElement.dataset.fs;
+  }
   if (prevTab === "adb" && tab !== "adb") {
     adbMirrorCtrl.onLeaveTab();
   }
@@ -4570,17 +4576,17 @@ function sqNodeEl(n) {
   if (n.type === "step") {
     add("连接", sqConnText(n));
     if (n.conn === "local") {
-      add("命令", n.cmd || "（空）");
+      add("命令", n.cmd || en("（空）"));
       if (n.expectOut) add("看输出", n.expectOut);
     } else {
-      add("发送", (n.hex ? "[HEX] " : "") + (n.payload || "（空）"));
+      add("发送", (n.hex ? "[HEX] " : "") + (n.payload || en("（空）")));
       if (n.wait) add("等", sqExpectLabel(n) + " " + (n.timeout || 0) + "ms");
     }
     if (n.after) add("延时", n.after + "ms");
   } else if (n.type === "delay") { add("延时", (n.ms || 0) + "ms"); }
   else if (n.type === "branch") {
     const how = n.mode === "regex" ? "正则" : n.mode === "nonempty" ? "非空" : "包含";
-    add("判断", how); add("值", n.value || "（空）");
+    add("判断", how); add("值", n.value || en("（空）"));
   } else { body.textContent = n.type === "start" ? "流程入口" : n.type === "fail" ? "失败结束" : "正常结束"; }
   el.appendChild(body);
   if (K.ins) {
@@ -8816,7 +8822,7 @@ function agEnsureUx() {
       },
     });
     agUxApi.bindInteractive();
-    if (!agEvents.length) {
+    if (!hasConversationContent(agEvents)) {
       const box = agEl("ag-chat");
       if (box && box.querySelector(".agwelcome")) {
         agWelcomeHide();
@@ -9009,9 +9015,11 @@ function agSetSendDisabled(on) {
   const noModel = !agHasProvider() && !rawInput.startsWith("/");
   b.disabled = stopping || noModel;
   b.textContent = en(stopping ? "正在停止…" : on ? "补充" : "发送");
-  b.title = stopping ? en("正在停止…")
+  const sendTip = stopping ? en("正在停止…")
     : noModel ? en("先在设置里添加一个模型")
       : on ? en("agent 正在跑：发出去不会打断输出，会在这一轮的下一个步骤并入") : "";
+  if (tipOwner === b && tipOf(b) !== sendTip) tipHide();
+  b.dataset.tip = sendTip;
   const t = agEl("ag-input");
   if (t) t.disabled = stopping;
 }
@@ -9828,7 +9836,7 @@ function agWelcomeHide() {
 function agSyncWelcome() {
   const box = agEl("ag-chat") || agChatEl;
   if (!box) return;
-  if (!agEvents.length) {
+  if (!hasConversationContent(agEvents)) {
     if (!box.querySelector(".agwelcome")) box.appendChild(agWelcomeNode());
   } else {
     agWelcomeHide();
@@ -10045,7 +10053,7 @@ function agRender() {
     box.appendChild(agBuildApprovalCard(item));
   }
   agSyncWelcome();
-  if (agCfg && !(agCfg.providers || []).length && agEvents.length) {
+  if (agCfg && !(agCfg.providers || []).length && hasConversationContent(agEvents)) {
     const hint = document.createElement("div");
     hint.className = "agmsg note";
     const h = document.createElement("div");
@@ -10074,7 +10082,7 @@ let agChatEl = null;
 function agAppendEvent(ev, scroll = true, opts = {}) {
   const box = opts.target || agEl("ag-chat") || agChatEl;
   if (!box) return;
-  agWelcomeHide();
+  if (hasConversationContent([ev])) agWelcomeHide();
   const t = ev.type || ev;
   if (t === "user") {
     const node = agMsgNode("user", ev.text, ev, opts);
@@ -10137,9 +10145,9 @@ let agOpenWs = {};          // 哪些工作区是展开的
 let agSessShown = {};       // 每个工作区先渲染多少个会话（会话多了别一次铺满 DOM）
 
 async function agLoadTree() {
-  const ws = await invoke("agent_workspaces").catch(() => []);
+  const ws = await invoke("agent_workspaces").catch(() => null);
   const ss = await invoke("agent_sessions").catch(() => null);
-  agWorkspaces = Array.isArray(ws) ? ws : [];
+  if (Array.isArray(ws)) agWorkspaces = ws;
   if (Array.isArray(ss)) {
     agSessions = mergeSessionList(agSessions, ss, agMeta);
     if (agMeta) {
@@ -10285,7 +10293,8 @@ async function agDeleteWorkspace(workspace) {
   ))) return;
   try {
     await invoke("agent_workspace_delete", { id: workspace.id });
-    agWsList = [];
+    clearWorkspacePolicy(workspace.id);
+    agWorkspaces = agWorkspaces.filter((w) => w.id !== workspace.id);
     await agLoadTree();
     if (agMeta) await agOpenSession(agMeta.id);
   } catch (error) {
@@ -10362,12 +10371,12 @@ function agWorkspaceMenu(workspace, x, y) {
 }
 
 async function agNewWorkspace() {
-  const p = await dlgOpen({ title: "选一个目录作为工作区（agent 的文件读写都限制在里面）", multiple: false, directory: true });
+  const p = await dlgOpen({ title: LANG === "en" ? "Select workspace folder" : "选择工作区目录", multiple: false, directory: true });
   const path0 = typeof p === "string" ? p : (p && p.path);
   if (!path0) return;
   try {
     const w = await invoke("agent_workspace_new", { path: path0, name: null });
-    agWsList = [];
+    if (!agWorkspaces.some((item) => item.id === w.id)) agWorkspaces.push(w);
     agOpenWs[w.id] = true;
     await agLoadTree();
     toast("工作区已建好：" + w.name);
@@ -10588,6 +10597,7 @@ async function agNewSession(wsId, opts = {}) {
     agResetStreamState();
     agSetMeta(await invoke("agent_session_new", {
       title: null, providerId: agCfg ? agCfg.activeId : null, wsId: ws,
+      ...workspacePolicy(ws),
     }), "new");
     agEvents = [];
     agToolCards = {};
@@ -10716,9 +10726,11 @@ async function agSlash(text) {
     case "perm": {
       const p = (arg || "").toLowerCase();
       if (!["read", "ask", "auto"].includes(p)) { note("用法：/perm read | ask | auto"); return true; }
+      const request = beginPolicyChange(agMeta, "perm");
       try {
-        const sid = agMeta.id;
+        const sid = request.id;
         const r = await invoke("agent_session_set_perm", { id: sid, perm: p });
+        if (!request.finish({ perm: r.perm })) return true;
         if (r.perm === "auto") agMarkPendingApprovalsAuto(sid);
         if (agMeta?.id !== sid) return true;
         agMeta.perm = r.perm;
@@ -10726,7 +10738,10 @@ async function agSlash(text) {
         agSyncPolicyUI();
         note(`权限已切到「${r.perm === "read" ? "只读" : r.perm === "auto" ? "自动" : "需要批准"}」` +
              (r.autoApproved ? `（顺手放行了 ${r.autoApproved} 个待批准的调用）` : ""));
-      } catch (e) { toast(String(e)); }
+      } catch (e) {
+        if (request.finish() && agMeta?.id === request.id) agSyncPolicyUI();
+        toast(String(e));
+      }
       return true;
     }
     case "stop":
@@ -11155,29 +11170,39 @@ async function bindAgent() {
   agEl("ag-send").onclick = () => agSend();
   if (agEl("ag-perm")) {
     agEl("ag-perm").onchange = async () => {
-      if (!agMeta) return toast("先建一个会话");
+      if (!agMeta) { agSyncPolicyUI(); return toast("先建一个会话"); }
       const perm = agEl("ag-perm").value;
+      const request = beginPolicyChange(agMeta, "perm");
       try {
         const sid = agMeta.id;
         const r = await invoke("agent_session_set_perm", { id: sid, perm });
+        if (!request.finish({ perm: r?.perm || perm })) return;
         if (perm === "auto") agMarkPendingApprovalsAuto(sid);
         if (agMeta?.id !== sid) return;
-        agMeta.perm = perm;
+        agMeta.perm = r?.perm || perm;
         agSyncPolicyUI();
         toast(perm === "read" ? "只读：写设备/写文件/烧录都会被拒" :
               perm === "auto" ? `自动：危险动作直接执行${r && r.autoApproved ? `（顺手放行 ${r.autoApproved} 个待批准）` : ""}` :
               "需要批准：危险动作会先弹给你点");
-      } catch (e) { toast(String(e)); }
+      } catch (e) {
+        if (request.finish() && agMeta?.id === request.id) {
+          agSyncPolicyUI();
+          toast(String(e));
+        }
+      }
     };
   }
   if (agEl("ag-sandbox")) {
     agEl("ag-sandbox").onchange = async () => {
-      if (!agMeta) return toast("先建一个会话");
+      if (!agMeta) { agSyncPolicyUI(); return toast("先建一个会话"); }
       const value = agEl("ag-sandbox").value;
       const mode = value === "trusted" ? "trusted" : "workspace";
-      const network = value === "workspace-net";
+      const network = mode === "trusted" ? !!agMeta.sandbox_network : value === "workspace-net";
+      const request = beginPolicyChange(agMeta, "sandbox");
+      const sid = request.id;
       try {
-        const r = await invoke("agent_session_set_sandbox", { id: agMeta.id, mode, network });
+        const r = await invoke("agent_session_set_sandbox", { id: sid, mode, network });
+        if (!request.finish({ sandboxMode: r.mode, sandboxNetwork: r.network }) || agMeta?.id !== sid) return;
         agMeta.sandbox_mode = r.mode;
         agMeta.sandbox_network = r.network;
         agSyncPolicyUI();
@@ -11185,7 +11210,10 @@ async function bindAgent() {
           ? "完全访问：命令可访问整台机器，请只在必要时使用"
           : network ? "工作区 AppContainer：仅工作区写入，允许网络" : "工作区 AppContainer：仅工作区写入，默认断网");
       } catch (e) {
-        toast(String(e));
+        if (request.finish() && agMeta?.id === sid) {
+          agSyncPolicyUI();
+          toast(String(e));
+        }
       }
     };
   }
@@ -11311,7 +11339,7 @@ async function agLoadConfig() {
   if (agMeta) agRenderInfo();
   agSetSendDisabled(agRunning);
   // 首次配完模型后立即刷新欢迎页，收起「先在设置里选择一个模型」横幅
-  if (!agEvents.length) agRender();
+  if (!hasConversationContent(agEvents)) agRender();
 }
 
 /** 切"当前用哪个模型"：全局 active + 当前会话记住的 profile 一起换 */

@@ -1214,17 +1214,18 @@ export function normalizeDec(d, nch) {
 }
 
 /** 一行话描述一个解码器的配置（界面 + agent 都显示） */
-export function decBrief(d) {
+export function decBrief(d, translate) {
+  const t = typeof translate === "function" ? translate : String;
   const spec = Object.hasOwn(DECODERS, d?.kind) && DECODERS[d.kind];
   if (!spec) return String(d?.kind);
   const parts = spec.params.map((p) => {
     const v = d[p.k];
     if (p.k === "glitchSamples" && !v) return null;
-    if (p.t === "ch0") return v == null || v < 0 ? null : p.l + "=CH" + v;
-    if (p.t === "ch") return p.l + "=CH" + v;
-    return p.l + "=" + v;
+    if (p.t === "ch0") return v == null || v < 0 ? null : t(p.l) + "=CH" + v;
+    if (p.t === "ch") return t(p.l) + "=CH" + v;
+    return t(p.l) + "=" + (p.t === "enum" ? t(String(v)) : v);
   }).filter(Boolean);
-  return spec.name + " " + parts.join(" ");
+  return t(spec.name) + " " + parts.join(" ");
 }
 
 /** 跑一个解码器；出错不让它把整页带崩 */

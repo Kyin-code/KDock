@@ -137,6 +137,7 @@
 }
 .fz-pane-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
   padding: 5px 8px;
@@ -157,8 +158,8 @@
   flex: 0 0 auto;
 }
 .fz-pane-head input.dirinput {
-  flex: 1 1 80px;
-  min-width: 0;
+  flex: 1 1 9rem;
+  min-width: min(9rem, 100%);
   height: 25px;
   font-size: 12px;
   padding: 0 7px;

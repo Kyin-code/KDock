@@ -548,3 +548,14 @@
   gap: 5px;
   margin: 0;
 }
+
+.parampane[data-param="logic"] .btnrow:has(#la-dsv-run) {
+  display: flex;
+  flex-wrap: wrap;
+}
+.parampane[data-param="logic"] :is(#la-dsv-dec, #la-dsv-params) {
+  flex: 1 1 8rem; min-width: 0; max-width: 100%;
+}
+.parampane[data-param="logic"] :is(#la-dsv-run, #la-dsv-cancel) {
+  flex: none; width: auto; min-width: max-content; padding-inline: 10px;
+}

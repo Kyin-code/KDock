@@ -327,6 +327,15 @@ export function serializeSvgForExport(svgEl) {
   if (style) clone.setAttribute("style", style);
   else clone.removeAttribute("style");
   clone.querySelectorAll("[data-agviz-overlay]").forEach(node => node.remove());
+  for (const node of [clone, ...clone.querySelectorAll("[data-viz-tip]")]) {
+    const label = node.getAttribute("data-viz-tip") || node.getAttribute("aria-label");
+    if (label && ![...node.children].some(child => child.localName === "title")) {
+      const title = document.createElementNS(SVG_NS, "title");
+      title.textContent = label;
+      node.insertBefore(title, node.firstChild || null);
+    }
+    node.removeAttribute("data-viz-tip");
+  }
 
   const styles = typeof document !== "undefined" && typeof getComputedStyle === "function"
     ? getComputedStyle(document.documentElement)
@@ -335,7 +344,7 @@ export function serializeSvgForExport(svgEl) {
     const val = styles?.getPropertyValue(name)?.trim();
     return val || fallback;
   };
-  const bg = readVar("--surface-1", "#18202c");
+  const bg = "hsl(" + readVar("--background", "214 25% 13%") + ")";
   const fg = `hsl(${readVar("--foreground", "214 38% 96%")})`;
   const muted = `hsl(${readVar("--muted-foreground", "217 16% 72%")})`;
   const fontUi = readVar("--font-ui", "system-ui, sans-serif");
@@ -362,6 +371,8 @@ export function serializeSvgForExport(svgEl) {
     `.agviz-tick,.agviz-label{fill:${muted};font-family:${fontUi};font-size:10.5px;}`,
     `.agviz-value{fill:${fg};font-family:${fontUi};font-size:10.5px;}`,
     `.agviz-pt-label,.agviz-pin-txt{fill:${fg};font-family:${fontMono};}`,
+    `.agviz-pin-txt{fill-opacity:.88;font-variant-numeric:tabular-nums;}`,
+    `.agviz-pin-txt.is-highlight{fill:${fg};fill-opacity:1;font-weight:750;}`,
     `.agviz-pt-label{font-size:9.5px;}.agviz-pin-txt.is-pin1{fill:hsl(var(--primary));font-weight:700;}`,
     `.agviz-ic-shell{fill:${readVar("--surface-2", "#222b38")};stroke:${muted};stroke-width:1.4;}`,
     `.agviz-ic-inner{fill:none;stroke:${muted};stroke-opacity:0.25;stroke-width:0.9;}`,

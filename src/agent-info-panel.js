@@ -949,6 +949,21 @@ export function createAgentInfoPanel(deps) {
     return Number.isFinite(n) ? n : 0.2;
   }
 
+  // Preserve fields that this version of the editor cannot represent unless
+  // the user explicitly changes the list or the default.
+  let originalReasoning = null;
+  let modesEdited = false;
+  let defaultEdited = false;
+  function reasoningFields(id) {
+    const previous = originalReasoning?.id === id ? originalReasoning : null;
+    const modes = selectedReasoningEfforts();
+    const selected = agEl("ag-p-reasoning")?.value || "";
+    return {
+      reasoning_efforts: previous && !modesEdited ? previous.reasoning_efforts : modes,
+      reasoning_effort: previous && !modesEdited && !defaultEdited ? previous.reasoning_effort : selected,
+    };
+  }
+
   function selectedReasoningEfforts() {
     return [...document.querySelectorAll("#ag-p-reasoning-modes input:checked")]
       .map((el) => el.value)
@@ -985,7 +1000,9 @@ export function createAgentInfoPanel(deps) {
     updateAdvancedSummary();
   }
 
-  function setReasoningModes(modes, selected) {
+  function setReasoningModes(modes, selected, original = null) {
+    originalReasoning = original;
+    modesEdited = defaultEdited = false;
     const box = agEl("ag-p-reasoning-modes");
     if (!box) return;
     const chosen = new Set((modes || []).filter((v) => reasoningNames[v]));
@@ -998,6 +1015,7 @@ export function createAgentInfoPanel(deps) {
       cb.value = value;
       cb.checked = chosen.has(value);
       cb.onchange = () => {
+        modesEdited = true;
         syncReasoningDefaultOptions(null);
         updateAdvancedSummary();
       };
@@ -1171,7 +1189,7 @@ export function createAgentInfoPanel(deps) {
     agEl("ag-p-res").value = p.max_output_tokens ?? p.reserve_output ?? 32768;
     syncTokenLimitBounds(false);
     agEl("ag-p-temp").value = p.temperature;
-    setReasoningModes(p.reasoning_efforts || [], p.reasoning_effort || "");
+    setReasoningModes(p.reasoning_efforts || [], p.reasoning_effort || "", p);
     agEl("ag-p-tools").checked = !!p.supports_tools;
     agEl("ag-p-stream").checked = !!p.supports_stream;
     agEl("ag-p-vision").checked = !!p.supports_vision;
@@ -1198,8 +1216,7 @@ export function createAgentInfoPanel(deps) {
       model: agEl("ag-p-model").value.trim(),
       api_key_ref: id,
       temperature: readTemp(),
-      reasoning_efforts: selectedReasoningEfforts(),
-      reasoning_effort: agEl("ag-p-reasoning") ? agEl("ag-p-reasoning").value : "",
+      ...reasoningFields(id),
       context_window: limits.context,
       max_output_tokens: limits.maxOutput,
       max_messages: 40,
@@ -1464,7 +1481,10 @@ export function createAgentInfoPanel(deps) {
       agEl("ag-p-ctx").onchange = () => syncTokenLimitBounds(true);
     }
     if (agEl("ag-p-res")) agEl("ag-p-res").onchange = () => syncTokenLimitBounds(true);
-    if (agEl("ag-p-reasoning")) agEl("ag-p-reasoning").onchange = updateAdvancedSummary;
+    if (agEl("ag-p-reasoning")) agEl("ag-p-reasoning").onchange = () => {
+      defaultEdited = true;
+      updateAdvancedSummary();
+    };
     if (agEl("ag-p-price-cur")) agEl("ag-p-price-cur").onchange = updateAdvancedSummary;
     if (agEl("ag-p-peak-enabled")) agEl("ag-p-peak-enabled").onchange = updateAdvancedSummary;
     if (agEl("ag-prov-save")) agEl("ag-prov-save").onclick = () => void saveProvider();

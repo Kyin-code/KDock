@@ -1,5 +1,7 @@
 // English UI dictionary for KDock (deduplicated canonical map).
 export const EN = {
+  "（空）": "(empty)",
+  "选择设备后点「开始投屏」；画面可点击或拖动控制手机。": "Select a device and click Start mirror. Click or drag on the screen to control the phone.",
   "本页帮助": "Page help",
   "本页主题": "Topics on this page",
   "上下文帮助": "Context help",

@@ -44,6 +44,21 @@ export function changeLanguage(instance, language) {
   return instance.changeLanguage(language === "en" ? "en" : "zh");
 }
 
+// UI labels can share dictionary keys with literal user/device data.
+// Exclude those subtrees from both the full walk and late data-en sync.
+const literalContent = [
+  "[translate=no]", "[data-no-i18n]", "[contenteditable]:not([contenteditable=false])",
+  "pre", "code", "samp", "script", "style", ".xterm", ".rx", ".seqlog", ".dbgout",
+  "[role=log]", ".dock-output", ".term-ghost-preview", ".kd-hl-backdrop", ".kd-hl-content",
+  ".agmsg.user .bubble", ".agmsg.assistant .bubble", ".agthink", ".talk-md",
+  ".agviz-stage", ".agviz-tip", ".kdtip", ".agtool .gbody",
+].join(", ");
+
+function isLiteral(node) {
+  const el = node.nodeType === 1 ? node : node.parentElement;
+  return !!el?.closest?.(literalContent);
+}
+
 /**
  * Translate the static and pre-rendered DOM in place. Chinese remains the
  * migration-period source text, while optional `data-en*` attributes cover
@@ -55,14 +70,21 @@ export function applyDomLanguage(root, instance, language) {
   if (!document) return;
   const view = document.defaultView || globalThis;
   const english = language === "en";
+  if (isLiteral(root)) return;
   const walker = document.createTreeWalker(
     root,
     view.NodeFilter.SHOW_TEXT | view.NodeFilter.SHOW_ELEMENT,
+    {
+      acceptNode(node) {
+        if (node.nodeType === 1 && node.matches?.(literalContent)) return view.NodeFilter.FILTER_REJECT;
+        return view.NodeFilter.FILTER_ACCEPT;
+      },
+    },
   );
   let node;
   while ((node = walker.nextNode())) {
     if (node.nodeType === 1) {
-      if (node.dataset.en) {
+      if (node.dataset.en && !node.querySelector?.(literalContent)) {
         if (english) {
           if (node.childNodes.length > 1) {
             // 保留内嵌 SVG 图标等子元素：仅替换文本节点内容，避免擦除图标；无纯文本节点时再兜底替换。
@@ -163,6 +185,7 @@ export function applyDomLanguage(root, instance, language) {
       }
       continue;
     }
+    if (node.parentElement?.matches?.("textarea, input")) continue;
     const raw = (node.nodeValue || "").trim();
     if (!raw) continue;
     const key = raw.replace(/\s+/g, " ");
@@ -185,7 +208,8 @@ export function syncDataLanguage(root, language) {
   if (!root) return;
   const english = language === "en";
   for (const element of root.querySelectorAll("[data-en], [data-en-ph]")) {
-    if (element.dataset.en) {
+    if (isLiteral(element)) continue;
+    if (element.dataset.en && !element.querySelector?.(literalContent)) {
       if (english) {
         if (element.childNodes.length > 1) {
           const textNodes = [...element.childNodes].filter(

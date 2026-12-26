@@ -62,6 +62,7 @@ const html = (name, className, text = "") => {
 };
 
 const TOKEN_FALLBACKS = {
+  "--background": { dark: "#18202c", light: "#ffffff" },
   "--foreground": { dark: "#f1f5f9", light: "#172033" },
   "--primary": { dark: "hsl(217 92% 74%)", light: "hsl(224 72% 56%)" },
   "--success": { dark: "hsl(149 48% 54%)", light: "hsl(150 55% 42%)" },
@@ -621,7 +622,9 @@ function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
   saveBtn.onclick = () => downloadSvgMarkup(serializeSvgForExport(svgEl), config.title || config.type);
 
   tools.append(copyBtn, saveBtn);
-  for(const label of ["PNG","PDF",en?"Edit":"编辑"]) {
+  const actions = ["PNG", "PDF"];
+  if (!mount.closest?.(".ag-paper")) actions.push(en ? "Edit" : "编辑");
+  for (const label of actions) {
     const b=makeToolButton(label,label);
     b.onclick=async()=>{
       const {diagramAction}=await import("./agent-artifacts.js");
@@ -629,7 +632,7 @@ function buildToolbar(mount, { config, stage, svgEl, sourceCode }) {
     };
     tools.append(b);
   }
-  if (typeof workbenchOpener === "function" && !mount.closest?.(".agentpane")) {
+  if (typeof workbenchOpener === "function" && !mount.closest?.(".agentpane") && !mount.closest?.(".ag-paper")) {
     const wbBtn = makeToolButton(en ? "Workbench" : "工作台", en ? "Open in right workbench tab" : "在右侧工作台标签页打开");
     wbBtn.classList.add("agviz-wb-btn");
     wbBtn.onclick = () => {
@@ -686,7 +689,7 @@ function axes(svg, config, box, { yDomain, xDomain, labels, bandAxis }) {
   const svgWidth = Number(svg.getAttribute("width"));
   for (const { x, text, label } of layoutTicks(ticks, Math.max(5, left - 24), Math.min(svgWidth - 5, left + plotW + 22))) {
     svg.appendChild(el("text", {
-      x, y: top + plotH + 17, "text-anchor": "middle", class: "agviz-tick agviz-xtick", "data-tip": label,
+      x, y: top + plotH + 17, "text-anchor": "middle", class: "agviz-tick agviz-xtick", "data-viz-tip": label,
     }, text));
   }
 
@@ -703,14 +706,14 @@ function axes(svg, config, box, { yDomain, xDomain, labels, bandAxis }) {
     const yMid = top + plotH / 2;
     svg.appendChild(el("text", {
       x: yLabelX, y: yMid, "text-anchor": "middle",
-      transform: `rotate(-90 ${yLabelX} ${yMid})`, class: "agviz-label", "data-tip": title,
+      transform: `rotate(-90 ${yLabelX} ${yMid})`, class: "agviz-label", "data-viz-tip": title,
     }, fitLabel(title, svgHeight - 2 * Math.abs(svgHeight / 2 - yMid) - 8)));
   }
   if (config.xLabel) {
     const title = `${config.xLabel}${config.xUnit ? ` (${config.xUnit})` : ""}`;
     svg.appendChild(el("text", {
       x: left + plotW / 2, y: Math.min(svgHeight - 5, top + plotH + 34),
-      "text-anchor": "middle", class: "agviz-label", "data-tip": title,
+      "text-anchor": "middle", class: "agviz-label", "data-viz-tip": title,
     }, fitLabel(title, plotW)));
   }
   return { left, top, plotW, plotH };
@@ -897,7 +900,7 @@ function drawCartesian(config, width) {
           const tip = `${item.name} (${tipX}, ${formatNumber(pt.y)}${config.yUnit})`;
           const dot = el("circle", {
             cx: pt.px, cy: pt.py, r, fill: stroke,
-            class: "agviz-mark", "data-tip": tip,
+            class: "agviz-mark", "data-viz-tip": tip,
           });
           dot.appendChild(el("title", {}, tip));
           svg.appendChild(dot);
@@ -935,7 +938,7 @@ function drawCartesian(config, width) {
         const tip = `${labels[index]} · ${item.name}: ${formatNumber(value)}${config.yUnit}`;
         const bar = el("rect", {
           x, y: topY, width: barW, height: barH,
-          rx: 2, fill: stroke, class: "agviz-mark", "data-tip": tip,
+          rx: 2, fill: stroke, class: "agviz-mark", "data-viz-tip": tip,
         });
         bar.appendChild(el("title", {}, tip));
         svg.appendChild(bar);
@@ -973,7 +976,7 @@ function drawCartesian(config, width) {
         coords.forEach(([cx, cy], index) => {
           const tip = describe(index);
           const dot = el("circle", {
-            cx, cy, r: 3.2, fill: stroke, class: "agviz-mark", "data-tip": tip,
+            cx, cy, r: 3.2, fill: stroke, class: "agviz-mark", "data-viz-tip": tip,
           });
           dot.appendChild(el("title", {}, tip));
           svg.appendChild(dot);
@@ -1015,16 +1018,16 @@ function drawHorizontalBars(config, width) {
     const labelText = String(labels[index] ?? index + 1);
     const tip = `${labelText}: ${formatNumber(value)}${config.yUnit}`;
     svg.appendChild(el("text", {
-      x: left - 8, y: y + 15, "text-anchor": "end", class: "agviz-tick", "data-tip": tip,
+      x: left - 8, y: y + 15, "text-anchor": "end", class: "agviz-tick", "data-viz-tip": tip,
     }, fitLabel(labelText, left - 14)));
     const rect = el("rect", {
       x: bx, y, width: Math.max(0, barW), height: 20, rx: 4,
-      fill: color(config.series[0].color), class: "agviz-mark", "data-tip": tip,
+      fill: color(config.series[0].color), class: "agviz-mark", "data-viz-tip": tip,
     });
     rect.appendChild(el("title", {}, tip));
     svg.appendChild(rect);
     svg.appendChild(el("text", {
-      x: Math.max(zeroX, endX) + 6, y: y + 14, class: "agviz-value", "data-tip": tip,
+      x: Math.max(zeroX, endX) + 6, y: y + 14, class: "agviz-value", "data-viz-tip": tip,
     }, fitLabel(formatNumber(value) + config.yUnit, right - 10)));
   });
   return svg;
@@ -1078,7 +1081,7 @@ function drawPie(config, width) {
       d: arcPath(cx, cy, radius, inner, start, end),
       fill: color(paletteKey(index)),
       class: "agviz-mark",
-      "data-tip": tip,
+      "data-viz-tip": tip,
     });
     slice.appendChild(el("title", {}, tip));
     svg.appendChild(slice);
@@ -1106,11 +1109,28 @@ function bindTooltip(canvas, stage, svg) {
   Object.assign(tip.style, {
     whiteSpace: "normal", overflowWrap: "anywhere", maxWidth: "min(320px, 95%)", boxSizing: "border-box",
   });
-  canvas.appendChild(tip);
+  // Keep pin coordinates outside the drawing at every zoom. Reserve the
+  // space before the first hover so moving the pointer never shifts the pins.
+  const pinout = svg.matches(".agviz-pinout");
+  if (pinout) {
+    const readout = html("div", "agviz-pin-readout");
+    readout.appendChild(tip);
+    canvas.appendChild(readout);
+  } else {
+    canvas.appendChild(tip);
+  }
+  // Nested SVG titles trigger an additional native tooltip. Recreate them
+  // only in the export clone, retaining the accessible name on screen.
+  for (const title of svg.querySelectorAll("title")) {
+    const owner = title.parentNode;
+    if (owner && !owner.getAttribute("aria-label")) owner.setAttribute("aria-label", title.textContent);
+    title.remove();
+  }
   const overlay = el("g", { "data-agviz-overlay": "", "pointer-events": "none", "aria-hidden": "true" });
   const groups = new Map();
-  for (const mark of svg.querySelectorAll("[data-tip]")) {
-    const key = mark.getAttribute("data-tip");
+  for (const mark of svg.querySelectorAll("[data-viz-tip]")) {
+    const key = mark.getAttribute("data-viz-tip");
+    if (!mark.getAttribute("aria-label")) mark.setAttribute("aria-label", key);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(mark);
   }
@@ -1130,13 +1150,13 @@ function bindTooltip(canvas, stage, svg) {
     }));
   };
   const inspect = (event) => {
-    const target = event.target?.closest?.("[data-tip]");
+    const target = event.target?.closest?.("[data-viz-tip]");
     if (!svg.contains(event.target) || (!target && !lineSamples.has(svg))) return clear();
     const matrix = svg.getScreenCTM()?.inverse();
     if (!matrix || !Number.isFinite(matrix.a)) return clear();
     const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix);
     const lines = lineSamples.get(svg);
-    let text = target?.getAttribute("data-tip");
+    let text = target?.getAttribute("data-viz-tip");
     overlay.replaceChildren();
     if (text) {
       // Pin labels and their pads share a description and highlight together.
@@ -1164,6 +1184,7 @@ function bindTooltip(canvas, stage, svg) {
     svg.appendChild(overlay);
     tip.textContent = text;
     tip.hidden = false;
+    if (pinout) return;
     const rect = canvas.getBoundingClientRect();
     const dx = event.clientX - rect.left;
     const dy = event.clientY - rect.top;
@@ -1213,7 +1234,7 @@ export function renderVisualization(mount, configOverride) {
       // Only surface inert text from titles that survived SVG sanitization.
       for (const title of svgEl.querySelectorAll("title")) {
         if (title.parentNode !== svgEl && title.textContent.trim()) {
-          title.parentNode.setAttribute("data-tip", title.textContent.trim());
+          title.parentNode.setAttribute("data-viz-tip", title.textContent.trim());
         }
       }
     } else if (config.type === "pinout") {
