@@ -906,6 +906,15 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         </aside>
         <div id="talk-diff-host" class="talk-diff-host" hidden></div>
       </div>`;
+    // Keep the title and actions outside the scrollable invite options.
+    const inviteGrid = root.querySelector(".talk-invite-grid");
+    const inviteAdvanced = root.querySelector(".talk-invite-advanced");
+    if (inviteGrid && inviteAdvanced) {
+      const content = document.createElement("div");
+      content.className = "talk-invite-content";
+      inviteGrid.before(content);
+      content.append(inviteGrid, inviteAdvanced);
+    }
     $("name").value = localStorage.getItem("kdock_talk_name") || t("主持人","Host");
     const syncMessageHeight=()=>{
       const ta=$("message");

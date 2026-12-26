@@ -6,6 +6,7 @@
  * - 动态模式画连续变更段色带（Hunk Ribbon），保留两侧自然行距不插空白占位行，
  *   支持双向分段锚点滚轮联动（长短块短侧停在锚点直至齐平再同步滚、往返可复原）。
  */
+import { positionViewportOverlay } from "./viewport-overlay.js";
 import {
   buildSyncScrollModel,
   computeInlineSegments,
@@ -1126,10 +1127,7 @@ export function createTransferCompareController({
     moreDet.append(moreSum, morePanel);
     moreDet.addEventListener("toggle", () => {
       if (!moreDet.open) return;
-      const r = moreSum.getBoundingClientRect();
-      const panelW = Math.max(256, morePanel.offsetWidth || 256);
-      morePanel.style.top = `${Math.round(r.bottom + 4)}px`;
-      morePanel.style.left = `${Math.max(8, Math.min(window.innerWidth - panelW - 8, Math.round(r.right - panelW)))}px`;
+      positionViewportOverlay(morePanel, moreSum, { preferredAlign: "end", gap: 4, margin: 8 });
     });
     toolbar.appendChild(moreDet);
 
