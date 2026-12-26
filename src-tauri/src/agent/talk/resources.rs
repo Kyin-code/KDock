@@ -69,16 +69,21 @@ impl Share {
     }
 
     fn insert(&self, bytes: &[u8], tx: &rusqlite::Transaction<'_>) -> Result<usize> {
-        let used: u64 = tx.query_row(
-            "SELECT coalesce(sum(length(content)),0) FROM resources WHERE room=?1",
-            [&self.room_id], |row| row.get(0),
+        // Two previews can share a sequence. Check committed progress before
+        // quota/INSERT without masking unrelated SQLite failures as conflicts.
+        let seq = self.post["id"].as_u64().ok_or("storage")?;
+        let (last, used): (u64, u64) = tx.query_row(
+            "SELECT last, (SELECT coalesce(sum(length(content)),0) FROM resources WHERE room=?1)
+             FROM rooms WHERE id=?1",
+            [&self.room_id], |row| Ok((row.get(0)?, row.get(1)?)),
         ).map_err(storage_error)?;
+        if seq <= last { return Err("changed".into()); }
         if used + bytes.len() as u64 > 256 * 1024 * 1024 {
             return Err("resourceQuota".into());
         }
         tx.execute(
             "INSERT INTO resources(room,seq,readers,content) VALUES(?1,?2,?3,?4)",
-            params![self.room_id, self.post["id"].as_u64(), json!(self.readers).to_string(), bytes],
+            params![self.room_id, seq, json!(self.readers).to_string(), bytes],
         ).map_err(storage_error)?;
         Ok(bytes.len())
     }
@@ -200,6 +205,40 @@ impl ResourceQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simultaneous_upload_previews_require_replanning_without_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&dir.path().join("test.db")).unwrap();
+        let created = hub.manage(&json!({"op":"create","topic":"Files","name":"Host"})).unwrap().unwrap();
+        let room = hub.room(field(&created, "roomId")).unwrap();
+        let a = json!({"name":"a.txt", "text":"first", "data":"YWJj"});
+        let b = json!({"name":"b.txt", "text":"second", "data":"ZGVm"});
+        let (first, second) = {
+            let d = room.data.lock().unwrap();
+            (d.plan_share(&a).unwrap(), d.plan_share(&b).unwrap())
+        };
+        first.publish(room, &a).unwrap();
+        assert_eq!(second.publish(room, &b).unwrap_err(), "changed");
+        let fresh = {
+            let d = room.data.lock().unwrap();
+            assert_eq!(d.last, 1);
+            assert_eq!(d.messages.len(), 1);
+            assert_eq!(d.messages[0]["text"], "first");
+            assert_eq!(d.read_resource(1, &json!({"messageId":1})).unwrap()["data"], a["data"]);
+            d.plan_share(&b).unwrap()
+        };
+        fresh.publish(room, &b).unwrap();
+        let d = room.data.lock().unwrap();
+        assert_eq!(d.last, 2);
+        for (idx, req) in [a, b].iter().enumerate() {
+            let chunk = d.read_resource(1, &json!({"messageId":idx + 1})).unwrap();
+            assert_eq!(chunk["data"], req["data"]);
+            assert_eq!(chunk["name"], req["name"]);
+            assert_eq!(d.messages[idx]["text"], req["text"]);
+        }
+    }
+
     #[test]
     fn attachment_commit_aborts_if_room_changed_or_post_insert_fails() {
         let dir = tempfile::tempdir().unwrap();

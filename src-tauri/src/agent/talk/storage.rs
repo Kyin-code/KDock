@@ -999,10 +999,21 @@ mod tests {
         assert_eq!(d.publish_request(&req).unwrap_err(), "authorizationChanged");
         assert!(!d.leases.has_owner(owner));
         req["authorizationVersion"] = json!(2);
+        let root = d.policy(owner)["authorization"]["worktreeRoot"].clone();
+        assert_eq!(d.publish_request(&req).unwrap_err(), "worktreeRoot");
+        req["worktreeRoot"] = json!("wrong");
+        assert_eq!(d.publish_request(&req).unwrap_err(), "worktreeRoot");
+        assert!(!d.leases.has_owner(owner));
+        assert!(d.assignment(owner).is_null());
+        req["worktreeRoot"] = root.clone();
         d.publish_request(&req).unwrap();
         let mut renew = json!({"taskId":d.assignment(owner)["id"],"paths":["file.rs"]});
         assert_eq!(d.lease_request(owner, "lock", &renew).unwrap_err(), "authorizationChanged");
         renew["authorizationVersion"] = json!(2);
+        assert_eq!(d.lease_request(owner, "lock", &renew).unwrap_err(), "worktreeRoot");
+        renew["worktreeRoot"] = json!("wrong");
+        assert_eq!(d.lease_request(owner, "lock", &renew).unwrap_err(), "worktreeRoot");
+        renew["worktreeRoot"] = root;
         assert_eq!(d.lease_request(owner, "lock", &renew).unwrap()["ok"], true);
     }
 

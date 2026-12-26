@@ -128,15 +128,20 @@ impl Authorization {
 
     // A scoped write must identify the grant it was prepared against.
     pub(super) fn check_echo(&self, request: &Value) -> Result<()> {
+        let active = self.active();
+        let scoped = active.is_some_and(|g| g.mode == "write");
         if request.get("authorizationVersion").is_some_and(|v| v != self.version)
-            || (self.writable() && request.get("authorizationVersion").is_none())
+            || (scoped && request.get("authorizationVersion").is_none())
         {
             return Err("authorizationChanged".into());
         }
-        if let Some(root) = request.get("worktreeRoot") {
-            if !self.active().is_some_and(|g| root == &g.root) {
+        // Compare the exact host-issued string. Never resolve a client path here.
+        match request.get("worktreeRoot") {
+            None if scoped => return Err("worktreeRoot".into()),
+            Some(root) if !active.is_some_and(|g| root == &g.root) => {
                 return Err("worktreeRoot".into());
             }
+            _ => {}
         }
         Ok(())
     }
