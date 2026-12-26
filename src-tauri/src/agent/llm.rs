@@ -24,14 +24,16 @@ impl ToolCall {
     pub fn parse_args(&self) -> Result<Value, String> {
         let raw = self.raw_args.trim();
         if raw.is_empty() {
-            return Ok(json!({}));
+            return Err("模型未提供完整的工具参数".into());
         }
-        serde_json::from_str::<Value>(raw)
-            .map_err(|e| format!("工具参数 JSON 无效，行 {} 列 {}", e.line(), e.column()))
+        let args = serde_json::from_str::<Value>(raw)
+            .map_err(|e| format!("工具参数 JSON 无效，行 {} 列 {}", e.line(), e.column()))?;
+        if !args.is_object() { return Err("工具参数必须是 JSON 对象".into()); }
+        Ok(args)
     }
 
     pub fn args(&self) -> Value {
-        self.parse_args().unwrap_or(json!({}))
+        self.parse_args().unwrap_or(Value::Null)
     }
 }
 
@@ -319,6 +321,9 @@ pub fn chat(
     // 初值不需要（每一轮失败都会先赋值再 return），别为了"看着安全"先给个空串
     let mut last_err;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(ChatOut { stopped: true, ..Default::default() });
+        }
         attempt += 1;
         let mut counted = Counting {
             inner: sink,
@@ -328,7 +333,10 @@ pub fn chat(
             Ok(out) => return Ok(out),
             Err((msg, retryable)) => {
                 last_err = msg;
-                if stop.load(Ordering::Relaxed) || !retryable || counted.emitted || attempt >= 3 {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(ChatOut { stopped: true, ..Default::default() });
+                }
+                if !retryable || counted.emitted || attempt >= 3 {
                     return Err(last_err);
                 }
                 // 1.5s / 4s 退避（按 100ms 切片检查 stop，点停止能立刻中断等待）
@@ -336,7 +344,7 @@ pub fn chat(
                 let waited_end = Instant::now() + Duration::from_millis(wait_ms);
                 while Instant::now() < waited_end {
                     if stop.load(Ordering::Relaxed) {
-                        return Err("用户停止".into());
+                    return Ok(ChatOut { stopped: true, ..Default::default() });
                     }
                     std::thread::sleep(Duration::from_millis(100));
                 }
@@ -358,6 +366,41 @@ fn chat_once(
         return crate::agent::anthropic::chat_once(provider, api_key, messages, tools, stop, sink);
     }
     chat_once_openai(provider, api_key, messages, tools, stop, sink)
+}
+
+pub(super) enum ChatBody {
+    Stream(ureq::Response),
+    Plain(String),
+}
+
+// Waiting for headers, an error body or a non-streamed reply can also block.
+// On cancellation the receiver is dropped; ureq still enforces its I/O deadline.
+pub(super) fn chat_body(
+    stop: &AtomicBool, stream: bool,
+    request: impl FnOnce() -> Result<ureq::Response, (String, bool)> + Send + 'static,
+) -> Result<Option<ChatBody>, (String, bool)> {
+    use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+    if stop.load(Ordering::Relaxed) { return Ok(None); }
+    let (tx, rx) = sync_channel(1);
+    std::thread::Builder::new().name("llm-request".into()).spawn(move || {
+        let result = request().and_then(|resp| {
+            if stream {
+                Ok(ChatBody::Stream(resp))
+            } else {
+                resp.into_string().map(ChatBody::Plain)
+                    .map_err(|e| (format!("读响应失败: {e}"), true))
+            }
+        });
+        let _ = tx.send(result);
+    }).map_err(|e| (e.to_string(), false))?;
+    while !stop.load(Ordering::Relaxed) {
+        match rx.recv_timeout(Duration::from_millis(40)) {
+            Ok(result) => return result.map(Some),
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(_) => return Err(("模型请求线程异常结束".into(), false)),
+        }
+    }
+    Ok(None)
 }
 
 fn chat_once_openai(
@@ -392,24 +435,22 @@ fn chat_once_openai(
         req = req.set("Authorization", &auth_header(api_key));
     }
     let payload = body.to_string();
-    let resp = req
-        .send_string(&payload)
-        .map_err(|e| describe_http_error(&url, e, &payload))?;
-
-    if stream {
-        read_sse(resp.into_reader(), stop, sink).map_err(|e| (e, true))
-    } else {
-        let text = resp
-            .into_string()
-            .map_err(|e| (format!("读响应失败: {e}"), true))?;
-        let out = parse_plain(&text).map_err(|e| (e, false))?;
-        if !out.reasoning.is_empty() {
-            sink.reasoning(&out.reasoning);
+    let response = chat_body(stop, stream, move || {
+        req.send_string(&payload).map_err(|e| describe_http_error(&url, e, &payload))
+    })?;
+    match response {
+        None => Ok(ChatOut { stopped: true, ..Default::default() }),
+        Some(ChatBody::Stream(resp)) => read_sse(resp.into_reader(), stop, sink).map_err(|e| (e, true)),
+        Some(ChatBody::Plain(text)) => {
+            let out = parse_plain(&text).map_err(|e| (e, false))?;
+            if !out.reasoning.is_empty() {
+                sink.reasoning(&out.reasoning);
+            }
+            if !out.content.is_empty() {
+                sink.delta(&out.content);
+            }
+            Ok(out)
         }
-        if !out.content.is_empty() {
-            sink.delta(&out.content);
-        }
-        Ok(out)
     }
 }
 
@@ -456,6 +497,44 @@ fn describe_http_error(url: &str, err: ureq::Error, _payload: &str) -> (String, 
     }
 }
 
+// ureq's blocking reader may be silent until the HTTP deadline. Keep the
+// session thread cancellable, with bounded backpressure on the reader.
+pub(super) struct StreamLines(std::sync::mpsc::Receiver<Result<String, String>>);
+
+impl StreamLines {
+    pub(super) fn new(reader: Box<dyn Read + Send + Sync>) -> Result<Self, String> {
+        const MAX_LINE: u64 = 4 * 1024 * 1024;
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        std::thread::Builder::new().name("llm-stream".into()).spawn(move || {
+            let mut buf = BufReader::new(reader);
+            loop {
+                let mut line = String::new();
+                let result = match Read::by_ref(&mut buf).take(MAX_LINE + 1).read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(n) if n as u64 > MAX_LINE => Err("模型流单行过长".into()),
+                    Ok(_) => Ok(line),
+                    Err(e) => Err(format!("读流失败: {e}")),
+                };
+                let failed = result.is_err();
+                if tx.send(result).is_err() || failed { break; }
+            }
+        }).map_err(|e| e.to_string())?;
+        Ok(Self(rx))
+    }
+
+    pub(super) fn next(&self, stop: &AtomicBool) -> Result<Option<String>, String> {
+        use std::sync::mpsc::RecvTimeoutError;
+        while !stop.load(Ordering::Relaxed) {
+            match self.0.recv_timeout(Duration::from_millis(40)) {
+                Ok(line) => return line.map(Some),
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+}
+
 fn read_sse(
     reader: Box<dyn Read + Send + Sync + 'static>,
     stop: &AtomicBool,
@@ -465,20 +544,17 @@ fn read_sse(
     let mut clock = StreamClock::new();
     // OpenAI 流式里 tool_calls 是**按 index 分片**过来的：id/name 只在第一片，arguments 要拼
     let mut slots: Vec<(String, String, String)> = Vec::new(); // (id, name, args)
-    let mut br = BufReader::new(reader);
-    let mut line = String::new();
+    let lines = StreamLines::new(reader)?;
     loop {
-        if stop.load(Ordering::Relaxed) {
-            out.stopped = true;
+        let Some(line) = lines.next(stop)? else {
+            if stop.load(Ordering::Relaxed) {
+                out.stopped = true;
+                slots.clear();
+            } else if out.finish.is_empty() {
+                return Err("模型响应流提前结束，未收到完成标记".into());
+            }
             break;
-        }
-        line.clear();
-        let n = br
-            .read_line(&mut line)
-            .map_err(|e| format!("读流失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
+        };
         let trimmed = line.trim();
         let Some(payload) = trimmed.strip_prefix("data:") else {
             continue; // 注释行/空行/event: 行都跳过
@@ -490,9 +566,8 @@ fn read_sse(
         if payload == "[DONE]" {
             break;
         }
-        let Ok(chunk) = serde_json::from_str::<Value>(payload) else {
-            continue;
-        };
+        let chunk = serde_json::from_str::<Value>(payload)
+            .map_err(|e| format!("模型响应流数据不完整：{e}"))?;
         if out.response_model.is_empty() {
             if let Some(m) = chunk.get("model").and_then(|v| v.as_str()) {
                 out.response_model = m.to_string();
@@ -585,23 +660,24 @@ fn read_sse(
             }
         }
     }
+    if matches!(out.finish.as_str(), "length" | "max_tokens" | "max_output_tokens") {
+        slots.clear();
+    }
     for (i, (id, name, args)) in slots.into_iter().enumerate() {
         if name.is_empty() {
             continue;
         }
-        out.tool_calls.push(ToolCall {
+        let call = ToolCall {
             id: if id.is_empty() {
                 format!("call_{i}")
             } else {
                 id
             },
             name,
-            raw_args: if args.trim().is_empty() {
-                "{}".into()
-            } else {
-                args
-            },
-        });
+            raw_args: args,
+        };
+        call.parse_args()?;
+        out.tool_calls.push(call);
     }
     clock.finish(&mut out);
     Ok(out)
@@ -701,13 +777,16 @@ fn parse_plain(text: &str) -> Result<ChatOut, String> {
                 raw_args: f
                     .get("arguments")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("{}")
+                    .unwrap_or_default()
                     .to_string(),
             });
         }
     }
     if let Some(u) = v.get("usage") {
         out.usage = usage_from(u);
+    }
+    if matches!(out.finish.as_str(), "length" | "max_tokens" | "max_output_tokens") {
+        out.tool_calls.clear();
     }
     Ok(out)
 }
@@ -734,6 +813,46 @@ mod tests {
             buf[..n].copy_from_slice(&chunk[..n]);
             Ok(n)
         }
+    }
+
+    fn test_sse(data: &str) -> Result<ChatOut, String> {
+        read_sse(Box::new(std::io::Cursor::new(data.as_bytes().to_vec())),
+            &AtomicBool::new(false), &mut NullSink)
+    }
+
+    #[test]
+    fn interrupted_streams_cannot_create_empty_tool_calls() {
+        let head = r#"data: {"choices":[{"delta":{"tool_calls":[{"function":{"name":"run","arguments":""}}]}}]}"#;
+        assert!(test_sse(head).is_err());
+        assert!(test_sse(&format!("{head}\ndata: [DONE]\n")).is_err());
+        assert!(test_sse("data: {\"choices\":[").is_err());
+        let length = r#"data: {"choices":[{"finish_reason":"length"}]}"#;
+        let out = test_sse(&format!("{head}\n{length}\ndata: [DONE]\n")).unwrap();
+        assert!(out.tool_calls.is_empty());
+        for raw in ["", "{", "   "] {
+            let call = ToolCall { id: "i".into(), name: "run".into(), raw_args: raw.into() };
+            assert!(call.parse_args().is_err());
+        }
+    }
+
+    #[test]
+    fn stop_interrupts_a_blocked_read_without_waiting_for_eof() {
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel = stop.clone();
+        let reader = SlowChunks {
+            chunks: vec![b"data: [DONE]\n".to_vec()], index: 0,
+            delay: Duration::from_secs(2),
+        };
+        let start = Instant::now();
+        let signal = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            cancel.store(true, Ordering::Relaxed);
+        });
+        let out = read_sse(Box::new(reader), &stop, &mut NullSink).unwrap();
+        signal.join().unwrap();
+        assert!(out.stopped && out.tool_calls.is_empty());
+        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(chat_body(&stop, false, || panic!("request after stop")).unwrap().is_none());
     }
 
     #[test]

@@ -43,27 +43,35 @@ fn tasks_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(store::agent_dir(app)?.join("schedules.json"))
 }
 
-fn load(app: &AppHandle) -> Vec<ScheduleTask> {
-    let Ok(path) = tasks_path(app) else {
-        return Vec::new();
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&text).unwrap_or_default()
+fn load_at(path: &std::path::Path) -> Result<Vec<ScheduleTask>, String> {
+    let Some(bytes) = crate::atomic_file::read(path)? else { return Ok(Vec::new()); };
+    serde_json::from_slice(&bytes).map_err(|e| {
+        let backup = path.with_extension("json.corrupt.bak");
+        let status = match crate::atomic_file::read(&backup) {
+            Ok(Some(old)) if old == bytes => Ok(()),
+            Ok(_) => crate::atomic_file::write(&backup, &bytes),
+            Err(err) => Err(err),
+        };
+        let detail = match status {
+            Ok(()) => format!("已备份到 {}", backup.display()),
+            Err(err) => format!("备份失败：{err}"),
+        };
+        format!("{} 格式错误（行 {}，列 {}），已保留原文件，{detail}，请先修复",
+            path.display(), e.line(), e.column())
+    })
+}
+
+fn load(app: &AppHandle) -> Result<Vec<ScheduleTask>, String> {
+    load_at(&tasks_path(app)?)
 }
 
 fn save(app: &AppHandle, tasks: &[ScheduleTask]) -> Result<(), String> {
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let path = tasks_path(app)?;
-    let text = serde_json::to_string_pretty(tasks).map_err(|e| e.to_string())?;
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_file_name(format!("schedules.{}.{seq}.tmp", std::process::id()));
-    std::fs::write(&tmp, text).map_err(|e| format!("写 {} 失败: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("保存 {} 失败: {e}", path.display())
-    })
+    crate::atomic_file::write_json(&tasks_path(app)?, tasks)
+}
+
+// /ST cannot express seconds. Never register a time that has already passed.
+fn external_minute(ts: i64) -> i64 {
+    ts.saturating_add((60_000 - ts.rem_euclid(60_000)) % 60_000)
 }
 
 fn external_task_name(id: &str) -> String {
@@ -73,7 +81,7 @@ fn external_task_name(id: &str) -> String {
 fn register_external(task: &ScheduleTask) -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| format!("读取当前程序路径失败：{e}"))?;
     let task_name = external_task_name(&task.id);
-    let Some(dt) = Local.timestamp_millis_opt(task.next_at_ms).single() else {
+    let Some(dt) = Local.timestamp_millis_opt(external_minute(task.next_at_ms)).single() else {
         return Err("定时任务时间无效".into());
     };
     let mut cmd = std::process::Command::new("schtasks.exe");
@@ -102,7 +110,7 @@ fn register_external(task: &ScheduleTask) -> Result<String, String> {
         cmd.arg("/SC")
             .arg("MINUTE")
             .arg("/MO")
-            .arg(((task.repeat_ms + 59_999) / 60_000).to_string());
+            .arg((task.repeat_ms.saturating_add(59_999) / 60_000).to_string());
     } else {
         cmd.arg("/SC")
             .arg("ONCE")
@@ -245,7 +253,7 @@ pub fn agent_schedule_add(
             if d < 0 {
                 return Err("倒计时不能是负数".into());
             }
-            (now + d.max(200), false)
+            (now.checked_add(d.max(200)).ok_or("倒计时过长")?, false)
         }
         "at" => (parse_at(&at.unwrap_or_default())?, daily.unwrap_or(false)),
         _ => return Err("kind 只能是 countdown、at 或 resume".into()),
@@ -261,6 +269,15 @@ pub fn agent_schedule_add(
         created_ms: now,
         external_task: String::new(),
     };
+    let _guard = IO_LOCK.lock().map_err(|_| "定时任务锁失效".to_string())?;
+    let mut tasks = load(&app)?;
+    if task.kind == "resume"
+        && tasks
+            .iter()
+            .any(|t| t.kind == "resume" && t.session_id == task.session_id)
+    {
+        return Err("会话已有倒计时，请先取消 / Timer already active".into());
+    }
     let external = if task.kind == "resume" {
         Value::Null
     } else {
@@ -272,48 +289,38 @@ pub fn agent_schedule_add(
             Err(error) => json!({ "ok": false, "error": error }),
         }
     };
-    {
-        let _guard = IO_LOCK.lock().map_err(|_| "定时任务锁失效".to_string())?;
-        let mut tasks = load(&app);
-        if task.kind == "resume"
-            && tasks
-                .iter()
-                .any(|t| t.kind == "resume" && t.session_id == task.session_id)
-        {
-            return Err("会话已有倒计时，请先取消 / Timer already active".into());
-        }
-        tasks.push(task.clone());
-        tasks.sort_by_key(|t| t.next_at_ms);
-        save(&app, &tasks)?;
+    tasks.push(task.clone());
+    tasks.sort_by_key(|t| t.next_at_ms);
+    if let Err(e) = save(&app, &tasks) {
+        delete_external(&task.external_task);
+        return Err(e);
     }
     Ok(json!({ "ok": true, "task": task, "external": external }))
 }
 
 #[tauri::command]
-pub fn agent_schedule_list(app: AppHandle) -> Vec<Value> {
-    let Ok(_guard) = IO_LOCK.lock() else {
-        return Vec::new();
-    };
+pub fn agent_schedule_list(app: AppHandle) -> Result<Vec<Value>, String> {
+    let _guard = IO_LOCK.lock().map_err(|_| "定时任务锁失效".to_string())?;
     let now = now_ms();
-    let mut tasks = load(&app);
+    let mut tasks = load(&app)?;
     tasks.sort_by_key(|t| t.next_at_ms);
-    tasks
+    Ok(tasks
         .into_iter()
         .map(|t| {
             json!({
                 "id": t.id, "session": t.session_id, "prompt": t.prompt, "kind": t.kind,
-                "next_at_ms": t.next_at_ms, "in_ms": (t.next_at_ms - now).max(0),
+                "next_at_ms": t.next_at_ms, "in_ms": (t.next_at_ms.saturating_sub(now)).max(0),
                 "repeat_ms": t.repeat_ms, "daily": t.daily
                 ,"external_task": t.external_task
             })
         })
-        .collect()
+        .collect())
 }
 
 #[tauri::command]
 pub fn agent_schedule_cancel(app: AppHandle, id: String) -> Result<Value, String> {
     let _guard = IO_LOCK.lock().map_err(|_| "定时任务锁失效".to_string())?;
-    let mut tasks = load(&app);
+    let mut tasks = load(&app)?;
     let before = tasks.len();
     let removed: Vec<ScheduleTask> = if id == "all" {
         let all = tasks.clone();
@@ -324,57 +331,70 @@ pub fn agent_schedule_cancel(app: AppHandle, id: String) -> Result<Value, String
         tasks.retain(|t| t.id != id);
         all
     };
+    save(&app, &tasks)?;
+    drop(_guard);
     for task in &removed {
         delete_external(&task.external_task);
     }
-    save(&app, &tasks)?;
     Ok(json!({ "ok": true, "removed": before - tasks.len() }))
 }
 
-fn claim_external(app: &AppHandle, id: &str) -> Result<ScheduleTask, String> {
-    let _guard = IO_LOCK.lock().map_err(|_| "定时任务锁失效".to_string())?;
-    let mut tasks = load(app);
-    let now = now_ms();
-    let Some(mut task) = tasks.iter().find(|t| t.id == id).cloned() else {
-        return Err(format!("找不到定时任务 {id}"));
-    };
-    if task.kind == "resume" {
-        return Err("Resume timers run inside KDock".into());
-    }
-    if task.next_at_ms > now + 2_000 {
-        return Err(format!(
-            "定时任务 {id} 还不到执行时间（可能已由应用内调度领取）"
-        ));
-    }
+// Use the scheduled occurrence as the lower bound even if a wake-up is early.
+fn advance(task: &mut ScheduleTask, now: i64) -> bool {
+    let due = task.next_at_ms;
+    let base = now.max(due);
     if task.daily {
-        while task.next_at_ms <= now {
-            task.next_at_ms = next_daily(task.next_at_ms);
-        }
-        for item in tasks.iter_mut() {
-            if item.id == id {
-                item.next_at_ms = task.next_at_ms;
-            }
+        while task.next_at_ms <= base {
+            let next = next_daily(task.next_at_ms);
+            if next <= task.next_at_ms { return false; }
+            task.next_at_ms = next;
         }
     } else if task.repeat_ms > 0 {
-        let step = task.repeat_ms.max(1_000);
-        if task.next_at_ms <= now {
-            let diff = now.saturating_sub(task.next_at_ms);
-            let jumps = diff / step + 1;
-            task.next_at_ms = task.next_at_ms.saturating_add(jumps.saturating_mul(step));
-        }
-        for item in tasks.iter_mut() {
-            if item.id == id {
-                item.next_at_ms = task.next_at_ms;
-            }
-        }
-    } else {
-        tasks.retain(|t| t.id != id);
-        if !task.external_task.is_empty() {
-            delete_external(&task.external_task);
-        }
+        let step = task.repeat_ms;
+        let jumps = (base.saturating_sub(due) / step).saturating_add(1);
+        task.next_at_ms = due.saturating_add(jumps.saturating_mul(step));
     }
-    save(app, &tasks)?;
-    Ok(task)
+    task.next_at_ms > base
+}
+
+fn wake_delay(due: i64, now: i64) -> Result<u64, String> {
+    let remaining = due.saturating_sub(now).max(0);
+    // Existing Windows tasks were registered by truncating to HH:MM.
+    if remaining > 2_000 && due.div_euclid(60_000) != now.div_euclid(60_000) {
+        return Err("还不到执行时间（可能已由应用内调度领取）".into());
+    }
+    Ok(remaining as u64)
+}
+
+fn claim_external(app: &AppHandle, id: &str) -> Result<ScheduleTask, String> {
+    let mut expected = None;
+    loop {
+        let guard = IO_LOCK.lock().map_err(|_| "定时任务锁失效".to_string())?;
+        let mut tasks = load(app)?;
+        let now = now_ms();
+        let index = tasks.iter().position(|t| t.id == id)
+            .ok_or_else(|| format!("找不到定时任务 {id}"))?;
+        let task = tasks[index].clone();
+        if task.kind == "resume" {
+            return Err("Resume timers run inside KDock".into());
+        }
+        if expected.is_some_and(|due| due != task.next_at_ms) {
+            return Err(format!("定时任务 {id} 已被领取"));
+        }
+        let delay = wake_delay(task.next_at_ms, now)?;
+        if delay > 0 {
+            expected = Some(task.next_at_ms);
+            drop(guard);
+            std::thread::sleep(std::time::Duration::from_millis(delay));
+            continue;
+        }
+        let repeats = advance(&mut tasks[index], now);
+        if !repeats { tasks.remove(index); }
+        save(app, &tasks)?;
+        drop(guard);
+        if !repeats { delete_external(&task.external_task); }
+        return Ok(task);
+    }
 }
 
 /// Windows Task Scheduler 拉起 KDock 时调用。
@@ -491,55 +511,36 @@ fn take_ready(
     })
 }
 
-fn tick_once(app: &AppHandle) {
+fn tick_once(app: &AppHandle) -> Result<(), String> {
     let now = now_ms();
     let mut due = Vec::new();
+    let mut removed = Vec::new();
     {
-        let Ok(_guard) = IO_LOCK.lock() else { return };
-        let (mut keep, ready) = take_ready(load(app), now, |id| {
+        let _guard = IO_LOCK.lock().map_err(|_| "定时任务锁失效".to_string())?;
+        let (mut keep, ready) = take_ready(load(app)?, now, |id| {
             app.state::<std::sync::Arc<super::AgentState>>()
                 .running(Some(id))
         });
-        let mut changed = false;
+        if ready.is_empty() { return Ok(()); }
         for mut t in ready {
             if store::session_meta_of(app, &t.session_id).is_none() {
-                delete_external(&t.external_task);
-                let _ = app.emit(
-                    "agent://toast",
-                    json!({ "text": format!("定时任务 {} 的会话已不存在，已取消", t.id) }),
-                );
-                changed = true;
+                removed.push((t, true));
                 continue;
             }
             due.push(t.clone());
-            if !t.daily && t.repeat_ms <= 0 {
-                delete_external(&t.external_task);
-            }
-            // 先推进下一次并落盘，再发消息：进程如果恰好在这中间退出，也不会重复触发。
-            if t.daily {
-                while t.next_at_ms <= now {
-                    t.next_at_ms = next_daily(t.next_at_ms);
-                }
-                changed = true;
-                keep.push(t);
-            } else if t.repeat_ms > 0 {
-                while t.next_at_ms <= now {
-                    t.next_at_ms += t.repeat_ms;
-                }
-                changed = true;
+            if advance(&mut t, now) {
                 keep.push(t);
             } else {
-                changed = true;
+                removed.push((t, false));
             }
         }
-        if changed {
-            if let Err(e) = save(app, &keep) {
-                let _ = app.emit(
-                    "agent://toast",
-                    json!({ "text": format!("保存定时任务失败：{e}") }),
-                );
-                due.clear();
-            }
+        save(app, &keep)?;
+    }
+    for (task, missing) in removed {
+        delete_external(&task.external_task);
+        if missing {
+            let _ = app.emit("agent://toast",
+                json!({ "text": format!("定时任务 {} 的会话已不存在，已取消", task.id) }));
         }
     }
     for t in due {
@@ -565,18 +566,74 @@ fn tick_once(app: &AppHandle) {
             }
         }
     }
+    Ok(())
 }
 
 pub fn start(app: AppHandle) {
-    std::thread::spawn(move || loop {
-        std::thread::sleep(std::time::Duration::from_millis(1000));
-        tick_once(&app);
+    // A dedicated automation process must not race its own CLI for the same task.
+    if std::env::var("KDOCK_AUTOMATION_RUN").is_ok() { return; }
+    std::thread::spawn(move || {
+        let mut last_error = None;
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1000));
+            let error = tick_once(&app).err();
+            if error != last_error {
+                if let Some(e) = &error {
+                    let _ = app.emit("agent://toast", json!({ "text": e }));
+                }
+                last_error = error;
+            }
+        }
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_minutes_and_legacy_early_wakes() {
+        assert_eq!(external_minute(60_000), 60_000);
+        assert_eq!(external_minute(60_001), 120_000);
+        assert_eq!(external_minute(86_399_999), 86_400_000);
+        assert_eq!(wake_delay(59_999, 10).unwrap(), 59_989);
+        assert_eq!(wake_delay(59_999, 60_000).unwrap(), 0);
+        assert!(wake_delay(125_000, 60_100).is_err());
+    }
+
+    #[test]
+    fn advancing_an_early_or_overdue_repeat_claims_exactly_one_occurrence() {
+        let mut task: ScheduleTask = serde_json::from_value(json!({
+            "id": "a", "session_id": "s", "prompt": "test",
+            "kind": "at", "next_at_ms": 59_999, "repeat_ms": 60_000
+        })).unwrap();
+        assert!(advance(&mut task, 59_001));
+        assert_eq!(task.next_at_ms, 119_999);
+        assert!(advance(&mut task, 300_000));
+        assert_eq!(task.next_at_ms, 359_999);
+        task.daily = true;
+        let expected = next_daily(task.next_at_ms);
+        assert!(advance(&mut task, 359_000));
+        assert_eq!(task.next_at_ms, expected);
+        task.daily = false;
+        task.repeat_ms = 0;
+        assert!(!advance(&mut task, expected));
+    }
+
+    #[test]
+    fn missing_schedules_are_empty_but_unreadable_or_corrupt_schedules_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schedules.json");
+        assert!(load_at(&path).unwrap().is_empty());
+        assert!(load_at(dir.path()).is_err());
+        let bad = b"[{";
+        std::fs::write(&path, bad).unwrap();
+        for _ in 0..2 {
+            assert!(load_at(&path).unwrap_err().contains("格式错误"));
+            assert_eq!(std::fs::read(&path).unwrap(), bad);
+            assert_eq!(std::fs::read(path.with_extension("json.corrupt.bak")).unwrap(), bad);
+        }
+    }
 
     #[test]
     fn persisted_wake_waits_for_session_then_is_claimed_once() {

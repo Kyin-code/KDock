@@ -76,7 +76,6 @@ pub fn run(
 mod windows {
     use std::collections::HashSet;
     use std::ffi::{c_void, OsStr};
-    use std::io::Read;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::FromRawHandle;
     use std::os::windows::process::CommandExt;
@@ -459,20 +458,12 @@ mod windows {
         }
         drop(thread);
 
-        let mut out_file = unsafe { std::fs::File::from_raw_handle(out_read.0) };
-        let mut err_file = unsafe { std::fs::File::from_raw_handle(err_read.0) };
+        let out_file = unsafe { std::fs::File::from_raw_handle(out_read.0) };
+        let err_file = unsafe { std::fs::File::from_raw_handle(err_read.0) };
         std::mem::forget(out_read);
         std::mem::forget(err_read);
-        let out_thread = std::thread::spawn(move || {
-            let mut data = Vec::new();
-            let _ = out_file.read_to_end(&mut data);
-            data
-        });
-        let err_thread = std::thread::spawn(move || {
-            let mut data = Vec::new();
-            let _ = err_file.read_to_end(&mut data);
-            data
-        });
+        let out_thread = std::thread::spawn(move || crate::shell::capture_pipe(out_file));
+        let err_thread = std::thread::spawn(move || crate::shell::capture_pipe(err_file));
 
         let start = Instant::now();
         let timeout = Duration::from_millis(timeout_ms.max(200));
@@ -512,8 +503,8 @@ mod windows {
                 code = raw as i32;
             }
         }
-        let out = crate::shell::decode(&out_thread.join().unwrap_or_default());
-        let err = crate::shell::decode(&err_thread.join().unwrap_or_default());
+        let out = out_thread.join().unwrap_or_default();
+        let err = err_thread.join().unwrap_or_default();
         let partial_suffix = || {
             let mut parts = Vec::new();
             if !out.trim().is_empty() {
