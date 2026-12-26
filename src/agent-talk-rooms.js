@@ -28,6 +28,7 @@ export function createRoomReadState(storage = () => localStorage) {
       }
       if(changed)save();
     },
+    position:id=>seen.get(id),
     unread: r => !r.archived && valid(r.roomId,r.last) && r.last>(seen.get(r.roomId)??r.last),
     advance(id,last){
       if(!valid(id,last) || last<=(seen.get(id)??-1))return false;
@@ -187,8 +188,13 @@ export function mountRooms(root, context, mountPage) {
     const id=selected=data?.roomId||"";
     selectedCount=data?.members?.length;
     el("space").dataset.inRoom=id?"1":"0";
+    const canRead=()=>Boolean(id && id===selected && pane.isConnected && !root.hidden &&
+      !document.hidden && document.hasFocus() && pane.getClientRects().length &&
+      !el("space").classList.contains("show-shelf") &&
+      !document.querySelector(".modal:not([hidden]), .kdmodal, dialog[open]"));
     page=mountPage(pane,context,{
       data,id,draft:drafts.get(id),
+      canRead, readThrough:reads.position(id)??data?.last??0,
       openRooms:()=>toggle(!el("space").classList.contains("show-shelf")),
       updateCount:count=>{
         if(id!==selected||!pane.isConnected||selectedCount===count)return;
@@ -197,8 +203,7 @@ export function mountRooms(root, context, mountPage) {
       },
       active:()=>pane.isConnected&&selected===id,
       seen:last=>{
-        if(!id || id!==selected || !pane.isConnected || root.hidden || document.hidden || !document.hasFocus())return;
-        if(el("space").classList.contains("show-shelf") || document.querySelector(".modal:not([hidden]), .kdmodal"))return;
+        if(!canRead())return;
         if(reads.advance(id,last))list();
       },
       request:(op,args={})=>{

@@ -282,7 +282,7 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
     const workspaceRequests = [], archives = [], archiveCalls = [], globalSkills = [], switches = [];
     let raw = "\uFEFF---\r\nname: same\r\ntags: [one, two]\r\n---\r\n\r\nBody  \r\n";
     const servers = [{ id: "same", url: "https://a.test" }];
-    const handshake = pending(), tools = pending();
+    const firstList = pending(), tools = pending();
     const reflected = "qZ + § + fakeAuthPrivate + fakeBasicPrivate";
     let failProbe = false;
     let toolsCalls = 0;
@@ -299,13 +299,12 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
         if (cmd === "agent_skills_workspace") return workspaceRequests.shift()?.promise || [{ slug: "same", source: args.workspace }];
         if (cmd === "agent_skill_read") { reads.push(args); return raw; }
         if (cmd === "agent_skill_save") writes.push(args);
-        if (cmd === "mcp_test" && args.id === "privacy") {
+        if (cmd === "mcp_test") assert.fail("tool discovery must not perform a second handshake");
+        if (cmd === "mcp_tools" && args.id === "privacy") {
           if (failProbe) throw Error("Probe failed " + reflected);
-          return "Probe OK " + reflected;
+          return [{ name: "Probe OK", description: reflected }];
         }
-        if (cmd === "mcp_tools" && args.id === "privacy") return [{ name: "demo", description: reflected }];
-        if (cmd === "mcp_test") return handshake.promise;
-        if (cmd === "mcp_tools") { toolsCalls++; return tools.promise; }
+        if (cmd === "mcp_tools") return ++toolsCalls === 1 ? firstList.promise : tools.promise;
         return "";
       },
     });
@@ -466,12 +465,13 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
     const first = cards.at(-1).querySelector(".act-test").onclick();
     servers[0].url = "https://b.test";
     studio.onMcpsUpdated();
-    handshake.resolve("stale");
+    firstList.resolve([{ name: "stale-tool" }]);
     await first;
-    assert.equal(toolsCalls, 0);
+    assert.equal(toolsCalls, 1);
+    assert.equal(notices.length, before);
     const second = cards.at(-1).querySelector(".act-test").onclick();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(toolsCalls, 1);
+    assert.equal(toolsCalls, 2);
     servers.pop();
     studio.onMcpsUpdated();
     tools.resolve([{ name: "stale-tool" }]);
@@ -512,7 +512,9 @@ assert.match(mcpTransportInfo({ url: "http://localhost/mcp" }, true).detail, /hi
       assert.match(html, fail ? /Probe failed/ : /Probe OK/);
       assert.doesNotMatch(html, leaked);
       assert.doesNotMatch(notices.at(-1), leaked);
-      assert.match(notices.at(-1), /•••/);
+      if (fail) assert.match(notices.at(-1), /•••/);
+      else assert.match(notices.at(-1), /连接成功|Connected/);
+      assert.match(html, /•••/);
       for (const [, title] of html.matchAll(/title="([^"]*)"/g)) assert.doesNotMatch(title, leaked);
     }
 

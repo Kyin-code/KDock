@@ -126,6 +126,7 @@ export function createScopePage({
   let scInfo = null;          // scope_info 的结果
   let scShotData = null;      // 最近一次截屏 { path, dataUrl, bytes }
   let scMeasTimer = null;
+  let scMeasRevision = 0;
   let scWaveTimer = null;
   let scView = "wave";
   let scWaveDirty = false;
@@ -226,6 +227,7 @@ export function createScopePage({
       const opened = (scInfo.channels || []).filter((c) => c.display).map((c) => c.n);
       const want = chans.includes(old) ? old : (opened[0] || chans[0]);
       meas.value = String(want);
+      if (want !== old) clearMeasurement();
     }
     const src = $("sc-trig-src");
     if (src && scInfo) {
@@ -418,28 +420,46 @@ export function createScopePage({
     try { await again(); return true; } catch (e2) { if (guard.isActive(token)) toast(String(e2)); return false; }
   }
 
+  function clearMeasurement() {
+    scMeasRevision++;
+    $("sc-meas-out")?.replaceChildren();
+  }
+
+  function clearScopeResults() {
+    clearMeasurement();
+    scShotData = null;
+    const image = $("sc-shot");
+    if (image) { image.removeAttribute("src"); image.hidden = true; }
+    const info = $("sc-shot-info");
+    if (info) { info.textContent = ""; info.title = ""; }
+    if (scView === "shot") scSetView("wave");
+  }
+
   async function scMeasureNow(token = guard.generation()) {
     const box = $("sc-meas-out");
     if (!box || !guard.beginBusy("meas", token)) return;
     const ch = Number($("sc-meas-ch").value) || 1;
+    const revision = scMeasRevision;
+    const current = () => guard.isActive(token) && revision === scMeasRevision && ch === Number($("sc-meas-ch").value || 1);
+    const measure = () => current() ? scMeasureNow2(ch, box, current) : undefined;
     try {
-      await scMeasureNow2(token, ch, box);
+      await measure();
     } catch (e) {
-      if (!guard.isActive(token)) return;
-      if (!(await scRetryOnDrop(token, e, () => scMeasureNow2(token, ch, box)))) {
-        if (!guard.isActive(token)) return;
+      if (!current()) return;
+      if (!(await scRetryOnDrop(token, e, measure)) && current()) {
         box.innerHTML = "";
         box.appendChild(scRow(en("出错"), String(e), "bad"));
       }
     } finally {
       guard.endBusy("meas", token);
+      if (guard.isActive(token) && revision !== scMeasRevision && $("sc-meas-auto").checked) void scMeasureNow(token);
     }
   }
 
-  async function scMeasureNow2(token, ch, box) {
+  async function scMeasureNow2(ch, box, current) {
     const items = SC_MEAS_ITEMS.map(([k]) => k);
     const r = await invoke("scope_measure", { channel: ch, items });
-    if (!guard.isActive(token)) return;
+    if (!current()) return;
     const m = (r && r.items) || {};
     box.innerHTML = "";
     for (const [k, name] of SC_MEAS_ITEMS) {
@@ -639,14 +659,15 @@ export function createScopePage({
 
   async function scShotSave() {
     if (!scShotData) return;
+    const shot = scShotData;
     try {
       const p = await dlgSave({
         title: en("保存示波器截屏"), defaultPath: "scope.png",
         filters: [{ name: "PNG", extensions: ["png"] }],
       });
-      if (!p) return;
+      if (!p || shot !== scShotData) return;
       const saved = await invoke("scope_save_png", {
-        path: typeof p === "string" ? p : p.path, dataUrl: scShotData.dataUrl,
+        path: typeof p === "string" ? p : p.path, dataUrl: shot.dataUrl,
       });
       toast(en("已保存：") + saved);
     } catch (e) { toast(String(e)); }
@@ -661,6 +682,7 @@ export function createScopePage({
   function bindScope() {
     $("sc-open").onclick = async () => {
       const token = guard.beginConnect();
+      clearScopeResults();
       const host = $("sc-host").value.trim();
       const port = Number($("sc-port").value) || 5555;
       scStatus(en("连接中…"));
@@ -699,6 +721,7 @@ export function createScopePage({
     };
     $("sc-close").onclick = async () => {
       const token = guard.beginManualDisconnect();
+      clearScopeResults();
       if (scMeasTimer) { clearInterval(scMeasTimer); scMeasTimer = null; }
       if (scWaveTimer) { clearInterval(scWaveTimer); scWaveTimer = null; }
       if ($("sc-meas-auto")) $("sc-meas-auto").checked = false;
@@ -732,7 +755,10 @@ export function createScopePage({
       if (scMeasTimer) { clearInterval(scMeasTimer); scMeasTimer = null; }
       if (e.target.checked) scMeasTimer = setInterval(() => { if (scPaneVisible()) scMeasureNow(); }, 2000);
     };
-    $("sc-meas-ch").onchange = () => { if ($("sc-meas-auto").checked) scMeasureNow(); };
+    $("sc-meas-ch").onchange = () => {
+      clearMeasurement();
+      if ($("sc-meas-auto").checked) void scMeasureNow();
+    };
     $("sc-wave").onclick = () => scReadWave({ auto: false });
     $("sc-wave-auto").onchange = (e) => {
       if (scWaveTimer) { clearInterval(scWaveTimer); scWaveTimer = null; }

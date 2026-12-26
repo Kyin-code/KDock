@@ -142,6 +142,8 @@ export function createCapturePage({
   let opening = null;
   let activeSource = "";
   let capBtnMask = 0;
+  let lastPointer = null;
+  let selectedMonitor = "";
   let capStarting = false, controlGranted = false, monitorCount = 0, refreshId = 0;
   const tr = (zh, eng) => document.documentElement.dataset.lang === "en" ? eng : zh;
   let listenersReady = false;
@@ -306,7 +308,16 @@ export function createCapturePage({
     if (!capRunning || capSrcName() !== "vnc" || !capCtlOn()) return;
     const p = capRemoteXY(ev);
     if (!p) return;
-    invoke("rs_pointer", { id: capSession, x: p.x, y: p.y, mask: mask == null ? capBtnMask : mask }).catch(() => {});
+    lastPointer = { id: capSession, x: p.x, y: p.y };
+    invoke("rs_pointer", { ...lastPointer, mask: mask ?? capBtnMask }).catch(() => {});
+  }
+
+  function releasePointer() {
+    const pressed = capBtnMask;
+    capBtnMask = 0;
+    if (pressed && lastPointer && lastPointer.id === capSession) {
+      invoke("rs_pointer", { ...lastPointer, mask: 0 }).catch(() => {});
+    }
   }
 
   function capSyncButtons() {
@@ -328,6 +339,8 @@ export function createCapturePage({
   }
 
   function clearSession() {
+    lastPointer = null;
+    capBtnMask = 0;
     capRunning = false;
     capSession = 0;
     capLatest = null;
@@ -340,6 +353,7 @@ export function createCapturePage({
 
   async function capStopShared() {
     if (capStopping || capStarting || saving || (!capRunning && !temporary)) return;
+    releasePointer();
     capStopping = true;
     controlGranted = false;
     $("cap-ctl").checked = false;
@@ -747,10 +761,12 @@ export function createCapturePage({
     if (busy() || capRunning) return;
     const request = ++refreshId;
     try {
-      const list = await invoke("capture_list");
+      const result = await invoke("capture_list");
       if (request !== refreshId) return;
-      monitorCount = Array.isArray(list) ? list.length : 0;
+      const list = Array.isArray(result) ? result : [];
+      monitorCount = list.length;
       const sel = $("cap-mon");
+      selectedMonitor = sel.value || selectedMonitor;
       sel.innerHTML = "";
       list.forEach((m) => {
         const o = document.createElement("option");
@@ -759,6 +775,15 @@ export function createCapturePage({
         sel.appendChild(o);
       });
       if (!list.length) sel.innerHTML = '<option disabled value="">' + en("（没找到显示器）") + "</option>";
+      else if (selectedMonitor && list.some(m => String(m.id) === selectedMonitor)) sel.value = selectedMonitor;
+      else if (selectedMonitor) {
+        const missing = document.createElement("option");
+        missing.textContent = tr("请重新选择显示器", "Select a display");
+        missing.value = "";
+        missing.disabled = true;
+        sel.insertBefore(missing, sel.firstChild);
+        sel.value = "";
+      }
       return monitorCount;
     } catch (e) {
       if (request !== refreshId) return;
@@ -772,7 +797,7 @@ export function createCapturePage({
 
   $("cap-start").onclick = async () => {
     if (busy() || capRunning) return;
-    if (capBackend === "desktop" && !monitorCount) return toast(en("（没找到显示器）"), true);
+    if (capBackend === "desktop" && (!monitorCount || !$("cap-mon").value)) return toast(tr("请选择可用显示器", "Select an available display"), true);
     ++refreshId;
     activeSource = capSrcName();
     const desktop = {
@@ -823,6 +848,7 @@ export function createCapturePage({
 
   $("cap-stop").onclick = () => capStopShared();
   $("cap-mode").onchange = () => view.classList.toggle("fit", $("cap-mode").value === "fit");
+  $("cap-mon").onchange = e => { selectedMonitor = e.currentTarget.value; };
   $("cap-reload").onclick = async () => {
     const count = await refresh();
     if (count != null) toast(tr(`显示器列表已刷新（${count} 个）`, `Displays found · ${count}`));
@@ -833,8 +859,8 @@ export function createCapturePage({
   }
   $("cap-ctl").onchange = () => {
     if (capRunning && !$("cap-ctl").checked) {
+      releasePointer();
       controlGranted = false;
-      capBtnMask = 0;
       capSyncButtons();
       capSetFullscreen(capFs);
       capState(tr("重新连接后可启用控制", "Reconnect to enable control"));
@@ -864,8 +890,9 @@ export function createCapturePage({
     capBtnMask &= ~(e.button === 0 ? 1 : e.button === 1 ? 2 : e.button === 2 ? 4 : 0);
     capSendPointer(e);
   });
-  window.addEventListener("mouseup", () => { capBtnMask = 0; });
-  window.addEventListener("blur", () => { capBtnMask = 0; });
+  view.addEventListener("mouseleave", releasePointer);
+  window.addEventListener("mouseup", releasePointer);
+  window.addEventListener("blur", releasePointer);
   view.addEventListener("contextmenu", (e) => { if (capSrcName() === "vnc" && capCtlOn()) e.preventDefault(); });
   view.addEventListener("wheel", (e) => {
     if (capSrcName() !== "vnc" || !capCtlOn() || !capRunning) return;

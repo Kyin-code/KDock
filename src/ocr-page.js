@@ -263,6 +263,15 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
       status.textContent = [statusState.language,statusState.lines + t(" 行"," lines"),statusState.ms + " ms"].join(" · ");
     } else if (statusState.kind === "empty") {
       status.textContent = t("未识别到文字，请换一张更清晰的图片。","No text found. Try a clearer image.");
+    } else if (statusState.kind === "error") {
+      const labels = {
+        clipboardEmpty: ["剪贴板中没有图片", "No image found in clipboard"],
+        imageData: ["图片数据无效，请选择其他图片。", "Invalid image data. Choose another image."],
+        imageSize: ["图片大小须为 1 字节至 20 MiB。", "Image size must be 1 byte to 20 MiB."],
+        unsupported: ["不支持的识别语言。", "Unsupported OCR language."],
+        response: ["识别服务返回了无效结果。", "Invalid OCR response."],
+      };
+      status.textContent = labels[statusState.code] ? t(...labels[statusState.code]) : statusState.detail;
     } else if (statusState.kind === "raw") {
       status.textContent = statusState.text;
     } else {
@@ -270,7 +279,15 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
     }
   };
   const setStatus = next => { statusState = next; renderStatus(); };
-  const fail = e => { setStatus({kind:"raw",text:String(e?.message || e)}); toast(status.textContent); };
+  const fail = e => {
+    const detail = String(e?.message || e);
+    const code = /^Invalid (clipboard )?image (size|length)|^1 B – 20 MiB/.test(detail) ? "imageSize"
+      : /^Invalid (clipboard )?image data/.test(detail) ? "imageData"
+      : detail === "Unsupported OCR language" ? "unsupported"
+      : detail === "Invalid OCR response" ? "response" : "external";
+    setStatus({ kind: "error", code, detail: code === "external" ? detail : "" });
+    toast(status.textContent);
+  };
   const button = (zh,en,fn) => {
     const btn = label(node("button","btn small"),zh,en);
     btn.type = "button";
@@ -313,7 +330,7 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
       await load(blob, { fromClipboard: true });
     },
     onEmpty: () => {
-      setStatus({kind:"raw",text:t("剪贴板中没有图片","No image found in clipboard")});
+      setStatus({ kind: "error", code: "clipboardEmpty" });
       toast(status.textContent);
     },
     onError: (error) => fail(error),

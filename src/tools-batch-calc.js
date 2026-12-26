@@ -264,9 +264,9 @@ function btScrollTo(ta,line) {
   if (row) ta.scrollTop = Math.max(0,row.offsetTop - gutter.children[0].offsetTop - ta.clientHeight / 2);
 }
 
-function btOutput(text) {
+function btOutput(text, { preserveUndo = false } = {}) {
   btRevision++;
-  if (!btDiffInternalMutation && btDiffRight.mode === "out" && btDiffRight.pinned == null) {
+  if (!preserveUndo && !btDiffInternalMutation && btDiffRight.mode === "out" && btDiffRight.pinned == null) {
     btDiffInvalidateUndo();
   }
   $id("bt-out").dataset.stale = String(btBlocked);
@@ -428,7 +428,13 @@ function btStatusRender(event) {
 }
 
 /** 导入一个文件到左边输入框（按钮和拖文件都走这里）；path 给了就不弹选择框 */
+let btImportGen = 0;
 async function btImportFile(path0) {
+  const gen = ++btImportGen;
+  const ta = $id("bt-in");
+  const revision = btDiffUndoTracker.leftRev;
+  const before = ta.value;
+  const stale = () => gen !== btImportGen || revision !== btDiffUndoTracker.leftRev || before !== ta.value;
   try {
     let path = path0;
     if (!path) {
@@ -439,9 +445,9 @@ async function btImportFile(path0) {
       });
       path = typeof p === "string" ? p : (p && p.path);
     }
-    if (!path) return;
+    if (!path || stale()) return;
     const r = await invoke("file_read_text", { path });
-    const ta = $id("bt-in");
+    if (stale()) return;
     ta.dataset.filename = String(path).split(/[\\/]/).pop();
     ta.value = r.text;
     btDiffMarkExternalLeft();
@@ -454,6 +460,7 @@ async function btImportFile(path0) {
     btMsg(T("已导入 {name}（{n} 字节{enc}）").replace("{name}", name).replace("{n}", r.bytes)
       .replace("{enc}", r.utf8 ? "" : T("，不是 UTF-8，已按替换字符显示")));
   } catch (e) {
+    if (stale()) return;
     btMsg(T("导入失败：") + String(e && e.message ? e.message : e).slice(0, 90), true);
   }
 }
@@ -2567,7 +2574,7 @@ export function initBatch(opts) {
     btInitChips();
     if (btPendingRender) btRender();
     btValidate();
-    btOutput($id("bt-out").value);
+    btOutput($id("bt-out").value, { preserveUndo: true });
     btUpdateCount();
     btMsg("");
     if (!btSending) $id("bt-state").textContent = "";

@@ -619,7 +619,7 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
     if (modeSel) {
       const writeOpt = modeSel.querySelector('option[value="write"]');
       if (writeOpt) writeOpt.disabled = hasReviewOnly;
-      const initialMode = !hasReviewOnly && (defaultMode === "write" || (valid.length === 1 && valid[0].authorization?.mode === "write"))
+      const initialMode = !hasReviewOnly && (defaultMode === "write" || (!defaultMode && valid.length === 1 && valid[0].authorization?.mode === "write"))
         ? "write"
         : "read";
       modeSel.value = initialMode;
@@ -631,7 +631,7 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
         : "src/";
     }
     const ttlInput = $("auth-dlg-ttl");
-    if (ttlInput) ttlInput.value = "1800";
+    if (ttlInput) ttlInput.value = ttlPreset?.value || "1800";
     const errEl = $("auth-dlg-error");
     if (errEl) errEl.textContent = "";
     renderDialogTargets(valid);
@@ -653,6 +653,10 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
   if (ttlPreset) {
     ttlPreset.onchange = () => {
       if (ttlPreset.value && $("auth-dlg-ttl")) $("auth-dlg-ttl").value = ttlPreset.value;
+    };
+    const seconds = $("auth-dlg-ttl");
+    if (seconds) seconds.oninput = () => {
+      ttlPreset.value = Array.from(ttlPreset.options).some(o => o.value === seconds.value) ? seconds.value : "";
     };
   }
 
@@ -754,10 +758,13 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
       if (row) openGrantDialog([row], false, opener);
       else toast(t("未找到待加入具名邀请，请先刷新。", "Pending named invite not found."));
     },
-    openBatchGrant(preselectMemberId = null, opener = null) {
-      const res = selectBatchAuthorizationTargets(currentRows(), {
+    openBatchGrant(preselectMemberId = null, opener = null, defaultMode = null, memberIds = null) {
+      let rows = currentRows();
+      if (memberIds) rows = rows.filter(row => memberIds.includes(row.memberId));
+      if (defaultMode === "write") rows = selectAllWritableAuthorizationTargets(rows);
+      const res = selectBatchAuthorizationTargets(rows, {
         preselectMemberId,
-        checkedKeys: checkedKeys(),
+        checkedKeys: memberIds ? [] : checkedKeys(),
       });
       if (!res.ok) {
         toast(
@@ -767,7 +774,7 @@ export function mountProjectAuthorization({ $, root, t, node, act, confirm, pick
         );
         return false;
       }
-      openGrantDialog(res.targets, true, opener);
+      openGrantDialog(res.targets, true, opener, { defaultMode });
       return true;
     },
     revokeRow,

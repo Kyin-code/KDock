@@ -148,11 +148,13 @@ const main = await readFile(resolve(root, "src/main.js"), "utf8");
 const composer = await readFile(resolve(root, "src/agent-composer.js"), "utf8");
 assert.match(composer, /agpending-row/);
 assert.match(composer, /全部立即发送/);
-assert.match(
-  main,
-  /invoke\("agent_stop", \{ session: sid \}\)[\s\S]{0,160}?await stopped/,
-  "Send all now must wait for the current run to stop before starting a new turn",
-);
+const sendNow = main.slice(main.indexOf("async function agPendingSendNow"), main.indexOf("async function agSend("));
+assert.match(sendNow, /invoke\("agent_stop", \{ session: sid, discardPending: true \}\)[\s\S]+?rows = r\.pending;[\s\S]+?await stopped;[\s\S]+?pendingBatchText\(rows\)[\s\S]+?invoke\("agent_send"/,
+  "Send all must use the unconsumed queue and wait until the previous turn is stopped");
+assert.match(sendNow, /if \(!rows\.length\)[\s\S]*?return;/);
+assert.match(sendNow, /await invoke\("agent_send"[\s\S]*?if \(agMeta\?\.id === sid\) \{\s*agRunning = true/);
+const stopCurrent = main.slice(main.indexOf("async function agStopCurrent"), main.indexOf("async function agSlash"));
+assert.match(stopCurrent, /await invoke\("agent_stop", \{ session: sid \}\);\s*agMarkPendingApprovalsStopped\(sid\)/);
 assert.match(main, /agResolveDone\(sid\)/);
 
 console.log(JSON.stringify({ ok: true, summary, longCommand }, null, 2));

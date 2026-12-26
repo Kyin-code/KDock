@@ -1616,7 +1616,8 @@ export function createTransferCompareController({
   }
 
   const onKeyDown = (e) => {
-    if (!hostEl || hostEl.hidden || !activeTab) return;
+    if (!hostEl || hostEl.hidden || !activeTab || e.defaultPrevented || !hostEl.getClientRects().length ||
+        hostEl.closest("[hidden], [inert]") || doc.querySelector("dialog[open]")) return;
     if (e.key === "Escape") {
       const openPop = hostEl.querySelector(".cmp-more-pop[open]");
       if (openPop) {

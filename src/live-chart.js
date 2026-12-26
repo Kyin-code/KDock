@@ -831,6 +831,7 @@ export function createLiveChart(ctx) {
   let buildPromise = null;
   let rebuildQueued = false;
   let destroyed = false;
+  let importRequest = 0;
   let renderTimer = null;
   let demoTimer = null;
   let themeObserver = null;
@@ -1979,6 +1980,7 @@ export function createLiveChart(ctx) {
   }
 
   function importDataText(text, filename = "import.csv") {
+    importRequest++;
     if (demoTimer) stopDemo();
     const cleanName = basenameOf(filename) || "import.csv";
     const rawStr = String(text ?? "");
@@ -2026,10 +2028,12 @@ export function createLiveChart(ctx) {
   }
 
   async function pickAndImportFile() {
+    const request = ++importRequest;
+    const current = () => !destroyed && request === importRequest;
     try {
       if (openFile) {
         const picked = await openFile();
-        if (!picked || typeof picked.text !== "string") return;
+        if (!current() || !picked || typeof picked.text !== "string") return;
         importDataText(picked.text, picked.name || "data.csv");
         return;
       }
@@ -2040,12 +2044,16 @@ export function createLiveChart(ctx) {
       input.onchange = async () => {
         const f = input.files?.[0];
         if (!f) return;
-        const txt = await f.text();
-        importDataText(txt, f.name);
+        try {
+          const txt = await f.text();
+          if (current()) importDataText(txt, f.name);
+        } catch (error) {
+          if (current()) toast(String(error?.message || error), true);
+        }
       };
       input.click();
     } catch (error) {
-      toast(String(error && error.message ? error.message : error), true);
+      if (current()) toast(String(error?.message || error), true);
     }
   }
 
@@ -2067,6 +2075,7 @@ export function createLiveChart(ctx) {
   }
 
   function returnToLive() {
+    importRequest++;
     if (demoTimer) stopDemo();
     if (sourceKey === "file") {
       sourceKey = prevLiveSourceKey || "active";
@@ -2093,12 +2102,12 @@ export function createLiveChart(ctx) {
 
   function onSlotReconnected(slotId) {
     const sid = Number(slotId) || 1;
+    lineBuf.clear(`main#${sid}`);
     const store = slotStores.get(sid);
     if (!store || store.kind !== "history") return;
     // 用户在该标签页重新建立真实硬件连接时，自动解除旧历史快照锁定，开始接收新会话实时数据
     resetStoreData(store, { keepKind: false });
     store.clearedByUser = false;
-    lineBuf.clear(`main#${sid}`);
     if (store === activeStore()) {
       isZoomed = false;
       channelsDirty = true;
@@ -2122,6 +2131,7 @@ export function createLiveChart(ctx) {
   }
 
   function toggleDemo() {
+    importRequest++;
     if (demoTimer) {
       stopDemo();
       toast(pick("演示波形已停止", "Demo waveform stopped"));
@@ -2150,6 +2160,7 @@ export function createLiveChart(ctx) {
   }
 
   function importFromLog({ silentEmpty = false } = {}) {
+    importRequest++;
     if (demoTimer) stopDemo();
     if (sourceKey === "file") sourceKey = prevLiveSourceKey || "active";
     const slotId = resolveTargetSlotId();
@@ -2191,6 +2202,7 @@ export function createLiveChart(ctx) {
   }
 
   function clear() {
+    importRequest++;
     if (demoTimer) {
       stopDemo();
       toast(pick("演示波形已清空", "Demo waveform cleared"));
@@ -2359,6 +2371,7 @@ export function createLiveChart(ctx) {
     q("ch-clear").onclick = clear;
 
     q("ch-source").onchange = () => {
+      importRequest++;
       const next = q("ch-source").value || "active";
       if (next !== "file") prevLiveSourceKey = next;
       sourceKey = next;

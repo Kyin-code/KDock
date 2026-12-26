@@ -139,13 +139,14 @@ export function describeDiffError(err, { isEnglish = false } = {}) {
  * Format a Talk line-comment prefill snippet: `@<member> <path>:L<line> `
  * Preserves `/` inside member names (e.g. `@UI/UX龙娘`) and spaces inside file paths verbatim.
  */
-export function formatTalkLineComment({ member = "", path = "", line = 1 } = {}) {
-  const cleanPath = String(path ?? "").replace(/[\r\n]+/g, " ").trim();
+export function formatTalkLineComment({ member = "", path = "", line = 1, side = "right", oldPath = "" } = {}) {
+  const source = side === "left" ? oldPath || path : path;
+  const cleanPath = String(source ?? "").replace(/[\r\n]+/g, " ").trim();
   const lineNo = Math.max(1, Math.floor(Number(line) || 1));
   if (!cleanPath) return "";
   const cleanMember = String(member ?? "").trim().replace(/^[@＠]+/, "").replace(/[\r\n]+/g, "");
-  if (cleanMember) return `@${cleanMember} ${cleanPath}:L${lineNo} `;
-  return `${cleanPath}:L${lineNo} `;
+  const prefix = cleanMember ? "@" + cleanMember + " " : "";
+  return prefix + (side === "left" ? "HEAD:" : "") + cleanPath + ":L" + lineNo + " ";
 }
 
 export function resolveTargetMember(members, preferred = "") {
@@ -678,22 +679,26 @@ export function createTalkDiffDrawer({
   function handleLineNumberClick(side, lineNo) {
     if (!selectedFile?.path || !activeFileData || !isOpen || listInFlight) return;
     const targetMember = memberSel.value || "";
+    if (targetMember && !(getMembers?.() || []).some(m => String(m.name).trim() === targetMember)) {
+      syncMembersSelect();
+      showNotice(pick("成员范围已变化，请重新选择。", "Members changed. Choose a recipient again."));
+      return;
+    }
+    const oldPath = activeFileData.oldPath || selectedFile.oldPath || "";
     const snippet = formatTalkLineComment({
-      member: targetMember,
-      path: selectedFile.path,
-      line: lineNo,
-      side,
+      member: targetMember, path: selectedFile.path, oldPath, line: lineNo, side,
     });
     if (!snippet) return;
-    onInsertLineComment?.(snippet, {
+    const inserted = onInsertLineComment?.(snippet, {
       path: selectedFile.path,
-      oldPath: selectedFile.oldPath || null,
+      oldPath: oldPath || null,
       line: lineNo,
       side,
       member: targetMember,
       root: activeRoot,
       roomId: currentRoomId,
     });
+    if (inserted === false) return;
     showNotice(pick(`已插入行评论引用：${snippet.trim()}（请确认后手动发送）`, `Inserted line comment: ${snippet.trim()} (not sent automatically)`));
   }
 
@@ -842,7 +847,8 @@ export function createTalkDiffDrawer({
       lnBtn.dataset.side = side;
       lnBtn.dataset.line = String(lineNo);
       lnBtn.textContent = String(lineNo);
-      syncElTip(lnBtn, pick(`点击插入 ${filePath}:L${lineNo} 行评论（不自动发送）`, `Click to insert ${filePath}:L${lineNo} comment (does not send)`));
+      const linePath = side === "left" ? "HEAD:" + (oldPath || filePath) : filePath;
+      syncElTip(lnBtn, pick(`点击插入 ${linePath}:L${lineNo} 行评论（不自动发送）`, `Click to insert ${linePath}:L${lineNo} comment (does not send)`));
       lnBtn.onclick = (ev) => {
         ev.stopPropagation();
         handleLineNumberClick(side, lineNo);
@@ -1354,7 +1360,8 @@ export function createTalkDiffDrawer({
   nextBtn.onclick = () => navigateChange(1);
 
   const onKeyDown = (e) => {
-    if (destroyed || !isOpen) return;
+    if (destroyed || !isOpen || e.defaultPrevented || !drawer.getClientRects().length ||
+        drawer.closest("[hidden], [inert]") || doc.querySelector("dialog[open]")) return;
     if (e.key === "Escape") {
       if (moreDet.open) {
         e.preventDefault();

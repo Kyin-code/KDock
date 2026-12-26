@@ -1367,18 +1367,18 @@ export function createSkillsMcpStudio({
     mp.probeState.set(id, probe);
     renderMcpStudio();
     try {
-      const summary = await invoke("mcp_test", { id });
-      if (!current()) return;
+      // tools/list already opens and initializes the connection.
       const tools = await invoke("mcp_tools", { id });
       if (!current()) return;
       if (!Array.isArray(tools)) throw new Error("tools/list · " + pick("工具列表格式无效", "Invalid tool list"));
+      const summary = pick(`连接成功 · ${tools.length} 个工具`, `Connected · ${tools.length} tools`);
       mp.probeState.set(id, {
         config, status: "ok",
-        summary: display(summary || pick("连接成功", "Connected")),
+        summary,
         tools: tools.map(t => ({ name: display(t.name), description: display(t.description) })),
         expanded: true,
       });
-      toast(display(summary || pick(`MCP ${id} 连接成功`, `MCP ${id} connected`)));
+      toast(summary);
     } catch (e) {
       if (!current()) return;
       const msg = display(e);

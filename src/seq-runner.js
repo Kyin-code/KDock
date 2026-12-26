@@ -205,6 +205,29 @@ export function createSeqWaiter({ isStopped }) {
 }
 
 // 入口校验也供画布使用，以便在切换为“运行中”之前选中问题节点。
+// Reject the entire import before the caller replaces its canvas or selection.
+export function validateSeqGraph(graph, kinds, hasOutput) {
+  if (!Array.isArray(graph?.nodes) || !graph.nodes.length ||
+      (graph.edges !== undefined && !Array.isArray(graph.edges))) throw new Error("无效编排：请检查节点和连线数组");
+  const nodes = new Map();
+  let starts = 0;
+  for (const n of graph.nodes) {
+    if (!n || typeof n.id !== "string" || !n.id.trim() || nodes.has(n.id) ||
+        typeof n.type !== "string" || !Object.hasOwn(kinds, n.type) ||
+        [n.x, n.y].some(v => v !== undefined && !Number.isFinite(v))) {
+      throw new Error("无效编排：请检查节点类型、编号和位置");
+    }
+    if (n.type === "start") starts++;
+    nodes.set(n.id, n);
+  }
+  if (starts !== 1) throw new Error("无效编排：需要一个开始节点");
+  for (const e of graph.edges ?? []) {
+    if (!e || !nodes.has(e.from) || !nodes.has(e.to) || !hasOutput(nodes.get(e.from), e.port))
+      throw new Error("无效编排：连线的节点或输出端口不存在");
+  }
+  return { nodes: graph.nodes, edges: graph.edges ?? [] };
+}
+
 export function seqStartIssue(graph, english = false) {
   const start = graph.nodes.find((n) => n.type === "start");
   if (!start) {
@@ -238,7 +261,7 @@ export async function confirmSeqClear(graph, confirm, english = false) {
 
 export async function runSeqGraph(ctx) {
   const {
-    graph,
+    graph: inputGraph,
     maxSteps = DEFAULT_SEQ_STEPS,
     kinds,
     rx,
@@ -255,6 +278,7 @@ export async function runSeqGraph(ctx) {
     getMainSlots = null,
     now = () => (typeof performance !== "undefined" ? performance.now() : Date.now()),
   } = ctx;
+  const graph = structuredClone(inputGraph);
   const english = ctx.english ?? (en("运行中") !== "运行中");
   const tr = (zh, translation) => english ? translation : zh;
   const duration = (ms, zh = "耗时", translation = "elapsed") =>
@@ -350,29 +374,28 @@ export async function runSeqGraph(ctx) {
 
   async function resolveConn(n) {
     if (n.conn === "serial") {
-      const skey = "serial:" + String(n.comPort || "");
-      if (runConns[skey]) return runConns[skey];
+      const endpoint = {
+        mode: "serial",
+        port: n.comPort,
+        config: { baud: Number(n.comBaud) || 115200, data_bits: "eight", stop_bits: "one", parity: "none", flow_control: "none" },
+      };
+      const skey = JSON.stringify(endpoint);
+      if (Object.hasOwn(runConns, skey)) return runConns[skey];
       setState(en("连接中…"));
       const c0 = now();
-      const r = await invoke("extra_open", {
-        endpoint: {
-          mode: "serial",
-          port: n.comPort,
-          config: { baud: Number(n.comBaud) || 115200, data_bits: "eight", stop_bits: "one", parity: "none", flow_control: "none" },
-        },
-      });
+      const r = await invoke("extra_open", { endpoint });
       runConns[skey] = r.id;
       log(tr("临时串口已打开 #", "Opened temporary serial port #") + r.id + " " + r.label + duration(now() - c0));
       return r.id;
     }
     if (n.conn === "tcp" || n.conn === "udp") {
-      const key = n.conn + ":" + String(n.localAddr || "") + ":" + String(n.host || "") + ":" + String(n.port || 0);
-      if (runConns[key]) return runConns[key];
-      setState(en("连接中…"));
-      const c0 = now();
       const ep = n.conn === "udp"
         ? { mode: "udp", local_addr: n.localAddr || null, local_port: Number(n.localPort) || 0, remote_host: n.host, remote_port: Number(n.port) }
         : { mode: "tcp_client", local_addr: n.localAddr || null, host: n.host, port: Number(n.port) };
+      const key = JSON.stringify(ep);
+      if (Object.hasOwn(runConns, key)) return runConns[key];
+      setState(en("连接中…"));
+      const c0 = now();
       const r = await invoke("extra_open", { endpoint: ep });
       runConns[key] = r.id;
       log(tr("临时 ", "Temporary ") + n.conn.toUpperCase() + tr(" 已连接 #", " connected #") + r.id + " " + r.label + duration(now() - c0));
@@ -661,9 +684,13 @@ export async function runSeqGraph(ctx) {
     log(tr("运行出错：", "Run failed: ") + err, "err");
   } finally {
     mark(null);
-    for (const k of Object.keys(runConns)) {
-      invoke("extra_close", { id: runConns[k] }).catch(() => {});
-      log(tr("临时连接已断开 ", "Closed temporary connection ") + k);
+    for (const id of Object.values(runConns)) {
+      try {
+        await invoke("extra_close", { id });
+        log(tr("临时连接已断开 #", "Closed temporary connection #") + id);
+      } catch (error) {
+        log(tr("关闭临时连接失败 #", "Failed to close temporary connection #") + id + ": " + error, "err");
+      }
     }
   }
   return { result, steps, totalMs: now() - runT0 };

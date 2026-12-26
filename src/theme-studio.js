@@ -502,6 +502,7 @@ export function createThemeStudio({
   let bgSlotUrls = ["", ""];
   let bgRotateTimer = null;
   let bgLoadSeq = 0;
+  let bgPickSeq = 0;
   let bgErrorText = "";
 
   function clearBgSlots() {
@@ -604,8 +605,7 @@ export function createThemeStudio({
     }
   }
 
-  async function scanBgFolder(folder, quiet = false) {
-    const seq = bgLoadSeq;
+  async function scanBgFolder(folder, quiet = false, seq = ++bgLoadSeq) {
     const dir = String(folder || "").trim();
     if (!dir) {
       bgFolderImages = [];
@@ -673,7 +673,9 @@ export function createThemeStudio({
   async function syncBackground(onStartup = false) {
     // Invalidate pending file reads and directory scans when switching sources.
     const seq = ++bgLoadSeq;
+    bgPickSeq++;
     const { bg } = runtime();
+    bgFolderImages = [];
     bgErrorText = "";
     restartBgTimer();
     if (!bg.enabled) {
@@ -689,7 +691,7 @@ export function createThemeStudio({
         updateBgStatusUi();
         return;
       }
-      await scanBgFolder(bg.folder, true);
+      await scanBgFolder(bg.folder, true, seq);
       if (seq !== bgLoadSeq) return;
       if (!bgFolderImages.length) {
         clearBgSlots();
@@ -1112,6 +1114,7 @@ export function createThemeStudio({
       r.onchange = () => updateStudio({ bg: { source: r.value } }, { skipBgReload: false });
     });
     $("ts-bg-pick-file").onclick = async () => {
+      const request = ++bgPickSeq;
       try {
         const picked = await dlgOpen({
           title: pick("选择背景图片", "Choose background image"),
@@ -1119,7 +1122,7 @@ export function createThemeStudio({
           directory: false,
           filters: [{ name: pick("图片文件", "Images"), extensions: ["png", "jpg", "jpeg", "webp", "gif", "bmp", "avif", "svg"] }],
         });
-        if (!picked) return;
+        if (!picked || request !== bgPickSeq) return;
         const path = typeof picked === "string" ? picked : picked.path;
         if (!path) return;
         const cur = getState();
@@ -1127,18 +1130,19 @@ export function createThemeStudio({
         if (cur.glass < 45) patch.glass = 56;
         updateStudio(patch, { skipBgReload: false });
       } catch (e) {
-        toast(String(e), true);
+        if (request === bgPickSeq) toast(String(e), true);
       }
     };
     $("ts-bg-clear-file").onclick = () => updateStudio({ bg: { enabled: false, file: "", lastImage: "" } }, { skipBgReload: false });
     $("ts-bg-pick-folder").onclick = async () => {
+      const request = ++bgPickSeq;
       try {
         const picked = await dlgOpen({
           title: pick("选择壁纸目录", "Choose wallpaper folder"),
           multiple: false,
           directory: true,
         });
-        if (!picked) return;
+        if (!picked || request !== bgPickSeq) return;
         const dir = typeof picked === "string" ? picked : picked.path;
         if (!dir) return;
         const cur = getState();
@@ -1146,7 +1150,7 @@ export function createThemeStudio({
         if (cur.glass < 45) patch.glass = 56;
         updateStudio(patch, { skipBgReload: false });
       } catch (e) {
-        toast(String(e), true);
+        if (request === bgPickSeq) toast(String(e), true);
       }
     };
     $("ts-bg-rescan").onclick = async () => {
@@ -1392,6 +1396,7 @@ export function createThemeStudio({
     stepBg,
     destroy() {
       bgLoadSeq++;
+      bgPickSeq++;
       stopCanvasFx();
       if (bgRotateTimer) clearInterval(bgRotateTimer);
       if (circadianTimer) clearInterval(circadianTimer);

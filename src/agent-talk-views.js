@@ -1,13 +1,22 @@
 import { showNativeDialog } from "./dialog-focus.js";
 
 // The host's reading view never changes server-side membership or model routing.
-export function mountTalkViews({$, t, node, draft, confirm, act, getState, resources, notify, onDraftChange}) {
+export function mountTalkViews({$, t, node, draft, confirm, act, getState, resources, notify, onDraftChange, readThrough = 0}) {
   let groupId=draft?.groupId||0, focus=draft?.focus||0, editId=0;
   let peopleKey, groupsKey;
   const drafts=new Map(draft?.groupDrafts);
   const seen=new Map(draft?.groupSeen);
   const active=()=>getState()?.groups?.find(g=>g.id===groupId);
   let priorMembers=draft?.composeMembers, groupUnread=false;
+  const latest=new Map();
+  function readCurrent(){
+    const id=latest.get(groupId)||0;
+    if(id>(seen.get(groupId)??readThrough)){
+      seen.set(groupId,id);
+      update();
+    }
+    return !groupUnread;
+  }
   function audience(){
     return (getState()?.members||[]).filter(inScope).map(m=>[m.id,m.name]);
   }
@@ -138,11 +147,12 @@ export function mountTalkViews({$, t, node, draft, confirm, act, getState, resou
     const all=state.groups||[];
     const group=active();
     if(!priorMembers||(!$("message").value&&!resources.take()))priorMembers=audience();
-    const latest=new Map();
-    for(const m of state.messages)latest.set(m.groupId||0,m.id);
-    for(const id of [0,...all.map(g=>g.id)])if(!seen.has(id)||id===groupId)seen.set(id,latest.get(id)||0);
-    const unread=id=>(latest.get(id)||0)>(seen.get(id)||0)?" •":"";
-    groupUnread=all.some(g=>!!unread(g.id));
+    for(const m of state.messages){
+      const id=m.groupId||0;
+      latest.set(id,Math.max(latest.get(id)||0,m.id));
+    }
+    const unread=id=>(latest.get(id)||0)>(seen.get(id)??readThrough)?" •":"";
+    groupUnread=!!unread(0)||all.some(g=>!!unread(g.id));
     const key=JSON.stringify([all,unread(0),all.map(g=>unread(g.id))]);
     if(key!==groupsKey){
       groupsKey=key;
@@ -200,7 +210,7 @@ export function mountTalkViews({$, t, node, draft, confirm, act, getState, resou
     $("group-edit").disabled=isSending;
     if($("channel").disabled)$("group-new").disabled=true;
   }
-  return {update,filter,decorate,available,inScope,group:active,checkDraft,hasUnreadGroup:()=>groupUnread,
+  return {update,readCurrent,filter,decorate,available,inScope,group:active,checkDraft,hasUnreadGroup:()=>groupUnread,
     openNewGroupWith:(ids)=>edit(null, ids),
     capture:()=>({focus,groupId,composeMembers:priorMembers,groupDrafts:[...drafts],groupSeen:[...seen]})};
 }
