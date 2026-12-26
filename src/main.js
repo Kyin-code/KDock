@@ -1153,9 +1153,10 @@ function applyPorts(ports) {
         if (o.value === prev) n.selected = true;
         sel.appendChild(n);
       }
-      // 主传输页：如果恢复的标签绑定了已拔出的串口，保留「未接入」占位，绝不静默改绑到别的串口。
-      if (id === "ports" && saved && !Array.from(sel.options).some((o) => o.value === saved)) {
-        ensureMissingPortOption(sel, saved);
+      // Keep the original target, even when hot-unplug leaves a different port first.
+      const bound = id === "ports" ? saved : (id === "fl-rom-port" || id === "sq-ports") ? prev || saved : "";
+      if (bound && !Array.from(sel.options).some(o => o.value === bound)) {
+        ensureMissingPortOption(sel, bound);
       } else if (opts.length && !sel.value) {
         const has = (v) => v && Array.from(sel.options).some((o) => o.value === v);
         const pick = has(saved) ? saved : (preferred && has(preferred.port_name) ? preferred.port_name : opts[0].value);
@@ -3763,13 +3764,18 @@ const adbMirrorCtrl = createAdbMirrorCoordinator({
   },
   onMissingSerial: () => { toast(en("先选一台设备")); },
 });
+let adbRefreshSeq = 0;
 async function adbRefreshDevices(silent) {
+  const request = ++adbRefreshSeq;
+  const sel = $("adb-dev");
   try {
     const list = await invoke("adb_devices");
+    if (request !== adbRefreshSeq) return;
+    if (!Array.isArray(list)) throw new Error("Invalid ADB device list");
     adbAvailable = true;
     adbDevs = list;
-    const sel = $("adb-dev");
-    const keep = sel.value;
+    const keep = sel.value || sel.dataset.savedSerial || "";
+    sel.dataset.savedSerial = keep;
     sel.innerHTML = "";
     for (const d of list) {
       const o = document.createElement("option");
@@ -3781,8 +3787,13 @@ async function adbRefreshDevices(silent) {
       sel.innerHTML = '<option value="">' + en("（没有设备：USB 调试开了吗？）") + '</option>';
       adbState("", "err", { devices: [] });
     } else {
-      const back = list.find((x) => x.serial === keep);
-      if (back) sel.value = keep;
+      if (keep && !list.some(d => d.serial === keep)) {
+        const missing = document.createElement("option");
+        missing.value = "";
+        missing.textContent = keep + " · " + en("未接入");
+        sel.insertBefore(missing, sel.firstChild);
+        sel.value = "";
+      } else if (keep) sel.value = keep;
       const ok = list.filter((x) => x.state === "device").length;
       adbState("", ok ? "ok" : "err", { devices: list });
     }
@@ -3792,6 +3803,8 @@ async function adbRefreshDevices(silent) {
     renderAdbWireless(adbMdnsLast);
     if (!silent) toast(`ADB: ${list.length}`, false);
   } catch (e) {
+    if (request !== adbRefreshSeq) return;
+    if (sel.value) sel.dataset.savedSerial = sel.value;
     adbAvailable = false;
     adbDevs = [];
     ensureAdb.invalidate();
@@ -3931,7 +3944,8 @@ function bindAdb() {
       adbControls.render();
       adbWorkbenchApi?.refreshLang();
     });
-    $("adb-dev")?.addEventListener("change", () => {
+    $("adb-dev")?.addEventListener("change", e => {
+      e.currentTarget.dataset.savedSerial = e.currentTarget.value;
       adbMirrorCtrl.onDeviceSelectChange();
       adbWorkbenchApi?.onDeviceChanged();
     });
@@ -5141,16 +5155,30 @@ function ensureSqLimit() {
   return sqLimitPromise;
 }
 let sqLastRunResult = "空闲";
+async function sqImportGraph(input) {
+  const candidate = structuredClone(input);
+  sqRunnerMod ??= await import("./seq-runner.js");
+  const graph = sqRunnerMod.validateSeqGraph(candidate, SQ_KINDS, sqHasOut);
+  if (sqRunning) throw new Error(en("运行中"));
+  sqGraph = graph;
+  sqSel = null;
+  sqSyncSeq();
+  return sqMigrateLegacyConns();
+}
+
 async function sqRunGraph(opts = {}) {
   const signal = opts?.signal;
   if (sqRunning || signal?.aborted) return;
-  let runner, lim;
+  let runner, lim, graph;
+  const temporary = opts.graph !== undefined;
   try {
+    graph = structuredClone(temporary ? opts.graph : sqGraph);
     [runner, lim] = await Promise.all([
       sqRunnerMod ? Promise.resolve(sqRunnerMod) : import("./seq-runner.js"),
       ensureSqLimit(),
       ensureSqDock(),
     ]);
+    if (temporary) graph = runner.validateSeqGraph(graph, SQ_KINDS, sqHasOut);
   } catch (e) {
     sqLastRunResult = String(e?.message || e);
     sqLog(sqLastRunResult, "err");
@@ -5158,10 +5186,10 @@ async function sqRunGraph(opts = {}) {
   }
   sqRunnerMod = runner;
   if (sqRunning || signal?.aborted) return;
-  const issue = sqRunnerMod.seqStartIssue(sqGraph, LANG === "en");
+  const issue = sqRunnerMod.seqStartIssue(graph, LANG === "en");
   if (issue) {
     sqLastRunResult = issue.message;
-    if (issue.nodeId != null) {
+    if (!temporary && issue.nodeId != null) {
       sqSel = { kind: "node", id: issue.nodeId };
       sqRender();
     }
@@ -5198,7 +5226,7 @@ async function sqRunGraph(opts = {}) {
     });
     stateCtrl.set(en("运行中"), true);
     const out = await sqRunnerMod.runSeqGraph({
-      graph: sqGraph,
+      graph,
       maxSteps,
       kinds: SQ_KINDS,
       rx: sqRx,
@@ -5207,7 +5235,7 @@ async function sqRunGraph(opts = {}) {
       connText: sqConnText,
       expectLabel: sqExpectLabel,
       mark(id, steps) {
-        sqMark(id);
+        if (!temporary) sqMark(id);
         if (steps != null) sqLimit.progress(steps);
       },
       log: sqLog,
@@ -5298,7 +5326,15 @@ function bindSeq() {
   document.querySelectorAll("[data-add]").forEach((b) => {
     b.onclick = () => { closeSeqPop(b); const s2 = sqFreeSpot(); sqAddNode(b.dataset.add, s2.x, s2.y); };
   });
-  $("sq-example").onclick = (e) => { closeSeqPop(e.currentTarget); sqLoadExample(); };
+  $("sq-example").onclick = async (e) => {
+    closeSeqPop(e.currentTarget);
+    if (sqRunning) return;
+    const current = JSON.stringify(sqGraph);
+    if ((sqGraph.edges.length || sqGraph.nodes.some(n => n.type !== "start")) &&
+        !await agConfirm(LANG === "en" ? "Replace the current canvas with the example?" : "载入示例会覆盖当前画布，确定继续吗？",
+          LANG === "en" ? "Load example" : "载入示例", true, LANG === "en" ? "Replace" : "覆盖")) return;
+    if (!sqRunning && current === JSON.stringify(sqGraph)) sqLoadExample();
+  };
   $("sq-fit").onclick = (e) => { closeSeqPop(e.currentTarget); sqFit(); };
   $("sq-tidy").onclick = (e) => { closeSeqPop(e.currentTarget); sqAutoLayout(); };
   $("sq-run").onclick = () => { void sqRunGraph(); };
@@ -5332,13 +5368,8 @@ function bindSeq() {
       if (!p) return;
       const path0 = typeof p === "string" ? p : p.path;
       const txt = new TextDecoder().decode(await readFile(path0));
-      const v = JSON.parse(txt);
-      if (!Array.isArray(v.nodes)) throw new Error("不是编排文件");
-      sqGraph = { nodes: v.nodes, edges: v.edges || [] };
-      sqSanitize();
-      const mig = sqMigrateLegacyConns();
-      sqSel = null; sqSyncSeq();
-      sqEnsureStart(); sqSave(); sqRender(); sqFit();
+      const mig = await sqImportGraph(JSON.parse(txt));
+      sqSave(); sqRender(); sqFit();
       if (mig.needsAttention > 0) {
         toast(`已导入，但有 ${mig.needsAttention} 个旧版未编号步骤需先指定主连接序号`, true, true);
       } else {
@@ -6202,6 +6233,7 @@ async function envInstall(id, opts) {
       const msg = en("驱动安装已完成，但 Windows 需要完整重启后才能加载。") + "\n" +
         en("请使用开始菜单的「重启」；不要关机后再开机，因为快速启动可能不会重新加载驱动。");
       envLog(msg, taskId);
+      taskOk = true; // Completed installation, pending confirmation is not a failed download.
       wb?.finishTask(taskId, { ok: false, status: "pending" });
       toast(en("驱动已安装，请完整重启 Windows"));
       agDialog({ title: en("需要重启"), text: msg, okText: en("知道了") });
@@ -6215,6 +6247,7 @@ async function envInstall(id, opts) {
           ? en("WCH 官方驱动已注册，但当前没有检测到调试器。请接上或重新插拔 WCH-Link，再点「刷新同步」。")
           : en("WCH-Link 调试驱动尚未就绪。请检查 UAC 是否允许安装，完成后重新扫描；不需要为此重启 Windows。"));
       envLog(msg, taskId);
+      taskOk = true; // Completed installation, pending confirmation is not a failed download.
       wb?.finishTask(taskId, { ok: false, status: "pending" });
       toast(en("WCH-Link 状态需要确认"));
       agDialog({ title: en("WCH-Link 驱动"), text: msg, okText: en("知道了") });
@@ -8894,11 +8927,11 @@ function agMd(text) {
   let src = String(text == null ? "" : text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   // #39: Support 4-backtick outer visualize fences & trailing language labels (e.g. ```visualize json)
   // while leaving ordinary ```json code blocks completely untouched.
-  src = src.replace(/````(?:visualize|kdock-viz)(?:[ \t:][^\n]*)?[ \t]*\n([\s\S]*?)````/gi, (_m, config) => {
+  src = src.replace(/^[ \t]*````(?:visualize|kdock-viz)(?:[ \t:][^\n]*)?[ \t]*\n([\s\S]*?)^[ \t]*````[ \t]*$/gim, (_m, config) => {
     const index = visuals.push(config.trim()) - 1;
     return `\u0000V${index}\u0000`;
   });
-  src = src.replace(/```(?:visualize|kdock-viz)(?:[ \t:][^\n]*)?[ \t]*\n([\s\S]*?)```/gi, (_m, config) => {
+  src = src.replace(/^[ \t]*```(?:visualize|kdock-viz)(?:[ \t:][^\n]*)?[ \t]*\n([\s\S]*?)^[ \t]*```[ \t]*$/gim, (_m, config) => {
     const index = visuals.push(config.trim()) - 1;
     return `\u0000V${index}\u0000`;
   });
@@ -10665,7 +10698,13 @@ function agDur(ms) {
 }
 
 async function agScheduleNote(note) {
-  const rows = await invoke("agent_schedule_list").catch(() => []);
+  let rows;
+  try {
+    rows = await invoke("agent_schedule_list");
+    if (!Array.isArray(rows)) throw new Error(LANG === "en" ? "Invalid response" : "无效响应");
+  } catch (error) {
+    return note((LANG === "en" ? "Could not load scheduled tasks: " : "读取定时任务失败：") + String(error));
+  }
   if (!rows.length) return note("（没有定时任务）");
   note(`定时任务（${rows.length}）：\n` + rows.map((r) => {
     const when = new Date(r.next_at_ms).toLocaleString();
@@ -10682,9 +10721,9 @@ async function agStopCurrent() {
   agStoppingSessions.add(sid);
   agPaintSessionStatus();
   agPaintRunUi();
-  agMarkPendingApprovalsStopped(sid);
   try {
     await invoke("agent_stop", { session: sid });
+    agMarkPendingApprovalsStopped(sid);
     // agent_stop 同步置停止标志；这里再对一次后端事实。若进程树还在回收，
     // stopping 集合会继续压住"思考中"和输入框，直到 done / idle 确认。
     await agSyncRunning();
@@ -10898,35 +10937,52 @@ async function agPendingSendNow() {
   // Freeze the target session's provider before awaiting stop so switching sessions mid-stop
   // never borrows another session's provider or global default.
   const sendProviderId = agSessionProviderId(sid);
-  const rows = (agPending.get(sid) || []).slice();
-  const text = pendingBatchText(rows);
-  if (!text) return;
+  // agent://user removes consumed rows in place while agent_stop is pending.
+  // Keep the live list across done (which removes its map entry).
+  let rows = agPending.get(sid) || [];
+  if (!pendingBatchText(rows)) return;
 
   agPendingSending.add(sid);
   agRenderPending();
-  let optimistic = false;
+  let optimistic = null;
+  const undoOptimistic = () => {
+    if (!optimistic || agMeta?.id !== sid) return;
+    const index = agEvents.indexOf(optimistic);
+    if (index >= 0) { agEvents.splice(index, 1); agRender(); }
+  };
   try {
     if (agRunSessions.has(sid)) {
       const stopped = agWaitForDone(sid);
+      stopped.catch(() => {}); // stop IPC may finish after the wait timeout
       try {
-        await invoke("agent_stop", { session: sid });
+        const r = await invoke("agent_stop", { session: sid, discardPending: true });
+        if (Array.isArray(r?.pending)) {
+          const previous = rows;
+          rows = r.pending;
+          if (agPending.get(sid) === previous) agPending.delete(sid);
+        }
+        agMarkPendingApprovalsStopped(sid);
+        if (!rows.length) {
+          agCancelDoneWait(sid);
+          return;
+        }
       } catch (e) {
         agCancelDoneWait(sid);
-        stopped.catch(() => {});
         throw e;
       }
       await stopped;
     }
 
-    agPending.delete(sid);
-    const sameView = !!(agMeta && agMeta.id === sid);
-    if (sameView) {
+    const text = pendingBatchText(rows);
+    if (!text) return;
+    if (agPending.get(sid) === rows) agPending.delete(sid);
+    if (agMeta?.id === sid) {
       const userEvent = { type: "user", text, ts: Date.now() };
       agEvents.push(userEvent);
       agAppendEvent(userEvent);
       agUpdateHeader();
       agRenderPending();
-      optimistic = true;
+      optimistic = userEvent;
     }
     const r = await invoke("agent_send", {
       sessionId: sid,
@@ -10934,34 +10990,23 @@ async function agPendingSendNow() {
       providerId: sendProviderId,
     });
     if (r && r.queued) {
-      if (sameView && optimistic) {
-        const i = agEvents.length - 1;
-        if (i >= 0 && agEvents[i].type === "user" && agEvents[i].text === text) {
-          agEvents.splice(i, 1);
-        }
-        agRender();
-      }
-      agPending.set(sid, rows);
-      agRenderPending();
+      undoOptimistic();
+      agPendingEnsure(sid, text);
+      if (agMeta?.id === sid) agRenderPending();
       return;
     }
     if (!agRunSessions.has(sid)) agStatus.start(sid);
     agRunSessions.add(sid);
     agPaintSessionStatus();
-    if (sameView) {
+    if (agMeta?.id === sid) {
       agRunning = true;
       agPaintRunUi();
     }
   } catch (e) {
-    if (optimistic && agMeta && agMeta.id === sid) {
-      const i = agEvents.length - 1;
-      if (i >= 0 && agEvents[i].type === "user" && agEvents[i].text === text) {
-        agEvents.splice(i, 1);
-      }
-      agRender();
-    }
-    agPending.set(sid, rows);
-    agRenderPending();
+    undoOptimistic();
+    const current = agPending.get(sid);
+    if (current !== rows && rows.length) agPending.set(sid, [...rows, ...(current || [])]);
+    if (agMeta?.id === sid) agRenderPending();
     toast(String(e && e.message ? e.message : e));
   } finally {
     agPendingSending.delete(sid);
@@ -12183,14 +12228,9 @@ const AG_HOST = {
     });
   },
   async flow_set(a) {
-    const g = a && a.graph;
-    if (!g || !Array.isArray(g.nodes)) return "graph.nodes 必须是数组";
-    const before = sqGraph;
-    sqGraph = { nodes: g.nodes, edges: Array.isArray(g.edges) ? g.edges : [] };
-    sqSanitize();                                  // 已有体检：丢掉不认识的类型、重复 id、悬空连线
-    if (!sqGraph.nodes.length) { sqGraph = before; return "导入失败：没有一个节点是认识的类型（可以先 flow_get 看 kinds）"; }
-    const mig = sqMigrateLegacyConns();
-    sqSyncSeq();
+    let mig;
+    try { mig = await sqImportGraph(a?.graph); }
+    catch (e) { return "导入失败：" + (e.message || e); }
     showPane("seq");
     sqSave(); sqRender(); sqFit();
     return `已导入画布：${sqGraph.nodes.length} 个节点 / ${sqGraph.edges.length} 条连线`
@@ -12260,46 +12300,27 @@ const AG_HOST = {
     const signal = ctx?.signal;
     const busy = "编排已经在运行中；如需中止请先调用 flow_stop";
     const checkAbort = () => { if (signal?.aborted) throw new DOMException("Flow cancelled", "AbortError"); };
-    const syncGraph = () => { sqSanitize(); sqSyncSeq(); sqRender(); };
     checkAbort();
     if (sqRunning) return busy;
-    const lim = await ensureSqLimit();
-    checkAbort();
-    if (sqRunning) return busy;
-    if (!lim.validate()) return en("最大步数必须是有效的正整数");
-    let started = false;
-    const runOpts = {
-      signal,
-      onStart: () => { started = true; ctx?.markFlowOwned?.(true); },
-      onFinish: () => { ctx?.markFlowOwned?.(false); },
-    };
-    const runTask = async () => {
+    let started = false, resolveStart;
+    const ready = new Promise(resolve => { resolveStart = resolve; });
+    const task = sqRunGraph({
+      signal, graph: a?.graph,
+      onStart() {
+        started = true;
+        ctx?.markFlowOwned?.(true);
+        resolveStart();
+      },
+      onFinish() { ctx?.markFlowOwned?.(false); },
+    });
+    // A background call may return only after validation and actual startup.
+    if (a?.wait === false) await Promise.race([ready, task]);
+    else await task;
+    if (!started) {
       checkAbort();
-      if (a?.graph) {
-        const backup = JSON.stringify(sqGraph);
-        try {
-          sqGraph = a.graph;
-          syncGraph();
-          await sqRunGraph(runOpts);
-        } finally {
-          sqGraph = JSON.parse(backup);
-          syncGraph();
-        }
-      } else {
-        await sqRunGraph(runOpts);
-      }
-    };
-    if (a?.wait === false) {
-      checkAbort();
-      void runTask().catch((e) => {
-        sqLastRunResult = String(e?.message || e);
-        sqLog(sqLastRunResult, "err");
-        toast(sqLastRunResult, true);
-      });
-      return "已启动后台编排（可用 flow_status 查看进度，或 flow_stop 停止）";
+      return sqRunning ? busy : "编排未启动：" + sqLastRunResult;
     }
-    await runTask();
-    if (!started) checkAbort();
+    if (a?.wait === false) return "已启动后台编排（可用 flow_status 查看进度，或 flow_stop 停止）";
     const tail = ($("sq-log")?.textContent || "").split("\n").filter((l) => l.trim()).slice(-14).join("\n");
     return `编排跑完（结果 ${sqLastRunResult}）\n--- 日志尾巴 ---\n${tail}`;
   },
@@ -12689,9 +12710,12 @@ import("./transport-i18n.js").then(({ translateTransportText }) => {
   if (LANG === "en") redrawRx(true);
 }).catch(() => {});
 // 分文件写的小模块（批量文本/计算器）也要能翻译 + 切语言时重画
-const langHooks = [];
+const langHooks = new Set();
 window.kdockT = en;
-window.kdockOnLang = (fn) => { if (typeof fn === "function") langHooks.push(fn); };
+window.kdockOnLang = (fn) => {
+  if (typeof fn === "function") langHooks.add(fn);
+  return () => langHooks.delete(fn);
+};
 // 供独立模块（运行结构 / 逻辑分析等）把参数化日志一并翻译：
 // 只翻译整条匹配，避免把路径或用户文本误替换。
 window.kdockTranslateText = (text) => {
@@ -13428,6 +13452,13 @@ async function main() {
     sqPushRx(p.id, p.text, p.hex);
   });
   window.__sqRx = sqRx;      // 便于自测/排障看中控收包
+  await listen("seq://error", (ev) => {
+    const p = ev.payload;
+    const detail = p?.error ?? p?.message ?? p?.text ?? (typeof p === "object" ? JSON.stringify(p) : p);
+    const message = (p?.id != null ? "#" + p.id + " " : "") + String(detail ?? en("出错"));
+    sqLog(message, "err");
+    void notify({ level: "error", title: en("中控编排"), message });
+  });
   await listen("seq://closed", (ev) => {
     const msg = `#${ev.payload} ${en("已断开")}`;
     sqLog(msg);

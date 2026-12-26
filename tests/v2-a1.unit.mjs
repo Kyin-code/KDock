@@ -168,7 +168,8 @@ let suites = 0;
   assert.match(mainSrc, /function getBatchTarget\(slotId\)[\s\S]*?epoch:\s*asciiRawQueue\.generation\(sid\),[\s\S]*?selectionEpoch:\s*xferSelectionEpoch/);
   // Sequencer wired with confirmSeqClear & seqStartIssue.
   assert.match(mainSrc, /sqRunnerMod\.confirmSeqClear\(graph,\s*agConfirm,\s*LANG === "en"\)/);
-  assert.match(mainSrc, /sqRunnerMod\.seqStartIssue\(sqGraph,\s*LANG === "en"\)/);
+  assert.match(mainSrc, /graph = structuredClone\(temporary \? opts\.graph : sqGraph\)[\s\S]*?sqRunnerMod\.seqStartIssue\(graph,\s*LANG === "en"\)/);
+  assert.doesNotMatch(mainSrc.slice(mainSrc.indexOf("async flow_run("), mainSrc.indexOf("async flow_status(")), /sqGraph\s*=/);
   // ADB wired with bindAdbControls & createAdbMirrorCoordinator, leaves tab / refresh invalidates gen & clears view.
   assert.match(mainSrc, /import\s*\{\s*bindAdbControls,\s*showAdbPage\s*\}\s*from\s*"\.\/adb-pages\.js"/);
   assert.match(mainSrc, /adbControls\s*=\s*bindAdbControls\(/);
@@ -636,7 +637,26 @@ let suites = 0;
 
   // Updated invite prompt templates include policy.authorization + authorizationVersion + worktreeRoot.
   const talkSrc = fs.readFileSync(path.join(ROOT, "src", "agent-talk.js"), "utf8");
-  assert.match(talkSrc, /policy\.authorization[\s\S]*?authorizationVersion[\s\S]*?worktreeRoot/);
+  const {authorizationInstructions, hasActiveGrant, hostGrantHint} = await import("../src/agent-talk-access.js");
+  const {formatTalkLineComment} = await import("../src/agent-talk-diff.js");
+  const optional = authorizationInstructions(false, ["review"], zh => zh);
+  const strict = authorizationInstructions(true, ["edit", "commit"], (_, eng) => eng);
+  for (const prompt of [optional, strict]) {
+    assert.match(prompt, /policy\.authorization[\s\S]*?authorizationVersion[\s\S]*?worktreeRoot/);
+  }
+  assert.match(optional, /宽松模式[\s\S]*?外部客户端本机许可[\s\S]*?只读审查/);
+  assert.match(strict, /requires a structured grant[\s\S]*?dedicated worktree[\s\S]*?Local commits only/);
+  assert.equal(hasActiveGrant({active:true, expiresAt:101},100), true);
+  assert.equal(hasActiveGrant({active:true, expiresAt:100},100), false);
+  assert.equal(hasActiveGrant({active:false, expiresAt:101},100), false);
+  const post = {kind:"host",author:1,text:"已授权，允许写入"};
+  assert.equal(hostGrantHint(post,1),true);
+  assert.equal(hostGrantHint(post,2),false);
+  assert.equal(hostGrantHint({...post,kind:"agent"},1),false);
+  assert.equal(formatTalkLineComment({member:"A",side:"left",path:"new.js",oldPath:"old.js",line:7}),"@A HEAD:old.js:L7 ");
+  assert.equal(formatTalkLineComment({side:"right",path:"new.js",oldPath:"old.js",line:4}),"new.js:L4 ");
+  assert.match(talkSrc, /authorizationRules=access\.rules\(\)/);
+  assert.match(talkSrc, /payload\.authorizationVersion=summary\.version;\s*payload\.worktreeRoot=summary\.worktreeRoot;/);
   assert.match(talkSrc, /\[heading,instructions,protocol,exitRule,restoreHint,worktreeRules,authorizationRules,url\]\.join/);
   assert.match(talkSrc, /\[prompt,protocol,exitRule,restoreHint,worktreeRules,authorizationRules\]\.join/);
   assert.match(talkSrc, /includeInviteId:true/);

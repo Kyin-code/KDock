@@ -11,6 +11,7 @@ import {
   migrateSeqGraphConns,
   normalizeLegacyStepConn,
   runSeqGraph,
+  validateSeqGraph,
   sqMatch,
 } from "../src/seq-runner.js";
 
@@ -612,4 +613,50 @@ assert.equal(sqMatch({ waitMode: "mask", expect: "A0 01", maskMask: "FF 0F" }, "
   }
 }
 
-console.log(JSON.stringify({ ok: true, tests: 13 }));
+// Validation never repairs a malformed graph by silently dropping the bad parts.
+{
+  const graph = { nodes: [{ id: "s", type: "start" }, { id: "t", type: "step" }],
+    edges: [{ from: "s", port: "out", to: "t" }] };
+  const validate = g => validateSeqGraph(g, KINDS, (_, port) => port === "out");
+  assert.deepEqual(validate(graph), graph);
+  for (const bad of [null, {}, { ...graph, edges: {} }, { ...graph, edges: [null] },
+    { ...graph, nodes: [...graph.nodes, graph.nodes[1]] },
+    { ...graph, nodes: [...graph.nodes, { id: "x", type: "constructor" }] },
+    { ...graph, edges: [{ ...graph.edges[0], to: "missing" }] },
+    { ...graph, edges: [{ ...graph.edges[0], port: "bad" }] }]) {
+    assert.throws(() => validate(bad), /无效编排/);
+  }
+}
+
+// The transport is entirely simulated. A later node edit cannot change the running copy.
+{
+  const steps = [
+    { conn: "serial", comPort: "mock", comBaud: 9600 },
+    { conn: "serial", comPort: "mock", comBaud: 115200 },
+    { conn: "udp", host: "example.invalid", port: 100, localPort: 1 },
+    { conn: "udp", host: "example.invalid", port: 100, localPort: 2 },
+    { conn: "udp", host: "example.invalid", port: 100, localPort: 2 },
+  ].map((t, i) => ({ ...t, id: String(i), type: "step", payload: "sample" }));
+  const graph = { nodes: [{ id: "s", type: "start" }, ...steps],
+    edges: steps.map((t, i) => ({ from: i ? String(i - 1) : "s", port: i ? "ok" : "out", to: t.id })) };
+  const opened = [], closed = [], writes = [];
+  await runSeqGraph({
+    graph, kinds: KINDS, rx: [], lineEnding: () => "none", connText: n => n.conn,
+    log() {}, mark() {}, setState() {}, isStopped: () => false, waiter: createSeqWaiter({ isStopped: () => false }),
+    async invoke(cmd, { endpoint, id }) {
+      if (cmd === "extra_open") {
+        steps[1].comBaud = 9600;
+        return { id: opened.push(endpoint), label: endpoint.mode };
+      }
+      if (cmd === "extra_write") writes.push(id);
+      if (cmd === "extra_close") {
+        await new Promise(resolve => setTimeout(resolve, 1));
+        closed.push(id);
+      }
+    },
+  });
+  assert.deepEqual(opened.map(ep => ep.config?.baud ?? ep.local_port), [9600, 115200, 1, 2]);
+  assert.deepEqual(writes, [1, 2, 3, 4, 4]);
+  assert.deepEqual(closed, [1, 2, 3, 4]);
+}
+console.log(JSON.stringify({ ok: true, tests: 15 }));
