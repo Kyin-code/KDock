@@ -111,6 +111,7 @@ pub struct RunHandle {
     pub pending: Mutex<Vec<String>>,
     // Per-run only. Do not persist binary data or replay it to another provider.
     vision: Vec<String>,
+    manual_compaction: bool,
 }
 
 impl RunHandle {
@@ -119,8 +120,16 @@ impl RunHandle {
             stop: Arc::new(AtomicBool::new(false)),
             pending: Mutex::new(Vec::new()),
             vision: Vec::new(),
+            manual_compaction: false,
         }
     }
+}
+
+enum SlotEnd {
+    Stale,
+    Idle,
+    Stopped(Vec<String>),
+    Continue(Arc<RunHandle>, Vec<String>),
 }
 
 /// Finish a run atomically with respect to `agent_send`: either remove its slot
@@ -131,31 +140,28 @@ fn finish_run_slot(
     st: &AgentState,
     session: &str,
     handle: &Arc<RunHandle>,
-) -> Option<(Arc<RunHandle>, Vec<String>)> {
-    let mut runs = st.runs.lock().ok()?;
+) -> SlotEnd {
+    let mut runs = st.runs.lock().unwrap_or_else(|e| e.into_inner());
     let mine = runs
         .get(session)
         .map(|h| Arc::ptr_eq(h, handle))
         .unwrap_or(false);
     if !mine {
-        return None;
+        return SlotEnd::Stale;
     }
+    // Take the queue under the same lock as both enqueue and Stop.
+    let pending = std::mem::take(&mut *handle.pending.lock().unwrap_or_else(|e| e.into_inner()));
     if handle.stop.load(Ordering::Relaxed) {
         runs.remove(session);
-        return None;
+        return SlotEnd::Stopped(pending);
     }
-    let pending = handle
-        .pending
-        .lock()
-        .map(|mut p| std::mem::take(&mut *p))
-        .unwrap_or_default();
     if pending.is_empty() {
         runs.remove(session);
-        return None;
+        return SlotEnd::Idle;
     }
     let next = Arc::new(RunHandle::new());
     runs.insert(session.to_string(), next.clone());
-    Some((next, pending))
+    SlotEnd::Continue(next, pending)
 }
 
 /// Mark every matching run while holding the same lock used by agent_send and
@@ -518,19 +524,23 @@ fn link_snapshot(app: &AppHandle, session: Option<&str>) -> Value {
 #[tauri::command]
 pub fn agent_provider_save(
     app: AppHandle,
-    mut provider: Provider,
+    provider: Value,
     make_active: bool,
 ) -> Result<Value, String> {
-    provider.normalize_efforts();
-    let id = provider.id.trim().to_string();
+    let mut parsed: Provider = serde_json::from_value(provider.clone())
+        .map_err(|e| format!("模型配置无效：{e}"))?;
+    parsed.id = parsed.id.trim().to_owned();
+    let id = parsed.id.clone();
     if id.is_empty() {
         return Err("profile id 不能为空".into());
     }
-    provider.id = id.clone();
     store::edit_providers(&app, |cfg| {
         match cfg.providers.iter().position(|p| p.id == id) {
-            Some(i) => cfg.providers[i] = provider,
-            None => cfg.providers.push(provider),
+            Some(i) => {
+                parsed.merge_efforts(&cfg.providers[i], &provider);
+                cfg.providers[i] = parsed;
+            }
+            None => cfg.providers.push(parsed),
         }
         if make_active {
             cfg.active_id = Some(id);
@@ -1066,8 +1076,12 @@ pub fn agent_session_new(
     title: Option<String>,
     provider_id: Option<String>,
     ws_id: Option<String>,
+    perm: Option<String>,
+    sandbox_mode: Option<String>,
+    sandbox_network: Option<bool>,
 ) -> Result<store::SessionMeta, String> {
-    new_session(&app, title, provider_id, ws_id, None)
+    let prefs = store::SessionPreferences { perm, sandbox_mode, sandbox_network };
+    create_session(&app, title, provider_id, ws_id, None, prefs)
 }
 
 fn new_session(
@@ -1077,14 +1091,32 @@ fn new_session(
     ws_id: Option<String>,
     child: Option<store::ChildSession<'_>>,
 ) -> Result<store::SessionMeta, String> {
+    create_session(app, title, provider_id, ws_id, child, Default::default())
+}
+
+fn create_session(
+    app: &AppHandle,
+    title: Option<String>,
+    provider_id: Option<String>,
+    ws_id: Option<String>,
+    child: Option<store::ChildSession<'_>>,
+    prefs: store::SessionPreferences,
+) -> Result<store::SessionMeta, String> {
     let cfg = store::load_providers(app)?;
     let list = store::ensure_workspaces(app)?;
+    // Never apply a vanished workspace's permissions to the fallback directory.
+    if ws_id.as_ref().is_some_and(|id| !id.is_empty() && !list.iter().any(|w| &w.id == id)) {
+        return Err("工作区已不存在，请重新选择".into());
+    }
     let ws_entry = ws_id
         .as_deref()
         .and_then(|id| list.iter().find(|w| w.id == id))
         .or_else(|| list.first())
         .ok_or("缺少工作区")?;
-    std::fs::create_dir_all(&ws_entry.path).map_err(|e| format!("创建工作区失败：{e}"))?;
+    if ws_entry.id == "default" {
+        std::fs::create_dir_all(&ws_entry.path).map_err(|e| format!("创建工作区失败：{e}"))?;
+    }
+    workspace_key(&ws_entry.path)?;
     store::session_new(
         app,
         title.as_deref().unwrap_or(""),
@@ -1092,6 +1124,7 @@ fn new_session(
         cfg,
         provider_id,
         child,
+        prefs,
     )
 }
 
@@ -1146,7 +1179,7 @@ pub fn agent_session_set_provider(
             || p.reasoning_efforts
                 .iter()
                 .any(|v| v == &meta.reasoning_effort);
-        if meta.provider_id != provider_id || !effort_supported {
+        if meta.provider_id != provider_id || meta.model != p.model || !effort_supported {
             meta.provider_id = provider_id;
             meta.model = p.model.clone();
             meta.reasoning_effort = p.reasoning_effort.clone();
@@ -1188,22 +1221,35 @@ pub fn agent_session_set_reasoning(
     Ok(json!({ "ok": true, "reasoning_effort": meta.reasoning_effort }))
 }
 
+fn workspace_key(path: &str) -> Result<std::path::PathBuf, String> {
+    let dir = std::path::Path::new(path);
+    if !dir.is_absolute() || !dir.is_dir() {
+        return Err(format!("请选择已存在的工作区目录：{path}"));
+    }
+    let real = dir.canonicalize().map_err(|e| format!("无法访问目录 {path}：{e}"))?;
+    #[cfg(windows)]
+    let real = std::path::PathBuf::from(real.to_string_lossy().to_lowercase());
+    Ok(real)
+}
+
 #[tauri::command]
 pub fn agent_session_set_workspace(
     app: AppHandle,
     id: String,
     path: String,
 ) -> Result<Value, String> {
+    let key = workspace_key(&path)?;
     terminal::rebind(&id, || {
         let mut changed = false;
         store::session_edit(&app, &id, |meta| {
-            changed = meta.workspace != path;
-            meta.workspace = path.clone();
+            changed = workspace_key(&meta.workspace).as_ref().ok() != Some(&key);
+            if changed {
+                meta.workspace = path.clone();
+            }
             Ok(())
         })?;
         Ok(changed)
     })?;
-    std::fs::create_dir_all(&path).map_err(|e| format!("建不了工作区 {path}: {e}"))?;
     Ok(json!({ "ok": true, "workspace": path }))
 }
 
@@ -1220,12 +1266,11 @@ pub fn agent_workspace_new(
     path: String,
     name: Option<String>,
 ) -> Result<store::Workspace, String> {
-    let p = std::path::PathBuf::from(&path);
-    if !p.is_dir() {
-        return Err(format!("这个路径不是一个目录：{path}"));
-    }
+    let key = workspace_key(&path)?;
     store::edit_workspaces(&app, |list| {
-        if let Some(existing) = list.iter().find(|w| w.path == path) {
+        if let Some(existing) = list.iter().find(|w| {
+            w.path == path || workspace_key(&w.path).as_ref().ok() == Some(&key)
+        }) {
             return Ok(existing.clone());
         }
         let w = store::new_workspace(&path, name.as_deref().unwrap_or(""));
@@ -2165,7 +2210,9 @@ fn compact_if_needed(
     key: &str,
     session_id: &str,
     origin: &str,
+    stop: &AtomicBool,
 ) -> Option<String> {
+    if stop.load(Ordering::Relaxed) { return None; }
     let events = store::session_read(app, session_id);
     let ws = workspace_of(app, session_id);
     let messages = events_to_messages(app, session_id, &events, &ws);
@@ -2340,13 +2387,18 @@ fn compact_if_needed(
         vec![first_budget]
     };
     for budget_try in retry_budgets {
-        if stop_requested() {
+        if stop.load(Ordering::Relaxed) {
             return None;
         }
         let mut big = provider.clone();
         big.max_output_tokens = budget_try;
-        let stop = AtomicBool::new(false);
-        match llm::chat(&big, key, &msgs, &[], &stop, &mut llm::NullSink) {
+        let started = now_ms();
+        let result = llm::chat(&big, key, &msgs, &[], stop, &mut llm::NullSink);
+        if let Ok(out) = &result {
+            record_aux_usage(app, session_id, &big, out, started, "compact");
+            if out.stopped || stop.load(Ordering::Relaxed) { return None; }
+        }
+        match result {
             Ok(o) if !o.content.trim().is_empty() => {
                 summary_text = o.content.trim().to_string();
                 break;
@@ -2363,6 +2415,7 @@ fn compact_if_needed(
             Err(e) => last_err = e,
         }
     }
+    if stop.load(Ordering::Relaxed) { return None; }
     match if summary_text.is_empty() {
         Err(last_err)
     } else {
@@ -2677,7 +2730,11 @@ fn drain_pending(
         let mut g = pending.lock().map_err(|_| "pending mutex".to_string())?;
         std::mem::take(&mut *g)
     };
-    for text in items.iter() {
+    persist_users(app, session_id, &items)
+}
+
+fn persist_users(app: &AppHandle, session_id: &str, items: &[String]) -> Result<usize, String> {
+    for text in items {
         store::session_append(
             app,
             session_id,
@@ -2748,9 +2805,11 @@ fn maybe_auto_title(app: &AppHandle, session_id: &str, provider: &Provider, key:
         let mut tiny = provider.clone();
         tiny.max_output_tokens = budget;
         if stop.load(Ordering::Relaxed) { return; }
+        let started = now_ms();
         match llm::chat(&tiny, key, &msgs, &[], stop, &mut llm::NullSink) {
-            Ok(o) if o.stopped => return,
             Ok(o) => {
+                record_aux_usage(app, session_id, &tiny, &o, started, "title");
+                if o.stopped || stop.load(Ordering::Relaxed) { return; }
                 // 三行：标题 / 用户称呼 / agent 称呼。模型可能不按格式来（实测首轮
                 // 就调工具时会回一段 <tool_call> XML），所以先做形状校验，坏的回退。
                 if let Some((t, u, a)) = parse_title_reply(&o.content) {
@@ -2974,6 +3033,111 @@ fn allow_cmd_matches(cmd: &str, prefix: &str) -> bool {
     }
 }
 
+fn record_aux_usage(
+    app: &AppHandle, session_id: &str, provider: &Provider, out: &llm::ChatOut,
+    started: i64, purpose: &'static str,
+) {
+    if out.usage.prompt_tokens == 0 && out.usage.completion_tokens == 0 { return; }
+    if let Err(e) = record_usage(app, session_id, provider, out, started, purpose) {
+        emit(app, "agent://error", json!({ "session": session_id, "text": format!("用量记录失败: {e}") }));
+    }
+}
+
+struct UsageRecord<'a> {
+    provider: &'a Provider,
+    out: &'a llm::ChatOut,
+    request_started_ms: i64,
+    purpose: &'static str,
+    peak: bool,
+}
+
+fn apply_usage(
+    meta: &mut store::SessionMeta,
+    record: UsageRecord<'_>,
+    resolved: &model_manifest::Resolved<'_>,
+    manifest_version: u64,
+) -> Option<(f64, String)> {
+    let UsageRecord { provider, out, request_started_ms, purpose, peak } = record;
+    let fp = &resolved.fp;
+    let has_usage = out.usage.prompt_tokens > 0 || out.usage.completion_tokens > 0;
+    let usage_ts = now_ms();
+    if purpose == "chat" {
+        meta.model_fingerprint = fp.name.clone();
+        meta.fingerprint_model = fp.model.clone();
+        meta.fingerprint_system = fp.system.clone();
+        meta.fingerprint_family = fp.family.clone();
+        meta.fingerprint_family_source = fp.family_source.clone();
+        meta.fingerprint_provider = provider.id.clone();
+        meta.fingerprint_at = usage_ts;
+        if has_usage { meta.last_tokens = out.usage.prompt_tokens; }
+    }
+    // Some streams report a model and fingerprint but omit usage.
+    if !has_usage { return None; }
+    let charge = meta.record_charge(resolved.pricing, peak, &out.usage);
+    // 会话级账本：Agent 信息面板用它算 token 消费 / 缓存命中率 / 花费
+    meta.total_prompt = meta.total_prompt.saturating_add(out.usage.prompt_tokens);
+    meta.total_completion = meta.total_completion.saturating_add(out.usage.completion_tokens);
+    meta.total_cache_hit = meta.total_cache_hit.saturating_add(out.usage.cache_hit_tokens);
+    meta.total_cache_miss = meta.total_cache_miss.saturating_add(out.usage.cache_miss_tokens);
+    // 逐轮留档：界面能画出"命中率/Δ 的走势"，排障时能一眼看出是哪一轮掉的
+    meta.usage_recent.push(json!({
+        "purpose": purpose,
+        "ts": usage_ts,
+        "request_ts": request_started_ms,
+        "prompt": out.usage.prompt_tokens,
+        "hit": out.usage.cache_hit_tokens,
+        "miss": out.usage.cache_miss_tokens,
+        "out": out.usage.completion_tokens,
+        "provider": provider.id.clone(),
+        "model": provider.model.clone(),
+        "peak": peak,
+        "cost": charge.as_ref().map(|c| c.0),
+        "currency": charge.as_ref().map(|c| &c.1),
+        "fingerprint": fp.name.clone(),
+        "matchStatus": resolved.status,
+        "manifestVersion": manifest_version,
+        "response_model": out.response_model.clone(),
+        "system_fingerprint": out.system_fingerprint.clone(),
+    }));
+    if meta.usage_recent.len() > 40 {
+        let drop = meta.usage_recent.len() - 40;
+        meta.usage_recent.drain(..drop);
+    }
+    charge
+}
+
+fn record_usage(
+    app: &AppHandle, session_id: &str, provider: &Provider, out: &llm::ChatOut,
+    request_started_ms: i64, purpose: &'static str,
+) -> Result<(), String> {
+    let manifest = model_manifest::load(app);
+    let resolved = manifest.resolve(provider, &out.response_model, &out.system_fingerprint);
+    let peak = resolved.pricing
+        .map(|p| p.peak_enabled && pricing::is_peak_at(app, request_started_ms))
+        .unwrap_or(false);
+    let mut charge = None;
+    let saved = store::session_edit(app, session_id, |meta| {
+        let record = UsageRecord { provider, out, request_started_ms, purpose, peak };
+        charge = apply_usage(meta, record, &resolved, manifest.version);
+        Ok(())
+    })?;
+    // Never broadcast a provisional charge if persisting the ledger failed.
+    let mut event = manifest.usage_event(&saved, &resolved, &out.usage, charge.as_ref())?;
+    event["purpose"] = json!(purpose);
+    emit(app, "agent://usage", event);
+    Ok(())
+}
+
+// An unwinding turn has no caller left to launch a successor.
+fn release_run_slot(st: &AgentState, session: &str, handle: &Arc<RunHandle>) -> bool {
+    let mut runs = st.runs.lock().unwrap_or_else(|e| e.into_inner());
+    if !runs.get(session).is_some_and(|current| Arc::ptr_eq(current, handle)) {
+        return false;
+    }
+    runs.remove(session);
+    true
+}
+
 /// 保证即使 run_turn 内部意外 panic，也会释放运行槽并通知前端恢复空闲。
 struct RunSlotGuard {
     app: AppHandle,
@@ -2989,7 +3153,10 @@ impl Drop for RunSlotGuard {
             return;
         }
         CURRENT_STOP.with(|slot| *slot.borrow_mut() = None);
-        let _ = finish_run_slot(&self.st, &self.session_id, &self.handle);
+        if !release_run_slot(&self.st, &self.session_id, &self.handle) {
+            return;
+        }
+        let _ = drain_pending(&self.app, &self.handle.pending, &self.session_id);
         emit(
             &self.app,
             "agent://error",
@@ -3004,12 +3171,53 @@ impl Drop for RunSlotGuard {
     }
 }
 
+// Builder::spawn drops the closure on failure. Retain the initial batch until
+// launch succeeds, including a possible handoff from the preceding turn.
+fn launch_registered(
+    st: &AgentState, session: &str, handle: &Arc<RunHandle>, messages: Vec<String>,
+    start: impl FnOnce(Arc<Vec<String>>) -> std::io::Result<()>,
+) -> Result<(), (std::io::Error, Vec<String>)> {
+    let batch = Arc::new(messages);
+    start(batch.clone()).map_err(|error| {
+        release_run_slot(st, session, handle);
+        let mut unsent = Arc::unwrap_or_clone(batch);
+        let mut queued = handle.pending.lock().unwrap_or_else(|e| e.into_inner());
+        unsent.append(&mut queued);
+        (error, unsent)
+    })
+}
+
+fn spawn_turn(
+    app: &AppHandle, session: &str, provider: Provider, key: String, messages: Vec<String>,
+    announce: bool, handle: Arc<RunHandle>,
+) -> Result<(), String> {
+    let st = app.state::<Arc<AgentState>>();
+    let app2 = app.clone();
+    let sid = session.to_string();
+    let worker_handle = handle.clone();
+    launch_registered(&st, session, &handle, messages, move |batch| {
+        std::thread::Builder::new().name("agent-turn".into()).spawn(move || {
+            run_turn(app2, sid, provider, key, batch, announce, worker_handle)
+        }).map(|_| ())
+    }).map_err(|(error, unsent)| {
+        let detail = match persist_users(app, session, &unsent) {
+            Ok(n) => format!("已保存 {n} 条消息"),
+            Err(e) => format!("保存消息失败：{e}"),
+        };
+        if !st.running(Some(session)) {
+            emit(app, "agent://state", json!({ "session": session, "running": false }));
+            emit(app, "agent://done", json!({ "session": session }));
+        }
+        format!("启动 Agent 线程失败：{error}，{detail}")
+    })
+}
+
 fn run_turn(
     app: AppHandle,
     session_id: String,
     provider: Provider,
     key: String,
-    messages: Vec<String>,
+    messages: Arc<Vec<String>>,
     announce_users: bool,
     handle: Arc<RunHandle>,
 ) {
@@ -3035,7 +3243,7 @@ fn run_turn(
     let vision_turn = messages.first().cloned().unwrap_or_default();
     let mut completed_response = false;
     let result: Result<(), String> = (|| {
-        for text in &messages {
+        for text in messages.iter() {
             store::session_append(
                 &app,
                 &session_id,
@@ -3055,7 +3263,7 @@ fn run_turn(
         if let Some(meta) = store::session_touch(&app, &session_id) {
             emit(&app, "agent://session", json!(meta));
         }
-        if let Some(note) = compact_if_needed(&app, &provider, &key, &session_id, "turn") {
+        if let Some(note) = compact_if_needed(&app, &provider, &key, &session_id, "turn", &stop) {
             // 也写进会话文件：不然 done 时按文件重画，这条提示就没了
             let _ = store::session_append(
                 &app,
@@ -3184,13 +3392,6 @@ fn run_turn(
                     secrets.learn(&call.name, args);
                 }
             }
-            let manifest = model_manifest::load(&app);
-            let resolved = manifest.resolve(
-                &provider,
-                &out.response_model,
-                &out.system_fingerprint,
-            );
-            let fp = &resolved.fp;
 
             // 有思考也要落盘：带工具调用的那一轮，下一轮必须把 reasoning_content 带回去
             if !out.content.trim().is_empty() || !out.reasoning.trim().is_empty() {
@@ -3205,59 +3406,7 @@ fn run_turn(
                     },
                 )?;
             }
-            {
-                let has_usage = out.usage.prompt_tokens > 0 || out.usage.completion_tokens > 0;
-                let usage_ts = now_ms();
-                let peak = resolved.pricing
-                    .map(|p| p.peak_enabled && pricing::is_peak_at(&app, request_started_ms))
-                    .unwrap_or(false);
-                let mut charge = None;
-                let saved = store::session_edit(&app, &session_id, |meta| {
-                    meta.model_fingerprint = fp.name.clone();
-                    meta.fingerprint_model = fp.model.clone();
-                    meta.fingerprint_system = fp.system.clone();
-                    meta.fingerprint_family = fp.family.clone();
-                    meta.fingerprint_family_source = fp.family_source.clone();
-                    meta.fingerprint_provider = provider.id.clone();
-                    meta.fingerprint_at = usage_ts;
-                    // Some streams report a model and fingerprint but omit usage.
-                    if !has_usage { return Ok(()); }
-                    charge = meta.record_charge(resolved.pricing, peak, &out.usage);
-                    meta.last_tokens = out.usage.prompt_tokens;
-                    // 会话级账本：Agent 信息面板用它算 token 消费 / 缓存命中率 / 花费
-                    meta.total_prompt = meta.total_prompt.saturating_add(out.usage.prompt_tokens);
-                    meta.total_completion = meta.total_completion.saturating_add(out.usage.completion_tokens);
-                    meta.total_cache_hit = meta.total_cache_hit.saturating_add(out.usage.cache_hit_tokens);
-                    meta.total_cache_miss = meta.total_cache_miss.saturating_add(out.usage.cache_miss_tokens);
-                    // 逐轮留档：界面能画出"命中率/Δ 的走势"，排障时能一眼看出是哪一轮掉的
-                    meta.usage_recent.push(json!({
-                        "ts": usage_ts,
-                        "request_ts": request_started_ms,
-                        "prompt": out.usage.prompt_tokens,
-                        "hit": out.usage.cache_hit_tokens,
-                        "miss": out.usage.cache_miss_tokens,
-                        "out": out.usage.completion_tokens,
-                        "provider": provider.id.clone(),
-                        "model": provider.model.clone(),
-                        "peak": peak,
-                        "cost": charge.as_ref().map(|c| c.0),
-                        "currency": charge.as_ref().map(|c| &c.1),
-                        "fingerprint": fp.name.clone(),
-                        "matchStatus": resolved.status,
-                        "manifestVersion": manifest.version,
-                        "response_model": out.response_model.clone(),
-                        "system_fingerprint": out.system_fingerprint.clone(),
-                    }));
-                    if meta.usage_recent.len() > 40 {
-                        let drop = meta.usage_recent.len() - 40;
-                        meta.usage_recent.drain(..drop);
-                    }
-                    Ok(())
-                })?;
-                // Never broadcast a provisional charge if persisting the ledger failed.
-                let event = manifest.usage_event(&saved, &resolved, &out.usage, charge.as_ref())?;
-                emit(&app, "agent://usage", event);
-            }
+            record_usage(&app, &session_id, &provider, &out, request_started_ms, "chat")?;
             // 出字速度只统计实际流出来的正文、思考和工具参数。厂商 usage 可能包含
             // 未暴露的思考 token，和可见流的计时段不是同一个口径，不能直接相除。
             if out.gen_ms > 0 {
@@ -3566,24 +3715,27 @@ fn run_turn(
         let prov = provider.clone();
         let k = key.clone();
         let cancelled = stop.clone();
-        std::thread::spawn(move || maybe_auto_title(&app2, &sid, &prov, &k, &cancelled));
+        let _ = std::thread::Builder::new().name("agent-title".into())
+            .spawn(move || maybe_auto_title(&app2, &sid, &prov, &k, &cancelled));
     }
-    if stop.load(Ordering::Relaxed) {
-        // Stop must not erase text the user already queued. Persist those
-        // messages as ordinary user turns, but do not auto-start another run.
-        let _ = drain_pending(&app, &handle.pending, &session_id);
-    }
+    let end = finish_run_slot(&st, &session_id, &handle);
     slot_guard.disarmed = true;
-    if let Some((next_handle, pending_messages)) = finish_run_slot(&st, &session_id, &handle) {
-        let app2 = app.clone();
-        let sid = session_id.clone();
-        let prov = provider.clone();
-        let k = key.clone();
-        std::thread::spawn(move || {
-            run_turn(app2, sid, prov, k, pending_messages, true, next_handle)
-        });
-        return;
+    match end {
+        SlotEnd::Stale => return,
+        SlotEnd::Stopped(messages) => {
+            if let Err(e) = persist_users(&app, &session_id, &messages) {
+                emit(&app, "agent://error", json!({ "session": session_id, "text": e }));
+            }
+        }
+        SlotEnd::Continue(next, messages) => {
+            if let Err(e) = spawn_turn(&app, &session_id, provider, key, messages, true, next) {
+                emit(&app, "agent://error", json!({ "session": session_id, "text": e }));
+            }
+            return;
+        }
+        SlotEnd::Idle => {}
     }
+    if st.running(Some(&session_id)) { return; }
     emit(
         &app,
         "agent://state",
@@ -3647,6 +3799,7 @@ fn send_message(
             return Err("会话已删除".into());
         }
         if let Some(cur) = g.get(&session_id).cloned() {
+            if cur.manual_compaction { return Err("请等手动压缩结束后再发送消息".into()); }
             if !handle.vision.is_empty() { return Err("请等当前轮结束后再发送图片".into()); }
             if cur.stop.load(Ordering::Relaxed) {
                 return Err("当前轮正在停止，等会话空闲后再发送".into());
@@ -3671,10 +3824,7 @@ fn send_message(
         g.insert(session_id.clone(), handle.clone());
     }
     STOPPED.store(false, Ordering::Relaxed);
-    let app2 = app.clone();
-    std::thread::spawn(move || {
-        run_turn(app2, session_id, provider, key, vec![text], announce, handle)
-    });
+    spawn_turn(&app, &session_id, provider, key, vec![text], announce, handle)?;
     Ok(json!({ "ok": true }))
 }
 
@@ -3909,10 +4059,22 @@ pub async fn agent_compact(app: AppHandle, session_id: String) -> Result<Value, 
     let meta = store::session_meta_of(&app, &session_id).ok_or("找不到这个会话")?;
     let (provider, key) = resolve_provider(&app, Some(&meta.provider_id))?;
     tauri::async_runtime::spawn_blocking(move || {
-        match compact_if_needed(&app, &provider, &key, &session_id, "manual") {
-            Some(note) => Ok(json!({ "ok": true, "note": note })),
-            None => Ok(json!({ "ok": true, "note": "上下文还很富裕，不用压缩" })),
+        let st = app.state::<Arc<AgentState>>().inner().clone();
+        let handle = Arc::new(RunHandle { manual_compaction: true, ..RunHandle::new() });
+        {
+            let mut runs = st.runs.lock().map_err(|_| "run mutex".to_string())?;
+            if runs.contains_key(&session_id) { return Err("请等当前轮结束后再压缩".into()); }
+            runs.insert(session_id.clone(), handle.clone());
         }
+        let mut guard = RunSlotGuard {
+            app: app.clone(), st: st.clone(), session_id: session_id.clone(),
+            handle: handle.clone(), disarmed: false,
+        };
+        let note = compact_if_needed(&app, &provider, &key, &session_id, "manual", &handle.stop);
+        release_run_slot(&st, &session_id, &handle);
+        guard.disarmed = true;
+        if handle.stop.load(Ordering::Relaxed) { return Err("已停止压缩".into()); }
+        Ok(json!({ "ok": true, "note": note.unwrap_or_else(|| "上下文还很富裕，不用压缩".into()) }))
     })
     .await
     .map_err(|e| format!("压缩任务失败: {e}"))?
@@ -4344,6 +4506,111 @@ mod tests {
     }
 
     #[test]
+    fn auxiliary_usage_is_billed_without_replacing_the_chat_context() {
+        let manifest: model_manifest::Manifest = serde_json::from_value(json!({
+            "schemaVersion": 1, "version": 7, "models": []
+        })).unwrap();
+        let mut meta: store::SessionMeta = serde_json::from_value(json!({
+            "id":"s","title":"t","created":0,"updated":0,
+            "last_tokens":123,"model_fingerprint":"chat"
+        })).unwrap();
+        let mut provider: Provider = serde_json::from_value(json!({
+            "id":"local", "name":"example", "endpoint":"https://example.invalid", "model":"test"
+        })).unwrap();
+        provider.pricing = Some(store::ModelPricing {
+            currency: "USD".into(), offpeak_miss: 1.0, ..Default::default()
+        });
+        let resolved = manifest.resolve(&provider, "test", "");
+        let mut out = llm::ChatOut::default();
+        out.usage.prompt_tokens = 10;
+        out.usage.cache_miss_tokens = 10;
+        out.usage.completion_tokens = 3;
+        for purpose in ["compact", "title"] {
+            let record = UsageRecord {
+                provider: &provider, out: &out, request_started_ms: 100, purpose, peak: false,
+            };
+            assert!(apply_usage(&mut meta, record, &resolved, manifest.version).is_some());
+        }
+        assert_eq!((meta.total_prompt, meta.total_completion, meta.total_cache_miss), (20, 6, 20));
+        assert_eq!(meta.cost_prompt_tokens, 20);
+        assert!(meta.cost_total["USD"] > 0.0);
+        assert_eq!(meta.usage_recent[0]["purpose"], "compact");
+        assert_eq!(meta.usage_recent[1]["purpose"], "title");
+        assert_eq!(meta.last_tokens, 123);
+        assert_eq!(meta.model_fingerprint, "chat");
+    }
+
+    #[test]
+    fn abnormal_exit_drops_only_its_own_slot_without_an_orphan_successor() {
+        let st = AgentState::default();
+        let old = Arc::new(RunHandle::new());
+        old.pending.lock().unwrap().push("queued".into());
+        st.runs.lock().unwrap().insert("s".into(), old.clone());
+        assert!(release_run_slot(&st, "s", &old));
+        assert!(!st.running(Some("s")));
+        assert_eq!(old.pending.lock().unwrap().len(), 1);
+        let next = Arc::new(RunHandle::new());
+        st.runs.lock().unwrap().insert("s".into(), next);
+        assert!(!release_run_slot(&st, "s", &old));
+        assert!(st.running(Some("s")));
+    }
+
+    #[test]
+    fn workspace_keys_require_existing_directories() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Ws");
+        let path = dir.to_str().unwrap();
+        assert!(workspace_key(path).is_err());
+        assert!(workspace_key(".").is_err());
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("file");
+        std::fs::write(&file, b"").unwrap();
+        assert!(workspace_key(file.to_str().unwrap()).is_err());
+        let key = workspace_key(path).unwrap();
+        assert_eq!(key, workspace_key(&format!("{path}/.")).unwrap());
+        #[cfg(windows)]
+        assert_eq!(key, workspace_key(&path.replace('\\', "/").to_lowercase()).unwrap());
+    }
+
+    #[test]
+    fn spawn_failure_preserves_initial_and_queued_text_for_both_entry_points() {
+        for rollover in [false, true] {
+            let st = AgentState::default();
+            let initial = Arc::new(RunHandle::new());
+            st.runs.lock().unwrap().insert("s".into(), initial.clone());
+            let (handle, batch) = if rollover {
+                initial.pending.lock().unwrap().push("first".into());
+                let SlotEnd::Continue(next, messages) = finish_run_slot(&st, "s", &initial)
+                    else { panic!("expected rollover") };
+                (next, messages)
+            } else {
+                (initial, vec!["first".into()])
+            };
+            let (_, saved) = launch_registered(&st, "s", &handle, batch, |_| {
+                let runs = st.runs.lock().unwrap();
+                runs["s"].pending.lock().unwrap().push("second".into());
+                Err(std::io::Error::other("injected spawn failure"))
+            }).unwrap_err();
+            assert_eq!(saved, ["first", "second"]);
+            assert!(!st.running(Some("s")));
+        }
+    }
+
+    #[test]
+    fn failed_launch_cannot_remove_a_replacement() {
+        let st = AgentState::default();
+        let old = Arc::new(RunHandle::new());
+        let next = Arc::new(RunHandle::new());
+        st.runs.lock().unwrap().insert("s".into(), old.clone());
+        let (_, saved) = launch_registered(&st, "s", &old, vec!["old".into()], |_| {
+            st.runs.lock().unwrap().insert("s".into(), next.clone());
+            Err(std::io::Error::other("injected spawn failure"))
+        }).unwrap_err();
+        assert_eq!(saved, ["old"]);
+        assert!(Arc::ptr_eq(&st.runs.lock().unwrap()["s"], &next));
+    }
+
+    #[test]
     fn finishing_run_carries_pending_messages_into_next_slot() {
         let st = AgentState::default();
         let old = Arc::new(RunHandle::new());
@@ -4354,7 +4621,8 @@ mod tests {
         old.pending.lock().unwrap().push("补充一".into());
         old.pending.lock().unwrap().push("补充二".into());
 
-        let (next, messages) = finish_run_slot(&st, "session-a", &old).expect("next run");
+        let SlotEnd::Continue(next, messages) = finish_run_slot(&st, "session-a", &old)
+            else { panic!("expected next run") };
         assert_eq!(messages, vec!["补充一".to_string(), "补充二".to_string()]);
         let current = st.runs.lock().unwrap().get("session-a").cloned().unwrap();
         assert!(Arc::ptr_eq(&current, &next), "运行槽必须原子切换到下一轮");
@@ -4366,7 +4634,7 @@ mod tests {
             .lock()
             .unwrap()
             .insert("session-b".into(), stopped.clone());
-        assert!(finish_run_slot(&st, "session-b", &stopped).is_none());
+        assert!(matches!(finish_run_slot(&st, "session-b", &stopped), SlotEnd::Stopped(_)));
         assert!(!st.running(Some("session-b")), "停止后不能自动续跑");
     }
 
@@ -4555,24 +4823,30 @@ mod tests {
 
         // The finishing turn swaps to a new run handle before Stop acquires the
         // runs lock. mark_runs_stopped must still stop the handle now in the map.
-        let (next, _) = finish_run_slot(&st, "session", &old).expect("pending turn");
+        let SlotEnd::Continue(next, _) = finish_run_slot(&st, "session", &old)
+            else { panic!("expected pending turn") };
         let wanted = std::collections::HashSet::from(["session".to_string()]);
         let stopped = mark_runs_stopped(&st, Some(&wanted)).unwrap();
         assert_eq!(stopped, vec!["session".to_string()]);
         assert!(next.stop.load(Ordering::Relaxed));
-        assert!(finish_run_slot(&st, "session", &next).is_none());
+        assert!(matches!(finish_run_slot(&st, "session", &next), SlotEnd::Stopped(_)));
     }
 
     #[test]
     fn stopping_keeps_queued_supplements_for_user_event_flush() {
         let st = AgentState::default();
         let handle = Arc::new(RunHandle::new());
-        handle.pending.lock().unwrap().push("补充不能丢".into());
         st.runs
             .lock()
             .unwrap()
             .insert("session".into(), handle.clone());
 
+        // The old implementation could read false here and skip the final drain.
+        assert!(!handle.stop.load(Ordering::Relaxed));
+        {
+            let runs = st.runs.lock().unwrap();
+            runs["session"].pending.lock().unwrap().push("补充不能丢".into());
+        }
         let wanted = std::collections::HashSet::from(["session".to_string()]);
         mark_runs_stopped(&st, Some(&wanted)).unwrap();
         assert_eq!(
@@ -4580,7 +4854,12 @@ mod tests {
             vec!["补充不能丢".to_string()],
             "stop must leave queued text available for persistence",
         );
-        assert!(finish_run_slot(&st, "session", &handle).is_none());
+        let SlotEnd::Stopped(messages) = finish_run_slot(&st, "session", &handle)
+            else { panic!("stop must return the pending batch") };
+        assert_eq!(messages, ["补充不能丢"]);
+        assert!(handle.pending.lock().unwrap().is_empty());
+        assert!(!st.running(Some("session")));
+        assert!(matches!(finish_run_slot(&st, "session", &handle), SlotEnd::Stale));
     }
 
     #[test]
@@ -4618,7 +4897,11 @@ mod tests {
                 }
             });
             barrier.wait();
-            let carried = finish.join().unwrap().map(|(_, messages)| messages);
+            let carried = match finish.join().unwrap() {
+                SlotEnd::Continue(_, messages) => Some(messages),
+                SlotEnd::Idle => None,
+                _ => panic!("unexpected stop or slot replacement"),
+            };
             send.join().unwrap();
 
             let current = st.runs.lock().unwrap().get("race").cloned().unwrap();

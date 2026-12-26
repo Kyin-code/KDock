@@ -11,7 +11,7 @@
 //! 所以 ToolCall / ChatOut / Usage 这些结构两边共用。
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
@@ -158,6 +158,50 @@ pub fn to_anthropic_messages(messages: &[Value]) -> (String, Vec<Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Sink(String, String);
+    impl ChatSink for Sink {
+        fn reasoning(&mut self, text: &str) { self.0.push_str(text); }
+        fn delta(&mut self, text: &str) { self.1.push_str(text); }
+    }
+
+    #[test]
+    fn plain_fallback_emits_reasoning_and_content_once() {
+        let mut sink = Sink::default();
+        let body = json!({"content":[{"type":"thinking","thinking":"r"},{"type":"text","text":"ok"}]});
+        plain_with_sink(&body.to_string(), &mut sink).unwrap();
+        assert_eq!(sink.0, "r");
+        assert_eq!(sink.1, "ok");
+    }
+
+    fn sse(data: &str) -> Result<ChatOut, String> {
+        read_sse(Box::new(std::io::Cursor::new(data.as_bytes().to_vec())),
+            &AtomicBool::new(false), &mut Sink::default())
+    }
+
+    #[test]
+    fn partial_usage_preserves_input_and_requires_a_final_event() {
+        let raw = r#"data: {"type":"message_start","message":{"usage":{"input_tokens":5,"cache_creation_input_tokens":3,"cache_read_input_tokens":7}}}
+data: {"type":"message_delta","usage":{"input_tokens":0,"output_tokens":4}}
+"#;
+        assert!(sse(raw).is_err());
+        let out = sse(&format!("{raw}data: {{\"type\":\"message_stop\"}}\n")).unwrap();
+        assert_eq!(out.usage.prompt_tokens, 15);
+        assert_eq!(out.usage.total_tokens, 19);
+        assert_eq!(out.usage.cache_hit_tokens, 7);
+        assert_eq!(out.usage.cache_miss_tokens, 8);
+    }
+
+    #[test]
+    fn tool_calls_need_a_closed_block_and_arguments() {
+        let start = r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","name":"run","input":{}}}"#;
+        let end = r#"data: {"type":"message_stop"}"#;
+        let close = r#"data: {"type":"content_block_stop","index":0}"#;
+        assert!(sse(&format!("{start}\n{end}\n")).is_err());
+        let out = sse(&format!("{start}\n{close}\n{end}\n")).unwrap();
+        assert_eq!(out.tool_calls[0].parse_args().unwrap(), json!({}));
+    }
 
     /// Anthropic 不做隐式缓存：system / tools / 倒数第二条消息必须都打了 cache_control，
     /// 否则每轮都是全价重算（这是"缓存命中率"最直接的开关）。
@@ -329,14 +373,14 @@ fn usage_from(u: &Value) -> Usage {
     let completion = num("output_tokens");
     let hit = num("cache_read_input_tokens");
     let created = num("cache_creation_input_tokens");
-    let prompt = fresh + hit + created;
+    let prompt = fresh.saturating_add(hit).saturating_add(created);
     Usage {
         prompt_tokens: prompt,
         completion_tokens: completion,
-        total_tokens: prompt + completion,
+        total_tokens: prompt.saturating_add(completion),
         cache_hit_tokens: hit,
         // 没命中缓存 = 全新输入 + 为建立缓存付出的写入
-        cache_miss_tokens: fresh + created,
+        cache_miss_tokens: fresh.saturating_add(created),
     }
 }
 
@@ -365,7 +409,8 @@ pub fn chat_once(
             },
         )
         .timeout(Duration::from_secs(300));
-    let resp = req.send_string(&payload).map_err(|e| {
+    use super::llm::{chat_body, ChatBody};
+    let response = chat_body(stop, stream, move || req.send_string(&payload).map_err(|e| {
         // Keep documents and base64 image blocks out of diagnostic files.
         let (msg, retry) = match e {
             ureq::Error::Status(code, r) => {
@@ -379,15 +424,19 @@ pub fn chat_once(
             other => (format!("连 {} 失败: {}", url, other), true),
         };
         (msg, retry)
-    })?;
-    if stream {
-        read_sse(resp.into_reader(), stop, sink).map_err(|e| (e, true))
-    } else {
-        let text = resp
-            .into_string()
-            .map_err(|e| (format!("读响应失败: {e}"), true))?;
-        parse_plain(&text).map_err(|e| (e, false))
+    }))?;
+    match response {
+        None => Ok(ChatOut { stopped: true, ..Default::default() }),
+        Some(ChatBody::Stream(resp)) => read_sse(resp.into_reader(), stop, sink).map_err(|e| (e, true)),
+        Some(ChatBody::Plain(text)) => plain_with_sink(&text, sink).map_err(|e| (e, false)),
     }
+}
+
+fn plain_with_sink(text: &str, sink: &mut dyn ChatSink) -> Result<ChatOut, String> {
+    let out = parse_plain(text)?;
+    if !out.reasoning.is_empty() { sink.reasoning(&out.reasoning); }
+    if !out.content.is_empty() { sink.delta(&out.content); }
+    Ok(out)
 }
 
 fn parse_plain(text: &str) -> Result<ChatOut, String> {
@@ -426,7 +475,8 @@ fn parse_plain(text: &str) -> Result<ChatOut, String> {
                         .and_then(|x| x.as_str())
                         .unwrap_or("")
                         .to_string();
-                    let args = b.get("input").cloned().unwrap_or_else(|| json!({}));
+                    let args = b.get("input").filter(|v| v.is_object())
+                        .ok_or("模型未返回完整工具参数")?;
                     if !name.is_empty() {
                         out.tool_calls.push(ToolCall {
                             id: if id.is_empty() {
@@ -449,6 +499,7 @@ fn parse_plain(text: &str) -> Result<ChatOut, String> {
     if let Some(u) = v.get("usage") {
         out.usage = usage_from(u);
     }
+    if out.finish == "max_tokens" { out.tool_calls.clear(); }
     Ok(out)
 }
 
@@ -460,21 +511,18 @@ fn read_sse(
     let mut out = ChatOut::default();
     let mut clock = StreamClock::new();
     // block index -> tool_calls 下标
-    let mut tool_slot: HashMap<usize, usize> = HashMap::new();
-    let mut br = BufReader::new(reader);
-    let mut line = String::new();
+    let mut tool_slot: HashMap<usize, (usize, bool)> = HashMap::new();
+    let lines = super::llm::StreamLines::new(reader)?;
+    let mut counts = json!({});
     loop {
-        if stop.load(Ordering::Relaxed) {
-            out.stopped = true;
-            break;
-        }
-        line.clear();
-        let n = br
-            .read_line(&mut line)
-            .map_err(|e| format!("读流失败: {e}"))?;
-        if n == 0 {
-            break;
-        }
+        let Some(line) = lines.next(stop)? else {
+            if stop.load(Ordering::Relaxed) {
+                out.stopped = true;
+                out.tool_calls.clear();
+                break;
+            }
+            return Err("模型响应流提前结束，未收到 message_stop".into());
+        };
         let trimmed = line.trim();
         // 只吃 data: 行；`event:` / 空行 / ping 都跳过
         let Some(payload) = trimmed.strip_prefix("data:") else {
@@ -484,9 +532,8 @@ fn read_sse(
         if payload.is_empty() || payload == "[DONE]" {
             continue;
         }
-        let Ok(ev) = serde_json::from_str::<Value>(payload) else {
-            continue;
-        };
+        let ev = serde_json::from_str::<Value>(payload)
+            .map_err(|e| format!("模型响应流数据不完整：{e}"))?;
         match ev.get("type").and_then(|t| t.as_str()).unwrap_or("") {
             "error" => {
                 let msg = ev
@@ -498,7 +545,8 @@ fn read_sse(
             "message_start" => {
                 if let Some(m) = ev.get("message") {
                     if let Some(u) = m.get("usage") {
-                        out.usage = usage_from(u);
+                    counts = u.as_object().cloned().map(Value::Object).unwrap_or_else(|| json!({}));
+                    out.usage = usage_from(&counts);
                     }
                     if let Some(model) = m.get("model").and_then(|x| x.as_str()) {
                         out.response_model = model.to_string();
@@ -526,10 +574,12 @@ fn read_sse(
                             .and_then(|x| x.as_str())
                             .unwrap_or("")
                             .to_string();
-                        let start_args = cb.get("input").cloned().unwrap_or_else(|| json!({}));
-                        let has_start_args =
-                            !start_args.as_object().map(|o| o.is_empty()).unwrap_or(true);
-                        tool_slot.insert(idx, out.tool_calls.len());
+                        let start_args = &cb["input"];
+                        let empty_object = start_args.as_object().is_some_and(|o| o.is_empty());
+                        let has_start_args = start_args.is_object() && !empty_object;
+                        if tool_slot.insert(idx, (out.tool_calls.len(), empty_object)).is_some() {
+                            return Err("重复的工具参数块".into());
+                        }
                         out.tool_calls.push(ToolCall {
                             id: if id.is_empty() {
                                 format!("call_{idx}")
@@ -538,15 +588,7 @@ fn read_sse(
                             },
                             name,
                             // input 可能先到一部分（空对象），后面的 input_json_delta 再补
-                            raw_args: if start_args
-                                .as_object()
-                                .map(|o| o.is_empty())
-                                .unwrap_or(true)
-                            {
-                                String::new()
-                            } else {
-                                start_args.to_string()
-                            },
+                            raw_args: if has_start_args { start_args.to_string() } else { String::new() },
                         });
                         if has_start_args {
                             clock.mark();
@@ -596,7 +638,7 @@ fn read_sse(
                         }
                     }
                     "input_json_delta" => {
-                        if let (Some(p), Some(&slot)) = (
+                        if let (Some(p), Some(&(slot, _))) = (
                             d.get("partial_json").and_then(|x| x.as_str()),
                             tool_slot.get(&idx),
                         ) {
@@ -611,6 +653,17 @@ fn read_sse(
                     _ => {}
                 }
             }
+            "content_block_stop" => {
+                if let Some(idx) = ev["index"].as_u64() {
+                    if let Some((slot, empty_object)) = tool_slot.remove(&(idx as usize)) {
+                        let tc = &mut out.tool_calls[slot];
+                        if tc.raw_args.is_empty() && empty_object {
+                            // Anthropic explicitly closed a zero-input block.
+                            tc.raw_args = "{}".into();
+                        }
+                    }
+                }
+            }
             "message_delta" => {
                 if let Some(r) = ev
                     .get("delta")
@@ -620,31 +673,26 @@ fn read_sse(
                     out.finish = r.to_string();
                 }
                 if let Some(u) = ev.get("usage") {
-                    let more = usage_from(u);
-                    // message_delta 只带 output_tokens（有时也带最终 input），别把之前的 cache_hit 覆盖没了
-                    if more.prompt_tokens > 0 {
-                        out.usage.prompt_tokens = more.prompt_tokens;
-                        if more.cache_hit_tokens > 0 || u.get("cache_read_input_tokens").is_some() {
-                            out.usage.cache_hit_tokens = more.cache_hit_tokens;
-                        }
-                        if more.cache_miss_tokens > 0 {
-                            out.usage.cache_miss_tokens = more.cache_miss_tokens;
+                    for key in ["input_tokens", "output_tokens", "cache_read_input_tokens",
+                                "cache_creation_input_tokens"] {
+                        // Anthropic usage snapshots are cumulative, not additive.
+                        if let Some(n) = u[key].as_u64() {
+                            counts[key] = json!(n.max(counts[key].as_u64().unwrap_or(0)));
                         }
                     }
-                    if more.completion_tokens > 0 {
-                        out.usage.completion_tokens = more.completion_tokens;
-                    }
-                    out.usage.total_tokens = out.usage.prompt_tokens + out.usage.completion_tokens;
+                    out.usage = usage_from(&counts);
                 }
             }
             "message_stop" => break,
             _ => {}
         }
     }
-    for tc in out.tool_calls.iter_mut() {
-        if tc.raw_args.trim().is_empty() {
-            tc.raw_args = "{}".into();
-        }
+    if out.finish == "max_tokens" || out.stopped {
+        out.tool_calls.clear();
+    } else if !tool_slot.is_empty() {
+        return Err("模型流中工具参数块尚未完成".into());
+    } else {
+        for call in &out.tool_calls { call.parse_args()?; }
     }
     clock.finish(&mut out);
     Ok(out)

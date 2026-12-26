@@ -216,9 +216,58 @@ pub fn run_in(
     run_with_path_opt(cmd, timeout_ms, should_stop, "", cwd)
 }
 
-fn partial_tail(out_buf: &Arc<Mutex<Vec<u8>>>, err_buf: &Arc<Mutex<Vec<u8>>>) -> String {
-    let out = out_buf.lock().map(|v| decode(&v)).unwrap_or_default();
-    let err = err_buf.lock().map(|v| decode(&v)).unwrap_or_default();
+// Keep draining both pipes after the cap so that a noisy child cannot block.
+const PIPE_HALF: usize = 512 * 1024;
+
+#[derive(Default)]
+pub(crate) struct PipeCapture {
+    head: Vec<u8>,
+    tail: std::collections::VecDeque<u8>,
+    truncated: bool,
+}
+
+impl PipeCapture {
+    fn push(&mut self, bytes: &[u8]) {
+        let keep = bytes.len().min(PIPE_HALF - self.head.len());
+        self.head.extend_from_slice(&bytes[..keep]);
+        let rest = &bytes[keep..];
+        let drop = (self.tail.len() + rest.len()).saturating_sub(PIPE_HALF);
+        self.truncated |= drop > 0;
+        self.tail.drain(..drop.min(self.tail.len()));
+        self.tail.extend(&rest[rest.len().saturating_sub(PIPE_HALF)..]);
+    }
+
+    fn text(&self) -> String {
+        let mut bytes = self.head.clone();
+        if self.truncated {
+            bytes.extend_from_slice(b"\n... [output truncated] ...\n");
+        }
+        bytes.extend(&self.tail);
+        decode(&bytes)
+    }
+}
+
+pub(crate) fn drain_pipe(mut reader: impl Read, buf: &Mutex<PipeCapture>) {
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => buf.lock().unwrap_or_else(|e| e.into_inner()).push(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
+pub(crate) fn capture_pipe(reader: impl Read) -> String {
+    let buf = Mutex::new(PipeCapture::default());
+    drain_pipe(reader, &buf);
+    buf.into_inner().unwrap_or_else(|e| e.into_inner()).text()
+}
+
+fn partial_tail(out_buf: &Arc<Mutex<PipeCapture>>, err_buf: &Arc<Mutex<PipeCapture>>) -> String {
+    let out = out_buf.lock().map(|v| v.text()).unwrap_or_default();
+    let err = err_buf.lock().map(|v| v.text()).unwrap_or_default();
     let mut parts = Vec::new();
     if !out.trim().is_empty() {
         let tail: String = out.chars().rev().take(800).collect::<String>().chars().rev().collect();
@@ -244,44 +293,24 @@ fn run_with_path_opt(
 ) -> Result<(i32, String, String), String> {
     let mut child = spawn_with_path(cmd, cwd, extra_path).map_err(|e| format!("起进程失败: {e}"))?;
     let job = crate::process_guard::CommandJob::assign(&child).ok();
-    let out_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
-    let err_buf = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let out_buf = Arc::new(Mutex::new(PipeCapture::default()));
+    let err_buf = Arc::new(Mutex::new(PipeCapture::default()));
     let (done_tx, done_rx) = mpsc::channel::<()>();
     let mut readers = 0usize;
-    if let Some(mut stdout) = child.stdout.take() {
+    if let Some(stdout) = child.stdout.take() {
         let buf = out_buf.clone();
         let done = done_tx.clone();
         std::thread::spawn(move || {
-            let mut chunk = [0u8; 8192];
-            loop {
-                match stdout.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if let Ok(mut data) = buf.lock() {
-                            data.extend_from_slice(&chunk[..n]);
-                        }
-                    }
-                }
-            }
+            drain_pipe(stdout, &buf);
             let _ = done.send(());
         });
         readers += 1;
     }
-    if let Some(mut stderr) = child.stderr.take() {
+    if let Some(stderr) = child.stderr.take() {
         let buf = err_buf.clone();
         let done = done_tx.clone();
         std::thread::spawn(move || {
-            let mut chunk = [0u8; 8192];
-            loop {
-                match stderr.read(&mut chunk) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if let Ok(mut data) = buf.lock() {
-                            data.extend_from_slice(&chunk[..n]);
-                        }
-                    }
-                }
-            }
+            drain_pipe(stderr, &buf);
             let _ = done.send(());
         });
         readers += 1;
@@ -333,14 +362,24 @@ fn run_with_path_opt(
             Err(_) => break,
         }
     }
-    let out = out_buf.lock().map(|v| v.clone()).unwrap_or_default();
-    let err = err_buf.lock().map(|v| v.clone()).unwrap_or_default();
-    Ok((status.code().unwrap_or(-1), decode(&out), decode(&err)))
+    let out = out_buf.lock().map(|v| v.text()).unwrap_or_default();
+    let err = err_buf.lock().map(|v| v.text()).unwrap_or_default();
+    Ok((status.code().unwrap_or(-1), out, err))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pipe_drains_to_eof_while_retaining_bounded_head_and_tail() {
+        let input = std::io::repeat(b'a').take((PIPE_HALF * 5) as u64).chain(&b"end"[..]);
+        let text = capture_pipe(input);
+        assert!(text.starts_with("aaa") && text.ends_with("end"));
+        assert!(text.contains("output truncated"));
+        assert!(text.len() <= PIPE_HALF * 2 + 64);
+        assert_eq!(capture_pipe(&b"abc"[..]), "abc");
+    }
 
     #[test]
     fn utf8_passes_through_and_gbk_is_decoded() {

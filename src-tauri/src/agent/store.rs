@@ -248,6 +248,17 @@ impl Provider {
             format!("{root}/v1/models")
         }
     }
+    /// 区分旧客户端未传字段和用户显式清空字段。
+    pub(super) fn merge_efforts(&mut self, previous: &Self, raw: &serde_json::Value) {
+        if raw.get("reasoning_efforts").is_none() {
+            self.reasoning_efforts.clone_from(&previous.reasoning_efforts);
+        }
+        if raw.get("reasoning_effort").is_none() {
+            self.reasoning_effort.clone_from(&previous.reasoning_effort);
+        }
+        self.normalize_efforts();
+    }
+
     /// 迁移并规范化思考强度列表：去空白、去重、保持顺序；旧单值自动并入。
     pub fn normalize_efforts(&mut self) {
         let mut out: Vec<String> = Vec::new();
@@ -262,13 +273,15 @@ impl Provider {
             out.push(single.to_string());
         }
         self.reasoning_efforts = out;
-        if !REASONING_EFFORTS.contains(&self.reasoning_effort.trim()) {
-            self.reasoning_effort.clear();
-        }
+        self.reasoning_effort = if REASONING_EFFORTS.contains(&single) {
+            single.to_owned()
+        } else {
+            String::new()
+        };
     }
     pub fn reasoning_effort(&self) -> Option<&str> {
         let s = self.reasoning_effort.trim();
-        (!s.is_empty()).then_some(s)
+        REASONING_EFFORTS.contains(&s).then_some(s)
     }
     /// Anthropic extended thinking 的预算（token）。none/空 表示不启用。
     pub fn anthropic_thinking_budget(&self) -> Option<u32> {
@@ -303,12 +316,11 @@ impl Provider {
         let requested = requested.trim();
         if !requested.is_empty()
             && REASONING_EFFORTS.contains(&requested)
-            && (self.reasoning_efforts.is_empty()
-                || self.reasoning_efforts.iter().any(|v| v == requested))
+            && self.reasoning_efforts.iter().any(|v| v == requested)
         {
             requested.to_string()
         } else {
-            self.reasoning_effort.trim().to_string()
+            self.reasoning_effort().unwrap_or_default().to_string()
         }
     }
 }
@@ -1084,6 +1096,26 @@ mod title_tests {
     }
 }
 
+#[derive(Default)]
+pub(super) struct SessionPreferences {
+    pub perm: Option<String>,
+    pub sandbox_mode: Option<String>,
+    pub sandbox_network: Option<bool>,
+}
+
+impl SessionPreferences {
+    fn normalized(self) -> (String, String, bool) {
+        let perm = match self.perm.as_deref() {
+            Some(p @ ("auto" | "read")) => p.to_owned(),
+            _ => default_perm(),
+        };
+        let mode = super::sandbox::SandboxMode::parse(self.sandbox_mode.as_deref().unwrap_or(""));
+        let network = mode == super::sandbox::SandboxMode::Workspace
+            && self.sandbox_network.unwrap_or(false);
+        (perm, mode.as_str().to_owned(), network)
+    }
+}
+
 pub(super) fn session_new(
     app: &AppHandle,
     title: &str,
@@ -1091,8 +1123,10 @@ pub(super) fn session_new(
     cfg: ProviderConfig,
     provider: Option<String>,
     child: Option<ChildSession<'_>>,
+    prefs: SessionPreferences,
 ) -> Result<SessionMeta, String> {
     let ts = now_ms();
+    let (perm, sandbox_mode, sandbox_network) = prefs.normalized();
     let mut meta = SessionMeta {
         id: make_session_id(ts),
         title: if title.trim().is_empty() { "新会话".into() } else { title.trim().to_string() },
@@ -1126,9 +1160,9 @@ pub(super) fn session_new(
         tool_epoch: 0,
         usage_recent: Vec::new(),
         turns: 0,
-        perm: default_perm(),
-        sandbox_mode: default_sandbox(),
-        sandbox_network: false,
+        perm,
+        sandbox_mode,
+        sandbox_network,
         allow: Vec::new(),
         allow_cmd: Vec::new(),
         plan: Vec::new(),
@@ -2645,6 +2679,40 @@ mod tests {
         let normalized = remove_migrated_body(&crlf, "kyin-identity", &crlf_body);
         assert!(!normalized.contains("秘密正文"));
         assert!(normalized.contains("## keep"));
+    }
+
+    #[test]
+    fn missing_effort_fields_keep_legacy_support_but_an_explicit_reset_clears_it() {
+        let mut old = example_provider();
+        old.reasoning_effort = " high ".into();
+        let mut next = example_provider();
+        next.merge_efforts(&old, &serde_json::json!({}));
+        assert_eq!(next.reasoning_efforts, ["high"]);
+        assert_eq!(next.effective_reasoning_effort("low"), "high");
+        let mut reset = example_provider();
+        reset.merge_efforts(&next, &serde_json::json!({
+            "reasoning_effort": "", "reasoning_efforts": []
+        }));
+        assert!(reset.reasoning_efforts.is_empty());
+        assert_eq!(reset.effective_reasoning_effort("high"), "");
+        assert_eq!(reset.reasoning_effort(), None);
+        let mut partial = example_provider();
+        partial.reasoning_efforts = vec!["low".into()];
+        partial.merge_efforts(&next, &serde_json::json!({"reasoning_efforts":["low"]}));
+        assert_eq!(partial.reasoning_efforts, ["low", "high"]);
+    }
+
+    #[test]
+    fn session_preferences_keep_workspace_network_opt_in() {
+        assert_eq!(SessionPreferences::default().normalized(),
+            ("ask".into(), "workspace".into(), false));
+        let prefs = |mode: &str| SessionPreferences {
+            perm: Some("read".into()), sandbox_mode: Some(mode.into()), sandbox_network: Some(true),
+        }.normalized();
+        assert_eq!(prefs("workspace"), ("read".into(), "workspace".into(), true));
+        assert_eq!(prefs("trusted"), ("read".into(), "trusted".into(), false));
+        assert_eq!(super::super::sandbox::policy_for(
+            super::super::sandbox::SandboxMode::Trusted, false)["network"], true);
     }
 
     #[test]
