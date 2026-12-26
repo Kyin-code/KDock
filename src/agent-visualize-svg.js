@@ -1,4 +1,51 @@
+import { fitLabel, labelWidth } from "./agent-visualize-layout.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
+
+// The live legend is HTML outside the scrollable SVG. Draw its equivalent
+// only in the exported clone, below the entire original viewBox and caption.
+const exportLegends = new WeakMap();
+
+export function setExportLegend(svg, items, color) {
+  exportLegends.set(svg, items.map(item => ({ name: String(item.name), fill: color(item.color) })));
+}
+
+function appendExportLegend(clone, vb, items, foreground) {
+  if (!items?.length) return;
+  const group = document.createElementNS(SVG_NS, "g");
+  group.setAttribute("class", "agviz-export-legend");
+  const margin = 14;
+  const start = vb.minX + margin;
+  const end = vb.minX + vb.width - margin;
+  const size = 12;
+  let x = start;
+  let y = vb.minY + vb.height + 18;
+  for (const item of items) {
+    const name = fitLabel(item.name, end - start - 18, size);
+    const width = labelWidth(name, size) + 18;
+    if (x > start && x + width > end) {
+      x = start;
+      y += 22;
+    }
+    const dot = document.createElementNS(SVG_NS, "circle");
+    dot.setAttribute("cx", x + 5);
+    dot.setAttribute("cy", y - 4);
+    dot.setAttribute("r", 5);
+    dot.setAttribute("fill", item.fill);
+    const label = document.createElementNS(SVG_NS, "text");
+    label.setAttribute("x", x + 16);
+    label.setAttribute("y", y);
+    label.setAttribute("fill", foreground);
+    label.setAttribute("font-size", size);
+    label.setAttribute("aria-label", item.name);
+    label.textContent = name;
+    group.append(dot, label);
+    x += width + 15;
+  }
+  clone.appendChild(group);
+  vb.height = y + margin - vb.minY;
+  clone.setAttribute("viewBox", [vb.minX, vb.minY, vb.width, vb.height].join(" "));
+}
 
 export const ALLOWED_SVG_TAGS = new Map([
   ["svg", "svg"],
@@ -390,6 +437,7 @@ export function serializeSvgForExport(svgEl) {
   clone.insertBefore(exportStyle, clone.firstChild);
 
   const vb = parseViewBox(clone.getAttribute("viewBox"), clone.getAttribute("width"), clone.getAttribute("height"));
+  appendExportLegend(clone, vb, exportLegends.get(svgEl), fg);
   clone.setAttribute("width", String(Math.max(1, Math.ceil(vb.width))));
   clone.setAttribute("height", String(Math.max(1, Math.ceil(vb.height))));
   return new XMLSerializer().serializeToString(clone);

@@ -1102,6 +1102,63 @@ function pieLegend(config) {
   return legend;
 }
 
+// Clip in viewport coordinates first. CSS zoom scales DOMRects, while left
+// and top are expressed in the canvas's unscaled padding-box coordinates.
+function positionPinTip(canvas, stage, svg, tip, event) {
+  const rect = canvas.getBoundingClientRect();
+  const scale = rect.width / (canvas.offsetWidth || rect.width) || 1;
+  const box = stage.getBoundingClientRect();
+  let left = Math.max(0, rect.left, box.left);
+  let top = Math.max(0, rect.top, box.top);
+  let right = Math.min(globalThis.innerWidth ?? Infinity, rect.right, box.right);
+  let bottom = Math.min(globalThis.innerHeight ?? Infinity, rect.bottom, box.bottom);
+  for (let node = stage; node; node = node.parentElement) {
+    if (!node.parentElement) break;
+    const style = getComputedStyle(node);
+    if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+    const clip = node.getBoundingClientRect();
+    const zoom = clip.width / (node.offsetWidth || clip.width) || scale;
+    const x = clip.left + node.clientLeft * zoom;
+    const y = clip.top + node.clientTop * zoom;
+    if (style.overflowX !== "visible") {
+      left = Math.max(left, x);
+      right = Math.min(right, x + node.clientWidth * zoom);
+    }
+    if (style.overflowY !== "visible") {
+      top = Math.max(top, y);
+      bottom = Math.min(bottom, y + node.clientHeight * zoom);
+    }
+  }
+  const gap = 6 * scale;
+  left += gap; top += gap; right -= gap; bottom -= gap;
+  if (right <= left || bottom <= top) return false;
+
+  const body = svg.querySelector?.(".agviz-ic-shell")?.getBoundingClientRect();
+  const innerWidth = body ? Math.min(body.right, right) - Math.max(body.left, left) - 4 * gap : 0;
+  const available = Math.min(right - left, innerWidth >= 156 * scale ? innerWidth : Infinity);
+  tip.style.maxWidth = Math.min(320, Math.floor(available / scale)) + "px";
+  tip.style.maxHeight = Math.floor((bottom - top) / scale) + "px";
+  tip.style.overflow = "hidden";
+  const w = tip.offsetWidth * scale;
+  const h = tip.offsetHeight * scale;
+  const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+  // Prefer the visible chip interior to keep the perimeter pins readable.
+  const center = body ? (body.left + body.right) / 2 : (left + right) / 2;
+  let x = clamp(center - w / 2, left, right - w);
+  const upper = body ? Math.max(top, body.top + gap * 3) : top;
+  const lower = body ? Math.min(bottom, body.bottom - gap * 3) : bottom;
+  const inside = lower - upper >= h;
+  const y0 = inside ? upper : top;
+  const y1 = (inside ? lower : bottom) - h;
+  let y = event.clientY < (y0 + y1 + h) / 2 ? y1 : y0;
+  if (event.clientY > y - gap && event.clientY < y + h + gap) {
+    x = event.clientX < (left + right) / 2 ? right - w : left;
+  }
+  tip.style.left = ((x - rect.left) / scale - (canvas.clientLeft || 0)) + "px";
+  tip.style.top = ((y - rect.top) / scale - (canvas.clientTop || 0)) + "px";
+  return true;
+}
+
 function bindTooltip(canvas, stage, svg) {
   const tip = html("div", "agviz-tip");
   tip.hidden = true;
@@ -1109,16 +1166,8 @@ function bindTooltip(canvas, stage, svg) {
   Object.assign(tip.style, {
     whiteSpace: "normal", overflowWrap: "anywhere", maxWidth: "min(320px, 95%)", boxSizing: "border-box",
   });
-  // Keep pin coordinates outside the drawing at every zoom. Reserve the
-  // space before the first hover so moving the pointer never shifts the pins.
   const pinout = svg.matches(".agviz-pinout");
-  if (pinout) {
-    const readout = html("div", "agviz-pin-readout");
-    readout.appendChild(tip);
-    canvas.appendChild(readout);
-  } else {
-    canvas.appendChild(tip);
-  }
+  canvas.appendChild(tip);
   // Nested SVG titles trigger an additional native tooltip. Recreate them
   // only in the export clone, retaining the accessible name on screen.
   for (const title of svg.querySelectorAll("title")) {
@@ -1135,6 +1184,7 @@ function bindTooltip(canvas, stage, svg) {
     groups.get(key).push(mark);
   }
   const clear = () => {
+    if (pinout) document.removeEventListener?.("scroll", clear, true);
     tip.hidden = true;
     overlay.remove();
   };
@@ -1184,7 +1234,11 @@ function bindTooltip(canvas, stage, svg) {
     svg.appendChild(overlay);
     tip.textContent = text;
     tip.hidden = false;
-    if (pinout) return;
+    if (pinout) {
+      if (!positionPinTip(canvas, stage, svg, tip, event)) return clear();
+      document.addEventListener?.("scroll", clear, { capture: true, once: true });
+      return;
+    }
     const rect = canvas.getBoundingClientRect();
     const dx = event.clientX - rect.left;
     const dy = event.clientY - rect.top;

@@ -3660,10 +3660,6 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   font-variant-numeric: tabular-nums;
 }
 .agviz-pin-txt.is-highlight { fill: hsl(var(--foreground)); fill-opacity: 1; font-weight: 750; }
-.agviz-pin-readout { height: 2.8rem; margin-top: 4px; overflow: auto; }
-.agviz-pin-readout .agviz-tip {
-  position: static; margin-inline: auto; text-align: center; box-shadow: none; padding: 2px 6px;
-}
 .agviz-pin-txt.is-pin1 { font-weight: 700; fill: hsl(var(--primary)); }
 .agviz-dim-line { stroke: hsl(var(--muted-foreground) / .52); stroke-width: .9; }
 .agviz-dim-text {

@@ -1,3 +1,4 @@
+import { setExportLegend } from "./agent-visualize-svg.js";
 import { fitLabel, labelWidth } from "./agent-visualize-layout.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -801,6 +802,7 @@ export function drawPinout(config, { color, isEnglish = false } = {}) {
   }, fitLabel(footText, viewW - 22, 10)));
 
   const finalLegend = [...legendItems, { name: isEnglish ? "Pin 1 Marker" : "Pin 1 标记", color: "palette:5" }];
+  setExportLegend(svg, finalLegend, color);
   return { svg, legendItems: finalLegend };
 }
 
@@ -893,8 +895,7 @@ function drawBga(config, layout, { color, isEnglish = false }) {
     x: bx + bodyW / 2, y: viewH - 10, "text-anchor": "middle", class: "agviz-dim-text", "data-viz-tip": caption,
   }, fitLabel(caption, viewW - 18, 10)));
 
-  return {
-    svg,
-    legendItems: [...legendItems, { name: isEnglish ? "A1 Orientation" : "A1 方向标记", color: "palette:5" }],
-  };
+  const finalLegend = [...legendItems, { name: isEnglish ? "A1 Orientation" : "A1 方向标记", color: "palette:5" }];
+  setExportLegend(svg, finalLegend, color);
+  return { svg, legendItems: finalLegend };
 }
