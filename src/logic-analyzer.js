@@ -1620,7 +1620,7 @@ function renderDecList() {
     const summary = document.createElement("summary");
     summary.className = "ladechead";
     summary.appendChild(el("span", "laname", spec ? T(spec.name) : String(d.kind)));
-    summary.appendChild(el("span", "ladec-brief", decBrief(d)));
+    summary.appendChild(el("span", "ladec-brief", decBrief(d, T)));
     const del = el("button", "btn tiny", "✕");
     del.type = "button";
     del.title = T("删掉这个解码器");

@@ -1,4 +1,51 @@
+import { fitLabel, labelWidth } from "./agent-visualize-layout.js";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
+
+// The live legend is HTML outside the scrollable SVG. Draw its equivalent
+// only in the exported clone, below the entire original viewBox and caption.
+const exportLegends = new WeakMap();
+
+export function setExportLegend(svg, items, color) {
+  exportLegends.set(svg, items.map(item => ({ name: String(item.name), fill: color(item.color) })));
+}
+
+function appendExportLegend(clone, vb, items, foreground) {
+  if (!items?.length) return;
+  const group = document.createElementNS(SVG_NS, "g");
+  group.setAttribute("class", "agviz-export-legend");
+  const margin = 14;
+  const start = vb.minX + margin;
+  const end = vb.minX + vb.width - margin;
+  const size = 12;
+  let x = start;
+  let y = vb.minY + vb.height + 18;
+  for (const item of items) {
+    const name = fitLabel(item.name, end - start - 18, size);
+    const width = labelWidth(name, size) + 18;
+    if (x > start && x + width > end) {
+      x = start;
+      y += 22;
+    }
+    const dot = document.createElementNS(SVG_NS, "circle");
+    dot.setAttribute("cx", x + 5);
+    dot.setAttribute("cy", y - 4);
+    dot.setAttribute("r", 5);
+    dot.setAttribute("fill", item.fill);
+    const label = document.createElementNS(SVG_NS, "text");
+    label.setAttribute("x", x + 16);
+    label.setAttribute("y", y);
+    label.setAttribute("fill", foreground);
+    label.setAttribute("font-size", size);
+    label.setAttribute("aria-label", item.name);
+    label.textContent = name;
+    group.append(dot, label);
+    x += width + 15;
+  }
+  clone.appendChild(group);
+  vb.height = y + margin - vb.minY;
+  clone.setAttribute("viewBox", [vb.minX, vb.minY, vb.width, vb.height].join(" "));
+}
 
 export const ALLOWED_SVG_TAGS = new Map([
   ["svg", "svg"],
@@ -327,6 +374,15 @@ export function serializeSvgForExport(svgEl) {
   if (style) clone.setAttribute("style", style);
   else clone.removeAttribute("style");
   clone.querySelectorAll("[data-agviz-overlay]").forEach(node => node.remove());
+  for (const node of [clone, ...clone.querySelectorAll("[data-viz-tip]")]) {
+    const label = node.getAttribute("data-viz-tip") || node.getAttribute("aria-label");
+    if (label && ![...node.children].some(child => child.localName === "title")) {
+      const title = document.createElementNS(SVG_NS, "title");
+      title.textContent = label;
+      node.insertBefore(title, node.firstChild || null);
+    }
+    node.removeAttribute("data-viz-tip");
+  }
 
   const styles = typeof document !== "undefined" && typeof getComputedStyle === "function"
     ? getComputedStyle(document.documentElement)
@@ -335,7 +391,7 @@ export function serializeSvgForExport(svgEl) {
     const val = styles?.getPropertyValue(name)?.trim();
     return val || fallback;
   };
-  const bg = readVar("--surface-1", "#18202c");
+  const bg = "hsl(" + readVar("--background", "214 25% 13%") + ")";
   const fg = `hsl(${readVar("--foreground", "214 38% 96%")})`;
   const muted = `hsl(${readVar("--muted-foreground", "217 16% 72%")})`;
   const fontUi = readVar("--font-ui", "system-ui, sans-serif");
@@ -362,6 +418,8 @@ export function serializeSvgForExport(svgEl) {
     `.agviz-tick,.agviz-label{fill:${muted};font-family:${fontUi};font-size:10.5px;}`,
     `.agviz-value{fill:${fg};font-family:${fontUi};font-size:10.5px;}`,
     `.agviz-pt-label,.agviz-pin-txt{fill:${fg};font-family:${fontMono};}`,
+    `.agviz-pin-txt{fill-opacity:.88;font-variant-numeric:tabular-nums;}`,
+    `.agviz-pin-txt.is-highlight{fill:${fg};fill-opacity:1;font-weight:750;}`,
     `.agviz-pt-label{font-size:9.5px;}.agviz-pin-txt.is-pin1{fill:hsl(var(--primary));font-weight:700;}`,
     `.agviz-ic-shell{fill:${readVar("--surface-2", "#222b38")};stroke:${muted};stroke-width:1.4;}`,
     `.agviz-ic-inner{fill:none;stroke:${muted};stroke-opacity:0.25;stroke-width:0.9;}`,
@@ -379,6 +437,7 @@ export function serializeSvgForExport(svgEl) {
   clone.insertBefore(exportStyle, clone.firstChild);
 
   const vb = parseViewBox(clone.getAttribute("viewBox"), clone.getAttribute("width"), clone.getAttribute("height"));
+  appendExportLegend(clone, vb, exportLegends.get(svgEl), fg);
   clone.setAttribute("width", String(Math.max(1, Math.ceil(vb.width))));
   clone.setAttribute("height", String(Math.max(1, Math.ceil(vb.height))));
   return new XMLSerializer().serializeToString(clone);

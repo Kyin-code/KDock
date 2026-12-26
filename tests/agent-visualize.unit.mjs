@@ -369,10 +369,10 @@ for (const width of [300, 480, 3840]) {
   const grid = draw({ type: "pinout", package: "BGA-64", pins: [longName] }, width);
   assert.equal(grid.svg.find(".agviz-bga-lbl").textContent, "A1");
   const wave = draw({ type: "timing", signals: [{ name: longName, wave: "P..=..", data: [longName] }] }, width);
-  assert.match(wave.svg.find(".agviz-timing-trace").getAttribute("data-tip"), /↑/);
+  assert.match(wave.svg.find(".agviz-timing-trace").getAttribute("data-viz-tip"), /↑/);
   assert.ok(wave.svg.find(".agviz-timing-name").textContent.endsWith("…"));
   const reg = draw({ type: "register", bits: 32, fields: [{ bit: 0, name: longName, reset: 0 }] }, width);
-  assert.ok(reg.svg.querySelectorAll("[data-tip]").some(el => el.getAttribute("data-tip").includes("Reset=0")));
+  assert.ok(reg.svg.querySelectorAll("[data-viz-tip]").some(el => el.getAttribute("data-viz-tip").includes("Reset=0")));
   assert.ok(parseInt(reg.svg.style.minWidth, 10) >= 352);
 }
 // Live-LLM regression: LLMs frequently emit ep_mm: 0 / [0, 0] / "none" for non-EP packages like LQFP-100.
@@ -396,6 +396,84 @@ for (const badEp of [-1, [0, 3], [3, 0], "bad"]) {
   badMount.clientWidth = 680;
   renderVisualization(badMount, { type: "pinout", package: "LQFP-100", ep_mm: badEp });
   assert.ok(badMount.querySelectorAll(".agviz-error").length > 0, `ep_mm=${JSON.stringify(badEp)} must fail`);
+}
+
+{
+  const config = {
+    type: "pinout", package: "LQFP-100",
+    pins: ["SCK", "MISO", "MOSI"].map((suffix, i) => ({
+      pin: i + 10, name: "SPI2_" + suffix, group: "SPI2",
+    })),
+  };
+  const layout = buildPinoutLayout(config);
+  assert.equal(layout.pins[0].group, "unnamed");
+  assert.notEqual(layout.pins[9].color, layout.pins[0].color);
+  assert.equal(layout.pins.filter(p => p.highlight).length, 3);
+  const ic = draw(config);
+  assert.equal(ic.svg.querySelectorAll(".agviz-pin-flag").length, 3);
+  assert.equal(ic.svg.querySelectorAll(".is-highlight").length, 3);
+  assert.equal(ic.svg.querySelectorAll("title").length, 0);
+  assert.equal(ic.svg.querySelectorAll("[data-tip]").length, 0);
+  const lead = ic.svg.find(".agviz-pin-lead");
+  assert.match(lead.getAttribute("aria-label"), /Pin 1 /);
+  ic.stage.events.pointermove({ target: lead, clientX: 6, clientY: 20 });
+  assert.equal(ic.mount.querySelectorAll(".agviz-tip").length, 1);
+  // Stage and canvas extend below the chat scrollport. Exercise CSS zoom
+  // with viewport-space DOMRects and unscaled offset/client dimensions.
+  const canvas = ic.mount.find(".agviz-canvas");
+  const scroll = new Element("div");
+  const bounds = (left, top, width, height) =>
+    ({ left, top, width, height, right: left + width, bottom: top + height });
+  const originalStyle = globalThis.getComputedStyle;
+  try {
+    globalThis.getComputedStyle = () => ({ overflowX: "auto", overflowY: "auto" });
+    ic.stage.parentElement = canvas;
+    canvas.parentElement = scroll;
+    scroll.parentElement = ic.mount;
+    ic.svg.querySelector = () => ({ getBoundingClientRect: () => bounds(170, 60, 330, 460) });
+    for (const scale of [1, 1.25, 1.5]) {
+      for (const [node, height, y] of [[scroll, 190, 105], [canvas, 580, 24], [ic.stage, 550, 34]]) {
+        node.clientLeft = node.clientTop = 0;
+        node.offsetWidth = node.clientWidth = 480;
+        node.clientHeight = height;
+        node.getBoundingClientRect = () => bounds(40, y, 480 * scale, height * scale);
+      }
+      for (const clientY of [108, 276]) {
+        ic.stage.events.pointermove({ target: lead, clientX: 120, clientY });
+        const top = parseFloat(ic.tip.style.top) * scale + 24;
+        const bottom = top + ic.tip.offsetHeight * scale;
+        assert.equal(ic.tip.hidden, false);
+        assert.ok(top >= 105 && bottom <= 105 + 190 * scale);
+        assert.ok(clientY < top || clientY > bottom);
+      }
+    }
+  } finally {
+    if (originalStyle) globalThis.getComputedStyle = originalStyle;
+    else delete globalThis.getComputedStyle;
+  }
+  const originalViewBox = ic.svg.getAttribute("viewBox");
+  const exported = serializeSvgForExport(ic.svg);
+  const legend = exported.find(".agviz-export-legend");
+  const labels = legend.querySelectorAll("text");
+  assert.deepEqual(labels.map(t => t.textContent), ["未定义", "SPI2", "Pin 1 标记"]);
+  assert.equal(legend.querySelectorAll("circle").length, labels.length);
+  const originalHeight = Number(originalViewBox.split(" ")[3]);
+  const exportedHeight = Number(exported.getAttribute("height"));
+  assert.ok(labels.every(node => +node.getAttribute("y") > originalHeight + 12 &&
+    +node.getAttribute("y") < exportedHeight));
+  assert.equal(ic.svg.getAttribute("viewBox"), originalViewBox);
+  assert.equal(ic.svg.querySelectorAll(".agviz-export-legend").length, 0);
+  assert.equal(exported.querySelectorAll(".is-highlight").length, 3);
+  assert.equal(exported.querySelectorAll(".agviz-pin-outline").length, 3);
+  assert.equal(exported.querySelectorAll("[data-agviz-overlay]").length, 0);
+  assert.ok(exported.querySelectorAll("title").some(node => node.textContent.includes("SPI2_SCK")));
+  const grouped = buildPinoutLayout({ ...config, groups: [
+    { name: "spi2", pins: [7, "9"] },
+  ], highlight: [90] });
+  assert.equal(grouped.pins[6].group, grouped.pins[10].group);
+  assert.equal(grouped.pins[8].highlight, true);
+  assert.equal(grouped.pins[89].highlight, true);
+  assert.equal(grouped.pins[7].highlight, false);
 }
 delete globalThis.document;
 delete globalThis.DOMPoint;

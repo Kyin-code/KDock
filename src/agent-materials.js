@@ -29,7 +29,8 @@ export function panel(title) {
   const closeBtn = btn(tr("关闭","Close"),()=>d.close());
   head.append(el("strong",title),closeBtn);
   d.append(head);
-  document.body.append(d);
+  // Dialogs enter the native top layer but inherit the app's zoom and font.
+  (document.getElementById("ui-root") || document.body).append(d);
   d.addEventListener("close",()=>d.remove());
   showNativeDialog(d, { opener, initialFocus: closeBtn });
   return d;

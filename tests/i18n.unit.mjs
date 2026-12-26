@@ -3,7 +3,9 @@ import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { HELP_GROUPS, HELP_TITLE_EN } from "../src/help-content.js";
-import { changeLanguage, createI18n, translate } from "../src/i18n.js";
+import { test } from "node:test";
+import { decBrief } from "../src/logic-decoders.js";
+import { changeLanguage, createI18n, translate, applyDomLanguage, syncDataLanguage } from "../src/i18n.js";
 import { EN } from "../src/locales/en.js";
 
 const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -87,3 +89,44 @@ console.log(JSON.stringify({
   translatedAttributes: new Set(htmlAttributeCopy).size,
   staticDataEnAttributes: (html.match(/data-en=/g) || []).length,
 }, null, 2));
+
+test("switching language skips literal content in both DOM passes and translates UI text", () => {
+  const i18n = createI18n({ "发送": "Send" }, "en");
+  const filter = { SHOW_TEXT: 4, SHOW_ELEMENT: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2 };
+  const blocks = [".talk-md", ".kd-hl-backdrop", ".agmsg.user .bubble", "code", "pre", ".seqlog", ".xterm"].map(selector => ({
+    nodeType: 1, dataset: { en: "Send" }, childNodes: [{ nodeType: 3, nodeValue: "发送" }],
+    get firstChild() { return this.childNodes[0]; },
+    matches: css => css.split(", ").includes(selector),
+    closest(css) { return this.matches(css) ? this : null; },
+  }));
+  const ui = { nodeType: 3, nodeValue: "发送" };
+  const root = {
+    ownerDocument: {
+      defaultView: { NodeFilter: filter },
+      createTreeWalker(_root, _what, visitor) {
+        const queue = [];
+        for (const block of blocks) {
+          assert.equal(visitor.acceptNode(block), filter.FILTER_REJECT);
+          if (visitor.acceptNode(block) === filter.FILTER_ACCEPT) queue.push(block.firstChild);
+        }
+        queue.push(ui);
+        return { nextNode: () => queue.shift() };
+      },
+    },
+    querySelectorAll: () => blocks,
+  };
+  for (const lang of ["en", "zh"]) {
+    applyDomLanguage(root, i18n, lang);
+    syncDataLanguage(root, lang);
+    assert.equal(ui.nodeValue, lang === "en" ? "Send" : "发送");
+    for (const block of blocks) assert.equal(block.firstChild.nodeValue, "发送");
+  }
+});
+
+test("decoder UI can translate parameter labels without changing the machine summary", () => {
+  const d = { kind: "uart", ch: 0, baud: 9600 };
+  const before = decBrief(d);
+  const english = decBrief(d, label => label === "波特率" ? "Baud" : label);
+  assert.match(english, /Baud=/);
+  assert.deepEqual([d].map(decBrief), [before]);
+});

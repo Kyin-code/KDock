@@ -4,11 +4,14 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   buildActivityItems,
+  hasConversationContent,
   partitionAgentEvents,
   partitionAgentTurns,
   summarizeActivity,
   summarizeToolArgs,
 } from "../src/agent-activity.js";
+import { test } from "node:test";
+import { beginPolicyChange, workspacePolicy, clearWorkspacePolicy } from "../src/agent-workspace-policy.js";
 import { pendingBatchText } from "../src/agent-pending.js";
 
 const events = [
@@ -153,3 +156,52 @@ assert.match(
 assert.match(main, /agResolveDone\(sid\)/);
 
 console.log(JSON.stringify({ ok: true, summary, longCommand }, null, 2));
+
+test("the welcome page survives restored state, notes and empty model events", () => {
+  const state = { type: "state", perm: "read" };
+  const events = [state, { type: "note", text: "Sandbox" }, { type: "assistant", text: "  " }];
+  assert.equal(hasConversationContent([]), false);
+  assert.equal(hasConversationContent(events), false);
+  for (const event of [
+    { type: "assistant", reasoning: "details" },
+    { type: "assistant", text: "ok" },
+    { type: "user", text: "hello" },
+    { type: "tool_call" }, { type: "err" },
+  ]) assert.equal(hasConversationContent([...events, event]), true);
+  assert.equal(events.length, 3);
+  assert.equal(events[0], state);
+});
+
+test("only confirmed preferences of the target workspace survive, never late or deleted ones", t => {
+  const items = new Map();
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: key => items.get(key), setItem: (key, value) => items.set(key, value),
+    removeItem: key => items.delete(key),
+  } });
+  t.after(() => {
+    if (prior) Object.defineProperty(globalThis, "localStorage", prior);
+    else delete globalThis.localStorage;
+  });
+  const a = { id: "one", ws: "lab" };
+  const b = { id: "two", ws: "shared" };
+  const stale = beginPolicyChange(a, "perm");
+  const pending = beginPolicyChange(a, "sandbox");
+  assert.deepEqual(workspacePolicy(a.ws), {});
+  assert.equal(beginPolicyChange(a, "perm").finish({ perm: "read" }), true);
+  assert.equal(stale.finish({ perm: "auto" }), false);
+  beginPolicyChange(b, "sandbox").finish();
+  pending.finish({ sandboxMode: "trusted", sandboxNetwork: false });
+  assert.deepEqual(workspacePolicy(a.ws), { perm: "read", sandboxMode: "trusted", sandboxNetwork: false });
+  assert.deepEqual(workspacePolicy(b.ws), {});
+  const previousSession = beginPolicyChange(a, "perm");
+  beginPolicyChange({ id: "three", ws: a.ws }, "perm").finish({ perm: "ask" });
+  previousSession.finish({ perm: "auto" });
+  assert.equal(workspacePolicy(a.ws).perm, "ask");
+  const deleted = beginPolicyChange(a, "sandbox");
+  clearWorkspacePolicy(a.ws);
+  deleted.finish({ sandboxMode: "trusted" });
+  assert.deepEqual(workspacePolicy(a.ws), {});
+  items.set("kdock_agent_policy_v1:lab", "{");
+  assert.deepEqual(workspacePolicy(a.ws), {});
+});
