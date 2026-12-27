@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.93 -->
+## v0.3.93
+
+### 修复
+
+- test(browser): merge shared-browser lock-free assertions alignment
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.92 -->
 ## v0.3.92
 
