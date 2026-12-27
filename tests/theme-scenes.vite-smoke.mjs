@@ -139,6 +139,30 @@ try {
       assert.equal(await page.locator("html").evaluate(el => el.style.getPropertyValue("--log-opacity")), "0%");
       await shot("autumn-data");
       await page.click("#clear");
+      for (const [tab,selectors] of [
+        ["flash",[".fl-card","#fl-tools-box"]],
+        ["runtime",["#rt-log"]],
+        ["batch",["#bt-in-col","#bt-in","#bt-out"]],
+        ["calc",["#calc-view",".calcpadcard"]],
+        ["datacalc",[".dcsection","#calc-file-out"]],
+        ["talk",["#talk-create","#talk-feed"]],
+      ]) {
+        await page.locator('.navitem[data-tab="'+tab+'"]').evaluate(el => el.click());
+        await page.waitForSelector(selectors[0],{state:"attached"});
+        await page.waitForFunction(tab=>document.documentElement.dataset.tab===tab,tab);
+        for (const selector of selectors) {
+          await page.waitForFunction(sel=>{
+            const node=document.querySelector(sel);
+            if(!node)return false;
+            const color=getComputedStyle(node).backgroundColor;
+            const ctx=document.createElement("canvas").getContext("2d");
+            ctx.fillStyle=color;
+            ctx.fillRect(0,0,1,1);
+            return ctx.getImageData(0,0,1,1).data[3] < 255;
+          },selector).catch(()=>{throw Error(tab+" opaque surface "+selector);});
+        }
+      }
+      await page.locator('.navitem[data-tab="link"]').evaluate(el=>el.click());
     }
     await open();
   }

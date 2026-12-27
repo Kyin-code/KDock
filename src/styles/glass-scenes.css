@@ -431,6 +431,24 @@
   background-color: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) var(--glass-content, 44%), transparent);
 }
 
+
+:root[data-glass="1"] .workpane[data-work="flash"] #fl-tools-box { background: var(--glass-surface-content); }
+:root[data-glass="1"] .workpane[data-work="batch"] .btarea { background-color: transparent; }
+:root[data-glass="1"] #rt-dock-body:has([data-rt-panel="log"]:not([hidden])) { background: transparent; }
+:root[data-glass="1"] .rtwork #rt-log {
+  background: var(--glass-surface-content);
+  color: hsl(var(--foreground));
+}
+:root[data-glass="1"] .workpane#talk-root #talk-feed {
+  background: color-mix(in srgb, var(--solid-surface-0) max(52%,var(--glass-content,56%)), transparent);
+}
+:root[data-glass="1"] .workpane#talk-root .talk-post .talk-body {
+  background: color-mix(in srgb, var(--solid-surface-1) max(76%,var(--glass-input,70%)), transparent);
+}
+:root[data-glass="1"] .workpane#talk-root .talk-post[data-agent="false"] .talk-body {
+  background: color-mix(in srgb, hsl(var(--primary)) 10%, var(--glass-surface-input-focus));
+}
+
 /* ── 3. Theme Studio Scene Cards & Decorative Leaves ── */
 #ts-scenes {
   display: grid;

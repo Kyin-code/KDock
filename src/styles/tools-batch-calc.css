@@ -13,9 +13,9 @@
   [data-work="batch"],[data-work="calc"],[data-work="datacalc"],
   [data-param="batch"],[data-param="calc"],[data-param="datacalc"]
 ) {
-  --tool-card: color-mix(in srgb, var(--solid-surface-1, hsl(var(--card))) 86%, var(--surface-1));
-  --tool-content: color-mix(in srgb, var(--solid-surface-0, hsl(var(--background))) 94%, var(--surface-0));
-  --tool-input: var(--solid-surface-0, hsl(var(--background)));
+  --tool-card: var(--glass-surface-1, var(--surface-1));
+  --tool-content: var(--glass-surface-content, var(--surface-0));
+  --tool-input: var(--glass-surface-input, var(--surface-0));
   --tool-tint: color-mix(in srgb, hsl(var(--primary)) 14%, var(--tool-content));
 }
 

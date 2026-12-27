@@ -206,14 +206,15 @@ export function buildRuntimeTargetSnapshot({
       ? normFile.replace(/^.*[\\/]/, "")
       : normFile.slice(normRoot.length).replace(/^[\\/]+/, "").replace(/\\/g, "/");
   const isBin = /\.bin$/i.test(normFile);
-  const kind = isBin ? "bin" : "elf";
+  const isHex = /\.hex$/i.test(normFile);
+  const kind = isBin ? "bin" : isHex ? "hex" : "elf";
   const requestScope = normalizeRuntimeScope(scope);
   const trimmedBase = isBin ? String(blobBase || "").trim() : "";
-  const rawArch = isBin ? String(blobArch || "") : "";
-  const effectiveArch = isBin ? (rawArch || "ARMCortexM") : "";
-  const trimmedEntry = isBin ? String(blobEntry || "").trim() : "";
+  const rawArch = isBin || isHex ? String(blobArch || "").trim() : "";
+  const effectiveArch = isBin ? (rawArch || "ARMCortexM") : rawArch;
+  const trimmedEntry = isBin || isHex ? String(blobEntry || "").trim() : "";
   const trimmedVector = isBin ? String(vectorBase || "").trim() : "";
-  const cacheKey = isBin
+  const cacheKey = isBin || isHex
     ? [normFile, trimmedBase, rawArch, trimmedEntry, trimmedVector].join("|")
     : normFile;
   return Object.freeze({
@@ -413,7 +414,12 @@ async function rtPickFile() {
     if (!p) return;
     const path = typeof p === "string" ? p : p.path;
     if (!path) return;
-    rtFile = path.replace(/\//g, "\\");
+    const chosen = path.replace(/\//g, "\\");
+    if (chosen !== rtFile && $("rt-hex-arch")) {
+      $("rt-hex-arch").value = "";
+      $("rt-hex-entry").value = "";
+    }
+    rtFile = chosen;
     rtRoot = rtFile.replace(/[\\/][^\\/]*$/, "");
     localStorage.setItem("kdock_rt_last_file", rtFile);
     // Keep the previously rendered graph visible while analyzing the new file so
@@ -520,11 +526,16 @@ function rtSetFileName() {
   $("rt-side-path").textContent = rtRoot || "";
   $("rt-bin-box").hidden = !isBin;
   $("rt-bin-box").open = isBin;
-  if (isBin) {
+  const isHex = /\.hex$/i.test(base);
+  if ($("rt-hex-box")) {
+    $("rt-hex-box").hidden = !isHex;
+    $("rt-hex-box").open = isHex;
+  }
+  if (isBin || isHex) {
     $("rt-target").open = true;
     rtLayoutCtrl?.openTab?.("advanced", { auto: false });
   }
-  document.querySelector(".rtelfhelp").hidden = isBin;
+  document.querySelector(".rtelfhelp").hidden = isBin || isHex;
   rtSyncButtons();
 }
 
@@ -543,13 +554,14 @@ function rtStatsText(visible, total, totalCalls) {
 }
 
 function rtCaptureRunSnapshot() {
+  const prefix = /\.hex$/i.test(rtFile || "") ? "rt-hex-" : "rt-bin-";
   return buildRuntimeTargetSnapshot({
     file: rtFile || "",
     root: rtRoot || "",
     scope: rtScope(),
     blobBase: ($("rt-bin-base") && $("rt-bin-base").value) || "",
-    blobArch: ($("rt-bin-arch") && $("rt-bin-arch").value) || "",
-    blobEntry: ($("rt-bin-entry") && $("rt-bin-entry").value) || "",
+    blobArch: $(prefix+"arch")?.value || "",
+    blobEntry: $(prefix+"entry")?.value || "",
     vectorBase: ($("rt-vector-base") && $("rt-vector-base").value) || "",
   });
 }
@@ -734,7 +746,7 @@ async function rtAnalyze(opts = {}) {
     const selectedRoots = chainRoots.length ? chainRoots : root ? [root.addr] : [];
     if (selectedRoots.length) {
       rtSetSelection(selectedRoots, selectedRoots[0]);
-      rtRefreshSelection(rtNodes.find((n) => n.addr === selectedRoots[0]) || rtAddrNode(selectedRoots[0]));
+      rtRefreshSelection(rtNodes.find((n) => n.addr === selectedRoots[0]) || rtAddrNode(selectedRoots[0]), { preserveTab: snap.kind === "hex" });
       rtRender();
       rtRenderEdges();
     }
@@ -2050,13 +2062,13 @@ function rtFocusRoot() {
   rtApplyView();
 }
 
-function rtRefreshSelection(n) {
+function rtRefreshSelection(n, {preserveTab = false} = {}) {
   const box = $("rt-fn-card");
   if (!box) return;
   box.textContent = "";
   $("rt-selected").hidden = !n;
   if (!n) return;
-  rtLayoutCtrl?.openTab?.("display", { auto: true });
+  if (!preserveTab) rtLayoutCtrl?.openTab?.("display", { auto: true });
   const label = $("rt-selected-label");
   label.textContent = rtSelection.size > 1 ? rtZh("已选 " + rtSelection.size, rtSelection.size + " selected") : n.name || "0x" + n.addr;
   label.title = label.textContent;
@@ -2548,7 +2560,8 @@ async function rtInit() {
     };
   }
   if ($("rt-bin-arch")) $("rt-bin-arch").onchange = () => { rtInvalidateCacheOnly(); rtSetFileName(); };
-  for (const id of ["rt-bin-base", "rt-bin-entry", "rt-vector-base"]) {
+  if ($("rt-hex-arch")) $("rt-hex-arch").onchange = () => { rtInvalidateCacheOnly(); rtRender(); };
+  for (const id of ["rt-bin-base", "rt-bin-entry", "rt-vector-base", "rt-hex-entry"]) {
     const el = $(id);
     if (el) el.oninput = () => { rtInvalidateCacheOnly(); rtRender(); };
   }

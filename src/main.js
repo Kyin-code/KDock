@@ -9207,7 +9207,13 @@ function agSetSendDisabled(on) {
 }
 
 // 状态灯：空闲 = 绿灯，思考中/跑工具 = 转圈，出错 = 红点，等你批准 = 黄点。
-// 文字不再显示，改成 tooltip（详细信息仍然能看）；后面还能挂一个"未读回复"的灰色角标。
+// Keep progress scoped to each running session, including background tabs.
+const agStages = new Map();
+function agStage(sid, next) {
+  if (!agRunSessions.has(sid) || agStoppingSessions.has(sid) || agStages.get(sid) === next) return;
+  agStages.set(sid, next);
+  if (sid === agMeta?.id && !agHasPendingApproval(sid)) agState(next,"ok");
+}
 let agStateText = "";
 let agStateKind = "";
 const agStatus = createSessionStatus();
@@ -9220,6 +9226,13 @@ function agStatePaint() {
   el.title = agStateText;
   el.innerHTML = '<span class="led"></span><span class="spin"></span>' +
     (agUnread ? `<span class="badge" title="${en("有未读回复")}">${agUnread > 9 ? "9+" : agUnread}</span>` : "");
+  if (agStateKind && agStateText) {
+    const stage = document.createElement("span");
+    stage.className = "ag-stage";
+    stage.setAttribute("role","status");
+    stage.textContent = agStateText;
+    el.querySelector(".spin").after(stage);
+  }
 }
 function agState(text, cls) {
   agStateText = text ? en(text) : "";
@@ -9232,7 +9245,7 @@ function agPaintRunUi() {
   const waitingApproval = !stopping && agRunning && !!(agMeta && agHasPendingApproval(agMeta.id));
   const ui = agentRunPresentation({ running: agRunning, stopping });
   if (waitingApproval) agState("等你批准…", "wait");
-  else agState(ui.text, ui.kind);
+  else agState((agRunning && !stopping && agStages.get(agMeta?.id)) || ui.text, ui.kind);
   const stop = agEl("ag-stop");
   if (stop) {
     stop.hidden = !ui.stopVisible;
@@ -12239,7 +12252,8 @@ async function agSyncRunning() {
     const c = await invoke("agent_running", { session: agMeta ? agMeta.id : null });
     if (seq !== agSyncRunningSeq) return;
     const live = new Set(c.sessions || []);
-    for (const sid of agRunSessions) if (!live.has(sid)) agStatus.terminal.delete(sid);
+    for (const sid of agStages.keys()) if (!live.has(sid)) agStages.delete(sid);
+  for (const sid of agRunSessions) if (!live.has(sid)) agStatus.terminal.delete(sid);
     for (const sid of live) if (!agRunSessions.has(sid)) agStatus.start(sid);
     agRunSessions.clear();
     for (const sid of live) agRunSessions.add(sid);
@@ -12579,6 +12593,7 @@ async function bindAgentEvents() {
       } else {
         agStatus.terminal.delete(p.session);
         agRunSessions.delete(p.session);
+        agStages.delete(p.session);
       }
       agPaintSessionStatus();
     }
@@ -12599,6 +12614,7 @@ async function bindAgentEvents() {
   // 思考过程（推理模型会发）：往那个"思考块"里长，正文一开始它就收起来
   await agOn("agent://reason", (ev) => {
     const p = ev.payload || {};
+    agStage(p.session,"思考中…");
     if (!agMeta || p.session !== agMeta.id) return;
     agThinkEnsure();
     agReasonText += p.text || "";
@@ -12606,6 +12622,7 @@ async function bindAgentEvents() {
   });
   await agOn("agent://delta", (ev) => {
     const p = ev.payload || {};
+    agStage(p.session,LANG==="en" ? "Replying…" : "回复中…");
     if (!agMeta || p.session !== agMeta.id) return;
     if (agThinkNode) agThinkSettle();      // 正文开始了：把思考块收起来
     agStreamText += p.text || "";
@@ -12614,17 +12631,12 @@ async function bindAgentEvents() {
   });
   await agOn("agent://round", (ev) => {
     const p = ev.payload || {};
-    if (!agMeta || p.session !== agMeta.id) return;
-    if (agRunning && !agStoppingSessions.has(p.session)) {
-      agState(`思考中…（第 ${p.round} 轮）`, "ok");
-    }
+    agStage(p.session, LANG==="en" ? "Thinking · "+p.round : "思考中 · 第 "+p.round+" 轮");
   });
   await agOn("agent://tool_call", (ev) => {
     const p = ev.payload || {};
+    agStage(p.session, (LANG==="en" ? "Working · " : "执行中 · ") + p.name);
     if (!agMeta || p.session !== agMeta.id) return;
-    if (agRunning && !agStoppingSessions.has(p.session)) {
-      agState(`正在跑工具：${p.name}`, "ok");
-    }
     agThinkSettle();                          // 这一段结束了：思考块收起来
     agFlushStream();
     // 有工具调用说明这一轮的正文结束了
@@ -12641,6 +12653,7 @@ async function bindAgentEvents() {
   });
   await agOn("agent://terminal", ({ payload }) => {
     if (!payload?.session) return;
+    agStage(payload.session,LANG==="en" ? "Working · Terminal" : "执行中 · 终端");
     agStatus.terminal.add(payload.session);
     agDock?.terminal(payload.session, agEvents);
     agPaintSessionStatus();
@@ -12650,6 +12663,7 @@ async function bindAgentEvents() {
     // The backend dispatches tools serially inside each session.
     agStatus.terminal.delete(p.session);
     agDock?.result(p);
+    agStage(p.session,LANG==="en" ? "Waiting for model…" : "等待模型响应…");
     if (agHasPendingApproval(p.session)) agClearSessionApprovals(p.session, en("已结束"));
     agPaintSessionStatus();
     if (!agMeta || p.session !== agMeta.id) return;
@@ -12668,6 +12682,7 @@ async function bindAgentEvents() {
   await agOn("agent://error", (ev) => {
     const p = ev.payload || {};
     if (p.session && !agStoppingSessions.has(p.session)) {
+      agStages.delete(p.session);
       agStatus.error(p.session, agMeta?.id === p.session && agWatching());
       agPaintSessionStatus();
     }
@@ -12784,6 +12799,7 @@ async function bindAgentEvents() {
     if (sid) {
       agSyncRunningSeq++;
       const turnId = ev.payload?.turnId ?? ev.payload?.turn ?? null;
+      agStages.delete(sid);
       agStatus.finish(sid, wasStopped, mine && agWatching(), turnId);
       agResolveDone(sid);
       agRunSessions.delete(sid);

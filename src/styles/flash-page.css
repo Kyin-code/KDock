@@ -17,8 +17,8 @@
   --fl-well: var(--surface-0);
 }
 :root:is([data-glass="1"], [data-scene]:not([data-scene="off"])) .workpane[data-work="flash"] {
-  --fl-card: color-mix(in srgb, var(--solid-surface-1, hsl(var(--card))) 88%, var(--surface-1));
-  --fl-well: var(--solid-surface-0, hsl(var(--background)));
+  --fl-card: var(--glass-surface-1, var(--surface-1));
+  --fl-well: var(--glass-surface-content, var(--surface-0));
 }
 
 /* Top Tab Bar */

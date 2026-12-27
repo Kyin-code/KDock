@@ -94,6 +94,9 @@ try {
         ws: "default",
         workspace: "D:/KDock/KDock",
         provider_id: "ds",
+        fingerprint_system: "fp-mock",
+        fingerprint_model: "deepseek-flash",
+        fingerprint_provider: "ds",
         fingerprint_family: "deepseek-v3",
         fingerprint_family_source: "manifest",
         total_prompt: 12000,
@@ -253,6 +256,25 @@ try {
         const s = sessions.find((x) => x.id === args.id) || sessions[0];
         return { meta: { ...s }, events: eventsBySession[s.id] || [] };
       }
+      if (cmd === "agent_fingerprint_registry") {
+        const r = args.request;
+        const state = window.fpMock ||= {calls:[],source:"builtin"};
+        state.calls.push(r.op);
+        if (r.op==="lookup") {
+          const status = state.source==="local" ? "exact" : state.source==="official" ? "family" : "unknown";
+          return {status, name:status==="exact" ? "Mock V1" : "", family:status==="family" ? "Mock" : ""};
+        }
+        if (r.op==="import") {
+          if (!JSON.parse(r.json).checkpoint_mappings) throw Error("invalid");
+          state.source="local";
+        }
+        if (r.op==="reset") state.source="builtin";
+        if (r.op==="sync") {
+          if (state.offline) throw Error("offline");
+          state.source="official";
+        }
+        return {version:1,builtinCount:123,overlayCount:state.source==="builtin"?0:1,source:state.source,updatedAt:"2026-01-01"};
+      }
       if (cmd === "agent_model_summary") {
         if (window.__v5SummaryMode === "fail") throw new Error("mock summary error");
         if (window.__v5SummaryMode === "slow") {
@@ -334,6 +356,32 @@ try {
   assert.ok(infoAudit.text.includes("DeepSeek-V3.2") && infoAudit.text.includes("精确匹配"));
   assert.ok(infoAudit.overflow <= 1 && infoAudit.paneOverflow <= 1, `Agent info clipped: ${JSON.stringify(infoAudit)}`);
 
+  const registry=page.locator("#ag-fingerprints");
+  await registry.locator("summary").click();
+  const badge=registry.locator(".ag-fp-match");
+  const lookup = status=>page.waitForFunction(s=>document.querySelector(".ag-fp-match")?.dataset.match===s,status);
+  await lookup("unknown"); // Even though the pricing manifest is exact.
+  assert.ok((await registry.textContent()).includes("fp-mock"));
+  assert.ok(!await page.evaluate(()=>window.fpMock.calls.includes("sync")));
+  await registry.locator('[data-fp="sync"]').click();
+  await lookup("family");
+  await page.evaluate(()=>window.fpMock.offline=true);
+  await registry.locator('[data-fp="sync"]').click();
+  await page.waitForFunction(()=>document.querySelector(".ag-fp-status").textContent.includes("offline"));
+  assert.equal(await badge.getAttribute("data-match"),"family");
+  const upload = json=>registry.locator('input[type="file"]').setInputFiles({name:"test.json",mimeType:"application/json",buffer:Buffer.from(json)});
+  await upload(JSON.stringify({version:1,checkpoint_mappings:{"fp-mock":{model:"Mock V1"}}}));
+  await lookup("exact");
+  await upload("{}");
+  await page.waitForFunction(()=>document.querySelector(".ag-fp-status").textContent.includes("invalid"));
+  assert.equal(await badge.getAttribute("data-match"),"exact");
+  await registry.locator('[data-fp="refresh"]').click();
+  await lookup("exact");
+  await registry.locator('[data-fp="reset"]').click();
+  await page.click("#ag-dlg-ok");
+  await lookup("unknown");
+  await registry.locator("summary").click();
+
   // Test unpriced (unmatched + null) -> "未定价" (NEVER ¥0)
   await page.evaluate(async () => {
     window.__v5Summary = {
@@ -405,6 +453,12 @@ try {
     return u.includes("8.5K") && u.includes("1.8K") && !u.includes("缓存命中")
       && info.includes("¥0.256") && info.includes("DeepSeek-V3.2-live");
   });
+  const coords = await page.evaluate(()=>["ag-input","ag-usage"].map(id=>{
+    const r=document.getElementById(id).getBoundingClientRect();
+    return {top:r.top,left:r.left,right:r.right};
+  }));
+  assert.ok(Math.abs(coords[0].top-coords[1].top)<=5 && coords[0].right<=coords[1].left+1,JSON.stringify(coords));
+
   await page.evaluate(() => {
     window.__emitTauriEvent("agent://usage", {
       session: "s-main",
@@ -494,6 +548,11 @@ try {
   assert.equal(normalSendCall.sessionId, "s-main");
   assert.equal(normalSendCall.providerId, "ds", `Normal agent_send must pass session provider P (ds), got: ${JSON.stringify(normalSendCall)}`);
 
+  for (const [event,payload,stage] of [["round",{round:2},"思考"],["terminal",{},"执行中"],["delta",{text:"mock reply"},"回复中"]]) {
+    await page.evaluate(([event,payload])=>window.__emitTauriEvent("agent://"+event,{session:"s-main",...payload}),[event,payload]);
+    await page.waitForFunction(text=>document.querySelector("#ag-state .ag-stage")?.textContent.includes(text),stage);
+  }
+  await page.click('#ag-split-tabs [data-agp-close="terminal"]');
   // Queue a second message while s-main is running, click pending send-now, switch to s-second mid-stop, then resolve stop
   await page.evaluate(() => { window.__v5SendQueuedNext = true; });
   await page.fill("#ag-input", "待发送区立即发送核对");
@@ -648,6 +707,10 @@ try {
   await page.click("#ag-split-add");
   await page.click('#ag-split-picker [data-pick-view="terminal"]');
   await page.waitForSelector('#ag-split-tabs [data-agp="terminal"].active');
+  const tabWidths = await page.locator("#ag-split-tabs").evaluate(bar => ({
+    available:bar.clientWidth, used:Array.from(bar.children).reduce((n,el)=>n+el.offsetWidth,0),
+  }));
+  assert.ok(tabWidths.used >= tabWidths.available - 18,JSON.stringify(tabWidths));
 
   // Switch to s-second: must NOT inherit s-main's git/terminal tabs!
   await page.locator('#ag-nav-tree .sess[data-session="s-second"]').click();
@@ -726,6 +789,15 @@ try {
     grip.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientY: y - 120 }));
   });
   await page.waitForSelector("#ag-input-reset:visible");
+  const resetOpacity = () => page.locator("#ag-input-reset").evaluate(el=>getComputedStyle(el).opacity);
+  await page.mouse.move(5,5);
+  await page.waitForFunction(()=>getComputedStyle(document.querySelector("#ag-input-reset")).opacity==="0");
+  await page.hover("#ag-input-reset");
+  assert.equal(await resetOpacity(),"1");
+  await page.mouse.move(5,5);
+  await page.keyboard.press("Tab");
+  await page.focus("#ag-input-reset");
+  assert.equal(await resetOpacity(),"1");
   const draggedH = await page.locator('.workpane[data-work="agent"] > .inpane').evaluate((el) => el.offsetHeight);
   assert.ok(draggedH >= 180, `Dragged composer height expected >=180, got ${draggedH}`);
   await page.click("#ag-input-reset");

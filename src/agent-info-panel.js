@@ -309,7 +309,10 @@ export function mergeUsageSummary(prevSummary, prevSummaryFor, sessionId, payloa
 
 const agK = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "K" : String(n || 0));
 
+import { createFingerprintPanel } from "./agent-fingerprint-panel.js";
+
 export function createAgentInfoPanel(deps) {
+  let renderRegistry;
   const {
     invoke,
     toast,
@@ -465,6 +468,13 @@ export function createAgentInfoPanel(deps) {
       ? row("出字速度", "—")
       : row("出字速度", `${fmtTps(sp.last)} ${en("最近")} · ${fmtTps(sp.avg)} ${en("平均")}`, "ok");
 
+    if (fpInfo.badgeText) {
+      fpInfo.text = fpInfo.text.replace(fpInfo.badgeText, (isEnglish ? "Pricing · " : "计价 · ") + fpInfo.badgeText);
+    }
+    if (box.parentElement) {
+      renderRegistry ||= createFingerprintPanel(deps);
+      renderRegistry(box,activeKey,sanitizedMeta,activePid);
+    }
     const fpCls = fpInfo.matchStatus === "unmatched" ? "warn" : "";
 
     const activeBalance = activePid ? (agBalanceCache.get(activePid)?.text || "") : "";
