@@ -611,8 +611,8 @@ function buildEndpoint() {
     if (!host) throw new Error(en("填一下 SSH 主机"));
     return {
       mode: "ssh", host, port: num($("ssh-port").value) || 22,
-      user: $("ssh-user").value.trim(), password: $("ssh-pass").value,
-      extra: $("ssh-extra") ? $("ssh-extra").value.trim() : "",
+      user: $("ssh-user").value.trim(),
+      ...prefsMod.sshAuthOptions(document, LANG === "en"),
     };
   }
   return {
@@ -691,6 +691,10 @@ function applyEndpointToUi(ep) {
       $("ssh-host").value = ep.host || "";
       $("ssh-port").value = ep.port ?? 22;
       $("ssh-user").value = ep.user || "";
+      $("ssh-auth").value = ep.authMode || "";
+      $("ssh-key").value = ep.keyPath || "";
+      $("ssh-extra").value = ep.extra || "";
+      prefsMod?.syncSshAuth(document);
     } else {
       $("udp-local-port").value = ep.local_port ?? "";
       if ($("udp-iface")) $("udp-iface").value = ep.local_addr || "";
@@ -749,6 +753,8 @@ function sshHistoryController() {
                   sshPort: String(profile?.port || 22),
                   sshUser: profile?.user || "",
                   sshExtra: profile?.extra || "",
+                  sshAuth: profile?.authMode || "",
+                  sshKey: profile?.keyPath || "",
                 };
                 xferTabs.manager.persist();
                 uiPrefsSave();
@@ -779,6 +785,8 @@ async function ensureTerminalKeys() {
 
 function switchMode(next) {
   if (mode !== next) stopLoop();
+  const ending = $("line-ending");
+  if (mode !== next && ending?.dataset.explicit !== "1") prefsMod?.restoreDebugEnding(document, {}, next);
   mode = next;
   document.querySelectorAll("[data-mode]").forEach((el) => {
     el.hidden = el.dataset.mode !== next;
@@ -1458,6 +1466,7 @@ async function refreshStats() {
       asciiDisconnectedSlots.add(sid);
     }
     const curTab = xferTabs?.manager.getLinkTab(sid);
+  cmdCtrl?.refreshTarget();
     const hasAlias = !!curTab?.alias;
     const namedDisplay = hasAlias ? xferTabs.formatSlotDisplay(sid) : "";
     const reconnectLabel = LANG === "en"
@@ -1626,6 +1635,8 @@ function txMode() {
 function syncEolControls(nextVal) {
   const val = ["none", "cr", "lf", "crlf"].includes(nextVal) ? nextVal : "crlf";
   if ($("line-ending") && $("line-ending").value !== val) $("line-ending").value = val;
+  if ($("line-ending")) $("line-ending").dataset.explicit = "1";
+  if ($("ssh-eol-hint")) $("ssh-eol-hint").hidden = true;
   try { localStorage.setItem("kdock_le", val); } catch (_) {}
   refreshTxMeta();
   refreshTransferPills();
@@ -2777,6 +2788,9 @@ async function kbSelectPage(id, edit = false) {
   kbUrl = page.url || "";
   kbWasCreated = !!page.created;
   await invoke("kb_page_activate", { page: id }).catch(() => {});
+  if (kbActivePage !== id) return;
+  kbSetLoading(page.loading);
+  kbStateText(page.notice, page.error ? "err" : "");
   kbSetAddress(kbUrl, true);
   kbRenderTabs();
   kbEmptyText();
@@ -2944,11 +2958,14 @@ async function kbPlace(hostId, url, emptyId, force) {
   try {
     // 已有页面时只移动大小并显示，不重新导航，保留登录跳转。
     await invoke("kb_show", { kind: kbActivePage, url, x: r.x, y: r.y, w: r.w, h: r.h });
+    if (id !== kbActivePage) return;
     kbLastPlace = key;
     kbLastPlaceError = "";
     kbWasCreated = true;
-    kbStateText("");
+    const page = kbPageOf(id);
+    kbStateText(page.notice, page.error ? "err" : "");
   } catch (e) {
+    if (id !== kbActivePage) return;
     kbSetLoading(false);
     kbLastPlace = "";
     kbLastPlaceError = key;
@@ -2967,6 +2984,13 @@ function kbStateText(t, cls) {
 }
 
 function kbSetLoading(on) {
+  const reload = $("kb-reload");
+  if (reload) {
+    reload.classList.toggle("loading", !!on);
+    const label = on ? (LANG === "en" ? "Stop loading" : "停止加载") : en("刷新");
+    reload.title = reload.dataset.tip = label;
+    reload.setAttribute("aria-label", label);
+  }
   const progress = $("kb-progress");
   if (!progress) return;
   progress.classList.toggle("on", !!on);
@@ -3065,6 +3089,7 @@ function bindKb() {
       known.created = true;
       if (page.active) kbActivePage = page.id;
     }
+    kbSetLoading(kbPageOf().loading);
     kbRenderTabs();
   }).catch(() => {});
   urlIn.value = kbUrl;
@@ -3094,7 +3119,10 @@ function bindKb() {
   };
   $("kb-open").onclick = () => open().catch((e) => toast(String(e)));
   $("kb-new-tab")?.addEventListener("click", () => kbNewTab(true));
-  $("kb-reload")?.addEventListener("click", () => globalThis.__kdockBrowserReload?.());
+  $("kb-reload")?.addEventListener("click", () => {
+    if (!$("kb-reload").classList.contains("loading")) return globalThis.__kdockBrowserReload?.();
+    invoke("kb_stop", { kind: kbActivePage }).catch((e) => toast(String(e), true));
+  });
   $("kb-tabs-toggle")?.addEventListener("click", () => void kbSetTabsDrawer(!kbTabsDrawerOpen, true));
   $("kb-bar-collapse")?.addEventListener("click", () => void kbSetChromeCollapsed(true, true));
   $("kb-bar-expand")?.addEventListener("click", () => void kbSetChromeCollapsed(false, true));
@@ -5521,6 +5549,11 @@ function ensureCmdCtrl() {
         toast,
         fillCmdIntoTx,
         sendPayload,
+        getTarget: () => {
+          const target = getBatchTarget();
+          if (!target.connected || target.reconnecting) return "";
+          return xferTabs?.formatSlotDisplay(target.slotId) || target.label || "#" + target.slotId;
+        },
       });
       return cmdCtrl;
     }).catch((err) => {
@@ -5552,6 +5585,7 @@ async function sendPayload(payload, hex) {
   if (xferTabs?.isCompareActive?.()) return false;
   const sid = activeMainSlotId();
   const epoch = asciiRawQueue.generation(sid);
+  const selected = xferSelectionEpoch;
   const { confirmCommandSend, normalizeQuickHex } = await loadCmdsData();
   let finalPayload = String(payload);
   if (hex) {
@@ -5562,10 +5596,10 @@ async function sendPayload(payload, hex) {
       return false;
     }
   } else {
-    const confirmed = await confirmCommandSend(finalPayload, (opts) => agDialog(opts));
+    const confirmed = await confirmCommandSend(finalPayload, (opts) => agDialog(opts), xferTabs?.formatSlotDisplay(sid));
     if (!confirmed) return false;
   }
-  if (xferTabs?.isCompareActive?.() || activeMainSlotId() !== sid || asciiRawQueue.generation(sid) !== epoch) {
+  if (selected !== xferSelectionEpoch || xferTabs?.isCompareActive?.() || activeMainSlotId() !== sid || asciiRawQueue.generation(sid) !== epoch) {
     toast(en("目标已变化，操作已取消。"), true);
     return false;
   }
@@ -6469,7 +6503,10 @@ function bindErrorBanner() {
     if (errbarTimer) clearTimeout(errbarTimer);
     errbarTimer = setTimeout(hide, 9000);
   };
-  window.addEventListener("error", (e) => show(e.message || String(e.error || e)));
+  window.addEventListener("error", (e) => {
+    if (!e.error && e.message === "ResizeObserver loop completed with undelivered notifications.") return;
+    show(e.message || String(e.error || e));
+  });
   window.addEventListener("unhandledrejection", (e) => show(String((e.reason && e.reason.message) || e.reason)));
 }
 
@@ -6972,8 +7009,8 @@ function syncWorkModeUi(on, { animate = false } = {}) {
 
   if (canAnimate) {
     // Measure start heights BEFORE toggling `.term-direct` so CSS display:none never collapses startH to 0.
-    const txStartH = txPane ? txPane.getBoundingClientRect().height : 0;
-    const barStartH = termBar && !termBar.hidden ? termBar.getBoundingClientRect().height : 0;
+    const txStartH = txPane?.offsetHeight || 0;
+    const barStartH = termBar && !termBar.hidden ? termBar.offsetHeight : 0;
     if (txPane) {
       if (!("prevMinHeight" in txPane.dataset)) {
         txPane.dataset.prevMinHeight = txPane.style.getPropertyValue("min-height") || "";
@@ -6993,7 +7030,7 @@ function syncWorkModeUi(on, { animate = false } = {}) {
         cancelWorkModeAnimations(true);
         return;
       }
-      if (txPane) void animateCollapse(txPane, !direct, { durationMs: 200, hiddenAttr: false, startHeight: txStartH });
+      if (txPane) void animateCollapse(txPane, !direct, { durationMs: 200, hiddenAttr: false, startHeight: txStartH, measureLayout: true });
       if (termBar) void animateCollapse(termBar, direct, { durationMs: 180, hiddenAttr: true, startHeight: barStartH });
     }).catch(() => {
       if (gen !== workModeAnimGen) return;
@@ -7192,6 +7229,8 @@ async function initTransferTabs() {
     },
     onEnterCompare: () => {
       xferSelectionEpoch += 1;
+      cancelWorkModeAnimations();
+      cmdCtrl?.refreshTarget();
       stopLoop();
       cancelActivePasteModal();
     },
@@ -7200,6 +7239,13 @@ async function initTransferTabs() {
       cancelActivePasteModal();
     },
     onAfterRestoreTab: (tab) => {
+      if (!tab.prefs?.mode) {
+        $("ssh-auth").value = $("ssh-key").value = $("ssh-extra").value = "";
+        prefsMod.syncSshAuth(document);
+        prefsMod.markVerifiedSshDom(document, null);
+        prefsMod.restoreDebugEnding(document, tab.prefs || {}, mode);
+      }
+      cmdCtrl?.refreshTarget();
       refreshTxMeta();
       refreshTransferPills();
       paintAsciiResend?.(tab?.id);
@@ -8993,6 +9039,32 @@ function agMd(text) {
 }
 
 let agVisualImport = null;
+const agDecoration = new WeakMap();
+const agStreamMarkup = new WeakMap();
+
+// Keep the finished DOM prefix. Compare the original markup, not the live
+// content after KaTeX, code tools or chart decorators have changed it.
+function agPatchStream(bubble, text) {
+  const template = document.createElement("template");
+  template.innerHTML = agMd(text);
+  const next = template.content;
+  const oldMath = bubble.querySelectorAll(".agmath");
+  const newMath = next.querySelectorAll(".agmath");
+  const before = [...bubble.childNodes];
+  const after = [...next.childNodes];
+  let i = 0;
+  while (i < before.length && i < after.length && agStreamMarkup.get(before[i])?.isEqualNode(after[i])) i++;
+  for (const node of before.slice(i)) node.remove();
+  for (const node of after.slice(0, i)) node.remove();
+  for (const node of next.childNodes) agStreamMarkup.set(node, node.cloneNode(true));
+  // A growing list item/table can contain an already completed inline formula.
+  for (let j = 0; j < newMath.length; j++) {
+    const prev = oldMath[j], fresh = newMath[j];
+    if (!prev?.dataset.mathSource || prev.dataset.mathSource !== fresh.textContent) continue;
+    if (!bubble.contains(prev) && next.contains(fresh)) fresh.replaceWith(prev);
+  }
+  bubble.append(next);
+}
 function agDecorateCodeBlocks(root) {
   if (!root?.querySelector("pre:not([data-copy-ready])")) return;
   agRailImport ||= import("./agent-rail.js");
@@ -9011,14 +9083,17 @@ function agDecorateCodeBlocks(root) {
 
 function agDecorateAssistant(root) {
   const decoratedSid = agMeta?.id || "";
-  if (root.querySelector(".agmath, pre[data-lang], .agvizmount") || root.textContent.includes("#p")) {
-    agMaterials().then(m => m.decorate(root, decoratedSid, toast)).catch(e=>toast(String(e)));
+  const revision = {};
+  agDecoration.set(root, revision);
+  const current = () => root.isConnected && agDecoration.get(root) === revision && (agMeta?.id || "") === decoratedSid;
+  if (root.querySelector(".agmath:not([data-math-source]), pre[data-lang], .agvizmount") || root.textContent.includes("#p")) {
+    agMaterials().then(m => current() && m.decorate(root, decoratedSid, current)).catch(e => { if (current()) toast(String(e)); });
   }
   agDecorateCodeBlocks(root);
   if (!root?.querySelector(".agvizmount")) return;
-  agVisualImport ||= import("./agent-visualize.js");
-  agVisualImport
-    .then(({ renderVisualizations }) => renderVisualizations(root, {
+  const loading = agVisualImport ||= import("./agent-visualize.js");
+  loading
+    .then(({ renderVisualizations }) => current() && renderVisualizations(root, {
       onOpenWorkbench: async ({ title, raw, sessionId }) => {
         const originSid = String(sessionId || decoratedSid || "");
         const dock = await bindAgentPanes();
@@ -9034,7 +9109,19 @@ function agDecorateAssistant(root) {
         dock.openVisualization(title, raw, originSid);
       },
     }))
-    .catch(() => {});
+    .catch(() => {
+      if (agVisualImport === loading) agVisualImport = null;
+      if (!current()) return;
+      for (const mount of root.querySelectorAll(".agvizmount")) {
+        if (mount.querySelector("svg,canvas")) continue;
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "btn small";
+        retry.textContent = LANG === "en" ? "Visualization failed to load. Retry" : "可视化加载失败，点击重试";
+        retry.onclick = () => { mount.replaceChildren(); agDecorateAssistant(root); };
+        mount.replaceChildren(retry);
+      }
+    });
 }
 
 const agHasProvider = () => !!(agCfg && Array.isArray(agCfg.providers) && agCfg.providers.length > 0);
@@ -11161,7 +11248,7 @@ function agFlushStream() {
   if (!agStreamNode || !agStreamNode.isConnected) return;
   const bubble = agStreamNode.querySelector(".bubble");
   if (bubble) {
-    bubble.innerHTML = agMd(agStreamText);
+    agPatchStream(bubble, agStreamText);
     agDecorateAssistant(bubble);
   }
   agScrollTail(false);
@@ -12028,16 +12115,25 @@ function agRefreshModelLabels() {
 
 /** 页面事件来自后端的顶层 WebView2；Started/Finished 与标题查询可能分两次到。 */
 function kbApplyPageEvent(raw) {
-  if (!raw || typeof raw !== "object" || !raw.url) return;
-  const url = String(raw.url);
-  if (url === "about:blank") {
-    kbSetLoading(false);
+  if (!raw || typeof raw !== "object") return;
+  const pageId = String(raw.page || kbActivePage);
+  const notice = raw.cancelled ? (LANG === "en" ? "Loading stopped" : "已停止加载") : String(raw.error || "");
+  if (!raw.url || raw.url === "about:blank" || notice) {
+    const page = kbPages.get(pageId);
+    if (page) Object.assign(page, { loading: false, notice, error: !!raw.error });
+    if (pageId === kbActivePage) {
+      kbSetLoading(false);
+      kbStateText(notice, raw.error ? "err" : "");
+      if (notice) toast(notice, !!raw.error);
+    }
     return;
   }
+  const url = String(raw.url);
   const loading = !!raw.loading;
-  const pageId = String(raw.page || kbActivePage);
   const isNewPage = !kbPages.has(pageId);
   const tab = kbPageOf(pageId);
+  tab.notice = "";
+  tab.error = false;
   tab.url = url;
   tab.title = String(raw.title || tab.title || url);
   tab.loading = loading;
@@ -13231,6 +13327,17 @@ async function main() {
   bindTimestamp();
   bindAsciiMode();
   bindSendShortcut();
+  $("ssh-auth").onchange = () => prefsMod?.syncSshAuth(document);
+  $("ssh-key-pick").onclick = async () => {
+    const sid = activeMainSlotId(), generation = xferSelectionEpoch;
+    try {
+      const path = await dlgOpen({ multiple: false, directory: false });
+      if (typeof path === "string" && sid === activeMainSlotId() && generation === xferSelectionEpoch &&
+          $("ssh-auth").value === "key" && $("ssh-key").isConnected) $("ssh-key").value = path;
+    } catch {
+      toast(LANG === "en" ? "Could not open the key picker" : "无法打开密钥文件选择器", true);
+    }
+  };
   $("mode").onchange = (e) => {
     switchMode(e.target.value);
     if (document.getElementById("upg-mode")) syncUpgCtl();

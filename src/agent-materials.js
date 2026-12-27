@@ -229,7 +229,7 @@ export function references(root,sid) {
   }
 }
 
-export async function decorate(root,sid) {
+export async function decorate(root,sid,current = () => true) {
   references(root,sid);
   root.querySelectorAll(".agvizmount").forEach(m=>{m.dataset.session=sid;});
   for(const pre of root.querySelectorAll("pre[data-lang]")) {
@@ -242,17 +242,27 @@ export async function decorate(root,sid) {
       editor(sid,{kind:"tex",source,title:"KDock"});
     }));
   }
-  const nodes=root.querySelectorAll(".agmath");
+  const nodes=root.querySelectorAll(".agmath:not([data-math-source])");
   if(!nodes.length) return;
   const [{default:katex}]=await Promise.all([import("katex"),import("katex/dist/katex.min.css")]);
+  if (!current()) return;
+  const chat = root.closest(".agentchat");
+  const follow = chat && chat.scrollHeight - chat.clientHeight - chat.scrollTop < 60;
+  const anchor = chat && !follow && document.elementFromPoint(
+    chat.getBoundingClientRect().left + chat.clientWidth / 2, chat.getBoundingClientRect().top + 8);
+  const top = anchor && chat.contains(anchor) ? anchor.getBoundingClientRect().top : null;
   for(const node of nodes) {
+    if (!root.contains(node) || node.dataset.mathSource != null) continue;
     const raw=node.textContent;
+    node.dataset.mathSource = raw;
     if(raw.length>16000) continue;
     const displayMode=raw.startsWith("$$")||raw.startsWith("\\[");
     const n=displayMode||raw.startsWith("\\")?2:1;
     try { katex.render(raw.slice(n,-n),node,{displayMode,throwOnError:true,trust:false,maxExpand:500,maxSize:30}); }
     catch { node.textContent=raw; }
   }
+  if (follow) chat.scrollTop = chat.scrollHeight;
+  else if (top != null && anchor.isConnected) chat.scrollTop += anchor.getBoundingClientRect().top - top;
 }
 export const library = async sid => (await import("./agent-artifacts.js")).library(sid);
 

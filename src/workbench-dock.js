@@ -159,6 +159,7 @@ export function animateCollapse(el, open, {
   durationMs = 200,
   hiddenAttr = true,
   startHeight = null,
+  measureLayout = false,
   reducedMotion = prefersReducedMotion(),
   onDone,
 } = {}) {
@@ -197,7 +198,14 @@ export function animateCollapse(el, open, {
     if (el.dataset) el.dataset.collapsing = nextOpen ? "expanding" : "collapsing";
     el.style.removeProperty("height");
     el.style.overflow = "hidden";
-    const targetH = nextOpen ? Math.max(0, el.scrollHeight) : 0;
+    // Measure the final border box, including padding that is removed only
+    // during the animation, and honour the user's saved splitter height.
+    if (measureLayout && nextOpen) {
+      el.style.removeProperty("min-height");
+      delete el.dataset.collapsing;
+    }
+    const targetH = nextOpen ? Math.max(0, measureLayout ? el.offsetHeight : el.scrollHeight) : 0;
+    if (measureLayout && nextOpen) el.dataset.collapsing = "expanding";
 
     if (Math.abs(targetH - startH) < 1) {
       finish();

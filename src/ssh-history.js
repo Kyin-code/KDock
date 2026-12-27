@@ -25,6 +25,8 @@ export function normalizeSshProfiles(profiles) {
         port: Math.max(1, Math.min(65535, Number(profile.port) || 22)),
         user: String(profile.user || "").trim(),
         extra: String(profile.extra || "").trim(),
+    authMode: ["password", "key"].includes(profile.authMode) ? profile.authMode : "",
+    keyPath: profile.authMode === "key" ? String(profile.keyPath || "") : "",
         auth: profile.auth === "password" ? "password" : "key",
         rememberPassword: profile.rememberPassword === true,
         lastConnectedAt: Math.max(0, Number(profile.lastConnectedAt) || 0),
@@ -276,6 +278,9 @@ export function createSshHistoryController({
     set("ssh-user", profile.user || "");
     set("ssh-extra", profile.extra || "");
     set("ssh-pass", "");
+    set("ssh-auth", profile.authMode || "");
+    set("ssh-key", profile.keyPath || "");
+    document.getElementById("ssh-auth")?.onchange?.();
     const remember = document.getElementById("ssh-remember");
     if (remember) remember.checked = profile.rememberPassword;
   }
@@ -332,6 +337,8 @@ export function createSshHistoryController({
       port: profile.port,
       user: profile.user,
       extra: profile.extra,
+      authMode: profile.authMode || "",
+      keyPath: profile.authMode === "key" ? profile.keyPath : "",
       auth: password ? "password" : "key",
       rememberPassword: false,
       lastConnectedAt: Date.now(),

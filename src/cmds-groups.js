@@ -159,7 +159,22 @@ export function createCmdTableController({
   toast,
   fillCmdIntoTx,
   sendPayload,
+  getTarget = () => "",
 }) {
+  const tr = (zh, english) => document.documentElement?.dataset?.lang === "en" ? english : zh;
+  let shownTarget = null;
+  function refreshTarget() {
+    const target = getTarget();
+    if (shownTarget === target) return;
+    shownTarget = target;
+    const label = target ? tr("发送到 ", "Send to ") + target : tr("未连接", "Offline");
+    for (const button of $("cmd-table")?.querySelectorAll?.(".cgo[data-send]") || []) {
+      button.disabled = !target;
+      button.title = button.dataset.tip = label;
+      button.setAttribute("aria-label", label);
+      button.textContent = label;
+    }
+  }
   let activeViewId = ALL_GROUPS_ID;
 
   function render() {
@@ -231,13 +246,18 @@ export function createCmdTableController({
         d2.innerHTML = it.args ? `<code>${escapeHtml(it.args)}</code> — ${escapeHtml(descShow)}` : escapeHtml(descShow);
         const go = document.createElement("button");
         go.className = "btn small cgo";
-        go.textContent = "▶";
-        go.title = en("直接发送");
+        if (it.args) {
+          go.textContent = tr("填入", "Fill");
+          go.title = btn.title;
+        } else {
+          go.dataset.send = "1";
+        }
         go.onclick = async () => {
           if (it.args) {
             await fillCmdIntoTx(`${it.name} ${it.args}`, en("这条要带参数，已填进输入框"));
             return;
           }
+          if (!shownTarget || getTarget() !== shownTarget) { refreshTarget(); return; }
           await sendPayload(it.name, false);
         };
         row.append(btn, d2, go);
@@ -245,6 +265,8 @@ export function createCmdTableController({
       }
     }
     if (!box.children.length) box.innerHTML = '<p class="hint">' + en("没匹配的命令") + "</p>";
+    shownTarget = null;
+    refreshTarget();
   }
 
   async function editCommand(presetGroup) {
@@ -311,7 +333,8 @@ export function createCmdTableController({
     head.textContent = en("指令表编辑器");
     const hint = document.createElement("p");
     hint.className = "hint";
-    hint.textContent = en("主页面只管用：点名字填进输入框、▶ 直接发。加 / 改 / 删都在这里做，改完立刻存进 agent/commands.json。");
+    hint.textContent = tr("点击名称填入输入框，发送按钮会显示目标连接。在这里添加、修改或删除命令后会立即保存。",
+      "Click a name to fill the input. Send buttons show the target connection. Changes here are saved immediately.");
 
     const mkBtn = (label, cls, title) => {
       const b = document.createElement("button");
@@ -618,6 +641,7 @@ export function createCmdTableController({
 
   return {
     render,
+    refreshTarget,
     editCommand,
     openEditor,
     addGroupInteractive,

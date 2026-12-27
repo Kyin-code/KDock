@@ -940,7 +940,7 @@
           <div id="kd-wbg-b" class="kd-bg-slot"></div>
           <div id="kd-wbg-scrim" class="kd-bg-scrim"></div>
         </div>
-        <!-- 传输 / 固件升级 / 命令表 共享工作台（方案 B：顶部路径条 + CLion 半透明行号画布 + 单行工具栏 + 底部 IDE 会话标签栏） -->
+        <!-- 传输、固件升级和命令表共享工作台 -->
         <div class="workpane shell" data-work="shell">
           <div class="shellcard">
           <div class="xfer-terminal-host" id="xfer-terminal-host">
@@ -1042,6 +1042,16 @@
             </div>
           </div>
 
+          <div class="xfer-tabbar" id="xfer-tabbar" role="tablist" aria-label="主传输标签页">
+            <div class="xfer-tabs" id="xfer-tabs">
+              <button type="button" class="xfer-tab active" role="tab" aria-selected="true" data-tab-key="link:1">
+                <span class="xfer-tab-dot"></span>
+                <span class="xfer-tab-label">主连接#1</span>
+              </button>
+            </div>
+            <button type="button" id="xfer-tab-add" class="xfer-tab-add" title="新建连接（打开 Xshell 风格连接配置）">＋</button>
+            <button type="button" id="xfer-tab-compare" class="xfer-tab-cmp" hidden title="对比两个主连接标签页" data-en="Compare">对比</button>
+          </div>
           <div class="inpane txpane">
             <span id="tx-meta" class="tx-meta" hidden></span>
             <div class="tx-row">
@@ -1109,16 +1119,6 @@
           <div class="outfoot"></div>
           </div>
           <div class="xfer-compare-host" id="xfer-compare-host" hidden></div>
-          <div class="xfer-tabbar xfer-bottom-dock" id="xfer-tabbar" role="tablist" aria-label="主传输标签页">
-            <div class="xfer-tabs" id="xfer-tabs">
-              <button type="button" class="xfer-tab active" role="tab" aria-selected="true" data-tab-key="link:1">
-                <span class="xfer-tab-dot"></span>
-                <span class="xfer-tab-label">主连接#1</span>
-              </button>
-            </div>
-            <button type="button" id="xfer-tab-add" class="xfer-tab-add" title="新建连接（打开 Xshell 风格连接配置）">＋</button>
-            <button type="button" id="xfer-tab-compare" class="xfer-tab-cmp" hidden title="对比两个主连接标签页" data-en="Compare">对比</button>
-          </div>
           </div>
         </div>
 
@@ -2721,12 +2721,26 @@
                 <div class="field ssh-host-field"><label for="ssh-host">主机</label><input id="ssh-host" value="192.168.1.10" autocomplete="off" /></div>
                 <div class="field ssh-port-field"><label for="ssh-port">端口</label><input id="ssh-port" type="number" value="22" /></div>
                 <div class="field ssh-user-field"><label for="ssh-user">用户名</label><input id="ssh-user" placeholder="root / pi / ubuntu" autocomplete="username" /></div>
+                <div class="field ssh-auth-field"><label for="ssh-auth" data-en="Authentication">认证方式</label>
+                  <select id="ssh-auth">
+                    <option value="" data-en="Default (SSH configuration)">默认（SSH 配置）</option>
+                    <option value="password" data-en="Password">密码</option>
+                    <option value="key" data-en="Key file">密钥文件</option>
+                  </select>
+                </div>
+                <div class="field ssh-key-field" hidden><label for="ssh-key" data-en="Private key file">私钥文件</label>
+                  <div class="inline"><input id="ssh-key" autocomplete="off" spellcheck="false" placeholder="~/.ssh/id_ed25519" />
+                    <button type="button" class="btn small" id="ssh-key-pick" data-en="Browse…">选择…</button></div>
+                </div>
                 <div class="field ssh-pass-field"><label for="ssh-pass">密码</label><input id="ssh-pass" type="password" placeholder="密码（可留空）" autocomplete="current-password" /></div>
               </div>
               <label class="chk ssh-remember"><input type="checkbox" id="ssh-remember" /> 记住密码（Windows DPAPI）</label>
+              <p class="hint" id="ssh-key-hint" hidden data-en="Enter a local key path. ~, $HOME and %USERPROFILE% are supported. Leave the password blank and omit -i below.">密钥路径支持 ~、$HOME 和 %USERPROFILE%。使用密钥时密码留空，附加参数中无需再填 -i。</p>
+              <p class="hint" id="ssh-eol-hint" hidden data-en="Debug Send defaults to LF for SSH. Change it in More.">SSH 调试发送默认使用 LF，可在「更多」中调整行尾。</p>
               <details class="adv">
                 <summary>高级</summary>
-                <div class="field"><label for="ssh-extra">附加参数</label><input id="ssh-extra" placeholder="-i C:\Users\me\.ssh\id_ed25519" /></div>
+                <div class="field"><label for="ssh-extra">附加参数</label><input id="ssh-extra" placeholder="-o ServerAliveInterval=30" aria-describedby="ssh-extra-note" /></div>
+                <p class="hint" id="ssh-extra-note" data-en="Extra SSH options only. Omit the ssh command, user and host. Choose Key file above to specify a private key.">仅填额外 SSH 选项，不要填 ssh 命令、用户名或主机。私钥请在上方选择「密钥文件」。</p>
               </details>
             </div>
             <div class="btnrow xfer-conn-acts">
@@ -3097,6 +3111,7 @@
             <div class="field"><label>布局</label><select id="rt-layout"><option value="layered">按调用分层</option><option value="compact">紧凑网格</option></select></div>
             <div class="field"><label>函数筛选</label><select id="rt-filter-kind"><option value="all">全部函数</option><option value="business">仅业务函数</option><option value="library">仅库函数</option><option value="irq">仅中断</option><option value="isolated">仅孤立函数</option></select></div>
             <div class="field"><label>连线</label><select id="rt-edge-mode" title="大图建议只突出选中节点的上下游链路"><option value="all">全部调用线</option><option value="selected" selected>选中上下游</option><option value="none">不画线</option></select></div>
+            <div class="field"><label for="rt-edge-depth" data-en="Trace depth">追踪深度</label><select id="rt-edge-depth"><option value="1" data-en="Direct neighbors">直接上下游</option><option value="2" data-en="2 hops">2 跳</option><option value="all" selected data-en="All levels">全部层级</option></select></div>
             <label class="chk"><input type="checkbox" id="rt-color-scope" checked /> <span data-en="Color by scope">按作用域着色</span></label>
           </details>
           <details class="rt-section" id="rt-chain-section" open hidden>

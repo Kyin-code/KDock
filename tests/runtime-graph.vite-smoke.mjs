@@ -346,6 +346,30 @@ try {
     throw new Error(`Runtime edges were not batched: ${runtimeExpanded.edgePaths} SVG paths`);
   }
 
+  // Switching edge visibility must not refocus the first node of a compact grid.
+  const grid = await page.evaluate(async () => {
+    const change = (id, value) => {
+      const control = document.getElementById(id);
+      control.value = value;
+      control.dispatchEvent(new Event("change"));
+    };
+    const state = () => [document.getElementById("rt-nodes").style.transform,
+      document.getElementById("rt-edges-g").getAttribute("transform")];
+    const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+    change("rt-layout", "compact");
+    document.getElementById("rt-fit").click();
+    await frame();
+    const node = document.querySelector("#rt-nodes .rtfn"), before = state();
+    change("rt-edge-mode", "all");
+    await frame();
+    const unchanged = node.isConnected && JSON.stringify(before) === JSON.stringify(state());
+    const paths = document.querySelectorAll("#rt-edges-g .rtlink").length;
+    change("rt-edge-mode", "selected");
+    change("rt-layout", "layered");
+    return {unchanged, paths};
+  });
+  if (!grid.unchanged || !grid.paths) throw new Error("Grid jumped or did not draw edges " + JSON.stringify(grid));
+
   await page.locator("#rt-scope").selectOption("all");
   await page.waitForFunction(() => document.querySelector("#rt-scope")?.value === "all");
   await page.waitForFunction(() => document.querySelectorAll("#rt-nodes .rtfn").length > 0);

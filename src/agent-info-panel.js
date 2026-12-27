@@ -53,6 +53,26 @@ export function agEffectivePricing(prov) {
   return agPriceFallback(prov && prov.model);
 }
 
+export function costBreakdownLines(summary, meta, english = false) {
+  const rows = summary ? (Array.isArray(summary.breakdown) ? summary.breakdown : []) :
+    Object.entries(meta?.cost_total || {}).map(([currency, amount]) => ({ currency, amount }));
+  const subtotals = new Map();
+  for (const row of rows) {
+    const cur = String(row?.currency || "").trim().toUpperCase(), amount = Number(row?.amount);
+    if (cur && Number.isFinite(amount) && amount > 0) subtotals.set(cur, (subtotals.get(cur) || 0) + amount);
+  }
+  const lines = Array.from(subtotals, ([cur, amount]) => cur + " · " + formatMoneyAmount(amount, cur));
+  const target = String(summary?.displayCurrency || "").toUpperCase();
+  if (target && [...subtotals.keys()].some(cur => cur !== target)) {
+    lines.push(english ? "Multiply foreign subtotals by the configured rate to " + target + "."
+      : "外币小计乘以设定汇率，折算为 " + target + "。");
+    if (summary.hasUnconverted || summary.displayComplete === false) {
+      lines.push(english ? "Amounts without a rate are excluded." : "缺少汇率的金额未计入合计。");
+    }
+  }
+  return lines;
+}
+
 export function formatMoneyAmount(amount, currency) {
   const cur = String(currency || "CNY").toUpperCase();
   const sym = cur === "USD" ? "$" : cur === "CNY" ? "¥" : `${cur} `;
@@ -416,6 +436,8 @@ export function createAgentInfoPanel(deps) {
       ? en(reasoningName(reasonEffort) || reasonEffort)
       : en("模型默认");
 
+    const details = costBreakdownLines(activeSummary, sanitizedMeta, isEnglish);
+    const expanded = box.querySelector(".ag-cost-details")?.open;
     const costHtml = costInfo.pillClass
       ? `<span class="costpill ${costInfo.pillClass}" title="${escapeHtml(costInfo.title || "")}">${escapeHtml(costInfo.text)}</span>`
       : `<span title="${escapeHtml(costInfo.title || "")}">${escapeHtml(costInfo.text)}</span>`;
@@ -464,6 +486,20 @@ export function createAgentInfoPanel(deps) {
       row("花费", costHtml, costInfo.unpriced || costInfo.unconverted ? "warn" : "") +
       (activeBalance ? row("余额", escapeHtml(activeBalance), "") : "");
 
+    if (details.length) {
+      const fold = document.createElement("details");
+      fold.className = "ag-cost-details sub";
+      fold.open = !!expanded;
+      const label = document.createElement("summary");
+      label.textContent = isEnglish ? "Original currencies" : "原币明细";
+      fold.append(label);
+      for (const line of details) {
+        const item = document.createElement("div");
+        item.textContent = line;
+        fold.append(item);
+      }
+      box.append(fold);
+    }
     const infoCompact = box.querySelector("#ag-info-compact");
     if (infoCompact) {
       infoCompact.onclick = async () => {

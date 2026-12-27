@@ -486,11 +486,12 @@ html[data-tab="capture"][data-fs="1"] .capbar { display: none; }
 .cmdrow .cname:hover { text-decoration: underline; }
 .cmdrow .cdesc { color: hsl(var(--muted-foreground)); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmdrow .cdesc code { color: hsl(var(--foreground)); opacity: .85; }
-/* ▶ 原来"中心偏右"的原因：.btn 的 padding:0 13px 把这 26px 宽的按钮挤成 0 内容宽，
-   字形从中间往右溢出。这里把 padding 归零 + flex 居中，箭头就正了。 */
+.cmdrow:not(.ed) { grid-template-columns: minmax(48px, 0.7fr) minmax(0, 1fr) minmax(66px, 1fr); }
+.cmdrow .cgo.btn, .cmdrow:not(.ed) .cname {
+  display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .cmdrow .cgo.btn {
-  flex: 0 0 auto; width: 28px; height: 26px; padding: 0; border-radius: 8px;
-  display: inline-flex; align-items: center; justify-content: center; line-height: 1;
+  width: 100%; height: 26px; padding: 0 5px; border-radius: 8px; line-height: 1;
 }
 .pane { padding: 12px; overflow: auto; min-height: 0; animation: pane-enter 220ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 @keyframes pane-enter {
@@ -1381,6 +1382,10 @@ html.noparam[data-tab="agent"] .split {
   color: hsl(var(--muted-foreground)); cursor: pointer;
 }
 .kbicon:hover { background: hsl(var(--foreground) / .07); color: hsl(var(--foreground)); }
+#kb-reload.loading svg { display: none; }
+#kb-reload.loading::before {
+  content: ""; display: block; width: 10px; height: 10px; border-radius: 2px; background: currentColor;
+}
 .kbicon svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .kblocation {
   display: flex; align-items: center; gap: 7px; flex: 1 1 auto; min-width: 0;
@@ -2975,6 +2980,11 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   background: hsl(var(--primary) / 0.08);
 }
 
+.shellcard .xfer-terminal-host .inpane.txpane[data-collapsing] {
+  flex: none;
+  padding-block: 0;
+  border-block: 0;
+}
 /* 输入区：顶部独立发送编码/行尾/实时预览条 + 底部输入框与发送按钮一行 */
 .shellcard .inpane.txpane {
   flex: 0 1 auto; min-height: 86px; display: flex; flex-direction: column; gap: 6px;
@@ -3088,6 +3098,18 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .xfer-conn-form { display: flex; flex-direction: column; gap: 8px; }
 .xfer-conn-form .field { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; margin: 0; }
 .xfer-conn-form .field > label { font-size: 12px; color: hsl(var(--muted-foreground)); text-align: right; }
+.xfer-conn-form .ssh-fields .field {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 30px;
+  gap: 4px;
+  min-width: 0;
+}
+.xfer-conn-form .ssh-fields .field > label { text-align: left; }
+.xfer-conn-form .ssh-fields :is(input,select) { height: 30px; min-width: 0; }
+.ssh-auth-field, .ssh-key-field { grid-column: 1 / -1; }
+.ssh-key-field .inline { display: flex; min-width: 0; }
+.ssh-key-field .btn { flex: none; }
+.xfer-conn-form [hidden] { display: none !important; }
 .xfer-conn-acts { display: flex; justify-content: flex-end; gap: 8px; padding-top: 8px; margin-top: 4px; border-top: 1px solid var(--surface-line-soft); }
 .xfer-conn-trigger { flex: 0 0 auto; white-space: nowrap; }
 /* REQ-11 命令表分组条 */
@@ -3224,11 +3246,12 @@ summary.tb-icon::-webkit-details-marker { display: none; }
   container: conversation / inline-size;
 }
 .workpane[data-work="agent"] > #ag-box {
+  width: 100%; margin-inline: auto;
   flex: 1 1 0; min-height: 140px;
 }
 .workpane[data-work="agent"] > #ag-chat-grip {
   position: relative;
-  width: min(calc(100% - var(--ag-rail-gutter) * 2), var(--ag-axis-max));
+  width: 100%;
   margin-inline: auto;
 }
 .aginput-reset {
@@ -3242,7 +3265,7 @@ summary.tb-icon::-webkit-details-marker { display: none; }
 .aginput-reset[hidden] { display: none; }
 .workpane[data-work="agent"] > .inpane {
   flex: 0 1 96px; min-height: 88px; overflow: auto;
-  width: min(calc(100% - var(--ag-rail-gutter) * 2), var(--ag-axis-max));
+  width: 100%;
   margin-inline: auto;
   padding: 7px 10px 6px; gap: 4px;
   border: 1px solid var(--surface-line); border-radius: 14px;
@@ -6627,11 +6650,11 @@ html.noparam .split > .params, html.noparam .split > #gutter-r { display: none; 
   .params .parampane[data-param="cmds"] > .trow,
   .params .parampane[data-param="cmds"] > .hint { display: none; }
   .params .parampane[data-param="cmds"] .cmdrow {
-    padding: 2px 6px; gap: 6px; grid-template-columns: 92px minmax(0, 1fr) 26px;
+    padding: 2px 6px; gap: 6px; grid-template-columns: minmax(48px, 0.7fr) minmax(0, 1fr) minmax(66px, 1fr);
   }
   .params .parampane[data-param="cmds"] .cmdrow .cname { font-size: 12px; }
   .params .parampane[data-param="cmds"] .cmdrow .cdesc { font-size: 11.5px; }
-  .params .parampane[data-param="cmds"] .cmdrow .cgo.btn { width: 26px; height: 24px; }
+  .params .parampane[data-param="cmds"] .cmdrow .cgo.btn { height: 24px; }
   .params .parampane[data-param="cmds"] .cmdgrp { padding: 4px 8px 2px; }
 
   /* 4) 计算器：窄窗按需显示历史记录；显示区并成一行（左算式、右 = 进制 结果）；位板留 16 位 */
@@ -7029,6 +7052,12 @@ html[data-tab="usb"] .params {
 .rtlink { stroke: hsl(var(--muted-foreground) / .4); stroke-width: 1.6; }
 .rtlink.lib { stroke: hsl(var(--muted-foreground) / .25); stroke-dasharray: 4 4; }
 .rtlink:hover { stroke: hsl(var(--primary) / .85); stroke-width: 2.4; }
+.rtlink[data-trace] { pointer-events: stroke; vector-effect: non-scaling-stroke; }
+.rtlink[data-trace]:is(:hover,:focus-visible) {
+  stroke: hsl(var(--primary)); stroke-width: 4; opacity: 1; outline: none;
+  filter: drop-shadow(0 1px 2px hsl(var(--background)));
+}
+#rt-edges-g:has(.rtlink[data-trace]:is(:hover,:focus-visible)) .rtlink:not(:hover,:focus-visible) { opacity: .14; }
 .rtarrowhead { fill: hsl(var(--muted-foreground) / .55); }
 .rtarrowhead.up { fill: hsl(var(--warning) / .95); }
 .rtarrowhead.down { fill: hsl(var(--success) / .95); }

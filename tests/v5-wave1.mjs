@@ -251,8 +251,9 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
   const glassCss = read("src/styles/glass-scenes.css");
   const legacyCss = read("src/styles/legacy-pages.css");
 
-  // Scheme B bottom tab bar sits after #xfer-terminal-host
-  assert.ok(html.indexOf('id="xfer-terminal-host"') < html.indexOf('id="xfer-tabbar"'), "#xfer-tabbar must be placed at the bottom of .shellcard");
+  const tabsAt = html.indexOf('id="xfer-tabbar"');
+  assert.ok(html.indexOf('id="xfer-work-mode"') < tabsAt && tabsAt < html.indexOf('class="inpane txpane"'),
+    "#xfer-tabbar must sit between the mode toolbar and the input editor");
   // Removed redundant controls on Transfer
   for (const deadId of ['id="qs-list"', 'id="qs-edit"', 'id="out-clock"', 'id="loop"', 'id="rx-only"', 'id="show-delta"', 'id="sess-dir"', 'id="save"']) {
     assert.equal(html.includes(deadId), false, `Removed control ${deadId} must not remain in index.html`);
