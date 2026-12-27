@@ -113,6 +113,22 @@ mod tests {
     }
 
     #[test]
+    fn file_digest_preserves_all_wire_keys_and_crc_vectors() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crc.bin");
+        std::fs::write(&path, b"123456789").unwrap();
+        let result = file_digest(path.to_str().unwrap(), 0, 0).unwrap();
+        let keys = ["path", "size", "offset", "length", "crc32", "crc32Int",
+            "crc16Ccitt", "crc16Modbus", "md5", "sha1", "sha256"];
+        assert_eq!(result.as_object().unwrap().len(), keys.len());
+        for key in keys { assert!(result.get(key).is_some(), "{key}"); }
+        assert_eq!(result["crc16Ccitt"], "29B1");
+        assert_eq!(result["crc16Modbus"], "4B37");
+        assert_eq!(result["crc32"], "CBF43926");
+        assert_eq!(result["length"], 9);
+    }
+
+    #[test]
     fn digest_supports_ranges() {
         let dir = std::env::temp_dir().join("kdock-checksum-test");
         let _ = std::fs::create_dir_all(&dir);

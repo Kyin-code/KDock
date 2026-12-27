@@ -66,8 +66,268 @@ fn atlas() -> &'static Atlas {
     })
 }
 
+const LIMIT: usize = 1024 * 1024;
+const OFFICIAL: &str = "https://raw.githubusercontent.com/Kyin-code/KDock/main/src-tauri/src/agent/model_fingerprints.json";
+const ACTIVE: &str = "model-fingerprints.json";
+const BACKUP: &str = "model-fingerprints.previous.json";
+static REGISTRY_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[derive(Clone, Default)]
+pub(super) struct Overlay {
+    pub(super) entries: BTreeMap<String, String>,
+    updated: String,
+    source: String,
+    warning: String,
+}
+
+fn mappings<'de, D: serde::Deserializer<'de>>(de: D) -> Result<BTreeMap<String, Entry>, D::Error> {
+    struct Entries;
+    impl<'de> serde::de::Visitor<'de> for Entries {
+        type Value = BTreeMap<String, Entry>;
+        fn expecting(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            fmt.write_str("unique checkpoint mappings")
+        }
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+            let mut entries = BTreeMap::new();
+            while let Some((key, entry)) = map.next_entry::<String, Entry>()? {
+                if entries.len() == 4096 || entries.insert(key.to_ascii_lowercase(), entry).is_some() {
+                    return Err(serde::de::Error::custom("duplicate or excessive entries"));
+                }
+            }
+            Ok(entries)
+        }
+    }
+    de.deserialize_map(Entries)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Document {
+    version: u32,
+    #[serde(default)]
+    updated_at: String,
+    #[serde(deserialize_with = "mappings")]
+    checkpoint_mappings: BTreeMap<String, Entry>,
+    // Descriptive vendor observations are not checkpoint mappings.
+    #[serde(default, rename = "vendors")]
+    _vendors: BTreeMap<String, Vendor>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    model: String,
+    #[serde(default, rename = "vendor")]
+    _vendor: String,
+    #[serde(default, rename = "sources")]
+    _sources: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Vendor {
+    #[serde(rename = "fingerprint_kind")]
+    _kind: String,
+    #[serde(default, rename = "model_source")]
+    _model: String,
+    #[serde(default, rename = "observations")]
+    _observations: Vec<Observation>,
+    #[serde(default, rename = "sources")]
+    _sources: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Observation {
+    #[serde(rename = "fingerprint")]
+    _fingerprint: Option<String>,
+    #[serde(rename = "model")]
+    _model: String,
+}
+
+fn parse_document(bytes: &[u8], official: bool) -> Result<Overlay, String> {
+    if bytes.len() > LIMIT { return Err("指纹库不能超过 1 MiB".into()); }
+    let doc: Document = serde_json::from_slice(bytes).map_err(|_| "指纹库 JSON 格式或字段无效")?;
+    if doc.version != 1 { return Err("仅支持版本 1 的指纹库".into()); }
+    if (official || !doc.updated_at.is_empty()) && (doc.updated_at.len() != 10 ||
+        chrono::NaiveDate::parse_from_str(&doc.updated_at, "%Y-%m-%d").is_err()) {
+        return Err("指纹库更新日期无效".into());
+    }
+    if !(1..=4096).contains(&doc.checkpoint_mappings.len()) {
+        return Err("指纹库应包含 1 至 4096 个映射".into());
+    }
+    let mut out = Overlay {
+        updated: doc.updated_at,
+        source: if official { "official" } else { "local" }.into(),
+        ..Default::default()
+    };
+    for (key, entry) in doc.checkpoint_mappings {
+        let key = key.to_ascii_lowercase();
+        if key.is_empty() || key.len() > 192 || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+            || key.starts_with("vllm-") || key.starts_with("fp_")
+            || entry.model.is_empty() || entry.model.len() > 192 || generic_alias(&entry.model)
+            || entry.model.eq_ignore_ascii_case("unknown")
+            || !entry.model.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
+            || out.entries.insert(key, entry.model).is_some()
+        {
+            return Err("指纹库含无效或重复的指纹或模型名".into());
+        }
+    }
+    Ok(out)
+}
+
+fn bounded_read(reader: impl std::io::Read) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    reader.take((LIMIT + 1) as u64).read_to_end(&mut bytes).map_err(|_| "指纹库读取失败")?;
+    if bytes.len() > LIMIT { return Err("指纹库不能超过 1 MiB".into()); }
+    Ok(bytes)
+}
+
+fn read_doc(path: &std::path::Path) -> Option<Vec<u8>> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_file() || meta.len() > LIMIT as u64 { return None; }
+    bounded_read(std::fs::File::open(path).ok()?).ok()
+}
+
+const ORIGIN: &str = "model-fingerprints.official.json";
+const CACHE: &str = "model-fingerprints.cache.json";
+
+fn current(base: &std::path::Path) -> Overlay {
+    let path = base.join(ACTIVE);
+    let cache = base.join(CACHE);
+    let mut warning = String::new();
+    for path in [&path, &cache, &base.join(BACKUP)] {
+        if let Some(raw) = read_doc(path) {
+            if let Ok(mut doc) = parse_document(&raw, false) {
+                if read_doc(&base.join(ORIGIN)).as_ref() == Some(&raw) {
+                    doc.source = "official".into();
+                }
+                if warning.is_empty() && read_doc(&cache).as_ref() != Some(&raw)
+                    && crate::atomic_file::write(&cache, &raw).is_err() {
+                    warning = "当前库有效，但未能更新回退缓存".into();
+                }
+                doc.warning = warning;
+                return doc;
+            }
+        }
+        if path.symlink_metadata().is_ok() { warning = "本地指纹库不可用，已回退到可用版本".into(); }
+    }
+    Overlay { source: "builtin".into(), warning, ..Default::default() }
+}
+
+pub(super) fn load_overlay(base: &std::path::Path) -> Overlay {
+    let _lock = REGISTRY_IO.lock().unwrap_or_else(|e| e.into_inner());
+    current(base)
+}
+
+fn download() -> Result<Vec<u8>, String> {
+    use std::time::Duration;
+    let agent = ureq::AgentBuilder::new().redirects(0)
+        .timeout_connect(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15)).build();
+    let response = agent.get(OFFICIAL).call().map_err(|_| "官方指纹库连接失败，已保留原库")?;
+    if response.status() != 200 || response.get_url() != OFFICIAL {
+        return Err("官方指纹库响应无效，已保留原库".into());
+    }
+    bounded_read(response.into_reader())
+}
+
+fn change(
+    base: &std::path::Path, request: &serde_json::Value,
+    fetch: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<Overlay, String> {
+    let op = request["op"].as_str().ok_or("缺少指纹库操作")?;
+    // Only the explicit sync action can invoke the network. Do not block
+    // other model lookups on IO while downloading.
+    let replacement = match op {
+        "sync" => Some(fetch()?),
+        "import" => {
+            let text = request["json"].as_str().ok_or("请选择指纹库 JSON")?;
+            if text.len() > LIMIT { return Err("指纹库不能超过 1 MiB".into()); }
+            Some(text.as_bytes().to_vec())
+        }
+        "status" | "lookup" | "refresh" | "reset" => None,
+        _ => return Err("未知指纹库操作".into()),
+    };
+    let _lock = REGISTRY_IO.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(bytes) = replacement {
+        let next = parse_document(&bytes, op == "sync")?;
+        let old = current(base);
+        if op == "sync" && (next.updated.as_str() < builtin_date()
+            || (!old.updated.is_empty() && next.updated < old.updated)) {
+            return Err("官方指纹库日期较旧，已保留原库".into());
+        }
+        if let Some(previous) = read_doc(&base.join(CACHE)).filter(|b| parse_document(b, false).is_ok()) {
+            if previous != bytes {
+                crate::atomic_file::write(&base.join(BACKUP), &previous).map_err(|_| "备份失败，已保留原库")?;
+            }
+        }
+        if op == "sync" {
+            crate::atomic_file::write(&base.join(ORIGIN), &bytes).map_err(|_| "保存来源失败，已保留原库")?;
+        }
+        crate::atomic_file::write(&base.join(ACTIVE), &bytes).map_err(|_| "导入失败，已保留原库")?;
+    } else if op == "reset" {
+        for name in [BACKUP, CACHE, ORIGIN, ACTIVE] {
+            match std::fs::remove_file(base.join(name)) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err("无法重置指纹库，请检查应用数据目录权限".into()),
+            }
+        }
+    }
+    Ok(current(base))
+}
+
+fn builtin_date() -> &'static str {
+    static DATE: OnceLock<String> = OnceLock::new();
+    DATE.get_or_init(|| serde_json::from_str::<serde_json::Value>(REGISTRY_JSON)
+        .ok().and_then(|v| v["updated_at"].as_str().map(str::to_owned)).unwrap_or_default())
+}
+
+impl Fingerprint {
+    pub(super) fn status(&self) -> &'static str {
+        if self.exact { "exact" } else if !self.family.is_empty() { "family" } else { "unknown" }
+    }
+}
+
+#[tauri::command]
+pub async fn agent_fingerprint_registry(
+    window: tauri::WebviewWindow, app: tauri::AppHandle, request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    use tauri::Manager;
+    if window.label() != "main" { return Err("仅主窗口可操作指纹库".into()); }
+    tauri::async_runtime::spawn_blocking(move || {
+        let base = app.path().app_local_data_dir().map_err(|_| "无法定位应用数据目录")?;
+        let data = change(&base, &request, download)?;
+        let mut out = json!({
+            "version": 1, "builtinCount": registry().len(), "overlayCount": data.entries.len(),
+            "source": data.source, "warning": data.warning,
+            "updatedAt": if data.entries.is_empty() { builtin_date() } else { &data.updated },
+        });
+        if request["op"] == "lookup" {
+            let field = |k: &str| request[k].as_str().unwrap_or("").trim();
+            let provider: Provider = serde_json::from_value(json!({
+                "id": field("provider"), "model": field("model"), "name":"", "endpoint":"",
+            })).map_err(|_| "指纹查询参数无效")?;
+            let mut manifest = super::model_manifest::load(&app);
+            manifest.overlay = data;
+            let fp = manifest.resolve(&provider, field("model"), field("system")).fp;
+            out["status"] = json!(fp.status());
+            out["name"] = json!(fp.name);
+            out["model"] = json!(fp.model);
+            out["system"] = json!(fp.system);
+            out["family"] = json!(fp.family);
+            out["familySource"] = json!(fp.family_source);
+        }
+        Ok(out)
+    }).await.map_err(|_| "指纹库任务中断".to_string())?
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Fingerprint {
+    pub(super) exact: bool,
     /// 给用户看的真实模型名，无法识别时为 unknown。
     pub name: String,
     /// 响应里声明的模型（通常还是通用别名）。
@@ -145,7 +405,14 @@ fn resolve_family(model: &str) -> (String, String) {
         .unwrap_or_default()
 }
 
+#[cfg(test)]
 pub fn compute(provider: &Provider, response_model: &str, system_fingerprint: &str) -> Fingerprint {
+    compute_with(provider, response_model, system_fingerprint, &Overlay::default())
+}
+
+pub(super) fn compute_with(
+    provider: &Provider, response_model: &str, system_fingerprint: &str, overlay: &Overlay,
+) -> Fingerprint {
     let observed = response_model.trim();
     let model = if observed.is_empty() {
         provider.model.trim().to_string()
@@ -153,8 +420,10 @@ pub fn compute(provider: &Provider, response_model: &str, system_fingerprint: &s
         observed.to_string()
     };
     let system = system_fingerprint.trim().to_string();
-    let name = known(&system)
-        .map(ToString::to_string)
+    let matched = overlay.entries.get(&system.to_ascii_lowercase()).cloned()
+        .or_else(|| known(&system).map(str::to_owned));
+    let exact = matched.is_some();
+    let name = matched
         .or_else(|| {
             if !model.is_empty() && !generic_alias(&model) {
                 Some(model.clone())
@@ -168,6 +437,7 @@ pub fn compute(provider: &Provider, response_model: &str, system_fingerprint: &s
         (family, family_source) = resolve_family(&model);
     }
     Fingerprint {
+        exact,
         name,
         model,
         system,
@@ -179,6 +449,56 @@ pub fn compute(provider: &Provider, response_model: &str, system_fingerprint: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registry_import_reload_fallback_and_reset_preserve_matching_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let p = provider("deepseek-flash");
+        let offline = || panic!("an offline operation attempted network access");
+        let op = |op| change(base, &serde_json::json!({"op":op}), offline).unwrap();
+        let lookup = |layer: &Overlay, model, system| compute_with(&p, model, system, layer);
+        let original = op("status");
+        assert_eq!(lookup(&original, "deepseek-flash", "").status(), "family");
+        assert_eq!(lookup(&original, "unknown987654", "unlisted").status(), "unknown");
+        let key = "bc19ba97cbe016479903222bb1578db6";
+        let local = serde_json::json!({"version":1,"checkpoint_mappings":{(key):{"model":"DeepSeek-Local-1"}}});
+        let import = |text: &str| change(base, &serde_json::json!({"op":"import","json":text}), offline);
+        let imported = import(&local.to_string()).unwrap();
+        let matched = lookup(&imported, "deepseek-flash", key);
+        assert_eq!((matched.status(), matched.name.as_str()), ("exact","DeepSeek-Local-1"));
+        assert_eq!(lookup(&load_overlay(base), "deepseek-flash", key), matched);
+        assert!(import("{}").is_err());
+        assert!(import(&local.to_string().replace("\"version\":1", "\"version\":2")).is_err());
+        assert_eq!(lookup(&op("refresh"), "deepseek-flash", key), matched);
+        std::fs::write(base.join(ACTIVE), b"broken").unwrap();
+        let fallback = op("refresh");
+        assert!(!fallback.warning.is_empty());
+        assert_eq!(lookup(&fallback, "deepseek-flash", key), matched);
+        assert_eq!(lookup(&op("reset"), "deepseek-flash", key).name, "DeepSeek-V4.1-Flash");
+        assert_eq!(load_overlay(base).source, "builtin");
+    }
+
+    #[test]
+    fn registry_sync_accepts_only_valid_bounded_data_and_preserves_good_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let req = serde_json::json!({"op":"sync","url":"ignored"});
+        let sync = |payload: &[u8]| change(base, &req, || Ok(payload.to_vec()));
+        let valid = sync(REGISTRY_JSON.as_bytes()).unwrap();
+        assert_eq!(valid.source, "official");
+        assert_eq!(valid.entries.len(), registry().len());
+        assert!(change(base, &req, || Err("network".into())).is_err());
+        assert!(sync(b"bad data").is_err());
+        let dup = br#"{"version":1,"checkpoint_mappings":{"a":{"model":"A"},"a":{"model":"B"}}}"#;
+        assert!(parse_document(dup, false).is_err());
+        assert!(parse_document(br#"{"version":1,"checkpoint_mappings":{"fp_abc":{"model":"fake"}}}"#, false).is_err());
+        assert!(parse_document(br#"{"version":1,"checkpoint_mappings":{"abc":{"model":"m","extra":1}}}"#, false).is_err());
+        assert!(sync(REGISTRY_JSON.replace(builtin_date(), "2020-01-01").as_bytes()).is_err());
+        assert!(bounded_read(&vec![0; LIMIT + 1][..]).is_err());
+        assert!(sync(&vec![0; LIMIT + 1]).is_err());
+        assert_eq!(load_overlay(base).entries, valid.entries);
+    }
 
     fn provider(model: &str) -> Provider {
         serde_json::from_value(serde_json::json!({

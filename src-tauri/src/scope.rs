@@ -235,15 +235,73 @@ pub fn close() {
     *lock() = None;
 }
 
-/// 裸 SCPI：非查询命令只发不读，查询命令回一行文本（原来那个控制台 / agent `scope` 工具用）
-pub fn raw(cmd: &str) -> Result<String, String> {
-    with_stream(|s| {
-        write_cmd(s, cmd)?;
-        if !cmd.trim().ends_with('?') {
-            return Ok("(已发送，无查询)".to_string());
+// A semicolon separates SCPI units only outside a quoted string. Doubled
+// quotes close and re-open a literal without exposing the text between them.
+fn unit_count(line: &str, queries: bool) -> Result<usize, String> {
+    let mut quote = None;
+    let mut start = 0;
+    let mut count = 0;
+    for (i, ch) in line.char_indices().chain(std::iter::once((line.len(), ';'))) {
+        if let Some(q) = quote {
+            if ch == q { quote = None; }
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if ch == ';' {
+            let part = line[start..i].trim();
+            if let Some(head) = part.split_ascii_whitespace().next() {
+                if !queries || head.ends_with('?') { count += 1; }
+            }
+            start = i + 1;
         }
-        read_line_io(s)
+    }
+    if quote.is_some() { return Err("SCPI 引号未闭合".into()); }
+    Ok(count)
+}
+
+fn raw_response(s: &mut impl Read, expected: usize) -> Result<String, String> {
+    if expected == 0 { return Ok("(已发送，无查询)".into()); }
+    let mut reply = String::new();
+    let mut remaining = expected;
+    // Usually one response message with semicolon-separated units. Also
+    // consume split lines from devices that terminate each unit separately.
+    while remaining > 0 {
+        let mut line = Vec::new();
+        loop {
+            let mut byte = [0];
+            s.read_exact(&mut byte).map_err(|_| "SCPI 响应超时或不完整")?;
+            if byte[0] == b'\n' { break; }
+            if line.len() + reply.len() >= 8 * 1024 * 1024 { return Err("SCPI 响应过大".into()); }
+            if byte[0] != b'\r' { line.push(byte[0]); }
+        }
+        let text = std::str::from_utf8(&line).map_err(|_| "控制台仅支持文本响应")?.trim();
+        if text.starts_with('#') && text.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+            return Err("二进制响应请使用波形或截图功能".into());
+        }
+        let received = unit_count(text, false)?;
+        if received == 0 || received > remaining { return Err("SCPI 响应数量不符".into()); }
+        remaining -= received;
+        if !reply.is_empty() { reply.push(';'); }
+        reply.push_str(text);
+    }
+    Ok(reply)
+}
+
+fn raw_session(session: &mut Option<TcpStream>, cmd: &str) -> Result<String, String> {
+    let cmd = cmd.trim();
+    if cmd.is_empty() || cmd.contains(['\r', '\n']) {
+        return Err("请输入一行 SCPI 命令，多条指令用分号分隔".into());
+    }
+    let queries = unit_count(cmd, true)?;
+    let s = session.as_mut().ok_or("示波器还没连接（在「示波器」页点「连接」）")?;
+    write_cmd(s, cmd).and_then(|_| raw_response(s, queries)).map_err(|error| {
+        // A late reply on a timed-out TCP stream cannot be correlated.
+        session.take();
+        format!("{error}，已断开以避免响应错配，请重新连接")
     })
+}
+
+pub fn raw(cmd: &str) -> Result<String, String> {
+    raw_session(&mut lock(), cmd)
 }
 
 // ── 状态一览（对应 skill 的 scope_info）────────────────────────────
@@ -317,6 +375,15 @@ fn canon_item(name: &str) -> Option<&'static str> {
         .map(|(_, q)| *q)
 }
 
+// RIGOL returns duty as a fraction. The UI and Agent consume percent.
+fn measurement(q: &str, text: &str) -> Option<f64> {
+    let value = num(text)?;
+    match q {
+        "PDUT" | "NDUT" => (0.0..=1.0).contains(&value).then_some(value * 100.0),
+        _ => Some(value),
+    }
+}
+
 pub fn measure(channel: u8, items: &[String]) -> Result<Value, String> {
     if !(1..=4).contains(&channel) {
         return Err(format!("通道号 {channel} 不对（1~4）"));
@@ -335,7 +402,7 @@ pub fn measure(channel: u8, items: &[String]) -> Result<Value, String> {
         for q in list {
             let cmd = format!(":MEAS:{q}? CHAN{channel}");
             let v = match ask(s, &cmd) {
-                Ok(t) => num(&t).map(Value::from).unwrap_or(Value::Null),
+                Ok(t) => measurement(q, &t).map(Value::from).unwrap_or(Value::Null),
                 Err(_) => Value::Null,
             };
             out.insert(q.to_string(), v);
@@ -620,4 +687,78 @@ pub fn save_png(bytes: &[u8], path: &Path) -> Result<String, String> {
     }
     std::fs::write(path, bytes).map_err(|e| format!("写文件失败 {}: {e}", path.display()))?;
     Ok(path.to_string_lossy().to_string())
+}
+
+#[cfg(test)]
+mod scpi_tests {
+    use super::*;
+    use std::io::{BufRead, BufReader};
+    use std::net::TcpListener;
+
+    #[test]
+    fn queries_are_in_headers_and_compound_responses_are_consumed() {
+        assert_eq!(unit_count(r#":DISP:TEXT "hello?;*IDN?";:RUN"#, true).unwrap(), 0);
+        assert_eq!(unit_count(":TEXT 'what''s ?';:MEAS:PDUT? CHAN2;*IDN?", true).unwrap(), 2);
+        assert!(unit_count(":TEXT 'bad", true).is_err());
+        assert_eq!(raw_response(&mut &b"1\r\n2\n"[..], 2).unwrap(), "1;2");
+        assert!(raw_response(&mut &b"partial"[..], 1).is_err());
+        assert!(raw_response(&mut &b"1;2\n"[..], 1).is_err());
+    }
+
+    #[test]
+    fn scpi_loopback_keeps_responses_paired_and_discards_timeout() {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let mut client = Some(TcpStream::connect(server.local_addr().unwrap()).unwrap());
+        let steps = [
+            (":MEASure:ITEM? FREQuency,CHANnel2", "9.999999e+02"),
+            ("*IDN?", "RIGOL,DS1202Z-E"),
+            (":MEASure:ITEM? PDUTy,CHANnel2", "5.000000e-01"),
+            ("*IDN?", "RIGOL,DS1202Z-E"),
+            (":TEXT 'test?;*IDN?'", "(已发送，无查询)"),
+            (":RUN;:MEAS:PDUT? CHAN2;*IDN?", "0.5;RIGOL,DS1202Z-E"),
+        ];
+        let device = std::thread::spawn(move || {
+            let (socket, _) = server.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut io = BufReader::new(socket);
+            for (cmd, reply) in steps {
+                let mut line = String::new();
+                io.read_line(&mut line).unwrap();
+                assert_eq!(line.trim(), cmd);
+                if cmd.starts_with(":TEXT") { continue; }
+                write!(io.get_mut(), "{reply}\r").unwrap();
+                std::thread::sleep(Duration::from_millis(8));
+                io.get_mut().write_all(b"\n").unwrap();
+            }
+            let mut line = String::new();
+            io.read_line(&mut line).unwrap();
+            assert_eq!(line.trim(), "*IDN?");
+            io.get_mut().write_all(b"partial").unwrap();
+            std::thread::sleep(Duration::from_millis(250));
+            let _ = io.get_mut().write_all(b"late\n");
+        });
+        client.as_ref().unwrap().set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        for (cmd, expected) in steps {
+            assert_eq!(raw_session(&mut client, cmd).unwrap(), expected);
+        }
+        client.as_ref().unwrap().set_read_timeout(Some(Duration::from_millis(65))).unwrap();
+        assert!(raw_session(&mut client, "*IDN?").is_err());
+        assert!(client.is_none());
+        assert!(raw_session(&mut client, "*IDN?").is_err());
+        device.join().unwrap();
+    }
+
+    #[test]
+    fn duty_percent_uses_protocol_units_only() {
+        for q in ["PDUT", "NDUT"] {
+            for (raw, expected) in [("0", 0.0), (".005", 0.5), (".1", 10.0),
+                ("0.5", 50.0), ("9e-1", 90.0), ("1", 100.0)] {
+                assert_eq!(measurement(q, raw), Some(expected));
+            }
+            for raw in ["9.9e37", "-9.9e37", "nan", "1.1", "-1", "bad"] {
+                assert_eq!(measurement(q, raw), None);
+            }
+        }
+        assert_eq!(measurement("FREQ", "0.5"), Some(0.5));
+    }
 }

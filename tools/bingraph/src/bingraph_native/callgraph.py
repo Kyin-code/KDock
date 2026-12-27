@@ -12,6 +12,8 @@ from urllib.parse import quote
 import networkx as nx
 from angr import Project
 from fastapi import Query
+
+from .intel_hex import HexError
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydot import Dot, Edge as PydotEdge, Node as PydotNode
@@ -408,6 +410,12 @@ def runtime_graph_json(
     """Build an ordered runtime tree plus separately mounted interrupt roots."""
     cfg, callgraph = _callgraph_data(project)
     callgraph = _augmented_callgraph(project, cfg, callgraph)
+    if filepath.lower().endswith(".hex"):
+        # HEX carries addresses, not a main symbol. Use the explicit entry,
+        # start record or validated Cortex-M reset vector from the loader.
+        entry = _canonical_function_addr(cfg, int(project.entry))
+        if entry is None or entry not in callgraph:
+            raise HexError("hex_entry")
     if entry is None:
         candidates = [addr for addr, f in cfg.functions.items() if f.name == "main"]
         if not candidates:
@@ -887,17 +895,34 @@ def install_routes(app: object) -> None:
         page = render_runtime_page(get_project(filepath), filepath)
         return HTMLResponse(page)
 
+    def analyze(filepath: str, runtime: bool, entry: str | None = None) -> JSONResponse:
+        try:
+            project = get_project(filepath)
+            if runtime:
+                address = parse_address(entry) if entry and not filepath.lower().endswith(".hex") else None
+                data = runtime_graph_json(project, filepath, address)
+            else:
+                data = all_functions_json(project, filepath)
+            if filepath.lower().endswith(".hex") and not data.get("nodes"):
+                raise HexError("hex_empty")
+            return JSONResponse(data)
+        except HexError as error:
+            return JSONResponse({"code": error.code}, status_code=422)
+        except Exception as error:
+            if not filepath.lower().endswith(".hex") or hasattr(error, "status_code"):
+                raise
+            return JSONResponse({"code": "hex_analysis"}, status_code=422)
+
     @app.get("/api/runtime/json")
     def api_runtime_json(
         filepath: str = Query(...),
         entry: str | None = Query(None),
     ) -> JSONResponse:
-        entry_addr = parse_address(entry) if entry else None
-        return JSONResponse(runtime_graph_json(get_project(filepath), filepath, entry_addr))
+        return analyze(filepath, True, entry)
 
     @app.get("/api/functions/json")
     def api_functions_json(filepath: str = Query(...)) -> JSONResponse:
-        return JSONResponse(all_functions_json(get_project(filepath), filepath))
+        return analyze(filepath, False)
 
     @app.get("/api/callgraph/all/json")
     def api_callgraph_all_json(filepath: str = Query(...)) -> JSONResponse:

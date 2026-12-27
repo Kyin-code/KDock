@@ -374,11 +374,24 @@ impl Hub {
     }
 
     fn activate(&mut self, id: &str, new: Option<Data>) -> Result<Value> {
-        if !self.rooms.contains_key(id) {
-            let d = match new {
-                Some(d) => d,
-                None => self.restore(id)?,
+        if let Some(d) = new {
+            let room = http::start(d)?;
+            let view = {
+                let mut d = room.data.lock().map_err(storage_error)?;
+                // A failed selection must not leave a hidden new room on disk
+                // or let the listener save it again on its maintenance tick.
+                if let Err(err) = d.write_snapshot(false, None, true) {
+                    room.closed.store(true, Ordering::Release);
+                    d.store = None;
+                    return Err(err);
+                }
+                d.view(true, 0)
             };
+            self.rooms.insert(id.to_owned(), room);
+            return Ok(view);
+        }
+        if !self.rooms.contains_key(id) {
+            let d = self.restore(id)?;
             let room = http::start(d)?;
             room.data.lock().map_err(storage_error)?.save()?;
             self.rooms.insert(id.to_owned(), room);
@@ -595,7 +608,7 @@ impl Data {
     }
 
     fn commit_snapshot(&mut self, archive: bool, attachment: Option<rusqlite::Transaction<'_>>) -> Result<()> {
-        let result = self.write_snapshot(archive, attachment);
+        let result = self.write_snapshot(archive, attachment, false);
         if let Some(edit) = self.store.as_mut().and_then(|s| s.pending.take()) {
             if result.is_err() {
                 self.revision = edit.revision;
@@ -626,11 +639,11 @@ impl Data {
         result
     }
 
-    fn write_snapshot(&mut self, archive: bool, attachment: Option<rusqlite::Transaction<'_>>) -> Result<()> {
+    fn write_snapshot(&mut self, archive: bool, attachment: Option<rusqlite::Transaction<'_>>, select: bool) -> Result<()> {
         let Some(store) = self.store.as_mut() else {
             return Ok(());
         };
-        if !archive && store.saved_revision == self.revision {
+        if !select && !archive && store.saved_revision == self.revision {
             return Ok(());
         }
         let snapshot = Snapshot {
@@ -756,6 +769,9 @@ impl Data {
         }
         if archive {
             tx.execute("DELETE FROM current WHERE room=?1", [&store.id])
+                .map_err(storage_error)?;
+        } else if select {
+            tx.execute("INSERT OR REPLACE INTO current(slot,room) VALUES(1,?1)", [&store.id])
                 .map_err(storage_error)?;
         }
         tx.commit().map_err(storage_error)?;
@@ -898,6 +914,48 @@ mod tests {
         member.goals = true;
         id
     }
+    #[test]
+    fn create_selects_room_and_returns_snapshot_with_or_without_project() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&tmp.path().join("db")).unwrap();
+        for (i, project) in ["", tmp.path().to_str().unwrap()].iter().enumerate() {
+            let view = op(&mut hub, json!({"op":"create", "topic":"测试房", "name":"主持人", "project":project}));
+            let id = view["roomId"].as_str().unwrap();
+            assert!(!id.is_empty());
+            assert_eq!(view["project"], *project);
+            let list = op(&mut hub, json!({"op":"list"}));
+            assert_eq!(list["selected"], id);
+            assert_eq!(list["rooms"].as_array().unwrap().len(), i + 1);
+            assert_eq!(view["members"][0]["kind"], "host");
+            assert_eq!(view["members"][0]["name"], "主持人");
+            assert!(list["rooms"].as_array().unwrap().iter().any(|r| r["roomId"] == id && r["archived"] == false));
+            hub.room(id).unwrap().data.lock().unwrap().post(1, "hello").unwrap();
+            let reopened = op(&mut hub, json!({"op":"open","roomId":id}));
+            assert_eq!(reopened["roomId"], id);
+            assert_eq!(reopened["messages"][0]["text"], "hello");
+        }
+    }
+
+    #[test]
+    fn failed_create_selection_rolls_back_without_duplicate_room() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut hub = Hub::at(&tmp.path().join("db")).unwrap();
+        let initial = create(&mut hub, tmp.path(), "Original");
+        let request = json!({"op":"create", "topic":"Retry", "name":"Host", "project":""});
+        hub.db.lock().unwrap().execute_batch(
+            "CREATE TRIGGER fail_selection BEFORE INSERT ON current BEGIN SELECT RAISE(ABORT,'test'); END;"
+        ).unwrap();
+        assert_eq!(hub.manage(&request).unwrap_err(), "storage");
+        let list = hub.list().unwrap();
+        assert_eq!(list["selected"], initial);
+        assert_eq!(list["rooms"].as_array().unwrap().len(), 1);
+        assert_eq!(hub.rooms.len(), 1);
+        hub.db.lock().unwrap().execute_batch("DROP TRIGGER fail_selection").unwrap();
+        let view = op(&mut hub, request);
+        assert_eq!(hub.list().unwrap()["selected"], view["roomId"]);
+        assert_eq!(hub.rooms.len(), 2);
+    }
+
     #[test]
     fn failed_completion_and_cancel_keep_the_task_and_reservation() {
         let tmp = tempfile::tempdir().unwrap();

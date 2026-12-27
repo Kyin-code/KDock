@@ -6997,6 +6997,7 @@ pub fn run() {
             // ── Agent ──
             agent::agent_config_get,
             agent::talk::agent_talk,
+            agent::fingerprint::agent_fingerprint_registry,
             agent::agent_provider_save,
             agent::agent_provider_delete,
             agent::agent_provider_set_active,
