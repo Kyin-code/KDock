@@ -71,7 +71,11 @@ pub enum Endpoint {
         port: u16,
         #[serde(default)]
         user: String,
-        /// 填了就自动应答第一次密码提示（不填就自己在终端里敲）
+        #[serde(default, alias = "authMode")]
+        auth_mode: String,
+        #[serde(default, alias = "keyPath")]
+        key_path: String,
+        /// 密码模式走 plink，留空时使用 OpenSSH。
         #[serde(default)]
         password: String,
         /// 追加的 ssh 参数（例如 -i 私钥、-L 转发）
@@ -715,6 +719,10 @@ fn parse_plink_fingerprint(text: &str) -> Option<String> {
 /// 支持引号的参数切分（不把 Windows 路径里的反斜杠当转义符），
 /// 确保 `-i "C:\Users\John Doe\.ssh\id_ed25519"` 这类含空格路径完整传入。
 fn split_cli_args(input: &str) -> Vec<String> {
+    parse_cli_args(input).unwrap_or_default()
+}
+
+fn parse_cli_args(input: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -743,10 +751,92 @@ fn split_cli_args(input: &str) -> Vec<String> {
         cur.push(ch);
         in_token = true;
     }
+    if quote.is_some() {
+        return Err("SSH 附加参数引号未闭合".into());
+    }
     if in_token {
         out.push(cur);
     }
-    out
+    Ok(out)
+}
+
+fn identity_file(value: &str, home: Option<&std::path::Path>) -> Result<String, String> {
+    let raw = value.trim();
+    if raw.is_empty() || raw.chars().any(char::is_control) {
+        return Err("请指定有效的 SSH 私钥文件".into());
+    }
+    let head = raw.split(['/', '\\']).next().unwrap_or("");
+    let path = if head == "~" || head == "$HOME" || head.eq_ignore_ascii_case("%USERPROFILE%") {
+        let root = home.ok_or("无法确定本机用户目录，请使用私钥绝对路径")?;
+        let relative = raw[head.len()..].trim_start_matches(['/', '\\']);
+        if std::path::Path::new(relative).has_root() || relative.contains(':') {
+            return Err("用户目录前缀后请输入相对路径".into());
+        }
+        root.join(relative)
+    } else {
+        if raw.starts_with(['~', '$', '%']) {
+            return Err("私钥目录前缀仅支持 ~、$HOME 或 %USERPROFILE%".into());
+        }
+        PathBuf::from(raw)
+    };
+    if !path.is_file() {
+        return Err("SSH 私钥不存在、无法访问或不是普通文件，请检查密钥选择".into());
+    }
+    path.into_os_string().into_string().map_err(|_| "SSH 私钥路径编码无效".into())
+}
+
+fn ssh_options(
+    mode: &str, key: &str, password: &str, extra: &str, home: Option<&std::path::Path>,
+) -> Result<Vec<String>, String> {
+    let explicit = !key.trim().is_empty();
+    match mode {
+        "password" if password.is_empty() => return Err("密码认证需要填写密码".into()),
+        "key" if !password.is_empty() => return Err("密钥认证时请清空密码".into()),
+        "" | "key" | "password" => {}
+        _ => return Err("不支持的 SSH 认证方式".into()),
+    }
+    if extra.contains(['\r', '\n', '\0']) {
+        return Err("SSH 附加参数不能包含换行或空字符".into());
+    }
+    let tokens = parse_cli_args(extra)?;
+    let mut iter = tokens.iter();
+    let mut result = Vec::new();
+    let mut identity = None;
+    while let Some(arg) = iter.next() {
+        if !arg.starts_with('-') || arg == "-" || arg == "--" {
+            return Err("附加参数只填选项，请勿输入完整 SSH 命令或裸路径；私钥用 -i 加带引号的路径".into());
+        }
+        if matches!(arg.as_str(), "-pw" | "-pwfile") {
+            return Err("请使用密码输入框，不要在附加参数中填写密码".into());
+        }
+        let needs_value = matches!(arg.as_str(),
+            "-i" | "-o" | "-L" | "-R" | "-D" | "-p" | "-P" | "-l" | "-J" | "-F" |
+            "-B" | "-b" | "-c" | "-E" | "-e" | "-I" | "-m" | "-O" | "-Q" | "-S" |
+            "-W" | "-w" | "-hostkey" | "-load" | "-proxycmd" | "-loghost" | "-nc");
+        let value = if needs_value {
+            Some(iter.next().filter(|s| !s.trim().is_empty() && !s.starts_with('-'))
+                .ok_or("SSH 选项缺少参数值，含空格的值请加引号")?)
+        } else { None };
+        if let Some(attached) = arg.strip_prefix("-i") {
+            if explicit || identity.is_some() {
+                return Err("请勿同时使用密钥文件和 -i，也不要重复指定 -i".into());
+            }
+            identity = Some(value.map(String::as_str).unwrap_or(attached));
+            continue;
+        }
+        result.push(arg.clone());
+        if let Some(v) = value { result.push(v.clone()); }
+    }
+    let identity = if explicit { Some(key) } else { identity };
+    if let Some(path) = identity {
+        if !password.is_empty() || mode == "password" {
+            return Err("密码和密钥认证不能同时指定，请清空密码或移除私钥".into());
+        }
+        result.extend(["-i".into(), identity_file(path, home)?]);
+    } else if mode == "key" {
+        return Err("密钥认证需要选择私钥文件".into());
+    }
+    Ok(result)
 }
 
 fn plink_args(host: &str, port: u16, user: &str, password: &str, extra: &str, hostkey: Option<&str>, cmd: Option<&str>) -> Vec<String> {
@@ -1181,10 +1271,17 @@ impl SshConn {
         user: &str,
         password: &str,
         extra: &str,
+        auth_mode: &str,
+        key_path: &str,
     ) -> Result<SshConn, String> {
         use std::process::{Command, Stdio};
         let host = host.trim();
         let user = user.trim();
+        if host.is_empty() || [host, user].iter().any(|s| s.starts_with('-') || s.chars().any(char::is_control)) {
+            return Err("请检查 SSH 主机名与用户名格式".into());
+        }
+        let home = std::env::home_dir();
+        let options = ssh_options(auth_mode, key_path, password, extra, home.as_deref())?;
         let port = if port == 0 { 22 } else { port };
         let target = if user.is_empty() {
             host.to_string()
@@ -1204,7 +1301,8 @@ impl SshConn {
         let mut cmd;
         if let Some(exe) = plink_exe {
             let fp =
-                plink_ensure_hostkey(&exe, host, port, user, password, extra, None, &|| false)?;
+                plink_ensure_hostkey(&exe, host, port, user, password, extra, None, &|| false)
+                    .map_err(|_| "SSH 主机指纹检查失败，请核对本机指纹缓存")?;
             cmd = Command::new(&exe);
             cmd.arg("-v");
             cmd.args(plink_args(
@@ -1240,9 +1338,7 @@ impl SshConn {
             cmd.args(["-o", "ServerAliveInterval=30"]);
             cmd.args(["-o", "ServerAliveCountMax=4"]);
             cmd.args(["-o", "StrictHostKeyChecking=accept-new"]);
-            for a in split_cli_args(extra) {
-                cmd.arg(a);
-            }
+            cmd.args(options);
             cmd.arg(&target);
         }
         cmd.env("TERM", "xterm-256color");
@@ -1754,7 +1850,7 @@ pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
             Ok(Conn::Udp(ep))
         }
         Endpoint::TcpServer { .. } => Err("TCP Server 用 bind_server 打开".into()),
-        Endpoint::Ssh { host, port, user, password, extra } => {
+        Endpoint::Ssh { host, port, user, password, extra, auth_mode, key_path } => {
             if host.trim().is_empty() {
                 return Err("SSH 主机不能为空".into());
             }
@@ -1764,6 +1860,8 @@ pub fn open_endpoint(endpoint: &Endpoint) -> Result<Conn, String> {
                 user,
                 password,
                 extra,
+                auth_mode,
+                key_path,
             )?))
         }
     }
@@ -2085,7 +2183,7 @@ mod tests {
         } else {
             format!("-i {key}")
         };
-        let conn = SshConn::spawn(&host, port, &user, "", &extra).expect("start SSH");
+        let conn = SshConn::spawn(&host, port, &user, "", &extra, "", "").expect("start SSH");
 
         conn.write(b"echo KDOCK_UP_BASE\r").expect("send base command");
         read_until(&conn, "KDOCK_UP_BASE", Duration::from_secs(8));
@@ -2184,6 +2282,40 @@ mod tests {
             assert!(read_hostkeys(&path).is_err());
             assert!(add().is_err());
             assert_eq!(std::fs::read(&path).unwrap(), old);
+        }
+    }
+
+    #[test]
+    fn ssh_key_prefixes_quoted_legacy_and_optional_fields() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("密钥 test");
+        std::fs::write(&path, "fixture").unwrap();
+        let options = |key: &str, extra: &str| ssh_options("key", key, "", extra, Some(home.path()));
+        for prefix in ["~", "$HOME", "%USERPROFILE%"] {
+            let name = format!("{prefix}/密钥 test");
+            let args = options(&name, "").unwrap();
+            assert_eq!(args, ["-i", path.to_str().unwrap()]);
+            assert_eq!(options("", &format!("-i \"{name}\"")).unwrap(), args);
+        }
+        for (payload, mode) in [(r#"{"mode":"ssh","host":"host"}"#, ""),
+            (r#"{"mode":"ssh","host":"host","authMode":"key","keyPath":"file"}"#, "key")] {
+            let Endpoint::Ssh { auth_mode, key_path, .. } = serde_json::from_str(payload).unwrap() else { panic!() };
+            assert_eq!(auth_mode, mode);
+            assert_eq!(key_path, if mode.is_empty() { "" } else { "file" });
+        }
+    }
+
+    #[test]
+    fn ssh_validation_never_echoes_inputs() {
+        for (mode, key, password, extra) in [
+            ("", "", "", "ssh -i secret"), ("", "", "", "secret"), ("", "", "", "-i \"secret"),
+            ("", "", "", "-o"), ("", "", "", "-L -i secret"), ("", "", "", "-i"),
+            ("key", "secret", "", "-i secret"), ("key", "secret", "secret", ""),
+            ("password", "", "", ""), ("", "", "", "-pw secret"), ("key", "", "", ""),
+            ("key", "C:/secret/nonexistent", "", ""), ("key", ".", "", ""),
+        ] {
+            let err = ssh_options(mode, key, password, extra, None).unwrap_err();
+            assert!(!err.contains("secret"));
         }
     }
 

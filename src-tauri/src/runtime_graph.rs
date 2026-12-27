@@ -29,6 +29,7 @@ struct GraphSnapshot {
 struct RuntimeState {
     generation: u64,
     process: Option<RuntimeProc>,
+    warmed: bool,
     // Bounded history for Agent queries. UI results stay with their caller.
     graphs: std::collections::VecDeque<(String, u64, Arc<GraphSnapshot>)>,
 }
@@ -234,20 +235,82 @@ fn find_python(app: &tauri::AppHandle) -> Option<(PathBuf, PathBuf)> {
     None
 }
 
-fn probe(port: u16) -> bool {
-    let addr = format!("127.0.0.1:{port}");
-    let Ok(mut s) = TcpStream::connect_timeout(
-        &addr.parse().unwrap_or_else(|_| "127.0.0.1:1".parse().unwrap()),
-        Duration::from_millis(180),
-    ) else { return false; };
-    let _ = s.set_read_timeout(Some(Duration::from_millis(900)));
-    let req = "GET /docs HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
-    if s.write_all(req.as_bytes()).is_err() { return false; }
-    let mut buf = [0u8; 256];
-    match s.read(&mut buf) {
-        Ok(n) if n >= 12 => String::from_utf8_lossy(&buf[..n]).starts_with("HTTP/"),
-        _ => false,
+fn healthy(raw: &[u8]) -> bool {
+    let Some(end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else { return false };
+    let head = String::from_utf8_lossy(&raw[..end]);
+    let mut status = head.lines().next().unwrap_or("").split_whitespace();
+    if !matches!(status.next(), Some("HTTP/1.0" | "HTTP/1.1")) || status.next() != Some("200") {
+        return false;
     }
+    let Ok(spec) = serde_json::from_slice::<Value>(&raw[end + 4..]) else { return false };
+    spec["openapi"].is_string() && ["/api/functions/json", "/api/runtime/json"].iter()
+        .all(|path| spec["paths"][*path]["get"].is_object())
+}
+
+fn probe(port: u16, cancelled: &impl Fn() -> bool) -> bool {
+    let Ok(mut s) = TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)), Duration::from_millis(180),
+    ) else { return false };
+    let short = Some(Duration::from_millis(220));
+    // The bundled FastAPI OpenAPI handler returns a fixed-size JSON response.
+    if s.set_read_timeout(short).is_err() || s.set_write_timeout(short).is_err()
+        || s.write_all(b"GET /openapi.json HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").is_err()
+    {
+        return false;
+    }
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 8192];
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !cancelled() && Instant::now() < deadline && raw.len() < 1024 * 1024 {
+        match s.read(&mut buf) {
+            Ok(0) => return healthy(&raw),
+            Ok(n) => raw.extend_from_slice(&buf[..n]),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(_) => break,
+        }
+    }
+    false
+}
+
+fn startup_budget(warm: bool) -> Duration {
+    Duration::from_secs(if warm { 45 } else { 120 })
+}
+
+fn launch_command(py: &Path, pkg: &Path, root: &str, port: u16) -> Command {
+    let mut cmd = Command::new(py);
+    cmd.arg(pkg.join("run.py"))
+        .arg("--root").arg(root).arg("server").arg("--port").arg(port.to_string())
+        .env("PYTHONIOENCODING", "utf-8").env("PYTHONUTF8", "1");
+    cmd
+}
+
+// Expose only known diagnostic categories. Even the final line of a traceback
+// can contain absolute paths, credentials or the firmware filename.
+fn startup_tail(path: &Path, offset: u64) -> String {
+    use std::io::{Seek, SeekFrom};
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut f = std::fs::File::open(path)?;
+        let size = f.metadata()?.len();
+        f.seek(SeekFrom::Start(offset.max(size.saturating_sub(8192))))?;
+        let mut buf = Vec::new();
+        f.take(8192).read_to_end(&mut buf)?;
+        Ok(buf)
+    };
+    let bytes = read().unwrap_or_default();
+    let mut tags = Vec::new();
+    for line in String::from_utf8_lossy(&bytes).lines().rev() {
+        if let Some(tag) = ["ModuleNotFoundError", "ImportError", "OSError", "UnicodeDecodeError",
+            "UnicodeEncodeError", "FileNotFoundError", "PermissionError", "RuntimeError",
+            "Address already in use", "WinError", "Traceback", "angr", "Uvicorn running",
+            "Application startup complete", "Waiting for application startup", "Started server process"]
+            .into_iter().find(|tag| line.contains(tag))
+        {
+            if !tags.contains(&tag) { tags.push(tag); }
+            if tags.len() == 3 { break; }
+        }
+    }
+    tags.reverse();
+    if tags.is_empty() { "无可公开的启动记录".into() } else { tags.join(" → ") }
 }
 
 fn free_port() -> Result<u16, String> {
@@ -255,17 +318,24 @@ fn free_port() -> Result<u16, String> {
     l.local_addr().map(|a| a.port()).map_err(|e| e.to_string())
 }
 
-fn wait_ready(child: &mut Child, port: u16, generation: u64) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(45);
-    while Instant::now() < deadline {
-        runtime()?.check(generation)?;
-        if probe(port) { return Ok(()); }
-        if let Ok(Some(st)) = child.try_wait() {
-            return Err(format!("分析器启动后退出（{}）", st));
+fn wait_ready(
+    budget: Duration,
+    cancelled: &impl Fn() -> bool,
+    mut exited: impl FnMut() -> std::io::Result<Option<std::process::ExitStatus>>,
+    mut ready: impl FnMut() -> bool,
+) -> Result<(), String> {
+    let started = Instant::now();
+    loop {
+        if cancelled() { return Err("分析启动已取消".into()); }
+        if started.elapsed() >= budget {
+            return Err(format!("分析器就绪超时（{} 秒）", budget.as_secs()));
         }
-        std::thread::sleep(Duration::from_millis(220));
+        if let Some(status) = exited().map_err(|_| "检查分析器进程失败")? {
+            return Err(format!("分析器启动后退出（{status}）"));
+        }
+        if ready() && !cancelled() { return Ok(()); }
+        std::thread::sleep(Duration::from_millis(100));
     }
-    Err("分析器启动超时（45 秒）".into())
 }
 
 fn terminate(process: Option<RuntimeProc>) {
@@ -282,11 +352,22 @@ fn ensure(
     root: &str,
     blob_spec: &str,
     vector_base: &str,
+    agent: bool,
 ) -> Result<u16, String> {
+    let started = Instant::now();
+    let cancelled = || (agent && crate::agent::stop_requested())
+        || !runtime().is_ok_and(|s| s.generation == generation);
     let root = Path::new(root).canonicalize().map_err(|e| format!("固件目录无效：{e}"))?;
     if !root.is_dir() { return Err("固件目录不是文件夹".into()); }
     let root_s = native_path_string(&root);
-    let _startup = STARTUP.lock().map_err(|_| "分析器启动锁不可用".to_string())?;
+    let _startup = loop {
+        if cancelled() { return Err("分析启动已取消".into()); }
+        match STARTUP.try_lock() {
+            Ok(guard) => break guard,
+            Err(std::sync::TryLockError::Poisoned(_)) => return Err("分析器启动锁不可用".into()),
+            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
     let existing = {
         let state = runtime()?;
         state.check(generation)?;
@@ -294,7 +375,7 @@ fn ensure(
             p.root == root_s && p.blob_spec == blob_spec && p.vector_base == vector_base
         }).map(|p| p.port)
     };
-    if let Some(port) = existing.filter(|&port| probe(port)) {
+    if let Some(port) = existing.filter(|&port| probe(port, &cancelled)) {
         runtime()?.check(generation)?;
         return Ok(port);
     }
@@ -304,15 +385,17 @@ fn ensure(
         "未找到便携分析器。请到「环境配置 → 固件运行结构分析器」点一键准备。".to_string()
     })?;
     let port = free_port()?;
+    let log_path = analyzer_log_path(app);
     let logfile = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(analyzer_log_path(app))
+        .open(&log_path)
         .map_err(|e| format!("创建分析器日志失败：{e}"))?;
     let rtdb = rtdb_cache_dir(app)?;
-    let mut cmd = Command::new(&py);
-    cmd.arg(pkg.join("run.py"))
-        .arg("--root").arg(&root_s).arg("server").arg("--port").arg(port.to_string())
+    let offset = logfile.metadata().map_err(|_| "无法定位启动日志起点")?.len();
+    let budget = startup_budget(runtime()?.warmed);
+    let mut cmd = launch_command(&py, &pkg, &root_s, port);
+    cmd
         .env("BINGRAPH_NATIVE_BLOB_SPECS", blob_spec)
         .env("BINGRAPH_NATIVE_VECTOR_BASE", vector_base)
         .env("RTDB_BASE", rtdb)
@@ -324,24 +407,36 @@ fn ensure(
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000);
     }
-    runtime()?.check(generation)?;
+    if cancelled() { return Err("分析启动已取消".into()); }
+    let prepared = started.elapsed();
     let child = crate::process_guard::spawn(&mut cmd).map_err(|e| format!("启动分析器失败：{e}"))?;
+    let launched = started.elapsed();
     let mut process = RuntimeProc {
         child, port, root: root_s,
         blob_spec: blob_spec.to_string(),
         vector_base: vector_base.to_string(),
     };
     // A stop can arrive during spawn, readiness probing or just before install.
-    let ready = wait_ready(&mut process.child, port, generation).and_then(|()| {
+    let ready = wait_ready(budget, &cancelled, || process.child.try_wait(),
+        || probe(port, &cancelled)).and_then(|()| {
         let state = runtime()?;
         state.check(generation)?;
         Ok(state)
     });
+    let timing = format!("准备 {} ms，创建进程 {} ms，等待就绪 {} ms", prepared.as_millis(),
+        (launched - prepared).as_millis(), (started.elapsed() - launched).as_millis());
     match ready {
-        Ok(mut state) => state.process = Some(process),
+        Ok(mut state) => {
+            state.warmed = true;
+            state.process = Some(process);
+            eprintln!("[runtime] {timing}");
+        }
         Err(error) => {
             terminate(Some(process));
-            return Err(error);
+            if cancelled() { return Err("分析启动已取消".into()); }
+            runtime()?.warmed = false;
+            let tail = startup_tail(&log_path, offset);
+            return Err(format!("{error}。{timing}。kdock-bingraph.log 本次摘要：{tail}。请重试，若仍失败请检查分析器依赖与缓存目录权限。"));
         }
     }
     Ok(port)
@@ -451,14 +546,14 @@ fn analyze_sync(
     // A failed request may leave angr's project/cache in a dead state. Stop
     // that process and retry once with a fresh analyzer instead of making
     // every later click fail against the same broken instance.
-    let mut port = ensure(app, generation, root, &blob_spec, vector)?;
+    let mut port = ensure(app, generation, root, &blob_spec, vector, session.is_some())?;
     let log_path = analyzer_log_path(app);
     let mut data = match get_json(port, &path, &log_path) {
         Ok(v) => v,
         Err(first) => {
             let failed = runtime()?.detach(generation)?;
             terminate(failed);
-            let retry_port = ensure(app, generation, root, &blob_spec, vector)?;
+            let retry_port = ensure(app, generation, root, &blob_spec, vector, session.is_some())?;
             let value = get_json(retry_port, &path, &log_path).map_err(|second| {
                 format!("{first}\n已重启分析器重试一次，仍失败：{second}")
             });
@@ -770,6 +865,44 @@ pub fn cleanup() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_firmware_launch_uses_separate_arguments_and_utf8_query() {
+        for root in [r"C:\测试 目录\Keil", r"C:\firmware\Keil"] {
+            let cmd = launch_command(Path::new("python.exe"), Path::new("分析"), root, 1234);
+            let args: Vec<_> = cmd.get_args().collect();
+            assert_eq!(args[1], "--root");
+            assert_eq!(args[2], root);
+            assert_eq!(args[3], "server");
+        }
+        assert_eq!(filepath_url("目录/板 A.axf"), "%E7%9B%AE%E5%BD%95%2F%E6%9D%BF%20A.axf");
+    }
+
+    #[test]
+    fn startup_wait_distinguishes_cold_timeout_cancel_and_ready() {
+        assert_eq!(startup_budget(false).as_secs(), 120);
+        assert_eq!(startup_budget(true).as_secs(), 45);
+        assert!(wait_ready(Duration::ZERO, &|| false, || panic!(), || panic!()).unwrap_err().contains("超时"));
+        let stopped = std::cell::Cell::new(false);
+        let err = wait_ready(startup_budget(false), &|| stopped.get(), || Ok(None),
+            || { stopped.set(true); true }).unwrap_err();
+        assert!(err.contains("取消"));
+        assert!(wait_ready(startup_budget(true), &|| false, || Ok(None), || true).is_ok());
+        assert!(!healthy(b"HTTP/1.1 503 Wait\r\n\r\n{}"));
+        assert!(!healthy(b"HTTP/1.1 200 OK\r\n\r\n<html>login</html>"));
+        assert!(healthy(b"HTTP/1.1 200 OK\r\n\r\n{\"openapi\":\"3.1\",\"paths\":{\"/api/functions/json\":{\"get\":{}},\"/api/runtime/json\":{\"get\":{}}}}"));
+    }
+
+    #[test]
+    fn startup_log_only_reports_current_safe_categories() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kdock-bingraph.log");
+        let old = b"PermissionError old\n";
+        std::fs::write(&path, old).unwrap();
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap()
+            .write_all(b"ImportError C:\\private\\file secret\n").unwrap();
+        assert_eq!(startup_tail(&path, old.len() as u64), "ImportError");
+    }
 
     #[test]
     fn stop_invalidates_queued_start_retry_and_publication() {
