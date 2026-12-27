@@ -81,6 +81,9 @@ def _load_project(path: Path) -> object:
     """Load ELF/PE normally and recognized raw firmware images as ARM blobs."""
     from angr import Project
 
+    if path.suffix.casefold() == ".hex":
+        from .intel_hex import load_hex
+        return load_hex(path, Project)
     spec = _blob_specs().get(path.name.casefold())
     if spec is None:
         return Project(str(path), auto_load_libs=False)

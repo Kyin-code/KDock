@@ -276,6 +276,18 @@ fn startup_budget(warm: bool) -> Duration {
     Duration::from_secs(if warm { 45 } else { 120 })
 }
 
+// The portable interpreter may predate a KDock update. Prefer the
+// app's bundled launcher (trusted resource tree only) over its old copy.
+fn launcher_root(resources: &Path, fallback: &Path) -> PathBuf {
+    for rel in ["_up_/tools/bingraph/src", "tools/bingraph/src"] {
+        let dir = resources.join(rel);
+        if dir.join("run.py").is_file() && dir.join("bingraph_native/intel_hex.py").is_file() {
+            return dir;
+        }
+    }
+    fallback.to_path_buf()
+}
+
 fn launch_command(py: &Path, pkg: &Path, root: &str, port: u16) -> Command {
     let mut cmd = Command::new(py);
     cmd.arg(pkg.join("run.py"))
@@ -361,14 +373,52 @@ fn reusable_port(
     Ok(ready)
 }
 
-fn check_http_status(head: &str) -> Result<(), String> {
+#[derive(Debug)]
+enum AnalysisFailure {
+    InvalidRequest(String),
+    Retryable(String),
+}
+
+impl From<String> for AnalysisFailure {
+    fn from(value: String) -> Self { Self::Retryable(value) }
+}
+
+impl From<&str> for AnalysisFailure {
+    fn from(value: &str) -> Self { Self::Retryable(value.into()) }
+}
+
+impl std::fmt::Display for AnalysisFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidRequest(msg) | Self::Retryable(msg) => f.write_str(msg),
+        }
+    }
+}
+
+fn check_http_status(head: &str, body: &[u8]) -> Result<(), AnalysisFailure> {
     let mut fields = head.lines().next().unwrap_or("").split_whitespace();
     if !matches!(fields.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
         return Err("分析器响应格式错误".into());
     }
     match fields.next().and_then(|s| s.parse::<u16>().ok()) {
         Some(200) => Ok(()),
-        Some(code @ 100..=599) => Err(format!("分析器返回 HTTP {code}，请检查本机分析器日志")),
+        Some(status @ 400..=499) => {
+            let payload = (body.len() <= 4096).then(|| serde_json::from_slice::<Value>(body).ok()).flatten();
+            let reason = match payload.as_ref().and_then(|p| p["code"].as_str()) {
+                Some("hex_format") => "Intel HEX 记录格式或长度错误，请重新导出",
+                Some("hex_checksum") => "Intel HEX 校验和错误，请检查文件是否损坏",
+                Some("hex_incomplete") => "Intel HEX 缺少数据或结束记录，请重新导出完整文件",
+                Some("hex_limit") => "HEX 数据量或分段过多，请缩小分析范围",
+                Some("hex_overlap") => "HEX 地址区间重叠，请检查导出设置",
+                Some("hex_arch") => "HEX 不含架构信息且无法识别向量表，请指定架构和入口或使用 AXF/ELF",
+                Some("hex_entry") => "HEX 入口缺失或不在有效代码区，请填写复位入口地址或使用 AXF/ELF",
+                Some("hex_file") => "无法读取 HEX，请检查文件和访问权限",
+                Some("hex_load" | "hex_analysis" | "hex_empty") => "HEX 无法生成函数图，请核对架构与入口或使用带符号的 AXF/ELF",
+                _ => "请检查固件文件及分析参数",
+            };
+            Err(AnalysisFailure::InvalidRequest(format!("分析器返回 HTTP {status}，{reason}")))
+        }
+        Some(code @ 100..=599) => Err(format!("分析器返回 HTTP {code}，请检查本机分析器日志").into()),
         _ => Err("分析器响应状态无效".into()),
     }
 }
@@ -446,9 +496,12 @@ fn ensure(
     let rtdb = rtdb_cache_dir(app)?;
     let offset = logfile.metadata().map_err(|_| "无法定位启动日志起点")?.len();
     let budget = startup_budget(runtime()?.warmed);
-    let mut cmd = launch_command(&py, &pkg, &root_s, port);
+    let launcher = app.path().resource_dir().map(|root| launcher_root(&root, &pkg)).unwrap_or(pkg);
+    let mut cmd = launch_command(&py, &launcher, &root_s, port);
+    let hex = blob_spec.starts_with('{');
     cmd
-        .env("BINGRAPH_NATIVE_BLOB_SPECS", blob_spec)
+        .env("BINGRAPH_NATIVE_BLOB_SPECS", if hex { "" } else { blob_spec })
+        .env("BINGRAPH_NATIVE_HEX_OPTIONS", if hex { blob_spec } else { "" })
         .env("BINGRAPH_NATIVE_VECTOR_BASE", vector_base)
         .env("RTDB_BASE", rtdb)
         .stdin(Stdio::null())
@@ -499,7 +552,7 @@ fn ensure(
     Ok(port)
 }
 
-fn get_json(port: u16, path: &str, check: &impl Fn() -> Result<(), String>) -> Result<Value, String> {
+fn get_json(port: u16, path: &str, check: &impl Fn() -> Result<(), String>) -> Result<Value, AnalysisFailure> {
     check()?;
     let addr = format!("127.0.0.1:{port}");
     let mut s = TcpStream::connect_timeout(
@@ -514,7 +567,6 @@ fn get_json(port: u16, path: &str, check: &impl Fn() -> Result<(), String>) -> R
     let raw = read_analysis(s, check)?;
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("分析器响应格式错误")?;
     let head = String::from_utf8_lossy(&raw[..split]);
-    check_http_status(&head)?;
     let mut body = raw[split + 4..].to_vec();
     if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
         let mut out = Vec::new();
@@ -531,7 +583,8 @@ fn get_json(port: u16, path: &str, check: &impl Fn() -> Result<(), String>) -> R
         }
         body = out;
     }
-    serde_json::from_slice(&body).map_err(|_| "分析结果不是有效 JSON".into())
+    check_http_status(&head, &body)?;
+    serde_json::from_slice(&body).map_err(|_| AnalysisFailure::from("分析结果不是有效 JSON"))
 }
 
 fn filepath_url(filepath: &str) -> String {
@@ -561,8 +614,10 @@ fn analyze_sync(
     let arch = blob_arch.trim();
     let entry = blob_entry.trim();
     let vector = vector_base.trim();
-    let blob_spec = if !base.is_empty() {
-        let name = filepath.rsplit(['/', '\\']).next().unwrap_or(filepath);
+    let name = filepath.rsplit(['/', '\\']).next().unwrap_or(filepath);
+    let blob_spec = if name.to_ascii_lowercase().ends_with(".hex") {
+        json!({"name":name, "arch":arch, "entry":entry}).to_string()
+    } else if !base.is_empty() {
         let arch = if arch.is_empty() { "ARMCortexM" } else { arch };
         if entry.is_empty() {
             format!("{name}:{base}:{arch}")
@@ -593,7 +648,8 @@ fn analyze_sync(
     check()?;
     let mut data = match get_json(port, &path, &check) {
         Ok(v) => v,
-        Err(first) => {
+        Err(AnalysisFailure::InvalidRequest(reason)) => return Err(reason),
+        Err(AnalysisFailure::Retryable(first)) => {
             check()?;
             let failed = runtime()?.detach(generation)?;
             terminate(failed);
@@ -944,12 +1000,64 @@ mod tests {
     }
 
     #[test]
+    fn hex_routes_consume_chunked_422_without_exposing_server_details() {
+        use std::io::{BufRead, BufReader};
+        for route in ["/api/functions/json", "/api/runtime/json"] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = std::thread::spawn(move || {
+                let (socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut io = BufReader::new(socket);
+                let mut line = String::new();
+                io.read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("GET {route}?filepath=board.hex ")));
+                loop {
+                    line.clear();
+                    if io.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                }
+                let body = r#"{"code":"hex_checksum","details":"secret trace"}"#;
+                write!(io.get_mut(), "HTTP/1.1 422 secret\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n", body.len()).unwrap();
+            });
+            let error = get_json(port, &format!("{route}?filepath=board.hex"), &|| Ok(())).unwrap_err();
+            server.join().unwrap();
+            let AnalysisFailure::InvalidRequest(msg) = error else { panic!("must not retry 422"); };
+            assert!(msg.contains("校验和") && !msg.contains("secret"));
+        }
+    }
+
+    #[test]
     fn analyzer_status_never_includes_raw_http_or_paths() {
-        assert!(check_http_status("HTTP/1.1 200 OK").is_ok());
+        assert!(check_http_status("HTTP/1.1 200 OK", b"").is_ok());
         for header in [r"HTTP/1.1 500 C:\private\token", "HTTP/1.0 2000 token", "token"] {
-            let err = check_http_status(header).unwrap_err();
+            let err = check_http_status(header, b"").unwrap_err().to_string();
             assert!(!err.contains("private") && !err.contains("token"));
         }
+    }
+
+    #[test]
+    fn hex_client_errors_are_terminal_and_only_show_whitelisted_diagnostics() {
+        for code in ["hex_checksum", "hex_format", "hex_entry", "hex_arch", "hex_incomplete", "/secret"] {
+            let body = json!({"code":code,"detail":"private path and stack"}).to_string();
+            let failure = check_http_status("HTTP/1.1 422 secret", body.as_bytes()).unwrap_err();
+            let AnalysisFailure::InvalidRequest(msg) = failure else { panic!("must not retry"); };
+            assert!(msg.contains("422") && !msg.contains("private") && !msg.contains("secret"));
+            if code == "hex_checksum" { assert!(msg.contains("校验和")); }
+        }
+        assert!(matches!(check_http_status("HTTP/1.1 400 Bad", b"untrusted"), Err(AnalysisFailure::InvalidRequest(_))));
+        assert!(matches!(check_http_status("HTTP/1.1 503 Down", b""), Err(AnalysisFailure::Retryable(_))));
+    }
+
+    #[test]
+    fn installed_analyzer_prefers_bundled_hex_capable_launcher() {
+        let resources = tempfile::tempdir().unwrap();
+        let old = Path::new("previous");
+        assert_eq!(launcher_root(resources.path(), old), old);
+        let src = resources.path().join("_up_/tools/bingraph/src");
+        std::fs::create_dir_all(src.join("bingraph_native")).unwrap();
+        std::fs::write(src.join("run.py"), "").unwrap();
+        std::fs::write(src.join("bingraph_native/intel_hex.py"), "").unwrap();
+        assert_eq!(launcher_root(resources.path(), old), src);
     }
 
     #[test]

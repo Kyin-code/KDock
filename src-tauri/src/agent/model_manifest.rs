@@ -27,6 +27,8 @@ pub(super) struct Manifest {
     #[serde(default)]
     fx_rates: BTreeMap<String, f64>,
     models: Vec<Model>,
+    #[serde(skip)]
+    pub(super) overlay: fingerprint::Overlay,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -191,7 +193,8 @@ pub(super) fn load(app: &AppHandle) -> Manifest {
     let path = base.join("model-manifest.cache.json");
     let current = read_file(&base.join("model-manifest.json"));
     let cache = read_file(&path);
-    let (m, update) = choose(current.as_deref(), cache.as_deref());
+    let (mut m, update) = choose(current.as_deref(), cache.as_deref());
+    m.overlay = fingerprint::load_overlay(&base);
     if update {
         if let Some(bytes) = current {
             // Cache the validated bytes verbatim, including optional fields.
@@ -235,7 +238,7 @@ impl Manifest {
         observed: &str,
         system: &str,
     ) -> Resolved<'a> {
-        let mut fp = fingerprint::compute(p, observed, system);
+        let mut fp = fingerprint::compute_with(p, observed, system, &self.overlay);
         let id = fp.model.to_ascii_lowercase();
         let valid = identifier(&id);
         let family = self
@@ -272,6 +275,7 @@ impl Manifest {
             fp.family_source = "manifest".to_string();
             if let Some(checkpoint) = model.checkpoints.get(&fp.system) {
                 fp.name = checkpoint.clone();
+                fp.exact = true;
             }
         }
         // A checkpoint for a different family must not override an observed id.
@@ -279,6 +283,7 @@ impl Manifest {
             matched.is_some_and(|(_, m)| !in_family(&fp.name.to_ascii_lowercase(), &m.family));
         if (wrong_family || fp.name == "unknown") && !fp.model.is_empty() {
             fp.name = fp.model.clone();
+            fp.exact = false;
         }
         Resolved {
             fp,
@@ -304,6 +309,7 @@ impl Manifest {
             "total": usage.total_tokens, "cacheHit": usage.cache_hit_tokens, "cacheMiss": usage.cache_miss_tokens,
             "matchStatus": resolved.status, "manifestVersion": self.version,
             "fingerprint": fp.name, "modelId": fp.model,
+            "fingerprintStatus": fp.status(),
             "turnCost": charge.map(|c| c.0), "turnCurrency": charge.map(|c| &c.1),
         });
         if let Value::Object(data) = usage_fields {

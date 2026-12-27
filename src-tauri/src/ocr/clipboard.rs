@@ -67,7 +67,7 @@ fn dib_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let compression = word(bytes, 16);
     if planes_bits & 0xffff != 1
         || !matches!(depth, 24 | 32)
-        || !(compression == 0 || (depth == 32 && compression == 3))
+        || !(compression == 0 || (depth == 32 && matches!(compression, 3 | 6)))
         || word(bytes, 32) != 0
         || (header == 124 && (word(bytes, 112) != 0 || word(bytes, 116) != 0))
     {
@@ -75,9 +75,9 @@ fn dib_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
     let mut offset = header;
     let mut alpha = false;
-    if compression == 3 {
+    if matches!(compression, 3 | 6) {
         if header == 40 {
-            offset += 12;
+            offset += if compression == 6 { 16 } else { 12 };
         }
         if bytes.len() < offset
             || word(bytes, 40) != 0xff0000
@@ -86,7 +86,8 @@ fn dib_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
         {
             return Err("不支持的 DIB 颜色掩码".into());
         }
-        alpha = header >= 56 && word(bytes, 52) == 0xff000000;
+        alpha = (header >= 56 || offset == 56) && word(bytes, 52) == 0xff000000;
+        if compression == 6 && !alpha { return Err("不支持的 DIB 透明度掩码".into()); }
     }
     // The dimension bounds above also bound every offset on 32-bit targets.
     let channels = (depth / 8) as usize;
@@ -94,6 +95,9 @@ fn dib_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let pixels = bytes
         .get(offset..offset + stride * height as usize)
         .ok_or("DIB 像素截断")?;
+    // Some Windows screenshot producers declare an alpha mask but leave
+    // the reserved byte at zero throughout an otherwise opaque bitmap.
+    let alpha = alpha && pixels.chunks_exact(4).any(|p| p[3] != 0);
     let rgba = RgbaImage::from_fn(width, height, |x, y| {
         let row = if signed_height < 0 { y } else { height - 1 - y };
         let i = row as usize * stride + x as usize * channels;
@@ -114,7 +118,9 @@ fn dib_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
 // GlobalSize reports the allocation, including any padding. Keep only the
 // actual PNG stream through IEND, never unrelated bytes after that chunk.
 fn png_stream(mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
-    validate_image(&bytes, "png")?;
+    if bytes.len() > MAX_IMAGE || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err("剪贴板 PNG 格式无效或过大".into());
+    }
     let mut offset = 8;
     while let Some(header) = bytes.get(offset..offset + 8) {
         let size = u32::from_be_bytes(header[..4].try_into().unwrap()) as usize;
@@ -125,6 +131,7 @@ fn png_stream(mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
             .ok_or("PNG 数据截断")?;
         if &header[4..] == b"IEND" && size == 0 {
             bytes.truncate(end);
+            validate_image(&bytes, "png")?;
             return Ok(bytes);
         }
         offset = end;
@@ -155,7 +162,7 @@ fn select_image(
         }
     }
     if let Some(e) = error {
-        return Err(e);
+        return Err(format!("{e}。请重新截图粘贴，或保存为 PNG 后选择图片导入"));
     }
     Ok(ClipboardImage {
         request_id,
@@ -210,9 +217,13 @@ mod native {
                 Format::Dib => (8, MAX_DIB),
             };
             unsafe {
-                if OpenClipboard(0) == 0 {
-                    return Err("剪贴板正被占用，请重试".into());
+                // The snipping tool may still own the clipboard during a paste.
+                let mut opened = false;
+                for attempt in 0..4 {
+                    if OpenClipboard(0) != 0 { opened = true; break; }
+                    if attempt != 3 { std::thread::sleep(std::time::Duration::from_millis(15)); }
                 }
+                if !opened { return Err("剪贴板正被占用，请重试".into()); }
                 let _clipboard = Clipboard;
                 let current = GetClipboardSequenceNumber();
                 if *sequence.get_or_insert(current) != current {
@@ -303,6 +314,34 @@ mod tests {
         huge[4..8].copy_from_slice(&10_000u32.to_le_bytes());
         assert!(dib_png(&huge).is_err());
         assert!(dib_png(&dib(40, 2, 16)).is_err());
+    }
+
+    #[test]
+    fn windows_screenshot_formats_fall_back_to_decodable_opaque_png() {
+        let mut v5 = dib(124, -2, 32);
+        v5[16] = 3;
+        for i in [42, 45, 48, 55] { v5[i] = 255; }
+        v5[127] = 0;
+        for (n, data) in [v5, dib(40, -2, 24), dib(40, -2, 32)].into_iter().enumerate() {
+            let out = select_image(format!("p{n}"), |fmt| match fmt {
+                Format::Png => Ok(Some(b"bad png".to_vec())),
+                Format::DibV5 if n == 0 => Ok(Some(data.clone())),
+                Format::DibV5 => Ok(Some(vec![0; 8])),
+                Format::Dib => { assert_ne!(n, 0); Ok(Some(data.clone())) }
+            }).unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD.decode(out.data_base64.unwrap()).unwrap();
+            validate_image(&bytes, "png").unwrap();
+            let rgba = image::load_from_memory(&bytes).unwrap().into_rgba8();
+            assert_eq!(rgba.dimensions(), (1, 2));
+            assert_eq!(rgba.get_pixel(0, 0).0, [255, 0, 0, 255]);
+            assert_eq!(rgba.get_pixel(0, 1).0, [0, 0, 255, 255]);
+        }
+        for bad in [false, true] {
+            let result = select_image("failure".into(), |_| {
+                if bad { Ok(Some(vec![0; 9])) } else { Err("剪贴板正被占用".into()) }
+            });
+            assert!(result.err().unwrap().contains("选择图片"));
+        }
     }
 
     #[test]

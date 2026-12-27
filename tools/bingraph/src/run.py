@@ -5,9 +5,13 @@ import os
 import sys
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+# When KDock ships new launcher sources, use those with the already
+# installed portable interpreter and its dependencies. Standalone bundles
+# keep their original run.py + launcher/ layout.
+SOURCE = Path(__file__).resolve().parent
+HERE = Path(sys.executable).resolve().parent.parent if (SOURCE / "bingraph_native").is_dir() else SOURCE
 PKG = HERE / "site-packages"
-LAUNCHER = HERE / "launcher"
+LAUNCHER = SOURCE if (SOURCE / "bingraph_native").is_dir() else HERE / "launcher"
 sys.path.insert(0, str(PKG))
 sys.path.insert(0, str(LAUNCHER))
 gv = HERE / "graphviz" / "bin"
