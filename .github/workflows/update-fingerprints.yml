@@ -1,0 +1,123 @@
+name: Check model fingerprint sources
+
+on:
+  schedule:
+    - cron: '27 4 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: update-model-fingerprints
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.refresh.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test offline fixtures
+        run: node --test scripts/update-model-fingerprints.test.mjs
+      - name: Check both upstream catalogues
+        id: refresh
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/update-model-fingerprints.mjs | tee -a "$GITHUB_STEP_SUMMARY"
+          if git diff --quiet -- src-tauri/src/agent/model_dna_atlas.json; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Test Rust matching and sync against the proposed atlas
+        if: steps.refresh.outputs.changed == 'true'
+        working-directory: src-tauri
+        env:
+          CFLAGS_x86_64_pc_windows_msvc: /MT
+        run: cargo test --workspace --locked --lib -- fingerprint
+      - uses: actions/upload-artifact@v4
+        if: steps.refresh.outputs.changed == 'true'
+        with:
+          name: reviewed-atlas
+          path: src-tauri/src/agent/model_dna_atlas.json
+          if-no-files-found: error
+          retention-days: 1
+
+  propose:
+    needs: verify
+    if: needs.verify.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: reviewed-atlas
+          path: data
+      - uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            // The write-capable job never checks out or executes upstream code.
+            const fs = require('node:fs')
+            const { owner, repo } = context.repo
+            const src = {owner, repo}
+            const base = 'main'
+            const branch = 'automation/model-dna-atlas'
+            const file = 'src-tauri/src/agent/model_dna_atlas.json'
+            const { git, repos, pulls } = github.rest
+            const content = fs.readFileSync('data/model_dna_atlas.json', 'utf8')
+            if (Buffer.byteLength(content) > 1048576) throw new Error('Oversized atlas')
+            const head = (await git.getRef({...src, ref: 'heads/main'})).data.object.sha
+            if (head !== context.sha) {
+              core.notice('main advanced during validation. Rerun against the new revision.')
+              return
+            }
+            let tip
+            try {
+              tip = (await git.getRef({...src, ref: 'heads/' + branch})).data.object.sha
+            } catch (error) {
+              if (error.status !== 404) throw error
+            }
+            const message = 'chore: refresh model family atlas'
+            const families = text => {
+              const {modeldna_families, provenance_families} = JSON.parse(text)
+              return JSON.stringify([modeldna_families, provenance_families])
+            }
+            let unchanged = false
+            if (tip) {
+              const {data: prior} = await repos.getCommit({...src, ref: tip})
+              if (prior.commit.message !== message || prior.committer?.login !== 'github-actions[bot]') {
+                throw new Error('Unexpected branch owner or content. Review the automation branch manually.')
+              }
+              const {data: previous} = await repos.getContent({...src, path: file, ref: tip})
+              unchanged = families(Buffer.from(previous.content, 'base64').toString()) === families(content)
+            }
+            if (!unchanged) {
+              const baseTree = (await git.getCommit({...src, commit_sha: head})).data.tree.sha
+              const tree = (await git.createTree({...src, base_tree: baseTree,
+                tree: [{path: file, mode: '100644', type: 'blob', content}]})).data.sha
+              const parents = tip && tip !== head ? [tip, head] : [head]
+              const sha = (await git.createCommit({...src, message, tree, parents})).data.sha
+              if (tip) await git.updateRef({...src, ref: 'heads/' + branch, sha, force: false})
+              else await git.createRef({...src, ref: 'refs/heads/' + branch, sha})
+            }
+            const {data: open} = await pulls.list({...src, state: 'open', head: owner + ':' + branch, base})
+            const description = {
+              ...src, title: message,
+              body: 'Weekly family metadata from ModelDNA and Model Provenance Kit. Offline parser and Rust fingerprint tests passed. Review family changes before merging. No checkpoint mappings modified.'
+            }
+            if (!open.length) await pulls.create({...description, head: branch, base})
+            else if (!unchanged) await pulls.update({...description, pull_number: open[0].number})
