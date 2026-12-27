@@ -265,7 +265,9 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
       status.textContent = t("未识别到文字，请换一张更清晰的图片。","No text found. Try a clearer image.");
     } else if (statusState.kind === "error") {
       const labels = {
-        clipboardEmpty: ["剪贴板中没有图片", "No image found in clipboard"],
+        clipboardEmpty: ["剪贴板中没有图片，请重新截图或选择图片文件。", "No image found in clipboard. Capture again or choose a file."],
+        clipboardFailed: ["无法读取剪贴板图片，请重新截图或选择 PNG/JPG 文件。","Cannot read the clipboard image. Capture again or choose a PNG/JPG file."],
+        decode: ["图片解码失败，请选择有效的图片文件。","Cannot decode this image. Choose a valid image file."],
         imageData: ["图片数据无效，请选择其他图片。", "Invalid image data. Choose another image."],
         imageSize: ["图片大小须为 1 字节至 20 MiB。", "Image size must be 1 byte to 20 MiB."],
         unsupported: ["不支持的识别语言。", "Unsupported OCR language."],
@@ -321,10 +323,15 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
     if (document.querySelector(".kdmodal, .modal:not([hidden])")) return false;
     return true;
   };
+  function clipboardFailure() {
+    setStatus({kind:"error",code:"clipboardFailed"});
+    toast(status.textContent);
+  }
+  let loadId = 0;
   const clipCtrl = createOcrClipboardController({
     invoke,
     isPageActive,
-    onNativeFile: (file) => void load(file, { fromClipboard: true }),
+    onNativeFile: (file) => void load(file, { fromClipboard: true, native: true }),
     onBase64Image: async (b64) => {
       const blob = base64PngToBlob(b64);
       await load(blob, { fromClipboard: true });
@@ -333,7 +340,7 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
       setStatus({ kind: "error", code: "clipboardEmpty" });
       toast(status.textContent);
     },
-    onError: (error) => fail(error),
+    onError: () => clipboardFailure(),
   });
   const pasteBtn = button("粘贴图片","Paste image",() => clipCtrl.pasteFromBackend("button"));
   pasteBtn.setAttribute("data-ocr-paste","1");
@@ -379,6 +386,7 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
   }
   function reset({ invalidatePaste = true } = {}) {
     revision++;
+    loadId++;
     if (invalidatePaste) clipCtrl.invalidate();
     source = null;
     busy = false;
@@ -391,32 +399,48 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
     setStatus({kind:"none"});
     update();
   }
-  async function load(file, { fromClipboard = false } = {}) {
+  async function load(file, { fromClipboard = false, native = false } = {}) {
     if (!file || disposed) return;
-    reset({ invalidatePaste: !fromClipboard });
-    const id = revision;
+    if (!fromClipboard) clipCtrl.invalidate();
+    const id = ++loadId;
+    const current = () => id === loadId && !disposed && (!fromClipboard || isPageActive());
+    let pendingUrl = "";
+    const candidate = node("img","ocr-preview");
     try {
-      let src;
       if (typeof file === "string") {
         const loaded = await invoke("bg_load_image",{path:file});
-        if (id !== revision) return;
-        src = imageDataUrl(loaded);
+        if (!current()) return;
+        candidate.src = imageDataUrl(loaded);
       } else {
         imageExtension(file);
-        src = url = URL.createObjectURL(file);
+        candidate.src = pendingUrl = URL.createObjectURL(file);
       }
-      image.src = src;
-      await image.decode();
-      if (id !== revision) return;
+      await candidate.decode();
+      if (!current()) return;
+      // Only commit a new source once its pixels are readable.
+      revision++;
+      busy = false;
+      const previousUrl = url;
+      image.src = candidate.src;
+      url = pendingUrl;
+      pendingUrl = "";
+      if (previousUrl) URL.revokeObjectURL(previousUrl);
       source = file;
+      text.value = picker.value = "";
       hint.hidden = true;
       image.hidden = false;
-      setStatus({kind:"raw",text:image.naturalWidth + " × " + image.naturalHeight});
+      setStatus({kind:"raw",text:candidate.naturalWidth + " × " + candidate.naturalHeight});
       update();
     } catch (error) {
-      if (id !== revision) return;
-      reset();
-      fail(error);
+      if (!current()) return;
+      if (native) await clipCtrl.pasteFromBackend("native-decode");
+      else if (fromClipboard) clipboardFailure();
+      else if (error?.name === "EncodingError") {
+        setStatus({kind:"error",code:"decode"});
+        toast(status.textContent);
+      } else fail(error);
+    } finally {
+      if (pendingUrl) URL.revokeObjectURL(pendingUrl);
     }
   }
   const paste = event => { clipCtrl.handlePaste(event); };
@@ -430,7 +454,7 @@ export function createOcrPage({root = document.getElementById("ocr-page"), invok
   if (typeof MutationObserver !== "undefined" && document.documentElement) {
     tabObserver = new MutationObserver(() => {
       const docTab = document.documentElement?.dataset?.tab;
-      if (docTab && docTab !== "ocr") clipCtrl.invalidate();
+      if (docTab && docTab !== "ocr") { ++loadId; clipCtrl.invalidate(); }
     });
     tabObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-tab"] });
   }

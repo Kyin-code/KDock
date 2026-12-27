@@ -953,6 +953,7 @@
             <span class="grow"></span>
             <button type="button" id="rx-hint" class="outchip" hidden
                     title="退出 ASCII 交互">ASCII 交互</button>
+            <button type="button" id="xfer-reopen" class="btn tiny primary" hidden data-en="Reconnect">重新连接</button>
             <button type="button" id="xfer-conn-btn" class="btn tiny xfer-conn-trigger" data-help-topic="help-transfer-start" title="打开连接配置弹窗 (Ctrl+Alt+C)"><span class="help-label" data-en="Connect…">连接配置</span></button>
           </div>
           <div class="outpane">
@@ -1798,6 +1799,7 @@
                   <span id="rsa-hint" class="lb"></span>
                 </div>
               </div>
+              <div id="rsa-pair" class="aginfo dcinfo" hidden></div>
               <div id="rsa-out" class="aginfo dcinfo"></div>
             </div>
           </details>
@@ -2925,6 +2927,7 @@
                 <div class="dcctl"><span class="hint">这一卡改的是<b>左边输入框</b>；范围选「选中部分」时只改选中的那段；正则里的 ^ $ 在「每一行」和「整篇」下含义不同。</span></div>
               </div>
               <p class="hint" id="bt-msg"></p>
+              <div class="dcctl"><span class="hint" id="bt-steps"></span><button class="btn small" id="bt-undo-replace" hidden></button></div>
             </div>
           </details>
 

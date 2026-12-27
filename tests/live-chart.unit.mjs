@@ -12,6 +12,20 @@ import {
   stripAnsiAndPrefix,
 } from "../src/live-chart.js";
 
+// A sample-index export must retain nonuniform timing without adding a channel.
+{
+  const xs = Array.from({length:89},(_,i)=>i+1);
+  const seconds = xs.map((_,i)=>i === 88 ? 4.454 : i/20);
+  const csv = formatChartCsv(xs,[{key:"time_s",values:seconds},{key:"v",values:xs}],"sample");
+  const dataset = parseImportDocument(csv);
+  assert.equal(dataset.rows.length,89);
+  assert.equal(dataset.rows.at(-1).tsMs,4454);
+  assert.equal(dataset.rows.at(-1).x,89);
+  assert.deepEqual(dataset.rows[0].entries,[{key:"v",value:1}]);
+  const legacy = parseImportDocument("sample,v\n1,0\n2,1");
+  assert.ok(legacy.rows.every(row=>row.tsMs === undefined));
+}
+
 // 1. ANSI 与常见日志前缀剥离
 assert.equal(
   stripAnsiAndPrefix("\u001b[32m[17:40:42.280] [RX] [I/sensor] temp=25.3, hum=60.1\u001b[0m"),

@@ -1410,8 +1410,18 @@ async function bindNetipEvents() {
 }
 let statsSeq = 0;
 let linkBusyOp = false;
+const previousEndpoints = new WeakMap();
+function linkSendError(error,sid) {
+  const detail=String(error?.message || error);
+  if (!/还没有连接|尚未连接|not connected/i.test(detail)) return detail;
+  const tab=xferTabs?.manager.getLinkTab(sid);
+  const kind=previousEndpoints.get(tab)?.mode || tab?.prefs?.mode || mode;
+  if(kind==="tcp_server" && tab?.stats?.listening) return LANG==="en" ? "Waiting for a TCP client." : "TCP 服务端正在监听，请等待客户端接入。";
+  if(kind==="serial") return LANG==="en" ? "Serial port disconnected. Reconnect or check port settings." : "串口未连接，请重新连接或检查串口配置。";
+  return LANG==="en" ? "Disconnected. Reconnect or check the connection settings." : "当前未连接，请重新连接或检查连接配置。";
+}
 function setMainLinkButtonsDisabled(disabled) {
-  for (const id of ["open", "close", "upg-open", "upg-close"]) {
+  for (const id of ["open", "close", "upg-open", "upg-close", "xfer-reopen"]) {
     const el = $(id);
     if (el) el.disabled = disabled;
   }
@@ -1519,6 +1529,12 @@ async function refreshStats() {
     const busy = !!(s.connected || s.listening || s.reconnecting);
     const label = s.connected ? "已连接" : s.reconnecting ? "重连中" : s.listening ? "监听中" : "连接";
     $("send").classList.toggle("primary", !!s.connected);
+    const reopen = $("xfer-reopen");
+    if (reopen) {
+      reopen.hidden = busy || !previousEndpoints.has(curTab) || !!xferTabs?.isCompareActive?.();
+      reopen.disabled = busy || linkBusyOp;
+      reopen.dataset.slotId = String(sid);
+    }
     const openBtn = $("open");
     if (openBtn) {
       if (openBtn.textContent !== en(label)) openBtn.textContent = en(label);
@@ -1565,6 +1581,11 @@ async function doOpen() {
       return false;
     }
     const msg = await invoke("open_transport", { endpoint, slotId: sid });
+    const tab = xferTabs?.manager.getLinkTab(sid);
+    if (tab) {
+      const {password,...safe} = endpoint;
+      previousEndpoints.set(tab, safe);
+    }
     // 新连接边界递增 epoch 并重置实时终端保护状态，纯 TCP 监听保持不可直发直至客户端接入
     markSlotConnected(sid, { allowSend: endpoint.mode !== "tcp_server", clearClosing: true });
     const openedEpoch = asciiRawQueue.generation(sid);
@@ -1824,7 +1845,7 @@ async function sendFrozenPacket({ payload, txMode: modeArg, lineEnding, slotId, 
     if (sid === activeMainSlotId()) cancelTxLog(txEntry);
     else if (txEntry) xferTabs?.removeBgEntry?.(sid, txEntry);
     recordSendHistory(sid, { payload, mode: txm, lineEnding: le, status: "err", bytes: 0, ts: Date.now(), source });
-    toast(String(e), true);
+    toast(linkSendError(e,sid), true);
     return false;
   }
 }
@@ -4166,6 +4187,30 @@ function bindOutHead() {
       catch (e) { toast(String(e)); }
     };
   }
+  $("xfer-reopen").onclick = (event) => {
+    const sid=activeMainSlotId(), tab=xferTabs?.manager.getLinkTab(sid);
+    const ep=previousEndpoints.get(tab);
+    if (!ep || linkBusyOp || event.currentTarget.hidden || +event.currentTarget.dataset.slotId !== sid ||
+        tab.stats?.connected || tab.stats?.listening || tab.stats?.reconnecting || xferTabs.isCompareActive()) return;
+    if (ep.mode === "ssh") {
+      // Never retain or reapply a password across a change of SSH destination.
+      let current;
+      try { current=buildEndpoint(); } catch { /* review settings below */ }
+      if (current?.mode !== "ssh" || Object.keys(ep).some(k => current[k] !== ep[k])) {
+        void openXferConnectDialog({opener:event.currentTarget,expectedSlotId:sid});
+        return;
+      }
+    } else {
+      applyEndpointToUi(ep);
+      let restored;
+      try { restored = buildEndpoint(); } catch { /* settings unavailable */ }
+      if (JSON.stringify(restored) !== JSON.stringify(ep)) {
+        void openXferConnectDialog({opener:event.currentTarget,expectedSlotId:sid});
+        return;
+      }
+    }
+    void doOpen();
+  };
   if ($("xfer-conn-btn")) {
     $("xfer-conn-btn").onclick = (ev) => { void openXferConnectDialog({ opener: ev.currentTarget }); };
   }
@@ -4908,6 +4953,23 @@ function sqRenderCfgInner() {
     } else {
       field("发送内容", txt(n.payload, n.hex ? "如 a0000028d000" : "要发出去的文本", (v, live) => (live.payload = v), "payload"));
       chk("HEX（内容按十六进制解析）", n.hex, (v, live) => (live.hex = v), "hex");
+      if (!n.hex) {
+        const ending = document.createElement("select");
+        ending.dataset.nodeId = boundId;
+        ending.dataset.field = "lineEnding";
+        ending.add(new Option(LANG === "en" ? "Follow Transfer" : "跟随传输页", ""));
+        for (const [key, label] of LINE_ENDINGS) ending.add(new Option(key === "none" && LANG === "en" ? "None" : label, key));
+        ending.value = n.lineEnding || "";
+        ending.onchange = () => {
+          if (!editBound(live => { live.lineEnding = ending.value; })) return;
+          sqSave(); sqRefreshNode(boundId);
+        };
+        field(LANG === "en" ? "Line ending" : "行尾", ending);
+        const tip = document.createElement("div");
+        tip.className = "hint";
+        tip.textContent = LANG === "en" ? "SSH commands usually need LF. None sends raw text. HEX never appends an ending." : "SSH 命令通常需 LF 才会执行。选「无」发送原文，HEX 始终不追加行尾。";
+        box.append(tip);
+      }
       chk("发送后等待数据", n.wait, (v, live) => (live.wait = v), "wait");
       if (n.wait) {
         const wm = document.createElement("select");

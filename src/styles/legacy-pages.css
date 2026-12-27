@@ -7902,13 +7902,13 @@ html[data-tab="usb"] .params {
 .helpitem-body > p,
 .helpsub > p {
   margin: 0 0 9px;
-  color: hsl(var(--muted-foreground)); font-size: 12.5px; line-height: 1.72;
+  color: hsl(var(--foreground) / .86); font-size: 13.5px; line-height: 1.8; overflow-wrap: anywhere;
 }
-.helpsub { margin-top: 13px; }
+.helpsub { margin-top: 18px; }
 .helpsub:first-child { margin-top: 0; }
 .helpsub h4 {
   margin: 0 0 6px;
-  color: hsl(var(--foreground)); font-size: 12.5px; font-weight: 650; line-height: 1.4;
+  color: hsl(var(--foreground)); font-size: 14px; font-weight: 650; line-height: 1.4;
 }
 .helpsub.help-related {
   margin-left: -8px; padding: 7px 0 0 11px;
@@ -7918,13 +7918,13 @@ html[data-tab="usb"] .params {
 .helpitem-body ul,
 .helpitem-body ol {
   margin: 4px 0 10px; padding-left: 1.35rem;
-  color: hsl(var(--muted-foreground)); font-size: 12.5px; line-height: 1.72;
+  color: hsl(var(--foreground) / .86); font-size: 13.5px; line-height: 1.8; overflow-wrap: anywhere;
 }
-.helpitem-body li { margin: 3px 0; }
+.helpitem-body li { margin: 5px 0; }
 .helpitem-body code {
   padding: 1px 5px; border-radius: 5px;
   background: hsl(var(--accent)); color: hsl(var(--foreground));
-  font: 11px/1.5 var(--font-mono); overflow-wrap: anywhere;
+  font: 12.5px/1.5 var(--font-mono); overflow-wrap: anywhere;
 }
 .helpitem-body pre.helpcode {
   margin: 6px 0 10px; padding: 9px 11px;

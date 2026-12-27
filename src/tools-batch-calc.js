@@ -64,8 +64,11 @@ const btUnescape = (s) =>
 const btBytes = (s) => Array.from(new TextEncoder().encode(s));
 const btHex2 = (b) => b.toString(16).padStart(2, "0").toUpperCase();
 
+let btReplacement = null;
 function btLines() {
-  let lines = $id("bt-in").value.split(/\r?\n/);
+  const source = $id("bt-in").value;
+  if (btReplacement?.source !== source) btReplacement = null;
+  let lines = (btReplacement?.output ?? source).split(/\r?\n/);
   if ($id("bt-trim").checked) lines = lines.map((l) => l.trim());
   if ($id("bt-skip-empty").checked) lines = lines.filter((l) => l.length > 0);
   const pre = btUnescape($id("bt-prefix").value || "");
@@ -217,6 +220,7 @@ let btRevision = 0, btPendingRender;
 const btStats = new Map();
 
 function btQueueRender() {
+  btReplacement = null;
   btDiffMarkExternalLeft();
   // Coalesce bursts of large pastes or composition events. Invalidate the
   // previous result immediately, before an asynchronous replace can return.
@@ -296,6 +300,23 @@ function btReady() {
   return true;
 }
 
+function btPipeline() {
+  const format = $id("bt-format");
+  btOutput(btFormat(btLines(), format.value));
+  const steps = btReplacement ? [uiText("替换", "Replace") + " × " + btReplacement.changed] : [];
+  for (const id of ["trim", "skip-empty", "case", "prefix", "suffix", "number", "dedupe", "sort"]) {
+    const input = $id("bt-" + id);
+    if (input.checked) steps.push(input.closest("label").textContent.trim());
+    if (id === "case" && input.value !== "keep" && input.selectedIndex > 0) steps.push(input.selectedOptions[0].textContent);
+    if (id === "prefix" && input.value) steps.push(uiText("前缀","Prefix"));
+    if (id === "suffix" && input.value) steps.push(uiText("后缀","Suffix"));
+  }
+  if (format.value !== "lines") steps.push(format.selectedOptions[0].textContent);
+  $id("bt-steps").textContent = steps.join(" → ");
+  $id("bt-undo-replace").hidden = !btReplacement;
+  $id("bt-undo-replace").textContent = uiText("撤销替换","Undo replacement");
+}
+
 function btRender() {
   clearTimeout(btPendingRender);
   btPendingRender = null;
@@ -307,7 +328,7 @@ function btRender() {
   btLastHit = btRange = null;
   btMsg("");
   btValidate();
-  btOutput(btFormat(btLines(),$id("bt-format").value));
+  btPipeline();
   btUpdateCount();
 }
 
@@ -488,6 +509,9 @@ function btApply(fn) {
   const {text,start,end} = btSelection(), selected = btScope() === "sel";
   if (selected && start === end) return btMsg(uiText("请先选中输入文本","Select input text first"),true);
   btMsg("");
+  btReplacement = null;
+  $id("bt-steps").textContent = "";
+  $id("bt-undo-replace").hidden = true;
   try {
     btOutput(selected ? text.slice(0,start) + fn(text.slice(start,end)) + text.slice(end) : fn(text));
     return true;
@@ -534,7 +558,8 @@ function btSearch(action = "count", direction = 1) {
     if (error || !hits.length || action === "count") return;
     const match = hits.findIndex(h=>h.start === s && h.end === e);
     if (changed && (action === "all" || match >= 0)) {
-      btOutput(output);
+      btReplacement = {source:text,output,changed};
+      btPipeline();
       btMsg(T("已替换 ") + changed + T(" 处"));
       if (action === "all") return;
       btCurrent = match;
@@ -2417,6 +2442,7 @@ export function initBatch(opts) {
   $id("bt-find-prev").onclick = () => btFindStep(-1);
   $id("bt-replace-one").onclick = btReplaceOne;
   $id("bt-replace-all").onclick = btReplaceAll;
+  $id("bt-undo-replace").onclick = () => { btReplacement = null; btRender(); };
   $id("bt-find").onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
     if (e.key === "Enter") { e.preventDefault(); btFindStep(e.shiftKey ? -1 : 1); }
@@ -3469,11 +3495,11 @@ function flFromBits() {
     for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
     const dv = new DataView(bytes.buffer);
     const v = width === 32 ? dv.getFloat32(0, false) : dv.getFloat64(0, false);
-    if (flIn && document.activeElement !== flIn) flIn.value = String(v);
+    if (flIn && document.activeElement !== flIn) flIn.value = Object.is(v,-0) ? "-0" : String(v);
     if (binIn) binIn.value = bigFromHex(hex).toString(2).padStart(width, "0").replace(/(.{8})(?=.)/g, "$1 ");
     fd32.setFloat32(0, Math.fround(v), false);
     fd64.setFloat64(0, v, false);
-    flDetail(v, flHex(fd32.buffer), flHex(fd64.buffer));
+    flDetail(v, width === 32 ? hex : flHex(fd32.buffer), width === 64 ? hex : flHex(fd64.buffer));
   } catch (e) {
     if (flIn) flIn.value = "";
     if (binIn) binIn.value = "";
@@ -3492,15 +3518,21 @@ function flDetail(v, h32, h64) {
     out.appendChild(r);
     return r;
   };
-  const row32 = push("float32", `0x${h32}  ·  ${Math.fround(v)}`, "calc-file-row");
-  row32.title = T("点一下复制");
-  const raw = parseInt(h32, 16) >>> 0;
-  const sign = (raw >>> 31) & 1, exp = (raw >>> 23) & 0xff, mant = raw & 0x7fffff;
-  push(T("符号"), sign ? T("-（负数）") : T("+（正数）"));
-  push(T("阶码"), `${exp} − 127 = ${exp - 127}  (0x${exp.toString(16).toUpperCase().padStart(2, "0")})`);
-  push(T("尾数"), "0x" + mant.toString(16).toUpperCase().padStart(6, "0"));
-  const row64 = push("float64", `0x${h64}  ·  ${v}`, "calc-file-row");
-  row64.title = T("点一下复制");
+  for (const [width,hex,num,fractionBits,bias] of [[32,h32,Math.fround(v),23,127],[64,h64,v,52,1023]]) {
+    const bits = bigFromHex(hex).toString(2).padStart(width,"0");
+    const exp = parseInt(bits.slice(1,-fractionBits),2);
+    const fraction = bigFromBin(bits.slice(-fractionBits));
+    const special = exp === 2 * bias + 1;
+    const kind = special ? (fraction ? "NaN" : uiText("无穷大","Infinity"))
+      : exp ? uiText("正规数","Normal") : fraction ? uiText("次正规数","Subnormal") : uiText("零","Zero");
+    const number = Object.is(num,-0) ? "-0" : String(num);
+    push("float" + width, "0x" + hex + " · " + number + " · " + kind, "calc-file-row").title = T("点一下复制");
+    push(T("符号"), bits[0] === "1" ? "1 (−)" : "0 (+)");
+    push(uiText("阶码字段","Exponent field"), exp + " (0x" + exp.toString(16).toUpperCase() + ")");
+    push(uiText("有效指数","Effective exponent"), special ? "—" : (exp || 1) + " − " + bias + " = " + ((exp || 1) - bias));
+    push(uiText("隐含位","Implicit bit"), special ? "—" : exp ? "1" : "0");
+    push(T("尾数"), "0x" + fraction.toString(16).toUpperCase().padStart(Math.ceil(fractionBits / 4),"0"));
+  }
   push(T("科学计数"), Number.isFinite(v) ? v.toExponential(9) : String(v));
 }
 
@@ -3515,7 +3547,7 @@ function ieeeRenderLive(v) {
   const flIn = $id("fl-float"), bitsIn = $id("fl-bits");
   if (!flIn || !calcFinite(v)) return;
   if (document.activeElement === flIn || document.activeElement === bitsIn) return;
-  flIn.value = String(v);
+  flIn.value = Object.is(v,-0) ? "-0" : String(v);
   flFromFloat();
 }
 
@@ -3537,8 +3569,8 @@ let calcFile = "";
 /** 能算的校验算法：key 与后端 file_digest 的字段同名，label 是显示名 */
 const DC_ALGS = [
   ["crc32", "CRC32"],
-  ["crc16ccitt", "CRC16/CCITT"],
-  ["crc16modbus", "CRC16/MODBUS"],
+  ["crc16Ccitt", "CRC16/CCITT-FALSE"],
+  ["crc16Modbus", "CRC16/MODBUS"],
   ["md5", "MD5"],
   ["sha1", "SHA1"],
   ["sha256", "SHA256"],
@@ -3580,6 +3612,7 @@ function dcFileRender(r, mark) {
     if (picked.length && !picked.includes(key)) continue;
     const val = String(r[key] == null ? "" : r[key]);
     const row = digestRow(label, val, true);
+    if (key === "crc16Ccitt") row.title = "CRC-16/CCITT-FALSE · poly 0x1021 · init 0xFFFF · refin/refout false · xorout 0x0000";
     if (mark) {
       const hit = mark.has(normHash(val));
       row.classList.add(hit ? "dchit" : "dcmiss");
@@ -3646,6 +3679,8 @@ async function calcFileGo() {
       length: Number($id("calc-file-len").value) || 0,
     });
     if (version !== dcFileVersion) return;
+    const missing = DC_ALGS.filter(([key]) => !String(r?.[key] ?? "").trim());
+    if (missing.length) throw new Error(uiText("校验结果缺少 ","Missing digest values for ") + missing.map(([,label]) => label).join(", "));
     dcFileRes = r;
     if (!box) return;
     dcFileRender(r, dcVerifyMark());
@@ -4245,6 +4280,11 @@ function dcPemToBuf(pem) {
 async function dcRsaKey(which, use) {   // which: pub/prv；use: enc/sign
   const pem = $id("rsa-key").value;
   if (!String(pem).trim()) throw new Error(T("先把 PEM 密钥粘进来（或选文件）"));
+  const header = pem.trim().split(/\r?\n/,1)[0];
+  if (which === "pub" && header !== "-----BEGIN PUBLIC KEY-----")
+    throw new Error(uiText("加密和验签需要 SPKI 公钥，请选择「使用公钥」或粘贴 PUBLIC KEY。","Encryption and verification require an SPKI public key. Choose Use public key or paste PUBLIC KEY."));
+  if (which === "prv" && header !== "-----BEGIN PRIVATE KEY-----")
+    throw new Error(uiText("解密和签名需要 PKCS#8 私钥，请选择「使用私钥」或粘贴 PRIVATE KEY。","Decryption and signing require a PKCS#8 private key. Choose Use private key or paste PRIVATE KEY."));
   const fmt = which === "pub" ? "spki" : "pkcs8";
   if (use === "sign") {
     return crypto.subtle.importKey(fmt, dcPemToBuf(pem), { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, true,
@@ -4272,8 +4312,10 @@ async function dcRsaKeyInfo() {
 }
 
 /** 生成一对 RSA 密钥（同一个模数既能 OAEP 加密也能 PKCS#1 签名，跟在线工具一致） */
+let rsaGeneration = 0;
 async function dcRsaGen() {
-  const out = $id("rsa-out"), hint = $id("rsa-hint");
+  const generation = ++rsaGeneration;
+  const out = $id("rsa-pair"), hint = $id("rsa-hint");
   if (!out) return;
   const bits = Number(dcChipVal("rsa-genbits") || 2048);
   out.innerHTML = "";
@@ -4286,7 +4328,11 @@ async function dcRsaGen() {
     const spki = await crypto.subtle.exportKey("spki", kp.publicKey);
     const pkcs8 = await crypto.subtle.exportKey("pkcs8", kp.privateKey);
     const pubPem = dcPem("PUBLIC KEY", spki), prvPem = dcPem("PRIVATE KEY", pkcs8);
-    $id("rsa-key").value = prvPem;          // 默认把私钥放进框里（签名/解密都要它）
+    if (generation !== rsaGeneration) return;
+    out.hidden = false;
+    $id("rsa-key").value = prvPem;
+    $id("rsa-key-file").value = "";
+    $id("rsa-out").replaceChildren();
     out.appendChild(el("div", "sub", T("密钥对已生成（框里放的是私钥；公钥在下面，复制给对方）")));
     for (const [label, pem] of [[T("公钥"), pubPem], [T("私钥"), prvPem]]) {
       const row = digestRow(label, pem.replace(/\r?\n/g, " ⏎ "), true, true);
@@ -4295,12 +4341,22 @@ async function dcRsaGen() {
         ev.stopPropagation();
         try { await navigator.clipboard.writeText(pem); toastMini(T("已复制") + " " + label); } catch (_) { toastMini(T("复制失败")); }
       };
-      row.appendChild(b);
+      const use = el("button","btn small",pem === pubPem ? uiText("使用公钥","Use public key") : uiText("使用私钥","Use private key"));
+      use.onclick = ev => {
+        ev.stopPropagation();
+        $id("rsa-key").value = pem;
+        $id("rsa-key-file").value = "";
+        dcRsaKeyInfo();
+        if (hint) hint.textContent = label;
+      };
+      row.append(use, b);
       out.appendChild(row);
     }
     if (hint) hint.textContent = T("生成完成") + `：RSA ${bits}`;
     dcRsaKeyInfo();
   } catch (e) {
+    if (generation !== rsaGeneration) return;
+    out.hidden = false;
     out.appendChild(digestRow(T("出错"), String(e.message || e), true));
     if (hint) hint.textContent = "";
   }
@@ -4686,6 +4742,10 @@ function initDataCalc() {
   if ($id("rsa-gen")) $id("rsa-gen").onclick = dcRsaGen;
   if ($id("rsa-key-clear")) {
     $id("rsa-key-clear").onclick = () => {
+      ++rsaGeneration;
+      $id("rsa-pair").replaceChildren();
+      $id("rsa-pair").hidden = true;
+      $id("rsa-hint").textContent = "";
       $id("rsa-key").value = "";
       if ($id("rsa-key-file")) $id("rsa-key-file").value = "";
       const o = $id("rsa-out"); if (o) o.innerHTML = "";

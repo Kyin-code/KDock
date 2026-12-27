@@ -159,11 +159,12 @@ export function createScopePage({
   }
 
   function scMeasValue(item, v) {
-    if (v == null) return "—";
+    if (!Number.isFinite(v)) return "—";
     switch (item) {
       case "FREQ": return v >= 1000 ? (v / 1e3).toFixed(4) + " kHz" : v.toFixed(4) + " Hz";
       case "PER": case "RTIM": case "FTIM": return scFmtTime(v);
-      case "PDUT": case "NDUT": return v.toFixed(2) + " %";
+      // scope_measure already converts the two duty ratios to percent.
+      case "PDUT": case "NDUT": return v >= 0 && v <= 100 ? v.toFixed(2) + " %" : "—";
       default: return v.toFixed(4) + " V";
     }
   }

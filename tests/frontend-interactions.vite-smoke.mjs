@@ -102,6 +102,8 @@ try {
   await page.waitForFunction(() => document.querySelector("#cmd-table .cgo[data-send]")?.disabled === false);
   assert.match(await send.textContent(), /^发送到 .+/);
   await page.locator("#cmd-table .cgo:not([data-send])").first().click();
+  // fillCmdIntoTx awaits the command module before updating the active draft.
+  await page.waitForFunction(() => document.getElementById("tx").value === "example --help");
   assert.equal(await page.inputValue("#tx"), "example --help");
   await page.evaluate(() => { window.mockConnected = false; });
   await go("kb");

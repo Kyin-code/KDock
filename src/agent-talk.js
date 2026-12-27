@@ -924,7 +924,13 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       inviteGrid.before(content);
       content.append(inviteGrid, inviteAdvanced);
     }
-    $("name").value = localStorage.getItem("kdock_talk_name") || t("主持人","Host");
+    $("name").value = t("主持人","Host");
+    try { $("name").value = localStorage.getItem("kdock_talk_name") || $("name").value; } catch { /* optional preference */ }
+    const createError=document.createElement("div");
+    createError.id="talk-create-error";
+    createError.setAttribute("role","alert");
+    createError.hidden=true;
+    $("create-submit").before(createError);
     const syncMessageHeight=()=>{
       const ta=$("message");
       if(!ta)return;
@@ -1034,9 +1040,17 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     }
     $("create").onsubmit = async e => {
       e.preventDefault();
+      const submit=$("create-submit");
+      if(submit.disabled)return;
       const name = $("name").value.trim();
-      if(await session.navigate("create",{topic:$("topic").value,name,project:$("project").value.trim()})){
-        localStorage.setItem("kdock_talk_name",name);
+      submit.disabled=true;
+      createError.hidden=true;
+      try {
+        if(await session.navigate("create",{topic:$("topic").value.trim(),name,project:$("project").value.trim()})){
+          try { localStorage.setItem("kdock_talk_name",name); } catch { /* optional preference */ }
+        }
+      } finally {
+        submit.disabled=false;
       }
     };
     $("constraint").onclick=async()=>{

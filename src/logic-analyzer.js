@@ -162,7 +162,7 @@ function bumpLogicDataVer() {
   }
 }
 
-function setChans(list, rate, src) {
+function setChans(list, rate, src, { fit = false } = {}) {
   LA.chans = list;
   LA.rate = rate;
   LA.n = list.length ? list[0].bits.length : 0;
@@ -184,7 +184,8 @@ function setChans(list, rate, src) {
   LA.curBadgeKey = "";
   LA.decResultsKey = "";
   pruneDecFoldSets();
-  autoView();
+  if (fit) fitView();
+  else autoView();
   renderAll();
   renderSearchResults();
 }
@@ -468,7 +469,7 @@ function loadScenario(id) {
   const r = buildScenario(id);
   if (!r) return;
   LA.dec = r.decoders.map((d) => (normalizeDec(d, r.chans.length).dec || d));
-  setChans(r.chans, r.rate, T(r.note));
+  setChans(r.chans, r.rate, T(r.note), { fit:true });
   LA.scenario = id;
   msg(T("已载入示例：") + T(r.note));
 }
