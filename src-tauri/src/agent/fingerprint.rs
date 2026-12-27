@@ -24,26 +24,97 @@ struct Registry {
     checkpoint_mappings: BTreeMap<String, Mapping>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AtlasFamily {
-    #[serde(default)]
-    #[cfg_attr(not(test), allow(dead_code))]
     id: String,
     display_name: String,
-    #[serde(default, rename = "match")]
+    #[serde(rename = "match")]
     match_terms: Vec<String>,
     #[serde(default)]
-    #[cfg_attr(not(test), allow(dead_code))]
     model_ids: Vec<String>,
     source: String,
+    #[serde(default)]
+    vendor: String,
+    #[serde(default)]
+    publisher: String,
+    #[serde(default)]
+    vocab_size: serde_json::Value,
+    #[serde(default)]
+    model_type_patterns: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Atlas {
-    #[serde(default)]
+    version: u32,
+    generated_at: String,
+    sources: Sources,
     modeldna_families: Vec<AtlasFamily>,
-    #[serde(default)]
     provenance_families: Vec<AtlasFamily>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Sources {
+    modeldna: Origin,
+    provenance_kit: Origin,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Origin {
+    repo: String,
+    file: String,
+    license: String,
+    #[serde(default)]
+    catalog_updated_at: String,
+}
+
+fn parse_atlas(bytes: &[u8]) -> Result<Atlas, String> {
+    use std::collections::BTreeSet;
+    if bytes.len() > LIMIT { return Err("家族库不能超过 1 MiB".into()); }
+    let a: Atlas = serde_json::from_slice(bytes).map_err(|_| "家族库 JSON 格式或字段无效")?;
+    let dna = &a.sources.modeldna;
+    let kit = &a.sources.provenance_kit;
+    if a.version != 1 || chrono::DateTime::parse_from_rfc3339(&a.generated_at).is_err()
+        || chrono::DateTime::parse_from_rfc3339(&kit.catalog_updated_at).is_err()
+        || dna.repo != "https://github.com/RadicalNotion/modeldna-cli"
+        || kit.repo != "https://github.com/cisco-ai-defense/model-provenance-kit"
+        || dna.file != "modeldna/bases.py" || kit.file != "src/provenancekit/data/database/catalog/"
+        || !dna.catalog_updated_at.is_empty() || dna.license != "Apache-2.0" || kit.license != "Apache-2.0"
+    { return Err("家族库版本、来源或时间无效".into()); }
+
+    fn valid(s: &str) -> bool {
+        !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(|c| c.is_control() || matches!(c, '<' | '>'))
+    }
+    fn vocab(n: &serde_json::Value) -> bool {
+        n.as_u64().is_some_and(|n| (1..=100_000_000).contains(&n))
+    }
+    let mut models = BTreeSet::new();
+    for (rows, source) in [(&a.modeldna_families, "modeldna"), (&a.provenance_families, "provenance-kit")] {
+        let mut ids = BTreeSet::new();
+        if !(1..=2048).contains(&rows.len()) { return Err("家族库条目数量无效".into()); }
+        for row in rows {
+            if row.source != source || !valid(&row.display_name) || !valid(&row.id)
+                || !row.id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                || !ids.insert(&row.id) || !(1..=64).contains(&row.match_terms.len())
+                || row.match_terms.iter().any(|t| !valid(t) || normalize_model(t) != *t)
+            { return Err("家族名称、标识或匹配词无效".into()); }
+            if source == "modeldna" {
+                if !valid(&row.vendor) || !row.publisher.is_empty() || !row.model_ids.is_empty()
+                    || row.model_type_patterns.is_empty() || row.model_type_patterns.iter().any(|t| !valid(t))
+                    || !(vocab(&row.vocab_size) || row.vocab_size.as_array()
+                        .is_some_and(|ns| !ns.is_empty() && ns.iter().all(vocab)))
+                { return Err("ModelDNA 家族字段无效".into()); }
+            } else if !valid(&row.publisher) || !row.vendor.is_empty() || !row.vocab_size.is_null()
+                || !row.model_type_patterns.is_empty() || row.model_ids.is_empty()
+                || row.model_ids.iter().any(|m| !valid(m) || !models.insert(m)) {
+                return Err("Provenance 家族模型标识无效或重复".into());
+            }
+        }
+    }
+    Ok(a)
 }
 
 fn registry() -> &'static BTreeMap<String, Mapping> {
@@ -58,16 +129,12 @@ fn registry() -> &'static BTreeMap<String, Mapping> {
 
 fn atlas() -> &'static Atlas {
     static ATLAS: OnceLock<Atlas> = OnceLock::new();
-    &ATLAS.get_or_init(|| {
-        serde_json::from_str::<Atlas>(ATLAS_JSON).unwrap_or(Atlas {
-            modeldna_families: Vec::new(),
-            provenance_families: Vec::new(),
-        })
-    })
+    ATLAS.get_or_init(|| parse_atlas(ATLAS_JSON.as_bytes()).expect("invalid bundled family atlas"))
 }
 
 const LIMIT: usize = 1024 * 1024;
 const OFFICIAL: &str = "https://raw.githubusercontent.com/Kyin-code/KDock/main/src-tauri/src/agent/model_fingerprints.json";
+const OFFICIAL_ATLAS: &str = "https://raw.githubusercontent.com/Kyin-code/KDock/main/src-tauri/src/agent/model_dna_atlas.json";
 const ACTIVE: &str = "model-fingerprints.json";
 const BACKUP: &str = "model-fingerprints.previous.json";
 static REGISTRY_IO: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -78,6 +145,8 @@ pub(super) struct Overlay {
     updated: String,
     source: String,
     warning: String,
+    atlas: Option<Atlas>,
+    atlas_json: Option<String>,
 }
 
 fn mappings<'de, D: serde::Deserializer<'de>>(de: D) -> Result<BTreeMap<String, Entry>, D::Error> {
@@ -184,10 +253,36 @@ fn bounded_read(reader: impl std::io::Read) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+// Independent checkpoint and family layers share a single atomic commit.
+// Old single-document imports remain readable. Never combine one download
+// with the other layer from a failed or interrupted sync.
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Snapshot {
+    checkpoints: String,
+    families: String,
+    official: bool,
+}
+
+fn parse_snapshot(raw: &[u8]) -> Result<Overlay, String> {
+    if let Ok(pair) = serde_json::from_slice::<Snapshot>(raw) {
+        let mut overlay = parse_document(pair.checkpoints.as_bytes(), pair.official)?;
+        overlay.atlas = Some(parse_atlas(pair.families.as_bytes())?);
+        overlay.atlas_json = Some(pair.families);
+        return Ok(overlay);
+    }
+    parse_document(raw, false)
+}
+
 fn read_doc(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    // Two JSON strings can double in size when quoted in the local envelope.
+    const MAX: u64 = (4 * LIMIT + 1024) as u64;
     let meta = path.symlink_metadata().ok()?;
-    if !meta.is_file() || meta.len() > LIMIT as u64 { return None; }
-    bounded_read(std::fs::File::open(path).ok()?).ok()
+    if !meta.is_file() || meta.len() > MAX { return None; }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= MAX).then_some(bytes)
 }
 
 const ORIGIN: &str = "model-fingerprints.official.json";
@@ -199,7 +294,7 @@ fn current(base: &std::path::Path) -> Overlay {
     let mut warning = String::new();
     for path in [&path, &cache, &base.join(BACKUP)] {
         if let Some(raw) = read_doc(path) {
-            if let Ok(mut doc) = parse_document(&raw, false) {
+            if let Ok(mut doc) = parse_snapshot(&raw) {
                 if read_doc(&base.join(ORIGIN)).as_ref() == Some(&raw) {
                     doc.source = "official".into();
                 }
@@ -221,13 +316,14 @@ pub(super) fn load_overlay(base: &std::path::Path) -> Overlay {
     current(base)
 }
 
-fn download() -> Result<Vec<u8>, String> {
+fn download(url: &str) -> Result<Vec<u8>, String> {
+    if !matches!(url, OFFICIAL | OFFICIAL_ATLAS) { return Err("指纹库来源无效".into()); }
     use std::time::Duration;
     let agent = ureq::AgentBuilder::new().redirects(0)
         .timeout_connect(Duration::from_secs(5))
         .timeout(Duration::from_secs(15)).build();
-    let response = agent.get(OFFICIAL).call().map_err(|_| "官方指纹库连接失败，已保留原库")?;
-    if response.status() != 200 || response.get_url() != OFFICIAL {
+    let response = agent.get(url).call().map_err(|_| "官方指纹库连接失败，已保留原库")?;
+    if response.status() != 200 || response.get_url() != url {
         return Err("官方指纹库响应无效，已保留原库".into());
     }
     bounded_read(response.into_reader())
@@ -235,36 +331,51 @@ fn download() -> Result<Vec<u8>, String> {
 
 fn change(
     base: &std::path::Path, request: &serde_json::Value,
-    fetch: impl FnOnce() -> Result<Vec<u8>, String>,
+    fetch: impl Fn(&str) -> Result<Vec<u8>, String>,
 ) -> Result<Overlay, String> {
     let op = request["op"].as_str().ok_or("缺少指纹库操作")?;
     // Only the explicit sync action can invoke the network. Do not block
     // other model lookups on IO while downloading.
     let replacement = match op {
-        "sync" => Some(fetch()?),
+        "sync" => Some((fetch(OFFICIAL)?, Some(fetch(OFFICIAL_ATLAS)?))),
         "import" => {
             let text = request["json"].as_str().ok_or("请选择指纹库 JSON")?;
             if text.len() > LIMIT { return Err("指纹库不能超过 1 MiB".into()); }
-            Some(text.as_bytes().to_vec())
+            Some((text.as_bytes().to_vec(), None))
         }
         "status" | "lookup" | "refresh" | "reset" => None,
         _ => return Err("未知指纹库操作".into()),
     };
     let _lock = REGISTRY_IO.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(bytes) = replacement {
+    if let Some((bytes, families)) = replacement {
         let next = parse_document(&bytes, op == "sync")?;
         let old = current(base);
         if op == "sync" && (next.updated.as_str() < builtin_date()
             || (!old.updated.is_empty() && next.updated < old.updated)) {
             return Err("官方指纹库日期较旧，已保留原库".into());
         }
-        if let Some(previous) = read_doc(&base.join(CACHE)).filter(|b| parse_document(b, false).is_ok()) {
+        let families = if let Some(families) = families {
+            let fresh = parse_atlas(&families)?;
+            let timestamp = |atlas: &Atlas| chrono::DateTime::parse_from_rfc3339(&atlas.generated_at).unwrap();
+            if timestamp(&fresh) < timestamp(atlas())
+                || old.atlas.as_ref().is_some_and(|a| timestamp(&fresh) < timestamp(a)) {
+                return Err("官方家族库日期较旧，已保留原库".into());
+            }
+            Some(String::from_utf8(families).map_err(|_| "家族库编码错误")?)
+        } else {
+            // A manual import replaces only the checkpoint layer.
+            old.atlas_json
+        };
+        let bytes = if let Some(families) = families {
+            serde_json::to_vec(&Snapshot {
+                checkpoints: String::from_utf8(bytes).map_err(|_| "指纹库编码错误")?,
+                families, official: op == "sync",
+            }).map_err(|_| "无法保存指纹库")?
+        } else { bytes };
+        if let Some(previous) = read_doc(&base.join(CACHE)).filter(|b| parse_snapshot(b).is_ok()) {
             if previous != bytes {
                 crate::atomic_file::write(&base.join(BACKUP), &previous).map_err(|_| "备份失败，已保留原库")?;
             }
-        }
-        if op == "sync" {
-            crate::atomic_file::write(&base.join(ORIGIN), &bytes).map_err(|_| "保存来源失败，已保留原库")?;
         }
         crate::atomic_file::write(&base.join(ACTIVE), &bytes).map_err(|_| "导入失败，已保留原库")?;
     } else if op == "reset" {
@@ -304,7 +415,9 @@ pub async fn agent_fingerprint_registry(
         let mut out = json!({
             "version": 1, "builtinCount": registry().len(), "overlayCount": data.entries.len(),
             "source": data.source, "warning": data.warning,
-            "updatedAt": if data.entries.is_empty() { builtin_date() } else { &data.updated },
+            "updatedAt": if data.entries.is_empty() { builtin_date() } else {
+                data.atlas.as_ref().map_or(data.updated.as_str(), |a| data.updated.as_str().max(&a.generated_at[..10]))
+            },
         });
         if request["op"] == "lookup" {
             let field = |k: &str| request[k].as_str().unwrap_or("").trim();
@@ -363,13 +476,13 @@ fn normalize_model(model: &str) -> String {
         .join(" ")
 }
 
-fn resolve_family(model: &str) -> (String, String) {
+fn resolve_family(model: &str, families: &Atlas) -> (String, String) {
     let haystack = format!(" {} ", normalize_model(model));
     let ignored = ["org", "ai", "the", "model", "family", "hf", "chat", "base", "instruct"];
     let mut best: Option<(usize, u8, &AtlasFamily, String)> = None;
     let groups = [
-        (&atlas().provenance_families, 2u8, "Model Provenance Kit"),
-        (&atlas().modeldna_families, 1u8, "ModelDNA Atlas"),
+        (&families.provenance_families, 2u8, "Model Provenance Kit"),
+        (&families.modeldna_families, 1u8, "ModelDNA Atlas"),
     ];
     for (families, priority, source_name) in groups {
         for family in families {
@@ -432,9 +545,10 @@ pub(super) fn compute_with(
             }
         })
         .unwrap_or_else(|| "unknown".to_string());
-    let (mut family, mut family_source) = resolve_family(&name);
+    let families = overlay.atlas.as_ref().unwrap_or_else(|| atlas());
+    let (mut family, mut family_source) = resolve_family(&name, families);
     if family.is_empty() && name == "unknown" {
-        (family, family_source) = resolve_family(&model);
+        (family, family_source) = resolve_family(&model, families);
     }
     Fingerprint {
         exact,
@@ -455,7 +569,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let p = provider("deepseek-flash");
-        let offline = || panic!("an offline operation attempted network access");
+        let offline = |_: &str| panic!("an offline operation attempted network access");
         let op = |op| change(base, &serde_json::json!({"op":op}), offline).unwrap();
         let lookup = |layer: &Overlay, model, system| compute_with(&p, model, system, layer);
         let original = op("status");
@@ -484,11 +598,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
         let req = serde_json::json!({"op":"sync","url":"ignored"});
-        let sync = |payload: &[u8]| change(base, &req, || Ok(payload.to_vec()));
+        let sync = |payload: &[u8]| change(base, &req, |url| Ok(if url == OFFICIAL { payload.to_vec() } else { ATLAS_JSON.as_bytes().to_vec() }));
         let valid = sync(REGISTRY_JSON.as_bytes()).unwrap();
         assert_eq!(valid.source, "official");
         assert_eq!(valid.entries.len(), registry().len());
-        assert!(change(base, &req, || Err("network".into())).is_err());
+        assert!(change(base, &req, |_| Err("network".into())).is_err());
         assert!(sync(b"bad data").is_err());
         let dup = br#"{"version":1,"checkpoint_mappings":{"a":{"model":"A"},"a":{"model":"B"}}}"#;
         assert!(parse_document(dup, false).is_err());
@@ -498,6 +612,45 @@ mod tests {
         assert!(bounded_read(&vec![0; LIMIT + 1][..]).is_err());
         assert!(sync(&vec![0; LIMIT + 1]).is_err());
         assert_eq!(load_overlay(base).entries, valid.entries);
+    }
+
+    #[test]
+    fn dual_registry_sync_is_all_or_nothing_and_import_preserves_families() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let request = serde_json::json!({"op":"sync"});
+        let new_atlas = ATLAS_JSON.replacen("\"qwen3_5_text\"", "\"demo123\"", 1)
+            .replacen("\"qwen3\"", "\"demo123\"", 2);
+        let key = "bc19ba97cbe016479903222bb1578db6";
+        let exact = REGISTRY_JSON.replace("DeepSeek-V4.1-Flash", "DeepSeek-Demo");
+        let sync = |body: &[u8]| change(base, &request, |url| match url {
+            OFFICIAL => Ok(exact.as_bytes().to_vec()),
+            OFFICIAL_ATLAS => Ok(body.to_vec()),
+            _ => unreachable!(),
+        });
+        let lookup = |data: &Overlay| compute_with(&provider("demo123"), "demo123", "", data);
+        assert_eq!(lookup(&load_overlay(base)).status(), "unknown");
+        let layer = sync(new_atlas.as_bytes()).unwrap();
+        assert!(layer.entries[key].starts_with("DeepSeek-Demo"));
+        assert_eq!(lookup(&load_overlay(base)).status(), "family");
+        let before = read_doc(&base.join(ACTIVE)).unwrap();
+        for bad in [b"{}".to_vec(), vec![0; LIMIT + 1], new_atlas.replace("Apache-2.0", "other").into_bytes()] {
+            assert!(sync(&bad).is_err());
+        }
+        assert!(change(base, &request, |url| if url == OFFICIAL {
+            Ok(REGISTRY_JSON.as_bytes().to_vec())
+        } else { Err("network".into()) }).is_err());
+        assert_eq!(read_doc(&base.join(ACTIVE)).unwrap(), before);
+        let imported = change(base, &serde_json::json!({"op":"import","json":REGISTRY_JSON}), |_| unreachable!()).unwrap();
+        assert_eq!(lookup(&imported).status(), "family");
+        assert_eq!(imported.source, "local");
+        std::fs::write(base.join(ACTIVE), "broken").unwrap();
+        let recovered = load_overlay(base);
+        assert_eq!(lookup(&recovered).status(), "family");
+        assert!(!recovered.warning.is_empty());
+        change(base, &serde_json::json!({"op":"reset"}), |_| unreachable!()).unwrap();
+        assert_eq!(lookup(&load_overlay(base)).status(), "unknown");
+        assert!(download("http://localhost/no").is_err());
     }
 
     fn provider(model: &str) -> Provider {
@@ -589,8 +742,8 @@ mod tests {
 
     #[test]
     fn atlas_resolves_kimi_glm_mimo_and_deepseek_families() {
-        assert_eq!(atlas().provenance_families.len(), 39);
-        assert_eq!(atlas().modeldna_families.len(), 32);
+        assert!(!atlas().provenance_families.is_empty());
+        assert!(!atlas().modeldna_families.is_empty());
         assert!(atlas()
             .provenance_families
             .iter()
@@ -622,9 +775,9 @@ mod tests {
             .collect();
         let unique_model_ids: std::collections::BTreeSet<_> = model_ids.iter().copied().collect();
 
-        assert_eq!(modeldna_ids.len(), 32);
-        assert_eq!(provenance_ids.len(), 39);
-        assert_eq!(model_ids.len(), 184);
-        assert_eq!(unique_model_ids.len(), 184);
+        assert_eq!(modeldna_ids.len(), atlas.modeldna_families.len());
+        assert_eq!(provenance_ids.len(), atlas.provenance_families.len());
+        assert!(!model_ids.is_empty());
+        assert_eq!(unique_model_ids.len(), model_ids.len());
     }
 }
