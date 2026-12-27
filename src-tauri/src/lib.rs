@@ -1607,6 +1607,24 @@ fn flash_stop() {
 // ── 共享内部浏览器：把外部页面贴进主窗口 ──
 // 位置与大小由前端按 DOM 占位区的实际坐标给（CSS 像素，相对窗口客户区）。
 
+// Native WebView operations may wait for the Windows UI thread. Never run
+// those waits on a synchronous IPC handler or a Tokio core worker.
+async fn kb_blocking<T: Send + 'static>(
+    operation: &'static str, f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let started = Instant::now();
+    let result = tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?;
+    if started.elapsed() >= Duration::from_millis(500) {
+        eprintln!("[browser] {operation} took {} ms", started.elapsed().as_millis());
+    }
+    result
+}
+
+#[tauri::command]
+async fn kb_stop(app: AppHandle, kind: String) -> Result<(), String> {
+    kb_blocking("stop", move || kbview::stop(&app, &kind)).await
+}
+
 #[tauri::command]
 async fn kb_show(
     app: AppHandle,
@@ -1617,27 +1635,27 @@ async fn kb_show(
     w: f64,
     h: f64,
 ) -> Result<(), String> {
-    kbview::show(&app, &kind, &url, x, y, w, h)
+    kb_blocking("show", move || kbview::show(&app, &kind, &url, x, y, w, h)).await
 }
 
 #[tauri::command]
 async fn kb_bounds(app: AppHandle, kind: String, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
-    kbview::bounds(&app, &kind, x, y, w, h)
+    kb_blocking("bounds", move || kbview::bounds(&app, &kind, x, y, w, h)).await
 }
 
 #[tauri::command]
-async fn kb_hide(kind: String) {
-    kbview::hide(&kind);
+async fn kb_hide(kind: String) -> Result<(), String> {
+    kb_blocking("hide", move || { kbview::hide(&kind); Ok(()) }).await
 }
 
 #[tauri::command]
-async fn kb_hide_all() {
-    kbview::hide_all();
+async fn kb_hide_all() -> Result<(), String> {
+    kb_blocking("hide_all", || { kbview::hide_all(); Ok(()) }).await
 }
 
 #[tauri::command]
 async fn kb_reload(kind: String) -> Result<(), String> {
-    kbview::reload(&kind)
+    kb_blocking("reload", move || kbview::reload(&kind)).await
 }
 
 /// 这块内置浏览器现在停在哪个地址（没开过就是 null）
@@ -1648,17 +1666,17 @@ fn kb_url(kind: String) -> Option<String> {
 
 #[tauri::command]
 async fn kb_navigate(kind: String, url: String) -> Result<(), String> {
-    kbview::navigate(&kind, &url)
+    kb_blocking("navigate", move || kbview::navigate(&kind, &url)).await
 }
 
 #[tauri::command]
 async fn kb_open(app: AppHandle, kind: String, url: String) -> Result<(), String> {
-    kbview::open(&app, &kind, &url)
+    kb_blocking("open", move || kbview::open(&app, &kind, &url)).await
 }
 
 #[tauri::command]
 async fn kb_back(kind: String) -> Result<(), String> {
-    kbview::back(&kind)
+    kb_blocking("back", move || kbview::back(&kind)).await
 }
 
 #[tauri::command]
@@ -1673,7 +1691,7 @@ async fn kb_inspect(webview: tauri::Webview, kind: String) -> Result<String, Str
 
 #[tauri::command]
 async fn kb_source(app: AppHandle, kind: String) -> Result<(), String> {
-    kbview::source(&app, &kind)
+    kb_blocking("source", move || kbview::source(&app, &kind)).await
 }
 
 #[tauri::command]
@@ -1692,19 +1710,18 @@ fn kb_page_new() -> String {
 }
 
 #[tauri::command]
-fn kb_page_activate(page: String) -> String {
-    kbview::activate(&page);
-    page
+async fn kb_page_activate(page: String) -> Result<String, String> {
+    kb_blocking("activate", move || { kbview::activate(&page); Ok(page) }).await
 }
 
 #[tauri::command]
 async fn kb_page_close(page: String) -> Result<String, String> {
-    kbview::close_page(&page)
+    kb_blocking("close_page", move || kbview::close_page(&page)).await
 }
 
 #[tauri::command]
 async fn kb_read_dom(app: AppHandle, kind: String) -> Result<(), String> {
-    kbview::read_dom(&app, &kind)
+    kb_blocking("read_dom", move || kbview::read_dom(&app, &kind)).await
 }
 
 // ── 示波器：SCPI（RIGOL DS1000Z 系，裸 socket 5555）──
@@ -6914,6 +6931,7 @@ pub fn run() {
                 kb_reload,
                 kb_url,
                 kb_open,
+            kb_stop,
                 kb_navigate,
                 kb_back,
                 kb_source,

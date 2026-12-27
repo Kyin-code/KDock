@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -24,30 +24,85 @@ use tauri::{
     AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Webview, WebviewBuilder, WebviewUrl,
 };
 
-static KB: LazyLock<Mutex<HashMap<String, Webview>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+// Lock order when both are needed: LOADS then VIEWS. Querying the URL or
+// tab list needs only LOADS, never a WebView handle or native dispatcher.
 static LOADS: LazyLock<Mutex<HashMap<String, LoadState>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static TITLES: LazyLock<Mutex<HashMap<String, String>>> =
+static VIEWS: LazyLock<Mutex<HashMap<String, Webview>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static FAVICONS: LazyLock<Mutex<HashMap<String, String>>> =
+// A ticket is only a number. The queue mutex is released before waiting
+// for a predecessor, invoking native code, or waiting for the DOM.
+#[derive(Default)]
+struct PageQueue {
+    active: u64,
+    waiting: std::collections::VecDeque<(u64, std::sync::mpsc::Sender<()>)>,
+}
+
+static BROWSER_OPS: LazyLock<Mutex<HashMap<String, PageQueue>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-/// 每个页面独立串行，页面之间可以并行工作。两个会话操作同一页时，仍不能让
-/// DOM 动作落到导航中的半成品页面上。
-static BROWSER_OPS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-/// Serialize "check whether the view exists, then create it". Without this,
-/// the Browser page and a scheduled Agent run can both observe no view and one
-/// of them can lose its initial URL.
-static OPEN_GATE: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static ACTIVE_PAGE: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new("browser".into()));
 static PAGE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn page_gate(kind: &str) -> Result<Arc<Mutex<()>>, String> {
-    let mut gates = BROWSER_OPS.lock().map_err(|_| "浏览器操作锁不可用".to_string())?;
-    Ok(gates
-        .entry(kind.to_string())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone())
+struct PageOp<'a> {
+    kind: &'a str,
+    ticket: u64,
+}
+
+impl<'a> PageOp<'a> {
+    fn begin(kind: &'a str) -> Result<Self, String> {
+        let ticket = sequence();
+        let pending = {
+            let mut queues = BROWSER_OPS.lock().map_err(|_| "浏览器操作队列不可用")?;
+            let queue = queues.entry(kind.to_string()).or_default();
+            if queue.active == 0 {
+                queue.active = ticket;
+                None
+            } else {
+                let (tx, rx) = std::sync::mpsc::channel();
+                queue.waiting.push_back((ticket, tx));
+                Some(rx)
+            }
+        };
+        if let Some(rx) = pending {
+            rx.recv().map_err(|_| "页面操作已取消")?;
+        }
+        let op = Self { kind, ticket };
+        op.check()?;
+        Ok(op)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let queues = BROWSER_OPS.lock().map_err(|_| "浏览器操作队列不可用")?;
+        if queues.get(self.kind).is_some_and(|q| q.active == self.ticket) {
+            Ok(())
+        } else {
+            Err("页面操作已取消".into())
+        }
+    }
+
+    fn finish<T>(&self, result: Result<T, String>) -> Result<T, String> {
+        self.check()?;
+        result
+    }
+}
+
+impl Drop for PageOp<'_> {
+    fn drop(&mut self) {
+        let Ok(mut queues) = BROWSER_OPS.lock() else { return };
+        let Some(queue) = queues.get_mut(self.kind) else { return };
+        if queue.active != self.ticket { return; }
+        while let Some((ticket, tx)) = queue.waiting.pop_front() {
+            queue.active = ticket;
+            if tx.send(()).is_ok() { return; }
+        }
+        queues.remove(self.kind);
+    }
+}
+
+// If both registries are needed, always acquire LOADS before BROWSER_OPS.
+// Dropping the queued senders wakes all pending callers with cancellation.
+fn invalidate_ops(kind: &str) {
+    if let Ok(mut queues) = BROWSER_OPS.lock() { queues.remove(kind); }
 }
 
 pub fn new_page_id() -> String {
@@ -66,29 +121,171 @@ pub fn active_page() -> String {
 }
 
 pub fn activate(kind: &str) {
-    if let Ok(map) = KB.lock() {
-        for (id, wv) in map.iter() {
-            if id != kind {
-                let _ = wv.hide();
-            }
-        }
+    for wv in views_to_hide(Some(kind)) {
+        let _ = wv.hide();
     }
     if let Ok(mut active) = ACTIVE_PAGE.lock() {
         *active = kind.to_string();
     }
 }
 
-#[derive(Debug, Clone, Default)]
+// The registry is a snapshot cache. Native calls, waits and event emission
+// always happen after releasing it, including callbacks on the UI thread.
+#[derive(Default)]
 struct LoadState {
-    /// Changes on every top-level load event. A title query captures this value so
-    /// a late callback from the previous page cannot overwrite the new one.
+    generation: u64,
+    installed: bool,
+    visible_rect: Option<(f64, f64, f64, f64)>,
     revision: u64,
     loading: bool,
     last_url: String,
-    /// Monotonic id for Agent-initiated navigations.
+    title: String,
+    icon: String,
     request: u64,
+    navigation: Option<u64>,
+    high_water: u64,
+    title_query: u64,
     request_started: bool,
     request_finished: bool,
+    cancelled: bool,
+    timer: Option<std::sync::mpsc::Sender<()>>,
+    started: Option<Instant>,
+}
+
+const PAGE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn sequence() -> u64 {
+    PAGE_SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+impl LoadState {
+    fn start(&mut self, url: &str) -> u64 {
+        // Without an assigned NavigationId there is no reliable way to tell
+        // a late old start from the new request, even at an identical URL.
+        // Only this case retires an installed view on explicit navigation.
+        if self.cancelled && self.navigation.is_none() {
+            self.installed = false;
+        }
+        if self.generation == 0 || !self.installed {
+            self.generation = sequence();
+            self.high_water = 0;
+        }
+        self.begin_request(url)
+    }
+
+    fn begin_request(&mut self, url: &str) -> u64 {
+        self.timer.take();
+        self.request = sequence();
+        self.navigation = None;
+        self.revision = sequence();
+        self.loading = true;
+        self.cancelled = false;
+        self.request_started = false;
+        self.request_finished = false;
+        self.started = Some(Instant::now());
+        self.title.clear();
+        self.icon.clear();
+        self.last_url = url.to_owned();
+        self.request
+    }
+
+    fn cancel(&mut self, expected: Option<u64>) -> bool {
+        if !self.loading || expected.is_some_and(|request| self.request != request) {
+            return false;
+        }
+        self.timer.take();
+        self.revision = sequence();
+        self.cancelled = true;
+        self.loading = false;
+        true
+    }
+
+    fn record(&mut self, generation: u64, navigation: u64, url: &str, event: PageLoadEvent) -> Option<u64> {
+        if self.generation != generation || url == "about:blank" || navigation == 0 {
+            return None;
+        }
+        match event {
+            PageLoadEvent::Started => {
+                // WebView2 reuses the same NavigationId on redirects. A retired
+                // id cannot be rebound, even when reloading exactly the same URL.
+                if navigation < self.high_water { return None; }
+                if navigation == self.high_water {
+                    if !self.loading || self.navigation != Some(navigation) { return None; }
+                } else {
+                    self.high_water = navigation;
+                    if self.cancelled && !self.request_started && self.last_url == url {
+                        // Stop raced the very first NavigationStarting of this request.
+                        // Retire that id without reviving the cancelled request.
+                        self.request_started = true;
+                        return None;
+                    }
+                    if self.loading && !self.request_started {
+                        if self.last_url != url { return None; }
+                    } else {
+                        // History/back and in-document links get their own request,
+                        // including the first new navigation after Stop.
+                        self.begin_request(url);
+                    }
+                    self.navigation = Some(navigation);
+                }
+                self.request_started = true;
+                self.last_url = url.to_owned();
+            }
+            PageLoadEvent::Finished => {
+                if !self.loading || self.navigation != Some(navigation) || self.last_url != url {
+                    return None;
+                }
+                self.loading = false;
+                self.request_finished = true;
+                self.timer.take();
+            }
+        }
+        self.revision = sequence();
+        Some(self.revision)
+    }
+}
+
+fn cloned_view(kind: &str) -> Option<Webview> {
+    VIEWS.lock().ok()?.get(kind).cloned()
+}
+
+fn view_snapshot(kind: &str) -> Option<(Webview, u64)> {
+    let loads = LOADS.lock().ok()?;
+    let state = loads.get(kind)?;
+    Some((cloned_view(kind)?, state.revision))
+}
+
+fn view(kind: &str) -> Result<Webview, String> {
+    view_snapshot(kind).map(|(v, _)| v).ok_or_else(|| "浏览器还没有打开页面".into())
+}
+
+fn views_to_hide(except: Option<&str>) -> Vec<Webview> {
+    if let Ok(mut loads) = LOADS.lock() {
+        for (kind, s) in loads.iter_mut() {
+            if Some(kind.as_str()) != except { s.visible_rect = None; }
+        }
+    }
+    VIEWS.lock().map(|views| views.iter()
+        .filter(|(k, _)| Some(k.as_str()) != except)
+        .map(|(_, view)| view.clone()).collect()).unwrap_or_default()
+}
+
+fn current_revision(kind: &str, revision: u64) -> bool {
+    LOADS.lock().is_ok_and(|m| m.get(kind).is_some_and(|s| s.revision == revision && !s.cancelled))
+}
+
+fn cache_metadata(kind: &str, generation: u64, revision: u64, title: Option<(u64, &str)>, icon: Option<&str>) -> Option<String> {
+    let mut loads = LOADS.lock().ok()?;
+    let s = loads.get_mut(kind)?;
+    if s.generation != generation || s.cancelled || s.loading || s.revision != revision {
+        return None;
+    }
+    if let Some((token, text)) = title {
+        if token != s.title_query { return None; }
+        s.title = text.to_owned();
+    }
+    if let Some(url) = icon { s.icon = url.to_owned(); }
+    Some(s.last_url.clone())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,71 +362,108 @@ fn js_string_value(raw: String) -> String {
         .unwrap_or(raw)
 }
 
-fn begin_navigation(kind: &str) -> Result<u64, String> {
-    let mut loads = LOADS.lock().map_err(|_| "load mutex".to_string())?;
-    let state = loads.entry(kind.to_string()).or_default();
-    state.request = state.request.wrapping_add(1);
-    state.request_started = false;
-    state.request_finished = false;
-    Ok(state.request)
-}
-
-fn record_load(kind: &str, url: &str, event: PageLoadEvent) -> u64 {
-    let mut loads = match LOADS.lock() {
-        Ok(v) => v,
-        Err(_) => return 0,
+fn stop_request(app: &AppHandle, kind: &str, expected: Option<u64>, error: Option<&str>) -> Result<(), String> {
+    let (view, url, revision) = {
+        let mut loads = LOADS.lock().map_err(|_| "浏览器缓存不可用")?;
+        if expected.is_none() { invalidate_ops(kind); }
+        let Some(state) = loads.get_mut(kind) else { return Ok(()) };
+        if !state.cancel(expected) { return Ok(()); }
+        if expected.is_some() { invalidate_ops(kind); }
+        (cloned_view(kind), state.last_url.clone(), state.revision)
     };
-    let state = loads.entry(kind.to_string()).or_default();
-    state.revision = state.revision.wrapping_add(1);
-    state.last_url = url.to_string();
-    state.loading = event == PageLoadEvent::Started;
-    match event {
-        PageLoadEvent::Started => {
-            if state.request > 0 {
-                state.request_started = true;
-            }
-            state.request_finished = false;
+    let mut payload = serde_json::json!({
+        "page": kind, "url": url, "loading": false, "cancelled": error.is_none(),
+    });
+    if let Some(reason) = error { payload["error"] = reason.into(); }
+    let _ = app.emit("kb://page", payload);
+    if let Some(wv) = view {
+        #[cfg(windows)]
+        {
+            let id = kind.to_owned();
+            wv.with_webview(move |native| {
+                // Stop was queued on the UI thread. A later request must survive it.
+                if LOADS.lock().is_ok_and(|m| m.get(&id).is_some_and(|s| s.revision == revision && s.cancelled)) {
+                    unsafe {
+                        if let Ok(core) = native.controller().CoreWebView2() {
+                            let _ = core.Stop();
+                        }
+                    }
+                }
+            }).map_err(|e| e.to_string())?;
         }
-        PageLoadEvent::Finished => {
-            if state.request_started {
-                state.request_finished = true;
-            }
+        #[cfg(not(windows))]
+        {
+            let _ = revision;
+            wv.eval("window.stop()").map_err(|e| e.to_string())?;
         }
     }
-    state.revision
+    Ok(())
 }
 
-fn load_snapshot(kind: &str) -> Option<(bool, bool, bool, String)> {
+pub fn stop(app: &AppHandle, kind: &str) -> Result<(), String> {
+    stop_request(app, kind, None, None)
+}
+
+fn watch(app: &AppHandle, kind: &str, request: u64, timeout: Duration) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    {
+        let Ok(mut loads) = LOADS.lock() else { return };
+        let Some(state) = loads.get_mut(kind) else { return };
+        if state.request != request || !state.loading || state.timer.is_some() { return; }
+        state.timer = Some(tx);
+    }
+    let handle = app.clone();
+    let id = kind.to_string();
+    let timer = std::thread::Builder::new().name("kb-load-timeout".into()).spawn(move || {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = rx.recv_timeout(timeout) {
+            let message = format!("页面加载超时（{} 秒），请重试或检查网络", timeout.as_secs());
+            eprintln!("[browser] navigation timeout {} ms", timeout.as_millis());
+            let _ = stop_request(&handle, &id, Some(request), Some(&message));
+        }
+    });
+    if timer.is_err() {
+        let _ = stop_request(app, kind, Some(request), Some("无法创建页面加载计时器"));
+    }
+}
+
+fn record_load(kind: &str, generation: u64, navigation: u64, url: &str, event: PageLoadEvent) -> Option<(u64, u64)> {
+    let mut loads = LOADS.lock().ok()?;
+    let state = loads.get_mut(kind)?;
+    let revision = state.record(generation, navigation, url, event)?;
+    if !state.loading {
+        if let Some(elapsed) = state.started.take().map(|t| t.elapsed()).filter(|d| *d >= Duration::from_secs(2)) {
+            eprintln!("[browser] load completed in {} ms", elapsed.as_millis());
+        }
+    }
+    Some((revision, state.request))
+}
+
+fn load_snapshot(kind: &str) -> Option<(bool, bool, bool, bool)> {
     LOADS.lock().ok().and_then(|m| {
         m.get(kind).map(|s| {
             (
                 s.loading,
                 s.request_started,
                 s.request_finished,
-                s.last_url.clone(),
+                s.cancelled,
             )
         })
     })
 }
 
-fn timeout_message(kind: &str, timeout: Duration) -> String {
-    let where_ = load_snapshot(kind)
-        .map(|(_, _, _, url)| url)
-        .filter(|s| !s.is_empty())
-        .or_else(|| current_url(kind))
-        .unwrap_or_else(|| "（还没有地址）".into());
-    format!("等待页面加载超时（{} 秒）：{}", timeout.as_secs(), where_)
+fn timeout_message(_kind: &str, timeout: Duration) -> String {
+    format!("等待页面加载超时（{} 秒），请检查网络或重试", timeout.as_secs())
 }
 
 /// Wait until the current top-level document is not loading.
-pub fn wait_for_load(kind: &str, timeout: Duration) -> Result<(), String> {
+fn wait_until_loaded(kind: &str, timeout: Duration, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
     let started = Instant::now();
     loop {
-        let ready = load_snapshot(kind)
-            .map(|(loading, _, _, _)| !loading)
-            .unwrap_or(false);
-        if ready {
-            return Ok(());
+        check()?;
+        match load_snapshot(kind) {
+            Some((_, _, _, true)) => return Err("页面加载已取消".into()),
+            Some((false, _, _, false)) => return Ok(()),
+            _ => {}
         }
         if started.elapsed() >= timeout {
             return Err(timeout_message(kind, timeout));
@@ -238,7 +472,7 @@ pub fn wait_for_load(kind: &str, timeout: Duration) -> Result<(), String> {
     }
 }
 
-/// Wait for the navigation request that was issued after `begin_navigation`.
+/// Wait for the navigation request that was issued after `navigate_to`.
 /// A Finished event from the previously loading page is ignored until a new
 /// Started event has been observed for this request. The final quiet window
 /// absorbs common immediate client-side redirects.
@@ -254,13 +488,16 @@ fn wait_for_request(
         let current = LOADS.lock().ok().and_then(|m| {
             m.get(kind).map(|s| {
                 (
-                    s.request == request,
+                    s.request == request && !s.cancelled,
                     s.request_started,
                     s.request_finished,
                     s.loading,
                 )
             })
         });
+        if !matches!(current, Some((true, _, _, _))) {
+            return Err("页面已关闭或导航已取消".into());
+        }
         if let Some((matches, saw_start, saw_finish, loading)) = current {
             if matches && saw_start && saw_finish && !loading {
                 let since = quiet_since.get_or_insert_with(Instant::now);
@@ -278,159 +515,224 @@ fn wait_for_request(
     }
 }
 
-fn show_inner(
-    app: &AppHandle,
-    kind: &str,
-    url: &str,
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-) -> Result<(), String> {
+fn navigate_to(
+    op: &PageOp<'_>, app: &AppHandle, kind: &str, url: &str, timeout: Duration,
+    placement: (f64, f64, f64, f64),
+) -> Result<u64, String> {
     let parsed = normalize_url(url)?;
+    // Navigate returns before the native id is assigned. Don't issue another
+    // same-page request until the previous start has acquired its id or stopped.
+    while matches!(load_snapshot(kind), Some((true, false, _, _))) {
+        op.check()?;
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (generation, request, existing, retired, placement) = {
+        let mut loads = LOADS.lock().map_err(|_| "浏览器缓存不可用")?;
+        op.check()?;
+        let state = loads.entry(kind.to_owned()).or_default();
+        let request = state.start(parsed.as_str());
+        if state.installed {
+            (state.generation, request, cloned_view(kind), None, placement)
+        } else {
+            let retired = VIEWS.lock().map_err(|_| "浏览器句柄不可用")?.remove(kind);
+            let rect = state.visible_rect.unwrap_or(placement);
+            (state.generation, request, None, retired, rect)
+        }
+    };
+    watch(app, kind, request, timeout);
+    // Native handlers capture the generation at creation. Unregister the
+    // old handle under the cache lock, then close it outside all locks.
+    if let Some(old) = retired {
+        let _ = old.hide();
+        let _ = old.close();
+    }
+    op.check()?;
+    let result = (|| {
+        let wv = if let Some(wv) = existing {
+            wv
+        } else {
+            let (x, y, w, h) = placement;
+            let created = create_view(app, kind, generation, x, y, w, h)?;
+            let installed = {
+                let mut loads = LOADS.lock().map_err(|_| "浏览器缓存不可用")?;
+                if let Some(s) = loads.get_mut(kind).filter(|s| {
+                    s.generation == generation && s.request == request && !s.cancelled && op.check().is_ok()
+                }) {
+                    let mut views = VIEWS.lock().map_err(|_| "浏览器句柄不可用")?;
+                    views.insert(kind.to_owned(), created.clone());
+                    s.installed = true;
+                    s.visible_rect = (w > 1.0 && h > 1.0).then_some(placement);
+                    true
+                } else { false }
+            };
+            if !installed {
+                let _ = created.close();
+                return Err("页面已关闭或导航已取消".to_string());
+            }
+            created
+        };
+        op.check()?;
+        wv.navigate(parsed).map_err(|_| "跳转失败".to_string())?;
+        op.check()?;
+        Ok(request)
+    })();
+    if result.is_err() {
+        let _ = stop_request(app, kind, Some(request), Some("创建或导航失败，请重试"));
+    }
+    result
+}
+
+// Tauri's page-load event lacks a navigation id. Register the two native
+// handlers on a blank WebView before sending its first real request.
+#[cfg(windows)]
+fn bind_navigation(wv: &Webview, kind: &str, generation: u64) -> Result<(), String> {
+    use webview2_com::{NavigationStartingEventHandler, NavigationCompletedEventHandler, take_pwstr};
+    let id = kind.to_string();
+    let app = wv.app_handle().clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    wv.with_webview(move |native| unsafe {
+        let registered = native.controller().CoreWebView2().and_then(|core| {
+            let start_id = id.clone();
+            let start_app = app.clone();
+            let starting = NavigationStartingEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut navigation = 0;
+                args.NavigationId(&mut navigation)?;
+                let mut uri = Default::default();
+                args.Uri(&mut uri)?;
+                let url = take_pwstr(uri);
+                let Ok(parsed) = tauri::Url::parse(&url) else { return Ok(()) };
+                if navigation_allowed(&parsed) {
+                    page_event(&start_app, &start_id, generation, navigation, parsed.as_str(), PageLoadEvent::Started);
+                }
+                Ok(())
+            }));
+            let completed = NavigationCompletedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let mut navigation = 0;
+                args.NavigationId(&mut navigation)?;
+                let mut success = Default::default();
+                args.IsSuccess(&mut success)?;
+                let current = LOADS.lock().ok().and_then(|m| m.get(&id)
+                    .filter(|s| s.generation == generation && s.navigation == Some(navigation) && s.loading)
+                    .map(|s| (s.request, s.last_url.clone())));
+                if let Some((request, url)) = current {
+                    if success.as_bool() {
+                        page_event(&app, &id, generation, navigation, &url, PageLoadEvent::Finished);
+                    } else {
+                        let _ = stop_request(&app, &id, Some(request), Some("页面加载失败，请重试"));
+                    }
+                }
+                Ok(())
+            }));
+            let mut token = 0;
+            core.add_NavigationStarting(&starting, &mut token)?;
+            core.add_NavigationCompleted(&completed, &mut token)
+        });
+        let _ = tx.send(registered.is_ok());
+    }).map_err(|_| "无法初始化浏览器导航事件")?;
+    if rx.recv_timeout(Duration::from_secs(5)) != Ok(true) {
+        return Err("无法订阅浏览器导航事件".into());
+    }
+    Ok(())
+}
+
+// The native title notification has no navigation id. Ignore its payload:
+// re-query the current DOM and bind that result to both revisions.
+fn request_title(wv: &Webview, kind: &str, generation: u64, revision: u64) {
+    let token = {
+        let Ok(mut loads) = LOADS.lock() else { return };
+        let Some(s) = loads.get_mut(kind) else { return };
+        if s.generation != generation || s.revision != revision || s.loading || s.cancelled { return; }
+        s.title_query = sequence();
+        s.title_query
+    };
+    let id = kind.to_owned();
+    let app = wv.app_handle().clone();
+    let _ = wv.eval_with_callback("document.title || ''", move |raw| {
+        let title = js_string_value(raw);
+        if let Some(url) = cache_metadata(&id, generation, revision, Some((token, &title)), None) {
+            let _ = app.emit("kb://page", serde_json::json!({
+                "page": id, "url": url, "title": title, "loading": false,
+            }));
+        }
+    });
+}
+
+fn page_event(app: &AppHandle, kind: &str, generation: u64, navigation: u64, url: &str, event: PageLoadEvent) {
+    let Some((revision, request)) = record_load(kind, generation, navigation, url, event) else { return };
+    if event == PageLoadEvent::Started {
+        watch(app, kind, request, PAGE_TIMEOUT);
+    }
+    if !current_revision(kind, revision) { return; }
+    let _ = app.emit("kb://page", serde_json::json!({
+        "page": kind, "url": url, "loading": event == PageLoadEvent::Started,
+    }));
+    if event != PageLoadEvent::Finished { return; }
+    let Some((wv, current)) = view_snapshot(kind) else { return };
+    if current != revision { return; }
+    let _ = wv.eval(BROWSER_PROBE_JS);
+    request_title(&wv, kind, generation, revision);
+    let app = app.clone();
+    let id = kind.to_string();
+    let _ = wv.eval_with_callback(FAVICON_JS, move |raw| {
+        let icon = js_string_value(raw);
+        if !(icon.starts_with("data:image/") || icon.starts_with("http://") || icon.starts_with("https://")) {
+            return;
+        }
+        if cache_metadata(&id, generation, revision, None, Some(&icon)).is_some() {
+            let _ = app.emit("kb://favicon", serde_json::json!({ "page": id, "icon": icon }));
+        }
+    });
+}
+
+fn create_view(
+    app: &AppHandle, kind: &str, generation: u64,
+    x: f64, y: f64, w: f64, h: f64,
+) -> Result<Webview, String> {
     let pos = LogicalPosition::new(x, y);
     let size = LogicalSize::new(clamp_min(w), clamp_min(h));
-    let mut map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-    if let Some(wv) = map.get(kind) {
-        // Agent 用 0×0 只做跳转时不要把已隐藏的视图露出来；浏览器页随后
-        // 会按真实占位区调用一次 show 把它放好。
-        let placement_only = w <= 1.0 || h <= 1.0;
-        wv.set_position(pos).map_err(|e| e.to_string())?;
-        wv.set_size(size).map_err(|e| e.to_string())?;
-        // show 只负责显示与布局；显式导航走 navigate，避免布局刷新把用户在
-        // 站内跳转或登录后的页面拽回地址栏旧值。首次创建时 WebviewUrl 已加载 URL。
-        if !placement_only {
-            wv.show().map_err(|e| e.to_string())?;
-        } else {
-            wv.hide().map_err(|e| e.to_string())?;
-        }
-        return Ok(());
-    }
     let win = app.get_window("main").ok_or("找不到主窗口")?;
-    let app_handle = app.clone();
-    let kind_for_load = kind.to_string();
-    let app_title_change = app.clone();
-    let kind_title_change = kind.to_string();
-    let wv = win
-        .add_child(
-            WebviewBuilder::new(format!("kb-{kind}"), WebviewUrl::External(parsed))
-                // A page must not be able to turn the embedded browser into a
-                // local-file or custom-protocol viewer after the first load.
-                .on_navigation(|url| navigation_allowed(url))
-                .on_document_title_changed(move |webview, title| {
-                    let loading = LOADS
-                        .lock()
-                        .ok()
-                        .and_then(|m| m.get(&kind_title_change).map(|s| s.loading))
-                        .unwrap_or(false);
-                    if loading {
-                        return;
-                    }
-                    if let Ok(mut titles) = TITLES.lock() {
-                        titles.insert(kind_title_change.clone(), title.clone());
-                    }
-                    let url = webview.url().map(|u| u.to_string()).unwrap_or_default();
-                    if !url.is_empty() {
-                        let _ = app_title_change.emit(
-                            "kb://page",
-                            serde_json::json!({
-                                "page": kind_title_change,
-                                "url": url,
-                                "title": title,
-                                "loading": false,
-                            }),
-                        );
-                    }
-                })
-                .on_page_load(move |webview, payload| {
-                    let url = payload.url().to_string();
-                    let event = payload.event();
-                    let revision = record_load(&kind_for_load, &url, event);
-                    let _ = app_handle.emit(
-                        "kb://page",
-                        serde_json::json!({
-                            "page": kind_for_load,
-                            "url": url,
-                            "loading": event == PageLoadEvent::Started,
-                        }),
-                    );
-                    if event != PageLoadEvent::Finished {
-                        return;
-                    }
-                    // Instrument fetch/XHR and runtime errors early enough for agent
-                    // actions performed after the load to be observable.
-                    let _ = webview.eval(BROWSER_PROBE_JS);
-
-                    // The page-load hook only carries the URL. Query the real title
-                    // after the document is ready and publish it to the Agent pane.
-                    let app_title = app_handle.clone();
-                    let kind_title = kind_for_load.clone();
-                    let url_title = url.clone();
-                    let _ = webview.eval_with_callback("document.title || ''", move |raw| {
-                        let title = js_string_value(raw);
-                        let still_current = LOADS
-                            .lock()
-                            .ok()
-                            .and_then(|mut loads| {
-                                loads.get_mut(&kind_title).map(|s| {
-                                    if s.revision == revision {
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                })
-                            })
-                            .unwrap_or(false);
-                        if still_current {
-                            if let Ok(mut titles) = TITLES.lock() {
-                                titles.insert(kind_title.clone(), title.clone());
-                            }
-                            let _ = app_title.emit(
-                                "kb://page",
-                                serde_json::json!({
-                                    "page": kind_title,
-                                    "url": url_title,
-                                    "title": title,
-                                    "loading": false,
-                                }),
-                            );
-                        }
-                    });
-                    let app_icon = app_handle.clone();
-                    let kind_icon = kind_for_load.clone();
-                    let _ = webview.eval_with_callback(FAVICON_JS, move |raw| {
-                        let icon = js_string_value(raw);
-                        let icon = if icon.starts_with("data:image/")
-                            || icon.starts_with("http://")
-                            || icon.starts_with("https://")
-                        {
-                            icon
-                        } else {
-                            String::new()
-                        };
-                        if icon.is_empty() {
-                            return;
-                        }
-                        if let Ok(mut icons) = FAVICONS.lock() {
-                            icons.insert(kind_icon.clone(), icon.clone());
-                        }
-                        let _ = app_icon.emit(
-                            "kb://favicon",
-                            serde_json::json!({ "page": kind_icon, "icon": icon }),
-                        );
-                    });
-                }),
-            pos,
-            size,
-        )
-        .map_err(|e| format!("建内置浏览器失败：{e}"))?;
+    let kind_title = kind.to_string();
+    let builder = WebviewBuilder::new(
+        format!("kb-{kind}-{generation}"),
+        WebviewUrl::External("about:blank".parse().map_err(|_| "无效空白页")?),
+    )
+    .on_navigation(navigation_allowed)
+    .on_document_title_changed(move |wv, _title| {
+        let revision = LOADS.lock().ok().and_then(|m| m.get(&kind_title).map(|s| s.revision));
+        if let Some(revision) = revision {
+            request_title(&wv, &kind_title, generation, revision);
+        }
+    });
+    #[cfg(not(windows))]
+    let builder = {
+        let app = app.clone();
+        let kind = kind.to_string();
+        builder.on_page_load(move |_, payload| {
+            let navigation = match payload.event() {
+                PageLoadEvent::Started => sequence(),
+                PageLoadEvent::Finished => LOADS.lock().ok()
+                    .and_then(|m| m.get(&kind)?.navigation).unwrap_or_default(),
+            };
+            page_event(&app, &kind, generation, navigation, payload.url().as_str(), payload.event());
+        })
+    };
+    let wv = win.add_child(builder, pos, size).map_err(|e| format!("建内置浏览器失败：{e}"))?;
+    #[cfg(windows)]
+    if let Err(e) = bind_navigation(&wv, kind, generation) {
+        let _ = wv.close();
+        return Err(e);
+    }
     // 新建的原生子视图默认是可见的。Agent 用 0×0 建页时先藏起来，等浏览器页
     // 按真实占位区调用 show 再显示，避免窗口左上角闪过一块原生网页。
     if w <= 1.0 || h <= 1.0 {
-        wv.hide().map_err(|e| e.to_string())?;
+        if let Err(e) = wv.hide() {
+            let _ = wv.close();
+            return Err(e.to_string());
+        }
     }
-    map.insert(kind.to_string(), wv);
-    Ok(())
+    Ok(wv)
 }
 
 /// 贴上一块（第一次创建子 WebView；已经建过时只调整位置并显示）
@@ -443,54 +745,69 @@ pub fn show(
     w: f64,
     h: f64,
 ) -> Result<(), String> {
+    let op = PageOp::begin(kind)?;
     activate(kind);
-    let _gate = OPEN_GATE
-        .lock()
-        .map_err(|_| "浏览器创建锁不可用".to_string())?;
-    show_inner(app, kind, url, x, y, w, h)
+    op.check()?;
+    if let Ok(wv) = view(kind) {
+        let pos = LogicalPosition::new(x, y);
+        let size = LogicalSize::new(clamp_min(w), clamp_min(h));
+        // Agent 用 0×0 只做跳转时不要把已隐藏的视图露出来；浏览器页随后
+        // 会按真实占位区调用一次 show 把它放好。
+        let placement_only = w <= 1.0 || h <= 1.0;
+        wv.set_position(pos).map_err(|e| e.to_string())?;
+        op.check()?;
+        wv.set_size(size).map_err(|e| e.to_string())?;
+        op.check()?;
+        // show 只负责显示与布局；显式导航走 navigate，避免布局刷新把用户在
+        // 站内跳转或登录后的页面拽回地址栏旧值。首次创建后由 navigate_to 导航。
+        if !placement_only {
+            wv.show().map_err(|e| e.to_string())?;
+        } else {
+            wv.hide().map_err(|e| e.to_string())?;
+        }
+        if let Ok(mut loads) = LOADS.lock() {
+            op.check()?;
+            if let Some(s) = loads.get_mut(kind) {
+                s.visible_rect = (!placement_only).then_some((x, y, w, h));
+            }
+        }
+        return op.check();
+    }
+    op.finish(navigate_to(&op, app, kind, url, PAGE_TIMEOUT, (x, y, w, h))).map(|_| ())
 }
 
 /// 只挪位置 / 改大小（页面切换、拖分栏、改窗口大小时调）
 pub fn bounds(app: &AppHandle, kind: &str, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
     let _ = app;
-    let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-    if let Some(wv) = map.get(kind) {
+    if let Ok(wv) = view(kind) {
         wv.set_position(LogicalPosition::new(x, y))
             .map_err(|e| e.to_string())?;
         wv.set_size(LogicalSize::new(clamp_min(w), clamp_min(h)))
             .map_err(|e| e.to_string())?;
+        if let Ok(mut loads) = LOADS.lock() {
+            if let Some(s) = loads.get_mut(kind).filter(|s| s.visible_rect.is_some()) {
+                s.visible_rect = Some((x, y, w, h));
+            }
+        }
     }
     Ok(())
 }
 
 pub fn hide(kind: &str) {
-    if let Ok(map) = KB.lock() {
-        if let Some(wv) = map.get(kind) {
-            let _ = wv.hide();
-        }
+    if let Ok(mut loads) = LOADS.lock() {
+        if let Some(s) = loads.get_mut(kind) { s.visible_rect = None; }
     }
+    if let Ok(wv) = view(kind) { let _ = wv.hide(); }
 }
 
 pub fn hide_all() {
-    if let Ok(map) = KB.lock() {
-        for wv in map.values() {
-            let _ = wv.hide();
-        }
-    }
+    for wv in views_to_hide(None) { let _ = wv.hide(); }
 }
 
 /// 共享浏览器唯一入口：已有视图就导航，没有就创建一块隐藏视图。调用方不需要
 /// 先猜视图是否存在，避免 Agent 刚建页、前端事件还没到时重复创建或只挪位置。
-fn open_inner(app: &AppHandle, kind: &str, url: &str) -> Result<(), String> {
-    let exists = {
-        let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-        map.contains_key(kind)
-    };
-    let result = if exists {
-        navigate_inner(kind, url)
-    } else {
-        show_inner(app, kind, url, 0.0, 0.0, 0.0, 0.0)
-    };
+fn open_inner(op: &PageOp<'_>, app: &AppHandle, kind: &str, url: &str, timeout: Duration) -> Result<u64, String> {
+    let result = navigate_to(op, app, kind, url, timeout, (0.0, 0.0, 0.0, 0.0));
     if result.is_ok() {
         if let Ok(mut active) = ACTIVE_PAGE.lock() {
             *active = kind.to_string();
@@ -509,14 +826,8 @@ fn browser_page_url(url: String) -> Option<String> {
 }
 
 pub fn open(app: &AppHandle, kind: &str, url: &str) -> Result<(), String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    let _gate = OPEN_GATE
-        .lock()
-        .map_err(|_| "浏览器创建锁不可用".to_string())?;
-    open_inner(app, kind, url)
+    let op = PageOp::begin(kind)?;
+    op.finish(open_inner(&op, app, kind, url, PAGE_TIMEOUT)).map(|_| ())
 }
 
 /// Navigation used by Agent tools. Calls are serialized because the browser is
@@ -527,28 +838,18 @@ pub fn open_and_wait(
     url: &str,
     timeout: Duration,
 ) -> Result<String, String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    open_and_wait_locked(app, kind, url, timeout)
+    let op = PageOp::begin(kind)?;
+    op.finish(open_and_wait_inner(&op, app, kind, url, timeout))
 }
 
-fn open_and_wait_locked(
+fn open_and_wait_inner(
+    op: &PageOp<'_>,
     app: &AppHandle,
     kind: &str,
     url: &str,
     timeout: Duration,
 ) -> Result<String, String> {
-    let request = begin_navigation(kind)?;
-    {
-        // Only the create-or-navigate decision needs OPEN_GATE. Holding it while
-        // waiting for the network would also block harmless UI repositioning.
-        let _gate = OPEN_GATE
-            .lock()
-            .map_err(|_| "浏览器创建锁不可用".to_string())?;
-        open_inner(app, kind, url)?;
-    }
+    let request = open_inner(op, app, kind, url, timeout)?;
     wait_for_request(kind, request, Duration::from_millis(300), timeout)?;
     current_url(kind).ok_or_else(|| "页面加载后没有可用地址".to_string())
 }
@@ -562,83 +863,53 @@ pub fn open_and_read_json(
     url: &str,
     timeout: Duration,
 ) -> Result<String, String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    open_and_wait_locked(app, kind, url, timeout)?;
-    read_dom_json_inner(kind)
+    let op = PageOp::begin(kind)?;
+    open_and_wait_inner(&op, app, kind, url, timeout)?;
+    op.check()?;
+    op.finish(read_dom_json_inner(&op, kind))
 }
 
 /// 刷新（重载当前地址）
 pub fn reload(kind: &str) -> Result<(), String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-    let wv = map.get(kind).ok_or("这块还没打开过")?;
-    let url = wv.url().map_err(|e| e.to_string())?;
-    wv.navigate(url).map_err(|e| format!("刷新失败：{e}"))
+    let op = PageOp::begin(kind)?;
+    let url = current_url(kind).ok_or("这块还没打开过")?;
+    op.finish(navigate_inner(&op, kind, &url))
 }
 
 /// 这块现在停在哪个地址（页面可能自己跳转过，比如登录后）—— 给地址栏回显用
 pub fn current_url(kind: &str) -> Option<String> {
-    let map = KB.lock().ok()?;
-    let wv = map.get(kind)?;
-    // WebView2 reports its initial document as about:blank. That is a
-    // placeholder, not a navigable user page, and must not be sent back to the
-    // address bar (it would later fail the http/https validation).
-    wv.url().ok().map(|u| u.to_string()).and_then(browser_page_url)
+    let url = LOADS.lock().ok()?.get(kind)?.last_url.clone();
+    browser_page_url(url)
 }
 
 pub fn pages() -> Vec<PageInfo> {
     let active = active_page();
-    let titles = TITLES.lock().map(|m| m.clone()).unwrap_or_default();
-    let icons = FAVICONS.lock().map(|m| m.clone()).unwrap_or_default();
-    let loads = LOADS.lock().map(|m| m.clone()).unwrap_or_default();
-    let ids: Vec<String> = KB
-        .lock()
-        .map(|map| map.keys().cloned().collect())
-        .unwrap_or_default();
-    let mut out: Vec<PageInfo> = ids
-        .into_iter()
-        .map(|id| PageInfo {
-            url: current_url(&id).unwrap_or_default(),
-            title: titles.get(&id).cloned().unwrap_or_default(),
-            icon: icons.get(&id).cloned().unwrap_or_default(),
-            loading: loads.get(&id).map(|s| s.loading).unwrap_or(false),
-            active: id == active,
-            id,
-        })
-        .collect();
+    let mut out: Vec<PageInfo> = LOADS.lock().map(|m| m.iter()
+        .filter(|(_, s)| s.installed || s.loading)
+        .map(|(id, s)| PageInfo {
+            url: browser_page_url(s.last_url.clone()).unwrap_or_default(),
+            title: s.title.clone(),
+            icon: s.icon.clone(),
+            loading: s.loading,
+            active: id == &active,
+            id: id.clone(),
+        }).collect()).unwrap_or_default();
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out
 }
 
 pub fn close_page(kind: &str) -> Result<String, String> {
-    let removed = KB
-        .lock()
-        .map_err(|_| "kb mutex".to_string())?
-        .remove(kind);
+    let (removed, next) = {
+        let mut loads = LOADS.lock().map_err(|_| "浏览器缓存不可用")?;
+        invalidate_ops(kind);
+        loads.remove(kind);
+        let removed = VIEWS.lock().map_err(|_| "浏览器句柄不可用")?.remove(kind);
+        let next = loads.keys().next().cloned().unwrap_or_else(|| "browser".into());
+        (removed, next)
+    };
     if let Some(view) = removed {
         let _ = view.close();
     }
-    LOADS.lock().map_err(|_| "load mutex".to_string())?.remove(kind);
-    TITLES.lock().map_err(|_| "title mutex".to_string())?.remove(kind);
-    FAVICONS
-        .lock()
-        .map_err(|_| "favicon mutex".to_string())?
-        .remove(kind);
-    BROWSER_OPS
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?
-        .remove(kind);
-    let next = KB
-        .lock()
-        .ok()
-        .and_then(|map| map.keys().next().cloned())
-        .unwrap_or_else(|| "browser".into());
     if let Ok(mut active) = ACTIVE_PAGE.lock() {
         if active.as_str() == kind {
             *active = next.clone();
@@ -647,55 +918,41 @@ pub fn close_page(kind: &str) -> Result<String, String> {
     Ok(next)
 }
 
-fn navigate_inner(kind: &str, url: &str) -> Result<(), String> {
-    let parsed = normalize_url(url)?;
-    let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-    let wv = map.get(kind).ok_or("浏览器还没有打开页面")?;
-    wv.navigate(parsed).map_err(|e| format!("跳转失败：{e}"))
+fn navigate_inner(op: &PageOp<'_>, kind: &str, url: &str) -> Result<(), String> {
+    let wv = view(kind)?;
+    navigate_to(op, wv.app_handle(), kind, url, PAGE_TIMEOUT, (0.0, 0.0, 0.0, 0.0)).map(|_| ())
 }
 
 pub fn navigate(kind: &str, url: &str) -> Result<(), String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    navigate_inner(kind, url)
+    let op = PageOp::begin(kind)?;
+    op.finish(navigate_inner(&op, kind, url))
 }
 
 pub fn back(kind: &str) -> Result<(), String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-    let wv = map.get(kind).ok_or("浏览器还没有打开页面")?;
-    wv.eval("history.back()").map_err(|e| e.to_string())
+    let op = PageOp::begin(kind)?;
+    let wv = view(kind)?;
+    op.finish(wv.eval("history.back()").map_err(|e| e.to_string()))
 }
 
 pub fn source(app: &AppHandle, kind: &str) -> Result<(), String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-    let wv = map.get(kind).ok_or("浏览器还没有打开页面")?;
+    let op = PageOp::begin(kind)?;
+    let (wv, revision) = view_snapshot(kind).ok_or("浏览器还没有打开页面")?;
+    let id = kind.to_owned();
     let app = app.clone();
-    wv.eval_with_callback(
+    op.finish(wv.eval_with_callback(
         "(() => (document.documentElement.outerHTML || '').slice(0, 1500000))()",
         move |s| {
+            if !current_revision(&id, revision) { return; }
             let _ = app.emit("kb://source", js_string_value(s));
         },
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string()))
 }
 
 pub fn read_dom(app: &AppHandle, kind: &str) -> Result<(), String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-    let wv = map.get(kind).ok_or("浏览器还没有打开页面")?;
+    let op = PageOp::begin(kind)?;
+    let (wv, revision) = view_snapshot(kind).ok_or("浏览器还没有打开页面")?;
+    let id = kind.to_owned();
     let app = app.clone();
     let js = r#"
       (() => {
@@ -709,24 +966,36 @@ pub fn read_dom(app: &AppHandle, kind: &str) -> Result<(), String> {
         return JSON.stringify(page);
       })()
     "#;
-    wv.eval_with_callback(js, move |s| {
+    op.finish(wv.eval_with_callback(js, move |s| {
+        if !current_revision(&id, revision) { return; }
         let _ = app.emit("kb://dom", js_string_value(s));
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string()))
 }
 
 /// 同步读取当前 WebView2 的 DOM。Agent 工具在命令线程里调用；回调通过 channel
 /// 回来，避免为了读一次网页就复制一套浏览器/会话。
 pub fn read_dom_json(kind: &str) -> Result<String, String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    read_dom_json_inner(kind)
+    let op = PageOp::begin(kind)?;
+    op.finish(read_dom_json_inner(&op, kind))
 }
 
-fn read_dom_json_inner(kind: &str) -> Result<String, String> {
-    wait_for_load(kind, Duration::from_secs(8))?;
+fn receive_dom(op: &PageOp<'_>, rx: std::sync::mpsc::Receiver<String>) -> Result<String, String> {
+    let started = Instant::now();
+    loop {
+        op.check()?;
+        match rx.recv_timeout(Duration::from_millis(40)) {
+            Ok(raw) => return op.finish(Ok(js_string_value(raw))),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("页面已更改".into()),
+            Err(_) if started.elapsed() >= Duration::from_secs(8) => return Err("等待页面响应超时".into()),
+            Err(_) => {}
+        }
+    }
+}
+
+fn read_dom_json_inner(op: &PageOp<'_>, kind: &str) -> Result<String, String> {
+    wait_until_loaded(kind, Duration::from_secs(8), || op.check())?;
+    op.check()?;
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let js = r#"
       (() => {
@@ -742,39 +1011,30 @@ fn read_dom_json_inner(kind: &str) -> Result<String, String> {
       })()
     "#;
     {
-        let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-        let wv = map.get(kind).ok_or("共享浏览器还没有打开页面")?;
+        let (wv, revision) = view_snapshot(kind).ok_or("浏览器还没有打开页面")?;
+        let id = kind.to_owned();
         wv.eval_with_callback(js, move |s| {
-            let _ = tx.send(s);
+            if current_revision(&id, revision) { let _ = tx.send(s); }
         })
         .map_err(|e| e.to_string())?;
     }
-    let raw = rx
-        .recv_timeout(std::time::Duration::from_secs(8))
-        .map_err(|e| format!("读取当前页超时：{e}"))?;
-    // WebView2 会把 JS 返回的字符串再 JSON 编码一层；剥到对象 JSON。
-    Ok(js_string_value(raw))
+    receive_dom(op, rx)
 }
 
 fn eval_json(kind: &str, js: String) -> Result<String, String> {
-    let gate = page_gate(kind)?;
-    let _op = gate
-        .lock()
-        .map_err(|_| "浏览器操作锁不可用".to_string())?;
-    wait_for_load(kind, Duration::from_secs(8))?;
+    let op = PageOp::begin(kind)?;
+    wait_until_loaded(kind, Duration::from_secs(8), || op.check())?;
+    op.check()?;
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     {
-        let map = KB.lock().map_err(|_| "kb mutex".to_string())?;
-        let wv = map.get(kind).ok_or("共享浏览器还没有打开页面")?;
+        let (wv, revision) = view_snapshot(kind).ok_or("浏览器还没有打开页面")?;
+        let id = kind.to_owned();
         wv.eval_with_callback(js, move |s| {
-            let _ = tx.send(s);
+            if current_revision(&id, revision) { let _ = tx.send(s); }
         })
         .map_err(|e| e.to_string())?;
     }
-    let raw = rx
-        .recv_timeout(Duration::from_secs(8))
-        .map_err(|e| format!("执行页面动作超时：{e}"))?;
-    Ok(js_string_value(raw))
+    receive_dom(&op, rx)
 }
 
 /// 按 CSS 选择器或可见文字点击页面元素。只执行一条明确的 DOM click，
@@ -1133,30 +1393,226 @@ mod tests {
     }
 
     #[test]
-    fn browser_pages_get_unique_ids_and_operation_gates() {
+    fn page_tickets_serialize_without_holding_a_mutex_and_allow_preemption() {
         let a = new_page_id();
         let b = new_page_id();
+        let first = PageOp::begin(&a).unwrap();
+        let other = PageOp::begin(&b).unwrap();
+        assert!(BROWSER_OPS.lock().unwrap().contains_key(&a));
+        let waiting = a.clone();
+        let waiter = std::thread::spawn(move || PageOp::begin(&waiting).is_err());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while BROWSER_OPS.lock().unwrap()[&a].waiting.is_empty() {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        invalidate_ops(&a);
+        assert!(waiter.join().unwrap());
+        assert!(first.check().is_err());
+        let fresh = PageOp::begin(&a).unwrap();
+        drop(first);
+        fresh.check().unwrap();
+        other.check().unwrap();
+    }
+
+    #[test]
+    fn stopped_or_superseded_loads_cannot_overwrite_live_state() {
+        let mut s = LoadState::default();
+        let first = s.start("https://first.example/");
+        let old = s.generation;
+        assert!(s.record(old, 1, "https://first.example/", PageLoadEvent::Started).is_some());
+        assert!(s.cancel(Some(first)));
+        assert!(s.record(old, 1, "https://first.example/", PageLoadEvent::Finished).is_none());
+        let current = s.start("https://second.example/");
+        assert_ne!(first, current);
+        assert!(!s.cancel(Some(first)), "old deadline must not stop a new request");
+        assert!(s.record(old, 1, "https://first.example/", PageLoadEvent::Started).is_none());
+        let generation = s.generation;
+        s.record(generation, 2, "https://second.example/", PageLoadEvent::Started).unwrap();
+        assert!(s.record(generation, 2, "https://first.example/", PageLoadEvent::Finished).is_none());
+        assert!(s.loading);
+        assert_eq!(s.last_url, "https://second.example/");
+        assert!(s.cancel(None));
+        assert!(!s.cancel(None));
+    }
+
+    #[test]
+    fn cached_queries_and_stop_do_not_wait_for_busy_page_gate() {
+        let id = new_page_id();
+        let mut s = LoadState::default();
+        let request = s.start("https://fixture.example/");
+        let generation = s.generation;
+        let revision = s.revision;
+        LOADS.lock().unwrap().insert(id.clone(), s);
+        let busy = PageOp::begin(&id).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let page = id.clone();
+        let thread = std::thread::spawn(move || {
+            assert_eq!(current_url(&page).as_deref(), Some("https://fixture.example/"));
+            assert!(pages().iter().any(|info| info.id == page && info.loading));
+            assert!(LOADS.lock().unwrap().get_mut(&page).unwrap().cancel(Some(request)));
+            assert!(wait_for_request(&page, request, Duration::ZERO, Duration::from_secs(10)).is_err());
+            tx.send(()).unwrap();
+        });
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        drop(busy);
+        thread.join().unwrap();
+        result.unwrap();
+        assert!(!current_revision(&id, revision));
+        assert!(cache_metadata(&id, generation, revision, Some((0, "late")), None).is_none());
+        // Simulate close at the registry boundary, without a live WebView.
+        LOADS.lock().unwrap().remove(&id);
+        assert!(record_load(&id, generation, 1, "https://fixture.example/", PageLoadEvent::Finished).is_none());
+        assert!(current_url(&id).is_none());
+    }
+
+    #[test]
+    fn installed_page_rejects_late_navigation_and_title_even_for_same_url() {
+        use PageLoadEvent::{Started, Finished};
+        let id = new_page_id();
+        let mut s = LoadState::default();
+        let url = "https://fixture.example/";
+        let first = s.start(url);
+        s.installed = true;
+        let g = s.generation;
+        s.record(g, 10, url, Started).unwrap();
+        let old_rev = s.revision;
+        let current = s.start(url);
+        assert_eq!(g, s.generation);
+        assert_ne!(first, current);
+        assert!(s.record(g, 10, url, Started).is_none());
+        s.record(g, 11, url, Started).unwrap();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        s.timer = Some(tx);
+        assert!(s.record(g, 10, url, Finished).is_none());
+        assert!(s.record(g, 10, "https://old.example/", Started).is_none());
+        assert!(s.timer.is_some() && s.loading);
+        assert_eq!(s.request, current);
+        assert_eq!(s.last_url, url);
+        let rev = s.record(g, 11, url, Finished).unwrap();
+        assert!(s.timer.is_none());
+        s.title_query = 21;
+        LOADS.lock().unwrap().insert(id.clone(), s);
+        assert!(cache_metadata(&id, g, old_rev, Some((21, "old")), None).is_none());
+        assert!(cache_metadata(&id, g, rev, Some((20, "old")), None).is_none());
+        assert!(cache_metadata(&id, g, rev, Some((21, "new")), None).is_some());
+        assert_eq!(LOADS.lock().unwrap().remove(&id).unwrap().title, "new");
+    }
+
+    #[test]
+    fn history_and_link_navigation_recover_after_stop() {
+        use PageLoadEvent::{Started, Finished};
+        let mut s = LoadState::default();
+        let a = "https://fixture.example/";
+        let b = "https://history.example/";
+        let c = "https://link.example/";
+        let req = s.start(a);
+        s.installed = true;
+        let g = s.generation;
+        s.record(g, 10, a, Started).unwrap();
+        assert!(s.cancel(Some(req)));
+        assert!(s.record(g, 10, a, Started).is_none());
+        assert!(s.record(g, 10, a, Finished).is_none());
+        s.record(g, 11, b, Started).unwrap();
+        assert_ne!(req, s.request);
+        assert!(s.loading && !s.cancelled);
+        s.record(g, 11, b, Finished).unwrap();
+        assert_eq!(s.last_url, b);
+        s.record(g, 12, c, Started).unwrap();
+        assert!(s.record(g, 11, b, Finished).is_none());
+        s.record(g, 12, a, Started).unwrap(); // same-id server redirect
+        s.record(g, 12, a, Finished).unwrap();
+        assert_eq!(s.last_url, a);
+        assert!(s.request_finished && !s.loading);
+    }
+
+    #[test]
+    fn stop_before_start_retires_late_id_and_interrupts_dom_wait() {
+        use PageLoadEvent::{Started, Finished};
+        let mut s = LoadState::default();
+        let url = "https://fixture.example/";
+        let req = s.start(url);
+        s.installed = true;
+        let g = s.generation;
+        assert!(s.cancel(Some(req)));
+        assert!(s.record(g, 10, url, Started).is_none());
+        assert!(s.record(g, 10, url, Finished).is_none());
+        assert!(s.cancelled && !s.loading);
+        s.record(g, 11, url, Started).unwrap();
+        assert!(s.loading && !s.cancelled);
+
+        let id = new_page_id();
+        let op = PageOp::begin(&id).unwrap();
+        let (_tx, rx) = std::sync::mpsc::channel();
+        invalidate_ops(&id);
+        assert!(receive_dom(&op, rx).unwrap_err().contains("取消"));
+    }
+
+    fn restart_before_native_id(late: bool) {
+        use PageLoadEvent::{Started, Finished};
+        let mut s = LoadState::default();
+        let url = "https://fixture.example/";
+        let a = s.start(url);
+        s.installed = true;
+        let retired = s.generation;
+        assert!(s.cancel(Some(a)));
+        let b = s.start(url);
         assert_ne!(a, b);
-        let ga = page_gate(&a).unwrap();
-        let gb = page_gate(&b).unwrap();
-        assert!(!Arc::ptr_eq(&ga, &gb), "different pages must not share the global operation lock");
-        assert!(Arc::ptr_eq(&ga, &page_gate(&a).unwrap()));
+        assert!(!s.installed);
+        s.installed = true;
+        let live = s.generation;
+        assert_ne!(retired, live);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        s.timer = Some(tx);
+        if late {
+            assert!(s.record(retired, 10, url, Started).is_none());
+            assert!(s.record(retired, 10, url, Finished).is_none());
+            assert!(s.navigation.is_none() && !s.request_started);
+        }
+        assert!(s.loading && s.timer.is_some() && !s.cancelled);
+        assert_eq!(s.request, b);
+        s.record(live, 11, url, Started).unwrap();
+        if late {
+            // NavigationId is scoped to one view, so even id reuse is harmless.
+            assert!(s.record(retired, 11, url, Finished).is_none());
+            assert!(s.loading && s.timer.is_some());
+        }
+        assert_eq!(s.navigation, Some(11));
+        assert_eq!(s.request, b);
+        s.record(live, 11, url, Finished).unwrap();
+        assert!(s.request_finished && !s.loading && s.timer.is_none());
+        assert_eq!(s.request, b);
+    }
+
+    #[test]
+    fn stale_start_after_same_url_restart_cannot_bind_to_new_request() {
+        restart_before_native_id(true);
+    }
+
+    #[test]
+    fn same_url_restart_does_not_require_an_old_start_event() {
+        restart_before_native_id(false);
     }
 
     #[test]
     fn previous_page_finish_does_not_complete_new_navigation() {
         let kind = format!("race-{}", std::process::id());
-        let request = begin_navigation(&kind).unwrap();
+        let (generation, request) = {
+            let mut loads = LOADS.lock().unwrap();
+            let state = loads.entry(kind.clone()).or_default();
+            let request = state.start("https://new.example/");
+            (state.generation, request)
+        };
 
         // The old page may finish after the new request starts but before
         // WebView2 emits Started for the new URL.
-        record_load(&kind, "https://old.example/", PageLoadEvent::Finished);
+        let _ = record_load(&kind, generation, 1, "https://old.example/", PageLoadEvent::Finished);
         let snapshot = load_snapshot(&kind).unwrap();
         assert!(!snapshot.1, "new request must not have Started yet");
         assert!(!snapshot.2, "old Finished must not satisfy the new request");
 
-        record_load(&kind, "https://new.example/", PageLoadEvent::Started);
-        record_load(&kind, "https://new.example/", PageLoadEvent::Finished);
+        let _ = record_load(&kind, generation, 2, "https://new.example/", PageLoadEvent::Started);
+        let _ = record_load(&kind, generation, 2, "https://new.example/", PageLoadEvent::Finished);
         wait_for_request(
             &kind,
             request,
