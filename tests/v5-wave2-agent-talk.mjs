@@ -293,7 +293,11 @@ function makeMemoryStorage() {
   assert.doesNotMatch(html, /等待 Agent 打开页面/, "REQ-12: giant browser placeholder card must be removed");
   assert.match(talkJs, /<dialog id="talk-invite-dialog"/, "REQ-06: Talk invite must use modal dialog");
   assert.match(talkJs, /data-invite-kind="public"[\s\S]*?data-invite-kind="private"/, "REQ-06: distinguish public vs private invite");
-  assert.match(talkCss, /#talk-space\[data-in-room="1"\] #talk-shelf/, "REQ-06: room shelf must collapse when inside a room");
+  assert.match(talkCss, /#talk-space:not\(\.show-shelf\):is\([^)]*\[data-in-room="1"\][^)]*\) #talk-shelf\s*\{[^}]*display:\s*none/,
+    "In-room shelf must start collapsed");
+  assert.match(talkCss, /#talk-space\s*\{[^}]*display:\s*flex/, "Room layout must reserve space for the shelf");
+  assert.match(talkCss, /#talk-space\.show-shelf #talk-shelf\s*\{[^}]*flex-basis:/, "Expanded shelf must push the room pane");
+  assert.doesNotMatch(talkCss, /#talk-shelf\s*\{[^}]*position:\s*(?:absolute|fixed)/, "Shelf must stay in normal flow");
   assert.match(helpJs, /公共多人加入[\s\S]*?单人专属直连[\s\S]*?离线成员重新连接/, "REQ-06: help-agent-talk must document invite modes and reconnect");
 }
 

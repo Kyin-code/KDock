@@ -215,26 +215,28 @@ try {
     assert.equal(await page.locator("#talk-new").isVisible(), false, "#talk-new should remain hidden at 720x700 while #talk-lobby is visible");
     await page.setViewportSize({ width: 1440, height: 900 });
 
-    // #37/#38: Talk right side (#talk-side) flush top-aligned and equal height with #talk-shelf and .talk-bar
+    // Exercise both the default collapsed room and the in-flow picker.
     await page.fill("#talk-topic", "Top Align Check");
     await page.fill("#talk-name", "Host");
     await page.click("#talk-create-submit");
     await page.waitForSelector("#talk-side:visible");
-    const talkAlign = await page.evaluate(() => {
-      const shelf = document.getElementById("talk-shelf").getBoundingClientRect();
-      const bar = document.querySelector(".talk-bar").getBoundingClientRect();
-      const side = document.getElementById("talk-side").getBoundingClientRect();
-      return {
-        shelfTop: Math.round(shelf.top),
-        barTop: Math.round(bar.top),
-        sideTop: Math.round(side.top),
-        shelfBottom: Math.round(shelf.bottom),
-        sideBottom: Math.round(side.bottom),
-      };
+    const measureRoom = () => page.evaluate(() => {
+      const rect = selector => document.querySelector(selector).getBoundingClientRect().toJSON();
+      return { shelf:rect("#talk-shelf"), bar:rect(".talk-bar"), side:rect("#talk-side"), pane:rect("#talk-pane") };
     });
-    assert.ok(Math.abs(talkAlign.shelfTop - talkAlign.sideTop) <= 1, "Talk #talk-side top must align with #talk-shelf: " + JSON.stringify(talkAlign));
-    assert.ok(Math.abs(talkAlign.barTop - talkAlign.sideTop) <= 1, "Talk #talk-side top must align with .talk-bar: " + JSON.stringify(talkAlign));
-    assert.ok(Math.abs(talkAlign.shelfBottom - talkAlign.sideBottom) <= 1, "Talk #talk-side height must match #talk-shelf: " + JSON.stringify(talkAlign));
+    const closed = await measureRoom();
+    assert.equal(closed.shelf.width, 0);
+    assert.equal(closed.shelf.height, 0);
+    assert.ok(Math.abs(closed.bar.top - closed.side.top) <= 1, JSON.stringify(closed));
+    await page.click("#talk-rooms-back");
+    await page.waitForSelector("#talk-shelf:visible");
+    const opened = await measureRoom();
+    assert.ok(opened.side.height > 0 && opened.pane.width > 0, JSON.stringify(opened));
+    assert.ok(Math.abs(opened.shelf.top - opened.side.top) <= 1, JSON.stringify(opened));
+    assert.ok(Math.abs(opened.shelf.bottom - opened.side.bottom) <= 1, JSON.stringify(opened));
+    assert.ok(opened.pane.left > closed.pane.left && opened.shelf.right <= opened.pane.left + 1, JSON.stringify(opened));
+    await page.click("#talk-rooms-back");
+    await page.waitForSelector("#talk-shelf", {state:"hidden"});
 
     // Kyin #89/#92: Topbar menu font size & global typography hierarchy guard
     const typo = await page.evaluate(() => {

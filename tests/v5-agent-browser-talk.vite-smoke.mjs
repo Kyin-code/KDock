@@ -831,6 +831,7 @@ try {
   const hostTopExpanded = await page.locator("#kb-host").evaluate((el) => el.getBoundingClientRect().top);
   await page.click("#kb-bar-collapse");
   await page.waitForSelector("#kb-bar-expand:visible");
+  await page.locator("#kb-chrome").waitFor({ state: "hidden" });
   assert.equal(await page.locator("#kb-chrome").isVisible(), false, "#kb-chrome must collapse cleanly");
   const hostTopCollapsed = await page.locator("#kb-host").evaluate((el) => el.getBoundingClientRect().top);
   assert.ok(hostTopExpanded - hostTopCollapsed >= 26, `Collapsing browser bar must reclaim >=26px height, got ${hostTopExpanded - hostTopCollapsed}px`);
