@@ -1268,9 +1268,6 @@
             <button type="button" id="ag-input-reset" class="aginput-reset" hidden title="恢复默认输入区高度" data-en="Reset height">↺ 还原高度</button>
           </div>
           <div class="inpane">
-            <div class="trow agcomposer-meta">
-              <span id="ag-usage" class="lb" title="上一轮的 token 用量"></span>
-            </div>
             <div id="ag-goal-card" class="aggoalcard" hidden>
               <div class="aggoalhead">
                 <span class="aggoallabel">目标</span>
@@ -1288,6 +1285,9 @@
             <div id="ag-send-fail" class="agsendfail" hidden role="alert"></div>
             <div class="aginputwrap">
               <textarea id="ag-input" rows="1" placeholder="说明目标、现象或贴一段日志；Enter 发送，Shift+Enter 换行"></textarea>
+              <div class="trow agcomposer-meta">
+                <span id="ag-usage" class="lb" title="上一轮的 token 用量"></span>
+              </div>
               <div id="ag-cmd-hint" class="agcmdpop" role="listbox" hidden></div>
             </div>
             <div class="trow agcomposer">
@@ -3092,6 +3092,14 @@
               <b id="rt-side-name"></b>
               <span id="rt-side-path"></span>
             </div>
+            <details class="rt-sub" id="rt-hex-box" hidden>
+              <summary><span data-en="Intel HEX options">Intel HEX 参数</span></summary>
+              <div class="field"><label for="rt-hex-arch" data-en="Architecture">架构</label>
+                <select id="rt-hex-arch"><option value="" data-en="Auto (Cortex-M vectors)">自动探测 Cortex-M 向量表</option><option value="ARMCortexM">ARM Cortex-M</option><option value="ARMEL">ARM little-endian</option><option value="ARMCortexA">ARM Cortex-A</option><option value="MIPS32">MIPS32</option></select>
+              </div>
+              <div class="field"><label for="rt-hex-entry" data-en="Entry">入口</label><input id="rt-hex-entry" placeholder="0x08000101（可留空）" data-en-ph="0x08000101 (optional)" /></div>
+              <p class="hint" data-en="Segment addresses come from HEX. If detection fails, specify the architecture and entry or select a matching ELF/AXF.">HEX 自带分段地址。探测失败时请指定架构和入口，或选择配套的 ELF/AXF。</p>
+            </details>
             <details class="rt-sub" id="rt-bin-box" hidden>
               <summary data-help-topic="help-runtime-bin"><span class="help-label" data-en="BIN parameters">BIN 参数</span></summary>
               <div class="field"><label>基址</label><input id="rt-bin-base" placeholder="0x08000000" /></div>

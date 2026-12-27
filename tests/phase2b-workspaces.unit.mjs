@@ -579,6 +579,14 @@ let suites = 0;
   assert.equal(snapA.isBin, false);
   assert.equal(snapA.cacheKey, "C:\\ProjA\\build\\appA.elf");
 
+  const autoHex = buildRuntimeTargetSnapshot({file:"fw.HEX", blobBase:"0x01",vectorBase:"0x02"});
+  assert.equal(autoHex.kind, "hex");
+  assert.equal(autoHex.isBin, false);
+  assert.deepEqual([autoHex.blobBase,autoHex.blobArch,autoHex.blobEntry,autoHex.vectorBase],["","","",""]);
+  const manualHex = buildRuntimeTargetSnapshot({file:"fw.HEX",blobArch:"ARMEL",blobEntry:" 0x8001 "});
+  assert.deepEqual([manualHex.blobArch,manualHex.blobEntry],["ARMEL","0x8001"]);
+  assert.notEqual(manualHex.cacheKey,autoHex.cacheKey);
+
   const snapB = buildRuntimeTargetSnapshot({
     root: "C:\\ProjB",
     file: "C:\\ProjB\\out\\fwB.bin",

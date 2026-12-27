@@ -13,7 +13,7 @@ export async function testRuntimeLayout(browser, url) {
     const api = window.__TAURI_INTERNALS__, invoke = api.invoke;
     api.invoke = async (name, args) => {
       if (name === "runtime_analyzer_status") return { installed: true, version: "demo" };
-      if (name === "runtime_analyze") return data;
+      if (name === "runtime_analyze") { window.runtimeArgs=args; return data; }
       if (name === "plugin:dialog|open") return window.file || "C:/Demo/board.elf";
       return invoke(name, args);
     };
@@ -109,6 +109,23 @@ export async function testRuntimeLayout(browser, url) {
     await page.keyboard.press("F1");
     await page.waitForSelector("#help-modal:not([hidden])");
     await page.keyboard.press("Escape");
+
+    await page.evaluate(() => { window.file = "C:/Demo/board.HEX"; });
+    await page.click("#rt-file");
+    await page.waitForSelector("#rt-hex-arch");
+    await page.waitForFunction(()=>window.runtimeArgs?.filepath==="board.HEX");
+    const args = () => page.evaluate(()=>["blobBase","blobArch","blobEntry"].map(k=>window.runtimeArgs[k]));
+    assert.deepEqual(await args(),["","",""]);
+    assert.ok(await page.isHidden("#rt-bin-box"));
+    await page.selectOption("#rt-hex-arch","ARMEL");
+    await page.fill("#rt-hex-entry","0x8001");
+    await page.click("#rt-run");
+    await page.waitForFunction(()=>window.runtimeArgs?.blobEntry==="0x8001");
+    assert.deepEqual(await args(),["","ARMEL","0x8001"]);
+    await page.evaluate(() => { window.file = "C:/Demo/other.hex"; });
+    await page.click("#rt-file");
+    await page.waitForFunction(()=>window.runtimeArgs?.filepath==="other.hex");
+    assert.deepEqual(await args(),["","",""]);
 
     // Selecting a .bin file auto-switches to Advanced tab & reveals #rt-bin-base
     await page.evaluate(() => { window.file = "C:/Demo/board.bin"; });
