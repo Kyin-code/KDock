@@ -346,6 +346,56 @@ fn terminate(process: Option<RuntimeProc>) {
     }
 }
 
+fn check_agent(agent: bool) -> Result<(), String> {
+    if agent && crate::agent::stop_requested() { return Err("分析已取消".into()); }
+    Ok(())
+}
+
+fn reusable_port(
+    port: Option<u16>, probe: impl FnOnce(u16) -> bool, cancelled: impl Fn() -> bool,
+) -> Result<Option<u16>, String> {
+    // A probe may return either outcome just as the Agent cancels. Neither
+    // outcome authorizes tearing down a shared analyzer after cancellation.
+    let ready = port.filter(|&p| probe(p));
+    if cancelled() { return Err("分析启动已取消".into()); }
+    Ok(ready)
+}
+
+fn check_http_status(head: &str) -> Result<(), String> {
+    let mut fields = head.lines().next().unwrap_or("").split_whitespace();
+    if !matches!(fields.next(), Some("HTTP/1.0" | "HTTP/1.1")) {
+        return Err("分析器响应格式错误".into());
+    }
+    match fields.next().and_then(|s| s.parse::<u16>().ok()) {
+        Some(200) => Ok(()),
+        Some(code @ 100..=599) => Err(format!("分析器返回 HTTP {code}，请检查本机分析器日志")),
+        _ => Err("分析器响应状态无效".into()),
+    }
+}
+
+fn read_analysis(
+    mut reader: impl Read,
+    check: &impl Fn() -> Result<(), String>,
+) -> Result<Vec<u8>, String> {
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 16384];
+    let mut idle = Instant::now();
+    loop {
+        check()?;
+        match reader.read(&mut buf) {
+            Ok(0) => { check()?; return Ok(raw); }
+            Ok(n) => {
+                idle = Instant::now();
+                raw.extend_from_slice(&buf[..n]);
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                if idle.elapsed() >= Duration::from_secs(180) { return Err("读取分析结果超时".into()); }
+            }
+            Err(_) => return Err("读取分析结果失败".into()),
+        }
+    }
+}
+
 fn ensure(
     app: &tauri::AppHandle,
     generation: u64,
@@ -375,10 +425,12 @@ fn ensure(
             p.root == root_s && p.blob_spec == blob_spec && p.vector_base == vector_base
         }).map(|p| p.port)
     };
-    if let Some(port) = existing.filter(|&port| probe(port, &cancelled)) {
+    if let Some(port) = reusable_port(existing, |p| probe(p, &cancelled), &cancelled)? {
+        check_agent(agent)?;
         runtime()?.check(generation)?;
         return Ok(port);
     }
+    check_agent(agent)?;
     let previous = runtime()?.detach(generation)?;
     terminate(previous);
     let (py, pkg) = find_python(app).ok_or_else(|| {
@@ -427,6 +479,11 @@ fn ensure(
         (launched - prepared).as_millis(), (started.elapsed() - launched).as_millis());
     match ready {
         Ok(mut state) => {
+            if let Err(e) = check_agent(agent) {
+                drop(state);
+                terminate(Some(process));
+                return Err(e);
+            }
             state.warmed = true;
             state.process = Some(process);
             eprintln!("[runtime] {timing}");
@@ -442,19 +499,22 @@ fn ensure(
     Ok(port)
 }
 
-fn get_json(port: u16, path: &str, log_path: &Path) -> Result<Value, String> {
+fn get_json(port: u16, path: &str, check: &impl Fn() -> Result<(), String>) -> Result<Value, String> {
+    check()?;
     let addr = format!("127.0.0.1:{port}");
     let mut s = TcpStream::connect_timeout(
         &addr.parse().map_err(|_| "分析器端口无效".to_string())?,
         Duration::from_secs(3),
     ).map_err(|e| format!("连接分析器失败：{e}"))?;
-    let _ = s.set_read_timeout(Some(Duration::from_secs(180)));
+    s.set_write_timeout(Some(Duration::from_secs(3))).map_err(|_| "无法设置分析请求超时")?;
+    check()?;
+    s.set_read_timeout(Some(Duration::from_millis(220))).map_err(|_| "无法设置分析读取超时")?;
     let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAccept: application/json\r\n\r\n");
     s.write_all(req.as_bytes()).map_err(|e| format!("请求分析器失败：{e}"))?;
-    let mut raw = Vec::new();
-    s.read_to_end(&mut raw).map_err(|e| format!("读取分析结果失败：{e}"))?;
+    let raw = read_analysis(s, check)?;
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n").ok_or("分析器响应格式错误")?;
     let head = String::from_utf8_lossy(&raw[..split]);
+    check_http_status(&head)?;
     let mut body = raw[split + 4..].to_vec();
     if head.to_ascii_lowercase().contains("transfer-encoding: chunked") {
         let mut out = Vec::new();
@@ -465,34 +525,13 @@ fn get_json(port: u16, path: &str, log_path: &Path) -> Result<Value, String> {
             let n = usize::from_str_radix(line.trim(), 16).unwrap_or(0);
             if n == 0 { break; }
             i += end + 2;
-            if i + n > body.len() { break; }
+            if n > body.len() - i { break; }
             out.extend_from_slice(&body[i..i + n]);
             i += n + 2;
         }
         body = out;
     }
-    if !head.starts_with("HTTP/1.1 200") && !head.starts_with("HTTP/1.0 200") {
-        let detail = serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|v| {
-                v.get("detail")
-                    .or_else(|| v.get("error"))
-                    .or_else(|| v.get("message"))
-                    .map(|m| {
-                        m.as_str()
-                            .map(str::to_string)
-                            .unwrap_or_else(|| m.to_string())
-                    })
-            })
-            .unwrap_or_else(|| String::from_utf8_lossy(&body).chars().take(800).collect());
-        return Err(format!(
-            "分析器返回 {}：{}（日志：{}）",
-            head.lines().next().unwrap_or("HTTP error"),
-            detail,
-            log_path.display()
-        ));
-    }
-    serde_json::from_slice(&body).map_err(|e| format!("分析结果不是有效 JSON：{e}"))
+    serde_json::from_slice(&body).map_err(|_| "分析结果不是有效 JSON".into())
 }
 
 fn filepath_url(filepath: &str) -> String {
@@ -547,22 +586,28 @@ fn analyze_sync(
     // that process and retry once with a fresh analyzer instead of making
     // every later click fail against the same broken instance.
     let mut port = ensure(app, generation, root, &blob_spec, vector, session.is_some())?;
-    let log_path = analyzer_log_path(app);
-    let mut data = match get_json(port, &path, &log_path) {
+    let check = || {
+        check_agent(session.is_some())?;
+        runtime()?.check(generation)
+    };
+    check()?;
+    let mut data = match get_json(port, &path, &check) {
         Ok(v) => v,
         Err(first) => {
+            check()?;
             let failed = runtime()?.detach(generation)?;
             terminate(failed);
             let retry_port = ensure(app, generation, root, &blob_spec, vector, session.is_some())?;
-            let value = get_json(retry_port, &path, &log_path).map_err(|second| {
+            check()?;
+            let value = get_json(retry_port, &path, &check).map_err(|second| {
                 format!("{first}\n已重启分析器重试一次，仍失败：{second}")
             });
-            runtime()?.check(generation)?;
+            check()?;
             port = retry_port;
             value?
         }
     };
-    runtime()?.check(generation)?;
+    check()?;
     if let Some(obj) = data.as_object_mut() {
         obj.insert("analyzerPort".into(), json!(port));
         obj.insert("root".into(), json!(root));
@@ -576,6 +621,7 @@ fn analyze_sync(
             scope: scope.to_string(),
             data: data.clone(),
         });
+        check()?;
         let old = runtime()?.publish(generation, owner, &snapshot)?;
         drop(old);
     }
@@ -876,6 +922,34 @@ mod tests {
             assert_eq!(args[3], "server");
         }
         assert_eq!(filepath_url("目录/板 A.axf"), "%E7%9B%AE%E5%BD%95%2F%E6%9D%BF%20A.axf");
+    }
+
+    #[test]
+    fn hot_reuse_rechecks_cancellation_before_detach_or_request() {
+        for healthy in [false, true] {
+            let stopped = std::cell::Cell::new(false);
+            let port = reusable_port(Some(4321), |_| {
+                stopped.set(true);
+                healthy
+            }, || stopped.get());
+            assert!(port.unwrap_err().contains("取消"));
+            assert_eq!(reusable_port(Some(4321), |_| healthy, || false).unwrap(), healthy.then_some(4321));
+        }
+        let polls = std::cell::Cell::new(0);
+        let result = read_analysis(&b"result"[..], &|| {
+            polls.set(polls.get() + 1);
+            if polls.get() > 1 { Err("分析已取消".into()) } else { Ok(()) }
+        });
+        assert!(result.unwrap_err().contains("取消"));
+    }
+
+    #[test]
+    fn analyzer_status_never_includes_raw_http_or_paths() {
+        assert!(check_http_status("HTTP/1.1 200 OK").is_ok());
+        for header in [r"HTTP/1.1 500 C:\private\token", "HTTP/1.0 2000 token", "token"] {
+            let err = check_http_status(header).unwrap_err();
+            assert!(!err.contains("private") && !err.contains("token"));
+        }
     }
 
     #[test]

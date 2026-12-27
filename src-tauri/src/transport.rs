@@ -1005,6 +1005,28 @@ fn plink_ensure_hostkey(
     Ok(None)
 }
 
+// ssh/plink mix local diagnostics (including credential paths) and remote stderr.
+// Keep the requested stdout, but never relay arbitrary diagnostic text or command lines.
+fn ssh_command_output(mut stdout: String, stderr: &str) -> String {
+    if stderr.trim().is_empty() { return stdout; }
+    let lower = stderr.to_ascii_lowercase();
+    let summary = if lower.contains("permission denied") || lower.contains("access denied") {
+        "访问被拒绝，请检查认证或远端权限"
+    } else if lower.contains("host key") || lower.contains("hostkey") {
+        "请检查主机密钥"
+    } else if lower.contains("timed out") {
+        "连接或操作超时"
+    } else if lower.contains("connection refused") {
+        "连接被拒绝"
+    } else {
+        "存在诊断信息，原文已隐藏"
+    };
+    if !stdout.is_empty() && !stdout.ends_with('\n') { stdout.push('\n'); }
+    stdout.push_str("[stderr] ");
+    stdout.push_str(summary);
+    stdout
+}
+
 /// 一次性在远程跑一条命令（不进交互 shell）—— 给 agent 的 `ssh_run` 用。
 /// 有密码走 plink（`-pw`），没密码走 ssh.exe（BatchMode + accept-new + 可选 -i 私钥）。
 pub fn ssh_run_once(
@@ -1034,7 +1056,7 @@ pub fn ssh_run_once(
     };
     let mut fp = match plink_exe.as_ref() {
         Some(exe) => {
-            plink_ensure_hostkey(exe, host, port, user, password, "", key_opt, should_stop)?
+            plink_ensure_hostkey(exe, host, port, user, password, "", key_opt, should_stop).map_err(|_| "读取或保存 SSH 主机密钥失败")?
         }
         None => None,
     };
@@ -1074,7 +1096,7 @@ pub fn ssh_run_once(
             c.creation_flags(0x0800_0000);
         }
         let mut child = crate::process_guard::spawn(&mut c)
-            .map_err(|e| format!("起 ssh 进程失败: {e}"))?;
+            .map_err(|_| "启动 SSH 进程失败")?;
         let out_reader = child.stdout.take().map(|mut s| {
             std::thread::spawn(move || {
                 let mut buf = Vec::new();
@@ -1091,7 +1113,7 @@ pub fn ssh_run_once(
         });
         let t0 = std::time::Instant::now();
         let (code, stdout_s, err_s) = loop {
-            match child.try_wait().map_err(|e| e.to_string())? {
+            match child.try_wait().map_err(|_| "查询 SSH 命令状态失败")? {
                 Some(st) => {
                     let stdout = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
                     let stderr = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
@@ -1108,7 +1130,7 @@ pub fn ssh_run_once(
                     }
                     if t0.elapsed().as_millis() as u64 > timeout_ms {
                         crate::process_guard::terminate_tree(&mut child);
-                        return Err(format!("远端命令超时（{timeout_ms} ms）：{cmd}"));
+                        return Err(format!("远端命令超时（{timeout_ms} ms）"));
                     }
                     std::thread::sleep(Duration::from_millis(80));
                 }
@@ -1123,20 +1145,12 @@ pub fn ssh_run_once(
             && is_plink_hostkey_not_cached(&err_s)
         {
             if let Some(new_fp) = parse_plink_fingerprint(&err_s) {
-                hostkey_put(host, port, &new_fp)?;
+                hostkey_put(host, port, &new_fp).map_err(|_| "保存 SSH 主机密钥失败")?;
                 fp = Some(new_fp);
                 continue;
             }
         }
-        let mut s = stdout_s;
-        if !err_s.trim().is_empty() {
-            if !s.is_empty() && !s.ends_with('\n') {
-                s.push('\n');
-            }
-            s.push_str("[stderr] ");
-            s.push_str(err_s.trim());
-        }
-        return Ok((code, s));
+        return Ok((code, ssh_command_output(stdout_s, &err_s)));
     }
     unreachable!()
 }
@@ -2303,6 +2317,18 @@ mod tests {
             assert_eq!(auth_mode, mode);
             assert_eq!(key_path, if mode.is_empty() { "" } else { "file" });
         }
+    }
+
+    #[test]
+    fn ssh_once_preserves_stdout_but_redacts_diagnostics() {
+        for sample in ["Permission denied", "host key", "timed out", "connection refused", "other"] {
+            let output = ssh_command_output("result".into(), &format!(r"{sample} C:\secret\key -pw token"));
+            assert!(output.starts_with("result\n[stderr] "));
+            for private in ["secret", "token", "-pw"] {
+                assert!(!output.contains(private));
+            }
+        }
+        assert_eq!(ssh_command_output("output".into(), " "), "output");
     }
 
     #[test]

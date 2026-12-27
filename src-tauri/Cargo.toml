@@ -57,6 +57,7 @@ rusqlite = { version = "0.32.1", features = ["bundled"] }
 
 # 只有 Windows 才有的：开机自启、屏幕捕获（DXGI）
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39.1"
 tauri-plugin-autostart = "2"
 winreg = "0.56"
 # USB 诊断页：SetupAPI（枚举设备）+ Hub IOCTL（端口 / 设备描述符）。不装驱动。
