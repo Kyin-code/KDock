@@ -121,7 +121,7 @@ pub fn active_page() -> String {
 }
 
 pub fn activate(kind: &str) {
-    for wv in views(Some(kind)) {
+    for wv in views_to_hide(Some(kind)) {
         let _ = wv.hide();
     }
     if let Ok(mut active) = ACTIVE_PAGE.lock() {
@@ -135,6 +135,7 @@ pub fn activate(kind: &str) {
 struct LoadState {
     generation: u64,
     installed: bool,
+    visible_rect: Option<(f64, f64, f64, f64)>,
     revision: u64,
     loading: bool,
     last_url: String,
@@ -159,10 +160,20 @@ fn sequence() -> u64 {
 
 impl LoadState {
     fn start(&mut self, url: &str) -> u64 {
+        // Without an assigned NavigationId there is no reliable way to tell
+        // a late old start from the new request, even at an identical URL.
+        // Only this case retires an installed view on explicit navigation.
+        if self.cancelled && self.navigation.is_none() {
+            self.installed = false;
+        }
         if self.generation == 0 || !self.installed {
             self.generation = sequence();
             self.high_water = 0;
         }
+        self.begin_request(url)
+    }
+
+    fn begin_request(&mut self, url: &str) -> u64 {
         self.timer.take();
         self.request = sequence();
         self.navigation = None;
@@ -213,7 +224,7 @@ impl LoadState {
                     } else {
                         // History/back and in-document links get their own request,
                         // including the first new navigation after Stop.
-                        self.start(url);
+                        self.begin_request(url);
                     }
                     self.navigation = Some(navigation);
                 }
@@ -248,7 +259,12 @@ fn view(kind: &str) -> Result<Webview, String> {
     view_snapshot(kind).map(|(v, _)| v).ok_or_else(|| "浏览器还没有打开页面".into())
 }
 
-fn views(except: Option<&str>) -> Vec<Webview> {
+fn views_to_hide(except: Option<&str>) -> Vec<Webview> {
+    if let Ok(mut loads) = LOADS.lock() {
+        for (kind, s) in loads.iter_mut() {
+            if Some(kind.as_str()) != except { s.visible_rect = None; }
+        }
+    }
     VIEWS.lock().map(|views| views.iter()
         .filter(|(k, _)| Some(k.as_str()) != except)
         .map(|(_, view)| view.clone()).collect()).unwrap_or_default()
@@ -510,14 +526,27 @@ fn navigate_to(
         op.check()?;
         std::thread::sleep(Duration::from_millis(10));
     }
-    let (generation, request, existing) = {
+    let (generation, request, existing, retired, placement) = {
         let mut loads = LOADS.lock().map_err(|_| "浏览器缓存不可用")?;
         op.check()?;
         let state = loads.entry(kind.to_owned()).or_default();
         let request = state.start(parsed.as_str());
-        (state.generation, request, cloned_view(kind))
+        if state.installed {
+            (state.generation, request, cloned_view(kind), None, placement)
+        } else {
+            let retired = VIEWS.lock().map_err(|_| "浏览器句柄不可用")?.remove(kind);
+            let rect = state.visible_rect.unwrap_or(placement);
+            (state.generation, request, None, retired, rect)
+        }
     };
     watch(app, kind, request, timeout);
+    // Native handlers capture the generation at creation. Unregister the
+    // old handle under the cache lock, then close it outside all locks.
+    if let Some(old) = retired {
+        let _ = old.hide();
+        let _ = old.close();
+    }
+    op.check()?;
     let result = (|| {
         let wv = if let Some(wv) = existing {
             wv
@@ -532,6 +561,7 @@ fn navigate_to(
                     let mut views = VIEWS.lock().map_err(|_| "浏览器句柄不可用")?;
                     views.insert(kind.to_owned(), created.clone());
                     s.installed = true;
+                    s.visible_rect = (w > 1.0 && h > 1.0).then_some(placement);
                     true
                 } else { false }
             };
@@ -735,6 +765,12 @@ pub fn show(
         } else {
             wv.hide().map_err(|e| e.to_string())?;
         }
+        if let Ok(mut loads) = LOADS.lock() {
+            op.check()?;
+            if let Some(s) = loads.get_mut(kind) {
+                s.visible_rect = (!placement_only).then_some((x, y, w, h));
+            }
+        }
         return op.check();
     }
     op.finish(navigate_to(&op, app, kind, url, PAGE_TIMEOUT, (x, y, w, h))).map(|_| ())
@@ -748,16 +784,24 @@ pub fn bounds(app: &AppHandle, kind: &str, x: f64, y: f64, w: f64, h: f64) -> Re
             .map_err(|e| e.to_string())?;
         wv.set_size(LogicalSize::new(clamp_min(w), clamp_min(h)))
             .map_err(|e| e.to_string())?;
+        if let Ok(mut loads) = LOADS.lock() {
+            if let Some(s) = loads.get_mut(kind).filter(|s| s.visible_rect.is_some()) {
+                s.visible_rect = Some((x, y, w, h));
+            }
+        }
     }
     Ok(())
 }
 
 pub fn hide(kind: &str) {
+    if let Ok(mut loads) = LOADS.lock() {
+        if let Some(s) = loads.get_mut(kind) { s.visible_rect = None; }
+    }
     if let Ok(wv) = view(kind) { let _ = wv.hide(); }
 }
 
 pub fn hide_all() {
-    for wv in views(None) { let _ = wv.hide(); }
+    for wv in views_to_hide(None) { let _ = wv.hide(); }
 }
 
 /// 共享浏览器唯一入口：已有视图就导航，没有就创建一块隐藏视图。调用方不需要
@@ -1502,6 +1546,52 @@ mod tests {
         let (_tx, rx) = std::sync::mpsc::channel();
         invalidate_ops(&id);
         assert!(receive_dom(&op, rx).unwrap_err().contains("取消"));
+    }
+
+    fn restart_before_native_id(late: bool) {
+        use PageLoadEvent::{Started, Finished};
+        let mut s = LoadState::default();
+        let url = "https://fixture.example/";
+        let a = s.start(url);
+        s.installed = true;
+        let retired = s.generation;
+        assert!(s.cancel(Some(a)));
+        let b = s.start(url);
+        assert_ne!(a, b);
+        assert!(!s.installed);
+        s.installed = true;
+        let live = s.generation;
+        assert_ne!(retired, live);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        s.timer = Some(tx);
+        if late {
+            assert!(s.record(retired, 10, url, Started).is_none());
+            assert!(s.record(retired, 10, url, Finished).is_none());
+            assert!(s.navigation.is_none() && !s.request_started);
+        }
+        assert!(s.loading && s.timer.is_some() && !s.cancelled);
+        assert_eq!(s.request, b);
+        s.record(live, 11, url, Started).unwrap();
+        if late {
+            // NavigationId is scoped to one view, so even id reuse is harmless.
+            assert!(s.record(retired, 11, url, Finished).is_none());
+            assert!(s.loading && s.timer.is_some());
+        }
+        assert_eq!(s.navigation, Some(11));
+        assert_eq!(s.request, b);
+        s.record(live, 11, url, Finished).unwrap();
+        assert!(s.request_finished && !s.loading && s.timer.is_none());
+        assert_eq!(s.request, b);
+    }
+
+    #[test]
+    fn stale_start_after_same_url_restart_cannot_bind_to_new_request() {
+        restart_before_native_id(true);
+    }
+
+    #[test]
+    fn same_url_restart_does_not_require_an_old_start_event() {
+        restart_before_native_id(false);
     }
 
     #[test]
