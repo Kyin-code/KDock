@@ -57,6 +57,46 @@ jobs:
       - name: Test lazy page modules
         run: npm run test:lazy
 
+      - name: Check frontend static security
+        run: node tests/v5-static-security.mjs
+
+      - name: Run Node unit tests
+        run: node --test tests/*.unit.mjs
+
+      - name: Check Agent and Talk contracts
+        run: node tests/v5-wave2-agent-talk.mjs
+
+      - name: Test frontend tool interactions
+        run: node tests/frontend-tools.vite-smoke.mjs
+
+      - name: Test runtime graph
+        run: npm run test:vite
+
+      - name: Test chart import and export
+        run: npm run test:vite:chart
+
+      - name: Test logic analyzer
+        run: npm run test:vite:logic
+
+      - name: Test Talk rooms
+        run: npm run test:vite:talk
+
+      - name: Test scene themes
+        run: npm run test:vite:scenes
+
+      - name: Test Agent, browser and Talk interactions
+        run: node tests/v5-agent-browser-talk.vite-smoke.mjs
+
+      - name: Test themes and layout
+        run: node tests/v4-theme-and-layout.vite-smoke.mjs
+
+      - name: Test batch text and calculators
+        run: node tests/v5-tools-calc.vite-smoke.mjs
+
+      - name: Test Intel HEX input
+        working-directory: tools/bingraph/src
+        run: python -B -m unittest -v bingraph_native.test_intel_hex
+
       - name: Test responsive UI matrix
         run: npm run test:vite:pages
 
