@@ -15,9 +15,9 @@ export function verticalGrip(grip, parent, bounds, render, key, extra = []) {
     const measured = render(height, !!preferred);
     if (measured != null) height = clamp(measured, min, max);
     for (const handle of handles) {
-      handle.setAttribute("aria-valuemin",min);
-      handle.setAttribute("aria-valuemax",max);
-      handle.setAttribute("aria-valuenow",height);
+      for (const [key, value] of [["aria-valuemin", min], ["aria-valuemax", max], ["aria-valuenow", height]]) {
+        if (handle.getAttribute(key) !== String(value)) handle.setAttribute(key, value);
+      }
     }
   }
   function set(value, save=true) {
@@ -69,7 +69,16 @@ export function verticalGrip(grip, parent, bounds, render, key, extra = []) {
       set(clamp(next,min,max));
     });
   }
-  const observer=new ResizeObserver(refresh);
+  // Avoid writing layout while the browser is delivering size notifications.
+  let pending = false;
+  const observer = new ResizeObserver(() => {
+    if (pending) return;
+    pending = true;
+    requestAnimationFrame(() => {
+      pending = false;
+      if (parent.isConnected !== false && !parent.hidden) refresh();
+    });
+  });
   observer.observe(parent);
   observer.observe(grip);
   refresh();

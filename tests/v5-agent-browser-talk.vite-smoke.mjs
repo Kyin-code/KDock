@@ -690,9 +690,12 @@ try {
         const proc = document.querySelector("#ag-chat .agturnprocess")?.getBoundingClientRect();
         const inp = document.querySelector('.workpane[data-work="agent"] > .inpane')?.getBoundingClientRect();
         const center = (r) => (r.left + r.right) / 2;
+        const frame = document.getElementById("ag-box").getBoundingClientRect();
+        const grip = document.getElementById("ag-chat-grip").getBoundingClientRect();
         return {
           inpH: Math.round(inp.height),
           inpW: Math.round(inp.width),
+          outerDrift: Math.max(...[frame,grip].flatMap(el => [Math.abs(el.left - inp.left), Math.abs(el.right - inp.right)])),
           proseW: Math.round(prose.width),
           proseInputAxisDelta: Math.abs(center(prose) - center(inp)),
           procInputAxisDelta: proc ? Math.abs(center(proc) - center(inp)) : 0,
@@ -701,9 +704,8 @@ try {
       assert.ok(axis.inpH >= 88 && axis.inpH <= 104, `[${vw}x${vh} closed=${railClosed}] empty composer height ${axis.inpH} not in 88-104px`);
       assert.ok(axis.proseInputAxisDelta <= 2.5, `[${vw}x${vh} closed=${railClosed}] prose/input center axis drifted by ${axis.proseInputAxisDelta}px`);
       assert.ok(axis.procInputAxisDelta <= 2.5, `[${vw}x${vh} closed=${railClosed}] tool/input center axis drifted by ${axis.procInputAxisDelta}px`);
-      if (vw >= 1440) {
-        assert.ok(axis.inpW >= 840 && axis.inpW <= 960, `[${vw}x${vh} closed=${railClosed}] composer width ${axis.inpW} not in 840-960px`);
-      }
+      assert.ok(axis.outerDrift <= 1, `[${vw}x${vh} closed=${railClosed}] frame / grip / composer edges differ by ${axis.outerDrift}px`);
+      assert.ok(axis.proseW <= Math.min(axis.inpW,1080) + 1, "long prose must remain inside the reading column");
       if (railClosed) await page.click("#tb-params");
     }
   }

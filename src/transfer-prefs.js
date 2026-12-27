@@ -112,6 +112,9 @@ export function sanitizeTransferPrefs(raw) {
   if (typeof raw.autoscroll === "boolean") out.autoscroll = raw.autoscroll;
   if (typeof raw.rxOnly === "boolean") out.rxOnly = raw.rxOnly;
   if (VALID_LINE_ENDINGS.has(raw.lineEnding)) out.lineEnding = raw.lineEnding;
+  if (typeof raw.lineEndingExplicit === "boolean") out.lineEndingExplicit = raw.lineEndingExplicit;
+  if (["", "key", "password"].includes(raw.sshAuth)) out.sshAuth = raw.sshAuth;
+  if (raw.sshAuth === "key" && typeof raw.sshKey === "string") out.sshKey = raw.sshKey;
   if (VALID_TERM_EOLS.has(raw.termEol)) out.termEol = raw.termEol;
   if (typeof raw.localEcho === "boolean") out.localEcho = raw.localEcho;
   if (VALID_ASCII_SCOPES.has(raw.asciiScope)) {
@@ -192,6 +195,8 @@ const VERIFIED_SSH_FIELDS = [
   ["ssh-port", "sshPort"],
   ["ssh-user", "sshUser"],
   ["ssh-extra", "sshExtra"],
+  ["ssh-auth", "sshAuth"],
+  ["ssh-key", "sshKey"],
 ];
 
 /**
@@ -205,6 +210,8 @@ export function markVerifiedSshDom(doc = document, profile = null) {
     "ssh-port": profile?.port != null ? String(profile.port) : profile?.sshPort,
     "ssh-user": profile?.user ?? profile?.sshUser,
     "ssh-extra": profile?.extra ?? profile?.sshExtra,
+    "ssh-auth": profile?.authMode ?? profile?.sshAuth,
+    "ssh-key": profile?.keyPath ?? profile?.sshKey,
   };
   for (const [id] of VERIFIED_SSH_FIELDS) {
     const el = byId(id);
@@ -278,6 +285,8 @@ export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200
     sshPort: verifiedSsh("ssh-port"),
     sshUser: verifiedSsh("ssh-user"),
     sshExtra: verifiedSsh("ssh-extra"),
+    sshAuth: verifiedSsh("ssh-auth"),
+    sshKey: verifiedSsh("ssh-key"),
     rxMode: rxRadio ? rxRadio.value : "text",
     txMode: txRadio ? txRadio.value : "text",
     txLinkRx: checked("tx-link-rx", false),
@@ -292,6 +301,7 @@ export function captureTransferPrefsFromDom(doc = document, currentBaud = 115200
     autoscroll: checked("autoscroll", true),
     rxOnly: checked("rx-only", false),
     lineEnding: val("line-ending", "crlf"),
+    lineEndingExplicit: byId("line-ending")?.dataset?.explicit === "1",
     termEol: val("term-eol", "cr"),
     loopMs: val("loop-ms", "1000"),
     localEcho: checked("local-echo", false),
@@ -400,6 +410,9 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
   setInput("ssh-port", p.sshPort);
   setInput("ssh-user", p.sshUser);
   setInput("ssh-extra", p.sshExtra);
+  setInput("ssh-auth", p.sshAuth || "");
+  setInput("ssh-key", p.sshKey || "");
+  syncSshAuth(doc);
   markVerifiedSshDom(doc, p);
 
   if (p.rxMode) {
@@ -461,11 +474,7 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
     try { storage.setItem("kdock_rx_only", p.rxOnly ? "1" : "0"); } catch (_) {}
     hooks.setRxOnly?.(p.rxOnly);
   }
-  if (p.lineEnding) {
-    setSelect("line-ending", p.lineEnding);
-    setSelect("tx-eol", p.lineEnding);
-    try { storage.setItem("kdock_le", p.lineEnding); } catch (_) {}
-  }
+  restoreDebugEnding(doc, p, p.mode || byId("mode")?.value);
   if (p.termEol) {
     setSelect("term-eol", p.termEol);
   } else {
@@ -488,6 +497,51 @@ export function applyTransferPrefsToDom(raw, hooks = {}) {
 
   hooks.redrawRx?.();
   return true;
+}
+
+// Old saved choices predate the explicit flag and must continue to win.
+export function restoreDebugEnding(doc, prefs, mode) {
+  const field = doc.getElementById("line-ending");
+  if (!field) return;
+  const explicit = !!prefs.lineEnding && prefs.lineEndingExplicit !== false;
+  const value = explicit ? prefs.lineEnding : mode === "ssh" ? "lf" : "crlf";
+  if (field.dataset) field.dataset.explicit = explicit ? "1" : "0";
+  field.value = value;
+  const mirror = doc.getElementById("tx-eol");
+  if (mirror) mirror.value = value;
+  const hint = doc.getElementById("ssh-eol-hint");
+  if (hint) hint.hidden = explicit || mode !== "ssh";
+}
+
+export function syncSshAuth(doc) {
+  const byId = id => doc.getElementById(id);
+  const key = byId("ssh-auth")?.value === "key";
+  const password = byId("ssh-pass"), remember = byId("ssh-remember");
+  for (const input of [password, remember]) {
+    if (!input) continue;
+    input.disabled = key;
+    if (input.parentElement) input.parentElement.hidden = key;
+  }
+  if (key && password) password.value = "";
+  if (key && remember) remember.checked = false;
+  const path = byId("ssh-key")?.closest?.(".ssh-key-field");
+  if (path) path.hidden = !key;
+  if (byId("ssh-key-hint")) byId("ssh-key-hint").hidden = !key;
+}
+
+export function sshAuthOptions(doc, english = false) {
+  const value = id => doc.getElementById(id)?.value || "";
+  const authMode = value("ssh-auth");
+  const keyPath = authMode === "key" ? value("ssh-key").trim() : "";
+  const extra = value("ssh-extra").trim();
+  if (authMode === "key" && !keyPath) throw new Error(english ? "Choose a private key file." : "请选择私钥文件");
+  if (keyPath && /(?:^|\s)-i/.test(extra)) {
+    throw new Error(english ? "Remove -i from extra options when a key file is selected." : "已选密钥文件，请移除附加参数中的 -i");
+  }
+  if (/^ssh(?:\.exe)?(?:\s|$)/i.test(extra) || (extra && !extra.startsWith("-"))) {
+    throw new Error(english ? "Enter SSH options only, without the command or file path." : "附加参数仅填 SSH 选项，请勿填完整命令或独立路径");
+  }
+  return { authMode, keyPath, extra, password: keyPath ? "" : value("ssh-pass") };
 }
 
 const CHANGE_IDS = [

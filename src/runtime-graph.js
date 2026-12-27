@@ -1,4 +1,5 @@
 import { bindRuntimeLayout } from "./runtime-layout.js";
+import { traceRuntimeCalls } from "./runtime-trace.js";
 import { invoke } from "@tauri-apps/api/core";
 import { open as dlgOpen } from "@tauri-apps/plugin-dialog";
 
@@ -686,8 +687,8 @@ async function rtAnalyze(opts = {}) {
       return;
     }
     rtLog(rtZh(
-      `开始分析 ${snap.relPath || snap.file}（首次启动需要加载 angr，可能要几十秒）…`,
-      `Analyzing ${snap.relPath || snap.file} (first run loads angr and may take several seconds)…`,
+      `开始分析 ${snap.relPath || snap.file}（首次加载分析器可能需要 120 秒，可随时停止）…`,
+      `Analyzing ${snap.relPath || snap.file} (first start may take up to 120 seconds, stop at any time)…`,
     ));
     if (snap.isBin && !snap.blobBase) {
       throw new Error(rtZh("BIN 需要填写基址（例如 0x08000000）", "BIN requires a base address (for example 0x08000000)"));
@@ -1752,35 +1753,12 @@ function rtToggleSelectedNode(addr) {
 }
 
 function rtComputeFocusSets() {
-  rtFocusSets = { up: new Set(), down: new Set() };
-  const roots = [...rtSelection].filter((addr) => byAddrHas(addr));
+  const roots = [...rtSelection].filter(addr => byAddrHas(addr));
   if (!roots.length && rtSel) roots.push(rtSel);
-  if (!roots.length) return;
-  const incoming = new Map(rtNodes.map((n) => [n.addr, []]));
-  const outgoing = new Map(rtNodes.map((n) => [n.addr, []]));
-  const known = new Set(rtNodes.map((n) => n.addr));
-  for (const e of rtEdges) {
-    if (!known.has(e.from) || !known.has(e.to)) continue;
-    outgoing.get(e.from).push(e.to);
-    incoming.get(e.to).push(e.from);
-  }
-  const visit = (root, reverse, output) => {
-    if (!known.has(root)) return;
-    const q = [root];
-    output.add(root);
-    while (q.length) {
-      const addr = q.shift();
-      for (const next of (reverse ? incoming.get(addr) : outgoing.get(addr)) || []) {
-        if (output.has(next)) continue;
-        output.add(next);
-        q.push(next);
-      }
-    }
-  };
-  for (const root of roots) {
-    visit(root, true, rtFocusSets.up);
-    visit(root, false, rtFocusSets.down);
-  }
+  const hops = Number($("rt-edge-depth")?.value);
+  rtFocusSets = roots.length
+    ? traceRuntimeCalls(rtNodes, rtEdges, roots, hops === 1 || hops === 2 ? hops : Infinity)
+    : { up: new Set(), down: new Set() };
 }
 
 function rtApplyNodeFocusClasses() {
@@ -1850,12 +1828,12 @@ function rtRenderEdges() {
   for (const e of rtEdges) {
     const a = by.get(e.from), b = by.get(e.to);
     if (!a || !b) continue;
-    const incident = !!(focus && (e.from === focus || e.to === focus));
-    const routeUp = hasFocus && rtFocusSets.up.has(e.from) && rtFocusSets.up.has(e.to);
-    const routeDown = hasFocus && rtFocusSets.down.has(e.from) && rtFocusSets.down.has(e.to);
+    const incident = hasFocus && (rtSelection.has(e.from) || rtSelection.has(e.to) || e.from === focus || e.to === focus);
+    const routeUp = hasFocus && rtFocusSets.callers.has(e);
+    const routeDown = hasFocus && rtFocusSets.callees.has(e);
     const depthSpan = Math.abs((a.depth ?? 0) - (b.depth ?? 0));
     const crossLevel = rtLevelGuides.length > 0 && depthSpan !== 1;
-    // "Selected" means the complete upstream and downstream routes. When
+    // "Selected" follows the chosen upstream/downstream hop limit. When
     // nothing is selected, render no edges instead of materialising thousands
     // of paths that the compositor has to rebuild on every interaction.
     if (mode === "none") continue;
@@ -1877,8 +1855,13 @@ function rtRenderEdges() {
       + (hasFocus && !routeUp && !routeDown ? " dim" : "")
       + (String(e.kind || "").startsWith("rtos-") ? " rtos" : "")
       + (crossLevel && !incident ? " span-jump" : "");
-    const key = markerId + "|" + cls;
-    if (!groups.has(key)) groups.set(key, { markerId, cls, paths: [], count: 0 });
+    // Keep background paths batched. Make focused calls individually inspectable.
+    const trace = incident || ((routeUp || routeDown) && rtEdges.length <= 500);
+    const key = trace ? e : markerId + "|" + cls;
+    if (!groups.has(key)) groups.set(key, {
+      markerId, cls, paths: [], count: 0,
+      label: trace ? (a.name || a.addr) + " → " + (b.name || b.addr) : "",
+    });
     const group = groups.get(key);
     group.paths.push(d);
     group.count += 1;
@@ -1890,7 +1873,14 @@ function rtRenderEdges() {
     p.setAttribute("class", group.cls);
     p.dataset.count = String(group.count);
     const tip = document.createElementNS(SQ_NS, "title");
-    tip.textContent = rtZh(`${group.count} 条调用线`, `${group.count} call edges`);
+    if (group.label) {
+      p.dataset.trace = group.label;
+      p.setAttribute("aria-label", group.label);
+      p.setAttribute("tabindex", "0");
+      tip.textContent = group.label;
+    } else {
+      tip.textContent = rtZh(`${group.count} 条调用线`, `${group.count} call edges`);
+    }
     p.appendChild(tip);
     edgeG.appendChild(p);
   }
@@ -2551,10 +2541,21 @@ async function rtInit() {
     }
     if (rtData) { rtBuildGraph(); rtRender(); rtFocusRoot(); }
   };
-  for (const id of ["rt-show-interrupts", "rt-main-only", "rt-show-addr", "rt-layout", "rt-filter-kind", "rt-app-only", "rt-edge-mode", "rt-color-scope"]) {
+  // Display-only switches must not rebuild positions or reset a fitted viewport.
+  if ($("rt-edge-mode")) $("rt-edge-mode").onchange = rtScheduleEdges;
+  if ($("rt-edge-depth")) $("rt-edge-depth").onchange = () => {
+    rtComputeFocusSets();
+    rtApplyNodeFocusClasses();
+    rtScheduleEdges();
+    if (rtSel) rtRefreshSelection(rtNodes.find(n => n.addr === rtSel));
+  };
+  for (const id of ["rt-show-interrupts", "rt-main-only", "rt-show-addr", "rt-layout", "rt-filter-kind", "rt-app-only", "rt-color-scope"]) {
     const el = $(id); if (el) el.onchange = () => {
-      if ($("rt-scope-side")) $("rt-scope-side").value = rtScope();
-      if (rtData) { rtBuildGraph(); rtRender(); rtFocusRoot(); }
+      if (!rtData) return;
+      if (id === "rt-show-addr" || id === "rt-color-scope") { rtRender(); return; }
+      rtBuildGraph();
+      rtRender();
+      rtFit();
     };
   }
   for (const id of ["rt-scope", "rt-scope-side"]) {

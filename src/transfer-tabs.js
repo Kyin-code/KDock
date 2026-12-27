@@ -1175,6 +1175,7 @@ export async function createTransferTabsBridge(ctx) {
   // captureActive() 永远只回写到 mountedLinkId，绝不会误把旧页签数组引用覆盖到新建或刚切换的目标页签上。
   let mountedLinkId = null;
   let switchSeq = 0;
+  let compareTransition;
   let lastPreviewDir = null;
 
   function ensureCompareCtrl() {
@@ -1826,8 +1827,25 @@ export async function createTransferTabsBridge(ctx) {
     if (!next) return;
     const termHost = $("xfer-terminal-host");
     const cmpHost = $("xfer-compare-host");
+    const tabs = $("xfer-tabbar");
+    const input = termHost?.querySelector?.(".txpane");
+    compareTransition?.cancel();
+    compareTransition = null;
     if (next.kind === "compare") {
       onEnterCompare?.(next);
+      // Keep the same tablist (including listeners and focus) outside the hidden terminal.
+      if (tabs && cmpHost?.parentElement) cmpHost.before(tabs);
+      if (input?.offsetHeight && input.animate && !globalThis.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+        const anim = input.animate([
+          { clipPath: "inset(0)", opacity: 1 },
+          { clipPath: "inset(0 0 100% 0)", opacity: 0 },
+        ], { duration: 160, easing: "ease-out", fill: "forwards" });
+        compareTransition = anim;
+        await anim.finished.catch(() => {});
+        anim.cancel();
+        if (seq !== switchSeq || manager.activeKey !== next.key) return;
+        compareTransition = null;
+      }
       if (termHost) termHost.hidden = true;
       if (cmpHost) cmpHost.hidden = false;
       ui.render();
@@ -1843,6 +1861,7 @@ export async function createTransferTabsBridge(ctx) {
     if (prevLinkId !== null && prevLinkId !== next.id) {
       onBeforeSwitchSlot?.(prevLinkId, next.id);
     }
+    if (tabs && input?.parentElement && tabs.nextElementSibling !== input) input.before(tabs);
     if (termHost) termHost.hidden = false;
     if (cmpHost) cmpHost.hidden = true;
     // 必须同步先切前端缓冲引用与 mountedLinkId，再通知 Rust 后端切换 active slot，

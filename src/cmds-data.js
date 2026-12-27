@@ -106,15 +106,20 @@ export function fillCommand(input, text) {
   };
 }
 
-export async function confirmCommandSend(text, confirm) {
+export async function confirmCommandSend(text, confirm, target = "") {
   const command = String(text ?? "").trim();
   if (!command) return false;
-  if (!/(?:^|[\s;&|/('"`])(?:reboot|shutdown|poweroff|halt|restart|(?:tel)?init\s+0)(?:$|[\s;&|)'"`])/i.test(command)) return true;
+  const power = /(?:^|[\s;&|/('"`])(?:reboot|shutdown|poweroff|halt|restart|(?:tel)?init\s+0)(?:$|[\s;&|)'"`])/i.test(command);
+  const modifies = /(?:^|[\s;&|/('"\x60])(?:rm|rmdir|mv|dd|mkfs(?:\.[a-z0-9_-]+)?|chmod|chown|chgrp|truncate|shred|wipefs|fdisk|parted|kill|pkill)(?:$|[\s;&|)'"\x60])/i.test(command);
+  if (!power && !modifies) return true;
   if (typeof confirm !== "function") return false;
   const en = globalThis.document?.documentElement?.dataset?.lang === "en";
   const answer = await confirm({
-    danger: true, title: en ? "Restart or shut down the target?" : "确认重启或关闭目标设备",
-    text: (en ? "The connection may close. Check the target and command." : "连接可能中断，请核对当前目标和命令。") + "\n" + command,
+    danger: true,
+    title: power ? (en ? "Restart or shut down the target?" : "确认重启或关闭目标设备")
+      : (en ? "Send a command that changes the target?" : "确认发送可能修改目标的命令？"),
+    text: (target ? (en ? "Send to " : "发送到 ") + target + "\n" : "") +
+      (en ? "Check the target and command before sending." : "请核对目标连接和命令，操作可能无法撤销。") + "\n" + command,
     okText: en ? "Send" : "发送",
   });
   return answer === true || answer?.ok === true;

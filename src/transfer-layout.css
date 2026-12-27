@@ -1,4 +1,9 @@
 .xfer-terminal-host :is(.toolbar, .txpane) { position: relative; }
+#xfer-terminal-host .txpane { height: var(--xfer-input-height, auto); }
+#xfer-terminal-host .txpane[data-collapsing] { flex: none; }
+@container app (max-height: 500px) {
+  #xfer-terminal-host .txpane { height: var(--xfer-input-height, 52px); }
+}
 
 /* Single unified horizontal splitter between log canvas and bottom send deck */
 .xfer-splitter {

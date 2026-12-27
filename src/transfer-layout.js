@@ -9,8 +9,8 @@ export function bindTransferLayout(en) {
   const input = host.querySelector(".txpane");
   const output = host.querySelector(".outpane");
   const splitter = $("rx-grip");
-  const fixed = [...host.querySelectorAll(".outhead, .xfer-splitter, .toolbar, .term-bar, .upg-bottom-dock, .outfoot")];
-  const controlsHeight = () => fixed.reduce((sum, el) => sum + (el.hidden ? 0 : el.offsetHeight), 0);
+  const fixed = [...host.querySelectorAll(".outhead, .xfer-splitter, .toolbar, .term-bar, .upg-bottom-dock, .outfoot, .xfer-tabbar")];
+  const controlsHeight = () => fixed.reduce((sum, el) => sum + (el.hidden || !host.contains(el) ? 0 : el.offsetHeight), 0);
   const paramsEdge = $("xfer-params-grip");
 
   const resize = verticalGrip(splitter, host, () => {
@@ -18,7 +18,11 @@ export function bindTransferLayout(en) {
     const max = Math.max(min, host.clientHeight - controlsHeight() - minHeight(output));
     return { min, max, initial: input.offsetHeight };
   }, (height, changed) => {
-    input.style.height = changed ? height + "px" : "";
+    if (!input.offsetHeight || input.hasAttribute("data-collapsing")) return;
+    const next = changed ? height + "px" : "";
+    if (input.style.getPropertyValue("--xfer-input-height") !== next) {
+      input.style.setProperty("--xfer-input-height", next);
+    }
     if (!changed) return input.offsetHeight;
   }, "kdock_inpane_h");
   for (const el of [...fixed, input]) resize.observer.observe(el);
@@ -34,8 +38,11 @@ export function bindTransferLayout(en) {
       const max = Math.max(min, Math.min(Math.floor(split.clientHeight * .55), limit));
       return { min, max, initial: params.offsetHeight };
     }, (height, changed) => {
-      split.style.setProperty("--xfer-params-height", changed ? height + "px" : "");
-      split.style.setProperty("--xfer-params-max", changed ? height + "px" : "");
+      if (!params.offsetHeight || input.hasAttribute("data-collapsing")) return;
+      const next = changed ? height + "px" : "";
+      for (const key of ["--xfer-params-height", "--xfer-params-max"]) {
+        if (split.style.getPropertyValue(key) !== next) split.style.setProperty(key, next);
+      }
       if (!changed) return params.offsetHeight;
     }, "kdock_xfer_params_h");
     for (const el of [params, host, ...fixed]) strip.observer.observe(el);

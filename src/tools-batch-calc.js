@@ -112,7 +112,7 @@ export function batchDiagnostics(text) {
   const issues = [];
   const rows = text.split("\n");
   const add = (line, kind, level = "error") => issues.push({line,kind,level});
-  const seen = new Map();
+  const seen = new Map(), pairs = new Set();
   function fields(value, line) {
     const names = [];
     for (const m of value.matchAll(/\{([^{}]*)\}|[{}]/gu)) {
@@ -188,6 +188,10 @@ export function batchDiagnostics(text) {
       const pair = row.trim().match(/^(.*?)(?:=>|\t+)(.*)$/);
       const prop = row.match(/^([^=]*)=(?![=])(.*)$/);
       if (pair) {
+        // Match exact paired entries without treating a repeated translation as a duplicate key.
+        const key = JSON.stringify([pair[1].trim(), pair[2].trim()]);
+        if (pairs.has(key)) add(line,"duplicate","warning");
+        pairs.add(key);
         if (fields(pair[1],line) !== fields(pair[2],line)) add(line,"mismatch");
       } else if (prop && !/[();]/.test(prop[1]) && !/^\s*(?:const|let|var|auto|int|function|class)\s/.test(row)) {
         const key = prop[1].trim();
