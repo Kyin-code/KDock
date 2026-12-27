@@ -445,8 +445,8 @@ export async function runSeqGraph(ctx) {
     return slot.label ? `${base} (${slot.label})` : base;
   }
 
-  async function sendBy(id, payload, mode) {
-    const le = mode === "hex" ? "none" : lineEnding();
+  async function sendBy(id, payload, mode, ending) {
+    const le = mode === "hex" ? "none" : ["none","lf","cr","crlf"].includes(ending) ? ending : lineEnding();
     if (id === MAIN_BROADCAST_CONN) {
       const slots = typeof getMainSlots === "function" ? (getMainSlots() || []) : [];
       const targets = slots.filter((s) => s && s.connected);
@@ -549,7 +549,7 @@ export async function runSeqGraph(ctx) {
     const tx0 = now();
     let rxScope = conn;
     try {
-      const sent = await sendBy(conn, n.payload || "", n.hex ? "hex" : "text");
+      const sent = await sendBy(conn, n.payload || "", n.hex ? "hex" : "text", n.lineEnding);
       if (sent?.broadcastConns) rxScope = sent.broadcastConns;
       else if (sent?.resolvedConn) rxScope = sent.resolvedConn;
     } catch (e) {

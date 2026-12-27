@@ -466,7 +466,11 @@ function tryParseStructuredCsvTable(lines, maxPoints) {
     useCol0AsX = mono;
   }
 
-  const startCol = useCol0AsX ? 1 : 0;
+  // KDock exports both coordinates when the plot shows sample indices.
+  const dualAxis = useCol0AsX && /^sample$/i.test(col0Name) && headerCells.length > 2 &&
+    /^time_s$/i.test(headerCells[1]) && parsedRows.every((row,i) =>
+      Number.isFinite(row[1]) && (!i || row[1] >= parsedRows[i-1][1]));
+  const startCol = dualAxis ? 2 : useCol0AsX ? 1 : 0;
   const colNames = headerCells.slice(startCol).map((h, i) => (h || `CH${i + 1}`).trim());
   const isTimeX = useCol0AsX && X_TIME_HEADER_RE.test(col0Name);
   const isMsX = useCol0AsX && X_MS_HEADER_RE.test(col0Name);
@@ -486,6 +490,7 @@ function tryParseStructuredCsvTable(lines, maxPoints) {
       if (isMsX) row.tsMs = rawX;
       else if (isTimeX) row.tsMs = Math.round((rawX - firstX) * 1000);
       else row.x = rawX;
+      if (dualAxis) row.tsMs = vals[1] * 1000;
     }
     rows.push(row);
   }
@@ -787,6 +792,7 @@ function resetStoreData(store, { keepKind = false } = {}) {
   store.startTsMs = null;
   store.xs = [];
   store.relSec = [];
+  store.noTime = false;
   store.channels = [];
   store.channelByKey = new Map();
   store.parsedLines = 0;
@@ -920,7 +926,7 @@ export function createLiveChart(ctx) {
     store.xs.push(xOverride !== null && Number.isFinite(xOverride) ? xOverride : store.sampleSeq);
     const rawSec = Number(((tsMs - store.startTsMs) / 1000).toFixed(3));
     const prevSec = store.relSec.length ? store.relSec[store.relSec.length - 1] : -Infinity;
-    store.relSec.push(rawSec > prevSec ? rawSec : Number((prevSec + 0.001).toFixed(3)));
+    if (tsMs !== null) store.relSec.push(Math.max(prevSec,rawSec));
     for (const ch of store.channels) ch.values.push(null);
     const lastIdx = store.xs.length - 1;
     for (const [ch, val] of rowChannels) ch.values[lastIdx] = val;
@@ -963,10 +969,10 @@ export function createLiveChart(ctx) {
       }
       return 0;
     }
-    const baseMs = Date.now() - docResult.rows.length * 20;
+    store.noTime = !docResult.rows.every(row => Number.isFinite(row.tsMs));
     for (let i = 0; i < docResult.rows.length; i++) {
       const row = docResult.rows[i];
-      const tsMs = typeof row.tsMs === "number" && Number.isFinite(row.tsMs) ? row.tsMs : baseMs + i * 20;
+      const tsMs = store.noTime ? null : row.tsMs;
       const xOverride = typeof row.x === "number" && Number.isFinite(row.x) ? row.x : null;
       appendEntriesTo(store, row.entries, { tsMs, xOverride, recordRate: false });
     }
@@ -1297,6 +1303,7 @@ export function createLiveChart(ctx) {
   }
 
   function currentXData(store) {
+    if (store.noTime) return store.xs;
     return prefs.xAxis === "time" ? store.relSec : store.xs;
   }
 
@@ -1462,7 +1469,7 @@ export function createLiveChart(ctx) {
     const hasData = store.xs.length > 0 && store.channels.length > 0;
     bar.hidden = !hasData;
     if (!hasData) return null;
-    const xLabel = prefs.xAxis === "time" ? "t (s)" : "#";
+    const xLabel = !activeStore().noTime && prefs.xAxis === "time" ? "t (s)" : "#";
     const sig = `${store.id}|${xLabel}|` + store.channels.map((c) => `${c.key}:${c.label}:${c.color}:${c.hidden ? 1 : 0}`).join("|");
     if (readoutSig === sig && readoutNodes.xVal) return readoutNodes;
 
@@ -1646,7 +1653,7 @@ export function createLiveChart(ctx) {
         x: { time: false },
       },
       series: [
-        { label: prefs.xAxis === "time" ? "t (s)" : "#" },
+        { label: !activeStore().noTime && prefs.xAxis === "time" ? "t (s)" : "#" },
         ...store.channels.map((ch) => ({
           label: ch.label || ch.key,
           stroke: ch.color,
@@ -1979,6 +1986,7 @@ export function createLiveChart(ctx) {
     };
   }
 
+  const noTimeHint = () => pick(" · 无时间戳，仅支持样本序号", " · No timestamps. Only sample indices are available.");
   function importDataText(text, filename = "import.csv") {
     importRequest++;
     if (demoTimer) stopDemo();
@@ -2001,7 +2009,7 @@ export function createLiveChart(ctx) {
     fileStore.rawReplay = { type: "file", text: rawStr, filename: cleanName };
     const count = applyParsedDocumentTo(fileStore, parsed);
 
-    const nextAxis = parsed.xMode === "time" ? "time" : "index";
+    const nextAxis = !fileStore.noTime && parsed.xMode === "time" ? "time" : "index";
     if (count > 0 && prefs.xAxis !== nextAxis) {
       prefs.xAxis = nextAxis;
       const xSel = q("ch-xaxis");
@@ -2023,7 +2031,7 @@ export function createLiveChart(ctx) {
     toast(pick(
       `已导入「${cleanName}」（${fileStore.channels.length} 通道 · ${count} 点）`,
       `Imported "${cleanName}" (${fileStore.channels.length} ch · ${count} pts)`,
-    ));
+    ) + (fileStore.noTime ? noTimeHint() : ""));
     return { ok: true, points: count, channels: fileStore.channels.length, label: cleanName };
   }
 
@@ -2247,9 +2255,11 @@ export function createLiveChart(ctx) {
     const fullXs = currentXData(store);
     const scope = q("ch-export-scope")?.value || "all";
     const scaleX = chart?.scales?.x;
+    const timed = !store.noTime && prefs.xAxis === "time";
+    const withTime = !timed && !store.noTime && store.relSec.length === fullXs.length;
     const sliced = sliceChartCsvData({
       xs: fullXs,
-      channels: store.channels,
+      channels: withTime ? [{key:"time_s",values:store.relSec}, ...store.channels] : store.channels,
       scope,
       isZoomed,
       xMin: scaleX?.min,
@@ -2260,7 +2270,7 @@ export function createLiveChart(ctx) {
       return;
     }
     const { xs, channels, visibleOnly } = sliced;
-    const csv = formatChartCsv(xs, channels, prefs.xAxis === "time" ? "time_s" : "sample");
+    const csv = formatChartCsv(xs, channels, timed ? "time_s" : "sample");
     const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
     const saved = await saveChartFile({
       defaultPath: `kdock-chart-${stamp}.csv`,
@@ -2424,6 +2434,10 @@ export function createLiveChart(ctx) {
 
     q("ch-xaxis").value = prefs.xAxis;
     q("ch-xaxis").onchange = () => {
+      if (activeStore().noTime && q("ch-xaxis").value === "time") {
+        q("ch-xaxis").value = "index";
+        toast(noTimeHint().slice(3),true);
+      }
       prefs.xAxis = q("ch-xaxis").value === "time" ? "time" : "index";
       savePrefs(prefs);
       const st = activeStore();

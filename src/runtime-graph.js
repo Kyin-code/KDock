@@ -769,8 +769,12 @@ async function rtAnalyze(opts = {}) {
       rtLog(rtZh("已停止运行结构分析", "Stopped runtime graph analysis"));
     } else {
       rtApplyStatusKind("failed");
-      rtLog(rtZh("分析失败：", "Analysis failed: ") + String(e), "err");
-      toast(rtZh("运行结构分析失败：", "Runtime graph analysis failed: ") + String(e));
+      const detail = String(e?.message || e);
+      const message = /\.hex$/i.test(snap.file) && /(?:traceback|http\s*422|^[\[{]|[A-Z]:[\\/]|<html)/i.test(detail)
+        ? rtZh("无法分析 HEX，请确认校验和、入口和目标架构，或改用同一固件的 ELF/AXF。","Cannot analyze HEX. Check checksums, entry point and target architecture, or use the matching ELF/AXF.")
+        : detail;
+      rtLog(rtZh("分析失败：", "Analysis failed: ") + message, "err");
+      toast(rtZh("运行结构分析失败：", "Runtime graph analysis failed: ") + message);
     }
   } finally {
     if (rtRunGuard.finishRun(runId)) {
@@ -1687,11 +1691,30 @@ function rtLayout(fresh) {
       }
     });
   } else {
-    const cols = Math.max(1, Math.ceil(Math.sqrt(rtNodes.length)));
-    rtNodes.forEach((n, i) => {
+    // Walk each component in breadth-first order, keeping callers near their callees.
+    const ordered = [], seen = new Set();
+    for (const root of rtNodes) {
+      if (seen.has(root.addr)) continue;
+      const queue = [root.addr];
+      seen.add(root.addr);
+      for (let head = 0; head < queue.length; ++head) {
+        const addr = queue[head];
+        ordered.push(by.get(addr));
+        for (const next of [...outgoing.get(addr),...incoming.get(addr)]) {
+          if (seen.has(next)) continue;
+          seen.add(next);
+          queue.push(next);
+        }
+      }
+    }
+    const cv = $("rt-canvas");
+    const aspect = cv?.clientHeight ? cv.clientWidth / cv.clientHeight : 1.6;
+    const cols = Math.max(1, Math.ceil(Math.sqrt(rtNodes.length * aspect * 132 / 256)));
+    ordered.forEach((n, i) => {
+      const row = Math.floor(i / cols);
       n.depth = depth.get(n.addr) || 0;
-      n.x = 54 + (i % cols) * 224;
-      n.y = 48 + Math.floor(i / cols) * 116;
+      n.x = 54 + (row % 2 ? cols - 1 - i % cols : i % cols) * 256;
+      n.y = 48 + row * 132;
     });
   }
 }
@@ -2002,15 +2025,17 @@ function rtFit() {
   const x0 = Math.min(...rtNodes.map((n) => n.x)), x1 = Math.max(...rtNodes.map((n) => n.x)) + 210;
   const y0 = Math.min(...rtNodes.map((n) => n.y)), y1 = Math.max(...rtNodes.map((n) => n.y)) + 100;
   const cv = $("rt-canvas");
-  rtView.k = Math.min(1.25, Math.max(0.12, Math.min(cv.clientWidth / (x1 - x0 + 100), cv.clientHeight / (y1 - y0 + 100))));
-  rtView.x = 32 - x0 * rtView.k;
-  rtView.y = 24 - y0 * rtView.k;
+  if (!cv.clientWidth || !cv.clientHeight) return;
+  const margin = Math.min(24, cv.clientWidth / 10, cv.clientHeight / 10);
+  rtView.k = Math.min(1.25, (cv.clientWidth - margin * 2) / (x1 - x0), (cv.clientHeight - margin * 2) / (y1 - y0));
+  rtView.x = (cv.clientWidth - (x1 + x0) * rtView.k) / 2;
+  rtView.y = (cv.clientHeight - (y1 + y0) * rtView.k) / 2;
   rtApplyView();
 }
 
 function rtFocusRoot() {
   if (!rtNodes.length) return;
-  if (rtLevelGuides.length) {
+  if (rtLevelGuides.length || rtScope() === "all") {
     rtFit();
     return;
   }
@@ -2216,7 +2241,7 @@ function rtBindCanvas() {
     e.preventDefault();
     const r = cv.getBoundingClientRect(), ui = uiScaleValue();
     const mx = (e.clientX - r.left) / ui, my = (e.clientY - r.top) / ui;
-    const k0 = rtView.k, k = Math.min(1.8, Math.max(0.25, k0 * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
+    const k0 = rtView.k, k = Math.min(1.8, Math.max(Math.min(0.02,k0), k0 * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
     rtView.x = mx - (mx - rtView.x) * (k / k0);
     rtView.y = my - (my - rtView.y) * (k / k0);
     rtView.k = k;

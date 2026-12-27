@@ -184,35 +184,45 @@ export function mountRooms(root, context, mountPage) {
   function mount(data){
     const pane=document.createElement("div");
     pane.className="talk-page";
+    const previous = {id:selected,count:selectedCount,pane:el("pane").firstElementChild, page};
     el("pane").replaceChildren(pane);
-    const id=selected=data?.roomId||"";
-    selectedCount=data?.members?.length;
-    el("space").dataset.inRoom=id?"1":"0";
-    const canRead=()=>Boolean(id && id===selected && pane.isConnected && !root.hidden &&
-      !document.hidden && document.hasFocus() && pane.getClientRects().length &&
-      !el("space").classList.contains("show-shelf") &&
-      !document.querySelector(".modal:not([hidden]), .kdmodal, dialog[open]"));
-    page=mountPage(pane,context,{
-      data,id,draft:drafts.get(id),
-      canRead, readThrough:reads.position(id)??data?.last??0,
-      openRooms:()=>toggle(!el("space").classList.contains("show-shelf")),
-      updateCount:count=>{
-        if(id!==selected||!pane.isConnected||selectedCount===count)return;
-        selectedCount=count;
-        list();
-      },
-      active:()=>pane.isConnected&&selected===id,
-      seen:last=>{
-        if(!canRead())return;
-        if(reads.advance(id,last))list();
-      },
-      request:(op,args={})=>{
-        if(!id||!pane.isConnected||id!==selected)return Promise.reject("missing");
-        return send(op,{...args,roomId:id});
-      },
-      navigate:(op,args={})=>pane.isConnected?navigate(op,{...args,...(id?{roomId:id}:{})}):Promise.resolve(false)
-    });
-    drafts.delete(id);
+    try {
+      const id=selected=data?.roomId||"";
+      selectedCount=data?.members?.length;
+      el("space").dataset.inRoom=id?"1":"0";
+      const canRead=()=>Boolean(id && id===selected && pane.isConnected && !root.hidden &&
+        !document.hidden && document.hasFocus() && pane.getClientRects().length &&
+        !el("space").classList.contains("show-shelf") &&
+        !document.querySelector(".modal:not([hidden]), .kdmodal, dialog[open]"));
+      page=mountPage(pane,context,{
+        data,id,draft:drafts.get(id),
+        canRead, readThrough:reads.position(id)??data?.last??0,
+        openRooms:()=>toggle(!el("space").classList.contains("show-shelf")),
+        updateCount:count=>{
+          if(id!==selected||!pane.isConnected||selectedCount===count)return;
+          selectedCount=count;
+          list();
+        },
+        active:()=>pane.isConnected&&selected===id,
+        seen:last=>{
+          if(!canRead())return;
+          if(reads.advance(id,last))list();
+        },
+        request:(op,args={})=>{
+          if(!id||!pane.isConnected||id!==selected)return Promise.reject("missing");
+          return send(op,{...args,roomId:id});
+        },
+        navigate:(op,args={})=>pane.isConnected?navigate(op,{...args,...(id?{roomId:id}:{})}):Promise.resolve(false)
+      });
+    } catch (error) {
+      selected = previous.id;
+      selectedCount = previous.count;
+      page = previous.page;
+      el("space").dataset.inRoom = selected ? "1" : "0";
+      el("pane").replaceChildren(...(previous.pane ? [previous.pane] : []));
+      throw error;
+    }
+    drafts.delete(selected);
     list();
     toggle(false);
   }
@@ -229,6 +239,9 @@ export function mountRooms(root, context, mountPage) {
     try{
       await page?.drain();
       const data=op==="new"?null:await send(op,params);
+      if ((op==="create" || op==="open") &&
+          (typeof data?.roomId!=="string" || !data.roomId.trim() ||
+           !Array.isArray(data.members) || !data.members.length || !Array.isArray(data.messages))) throw "snapshot";
       if(op==="delete"){
         reads.forget(params.roomId);
         drafts.delete(params.roomId);
@@ -238,8 +251,8 @@ export function mountRooms(root, context, mountPage) {
           page.clearInvites();
           drafts.delete(selected);
         }
-        if(op==="create")drafts.delete("");
         mount(data);
+        if(op==="create")drafts.delete("");
         if(op==="close")el("archives").open=true;
       }
       return true;
@@ -249,9 +262,21 @@ export function mountRooms(root, context, mountPage) {
         storage:["无法读写本地讨论记录，请检查存储。","Unable to read or write local room data."],
         topic:["请输入讨论主题。","Enter a topic."],
         name:["请使用 1–32 个字符的名字，避开 @ 和所有人。","Use a name of 1–32 characters. Avoid @ and all."],
-        listen:["无法启动本机邀请服务。","Unable to start the invitation service."]
+        listen:["无法启动本机邀请服务，请检查端口占用和本机网络权限。","Cannot start the invitation service. Check local ports and network permissions."],
+        room:["讨论室不可用，请刷新列表后重试。","Room unavailable. Refresh the list and retry."],
+        forbidden:["没有操作此讨论室的权限。","Permission denied for this room."],
+        snapshot:["返回的讨论室信息不完整，请先刷新列表检查房间是否已创建。","Incomplete room data. Refresh the list to check whether the room was created."]
       };
-      toast(t(...(messages[String(error)]||["无法切换讨论室，请重试。","Could not switch rooms. Please retry."])));
+      const code=String(error?.message || error?.code || error);
+      const reason=Object.hasOwn(messages,code) ? messages[code] : op==="create" ?
+        ["无法打开新讨论室，请先刷新列表确认创建状态，再重试。","Cannot open the new room. Refresh the list to check creation before retrying."] :
+        ["无法切换讨论室，请重试。","Could not switch rooms. Please retry."];
+      const feedback=op==="create" && el("create-error");
+      if(feedback){
+        feedback.hidden=false;
+        feedback.textContent=t(...reason);
+        feedback.scrollIntoView({block:"nearest"});
+      }else toast(t(...reason));
       return false;
     }finally{
       switching=false;
@@ -273,7 +298,7 @@ export function mountRooms(root, context, mountPage) {
   }
   return {
     async show(){
-      if(root.hidden)return;
+      if(root.hidden||switching)return;
       clearInterval(timer);
       if(!initialized||language!==english()){
         if(page){await page.drain();drafts.set(selected,page.capture());page=null;}

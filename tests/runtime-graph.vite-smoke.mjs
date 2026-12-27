@@ -373,6 +373,16 @@ try {
   await page.locator("#rt-scope").selectOption("all");
   await page.waitForFunction(() => document.querySelector("#rt-scope")?.value === "all");
   await page.waitForFunction(() => document.querySelectorAll("#rt-nodes .rtfn").length > 0);
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const outside = await page.evaluate(() => {
+    const cv = document.querySelector("#rt-canvas").getBoundingClientRect();
+    return [...document.querySelectorAll("#rt-nodes .rtfn")].filter(node=>{
+      const r = node.getBoundingClientRect();
+      return r.left < cv.left - 1 || r.top < cv.top - 1 || r.right > cv.right + 1 || r.bottom > cv.bottom + 1;
+    }).length;
+  });
+  if (outside) throw new Error(outside + " nodes clipped on initial full graph");
+  if (!await page.evaluate(()=>getComputedStyle(document.querySelector("#rt-log")).maxHeight==="none")) throw Error("Log capped");
   await page.locator("#rt-expand").click();
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const fullExpanded = {

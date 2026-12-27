@@ -24,6 +24,22 @@ const KINDS = {
   fail: { name: "失败" },
 };
 
+// The temporary SSH sender passes per-step line endings through unchanged.
+for (const [ending,hex,expected] of [["none",false,"none"],["lf",false,"lf"],["cr",false,"cr"],["crlf",false,"crlf"],[undefined,false,"crlf"],["lf",true,"none"]]) {
+  const writes=[];
+  const graph={
+    nodes:[{id:"a",type:"start"},{id:"b",type:"step",conn:"ssh",sshHost:"mock",sshReady:-1,
+      payload:hex?"41":"pwd",hex,lineEnding:ending,wait:false},{id:"c",type:"end"}],
+    edges:[{from:"a",port:"out",to:"b"},{from:"b",port:"ok",to:"c"}],
+  };
+  await runSeqGraph({graph,kinds:KINDS,rx:[],invoke:async (cmd,args)=>{
+    if(cmd==="extra_write")writes.push(args);
+    return {id:42,label:"mock"};
+  },lineEnding:()=>"crlf",connText:()=>"SSH",expectLabel:()=>"",mark:()=>{},log:()=>{},setState:()=>{},
+    isStopped:()=>false,waiter:createSeqWaiter({isStopped:()=>false})});
+  assert.deepEqual(writes,[{id:42,payload:hex?"41":"pwd",mode:hex?"hex":"text",lineEnding:expected}]);
+}
+
 // 1) Issue #2 exact reproduction: Delay 50ms -> Switch HDMI -> Delay 50ms -> Switch DP (main, wait=false, after=0)
 {
   const graph = {

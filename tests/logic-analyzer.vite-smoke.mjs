@@ -346,6 +346,9 @@ try {
   // 5. Switch to 'more' and 'enc' scenarios (also verifies setChans clears stale search list & badge)
   await page.selectOption("#la-scn", "more");
   await page.click("#la-demo");
+  const initialMoreSpan = await page.textContent("#la-span");
+  await page.click("#la-fit");
+  assert.equal(initialMoreSpan, await page.textContent("#la-span"), "demo must start fitted to the full capture");
   const moreState = await page.evaluate(() => ({
     text: document.getElementById("la-dec-results")?.textContent || "",
     searchBadge: document.getElementById("la-search-badge")?.textContent || "",
