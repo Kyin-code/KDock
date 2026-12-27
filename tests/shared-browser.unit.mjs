@@ -96,18 +96,20 @@ assert.match(kbview, /__kdockObs/);
 assert.match(kbview, /pub fn open/);
 assert.match(kbview, /pub fn open_and_wait/);
 assert.match(kbview, /pub fn open_and_read_json/);
-assert.match(kbview, /pub fn wait_for_load/);
-assert.match(kbview, /static BROWSER_OPS: LazyLock<Mutex<HashMap<String, Arc<Mutex<\(\)>>>>>/);
+// Page operations queue per WebView. No global lock may span a UI callback.
+assert.match(kbview, /static BROWSER_OPS:\s*LazyLock<Mutex<HashMap<String,\s*PageQueue>>>/);
 assert.ok(
-  (kbview.match(/page_gate\(kind\)\?/g) || []).length >= 8,
-  "navigation, DOM reads, clicks and fills must use a page-scoped operation gate",
+  (kbview.match(/PageOp::begin\(kind\)\?/g) || []).length >= 10,
+  "navigation, DOM reads, clicks and fills must enter the per-page queue",
 );
-assert.match(kbview, /static OPEN_GATE: LazyLock<Mutex<\(\)>>/);
-assert.match(kbview, /fn begin_navigation/);
+assert.doesNotMatch(kbview, /\bOPEN_GATE\b/);
+assert.match(kbview, /pub fn stop\(/);
+assert.match(kbview, /\bNavigationStartingEventHandler::create\(/);
+assert.match(kbview, /\bNavigationCompletedEventHandler::create\(/);
 assert.match(kbview, /request_started/);
 assert.match(kbview, /request_finished/);
 assert.match(kbview, /fn normalize_url/);
-assert.match(kbview, /on_navigation\(\|url\| navigation_allowed\(url\)\)/);
+assert.match(kbview, /\.on_navigation\(\s*navigation_allowed\s*\)/);
 assert.match(kbview, /fn navigation_allowed/);
 assert.match(kbview, /fn js_string_value/);
 assert.match(kbview, /html: \(document\.documentElement\.outerHTML \|\| ''\)\.slice\(0, 1500000\)/);
@@ -131,7 +133,7 @@ assert.doesNotMatch(agent, /Command::new\("cmd"\)[\s\S]{0,120}start/);
 assert.match(agent, /ShellExecuteW/);
 assert.match(agent, /fn validate_external_target/);
 assert.doesNotMatch(tauri, /agent::browser_fetch|agent::browser_back|agent::browser_current/);
-for (const fn of ["kb_show", "kb_bounds", "kb_hide", "kb_hide_all", "kb_reload", "kb_navigate", "kb_open", "kb_back", "kb_source", "kb_read_dom"]) {
+for (const fn of ["kb_show", "kb_bounds", "kb_hide", "kb_hide_all", "kb_reload", "kb_stop", "kb_navigate", "kb_open", "kb_back", "kb_source", "kb_read_dom"]) {
   assert.match(tauri, new RegExp(`async fn ${fn}\\(`), `${fn} must run off the Tauri main command path`);
 }
 assert.match(tauri, /fn win_ctl[\s\S]*?let w = app\.get_window\("main"\)/);
