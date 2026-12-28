@@ -30,6 +30,7 @@ mod shell;
 mod ssh_auth;
 mod storage;
 mod text_diff;
+mod theme_wallpaper;
 mod transport;
 pub mod usb;
 pub mod usbcapture;
@@ -5673,12 +5674,25 @@ fn splash_bg_hsl(app: &AppHandle) -> (f64, f64, f64) {
     // A damaged settings file must not prevent startup. IPC reads and
     // writes still return its error instead of persisting this fallback.
     let prefs = ui_prefs_get(app.clone()).unwrap_or(serde_json::Value::Null);
+    splash_prefs_hsl(&prefs)
+}
+
+fn splash_prefs_hsl(prefs: &serde_json::Value) -> (f64, f64, f64) {
+    // The frontend resolves the actual background, including system mode.
+    if let Some([h, s, l]) = prefs.get("splashBgHsl").and_then(|v| v.as_array()).map(Vec::as_slice) {
+        if let (Some(h), Some(s), Some(l)) = (h.as_f64(), s.as_f64(), l.as_f64()) {
+            if (0.0..=360.0).contains(&h) && (0.0..=100.0).contains(&s) && (0.0..=100.0).contains(&l) {
+                return (h, s, l);
+            }
+        }
+    }
+    // Older installations may not have migrated their theme yet.
     let theme = prefs.get("theme").and_then(|v| v.as_str()).unwrap_or("dark");
     if theme == "light" {
         // 亮色主题：splash.html 的 --bg 不跟着配色走（保持 220 43% 97%）
         return (220.0, 43.0, 97.0);
     }
-    // 主色相表要和 src/main.js 里的 SCHEMES、splash.html 里的 HUES 同步（三处同源）
+    // Legacy scheme hues are used only until the first resolved color is saved.
     let scheme = prefs.get("scheme").and_then(|v| v.as_str()).unwrap_or("ocean");
     let hue = match scheme {
         "slate" => 220.0,
@@ -5822,6 +5836,21 @@ mod tests {
         assert_eq!(text, b"AT\r\n");
         let raw = encode_payload("\r", "text", "crlf", true).unwrap();
         assert_eq!(raw, b"\r");
+    }
+
+    #[test]
+    fn splash_resolved_color_takes_priority_and_invalid_values_fall_back() {
+        use super::splash_prefs_hsl;
+        use serde_json::json;
+        let current = json!({"theme": "light", "splashBgHsl": [331.5, 66, 15]});
+        assert_eq!(splash_prefs_hsl(&current), (331.5, 66.0, 15.0));
+        for invalid in [json!([1, 3]), json!([361, 0, 0]), json!([1, -1, 20]),
+                        json!([1, 4, 101]), json!([1, "2", 3]), json!([0, 0, 0, 0])] {
+            let legacy = json!({"scheme": "forest", "splashBgHsl": invalid});
+            assert_eq!(splash_prefs_hsl(&legacy), (128.0, 24.0, 10.0));
+        }
+        assert_eq!(splash_prefs_hsl(&json!({"theme": "light"})), (220.0, 43.0, 97.0));
+        assert_eq!(splash_prefs_hsl(&json!(null)), (205.0, 24.0, 10.0));
     }
 
     /// 这两个值直接对应 splash.html 的底色：暗色 = hsl(205 24% 10%)（抓图实测就是 #131B20）、
@@ -6843,6 +6872,10 @@ pub fn run() {
             ocr_bytes,
             bg_list_images,
             bg_load_image,
+            theme_wallpaper::theme_wallpaper_import,
+            theme_wallpaper::theme_wallpaper_load,
+            theme_wallpaper::theme_wallpaper_list,
+            theme_wallpaper::theme_wallpaper_delete,
             file_write_text,
             env_setup::env_scan,
             logic::logic_devices,
