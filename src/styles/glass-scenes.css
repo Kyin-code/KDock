@@ -53,7 +53,7 @@
 }
 
 :root[data-glass="1"] .workpane[data-work="agent"] > .framebox.agentbox {
-  background: var(--glass-surface-content);
+  background: color-mix(in srgb, var(--solid-surface-0) var(--glass-work, 76%), transparent);
   backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
   -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
   border: 1px solid color-mix(in srgb, var(--surface-line) 55%, transparent);
@@ -297,12 +297,26 @@
   box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.18), 0 1px 2px hsl(0 0% 0% / 0.14);
 }
 
-:root[data-scene] .navsec { background: transparent; }
+/* Ink and opacity are paired. Keep palette and action colors independent of style. */
+:root[data-scene] #ui-root {
+  --foreground: 0 0% 100%;
+  --muted-foreground: var(--foreground);
+  --bar-fg: hsl(var(--foreground));
+  --bottombar-fg: var(--bar-fg);
+  color: var(--bar-fg);
+}
+:root[data-scene][data-resolved-theme="light"] #ui-root { --foreground: 222 36% 8%; }
+:root[data-scene] :is(.navgroup, .navadvanced-toggle.has-active, .bottombar .stats-inline) {
+  color: hsl(var(--foreground));
+}
+:root[data-scene] .navadvanced-toggle.has-active { font-weight: 650; }
+:root[data-scene] .navsec {
+  background: color-mix(in srgb, var(--solid-surface-1) var(--glass-nav-fill, 0%), transparent);
+}
 
-/* Single-pass layered scene glass (#40): honor the user's glass slider down to genuine
-   crystal transparency with crisp specular edges rather than clamping at an opaque floor. */
-:root[data-scene] :is(.nav, .params) {
-  background: color-mix(in srgb, var(--surface-1) var(--glass-surf, 52%), transparent);
+/* Keep the unoccupied rail and the gaps between groups transparent. */
+:root[data-scene] .nav {
+  background: color-mix(in srgb, var(--surface-1) var(--glass-nav, 52%), transparent);
   border-color: var(--glass-border-rim);
 }
 
@@ -313,14 +327,14 @@
 
 /* Harmonized seamless top chrome & unified bottom dock around the transparent log canvas */
 :root[data-scene] .shellcard :is(.xfer-tabbar, .outhead) {
-  background: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) var(--glass-card, 50%), transparent);
+  background: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) var(--glass-chrome, 76%), transparent);
   backdrop-filter: blur(var(--glass-blur));
   -webkit-backdrop-filter: blur(var(--glass-blur));
   border-color: var(--glass-border-rim);
 }
 :root[data-scene] .shellcard .outhead { border-top: none; }
 :root[data-scene] .shellcard :is(.toolbar, .inpane, .term-bar, .upg-bottom-dock) {
-  background: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) var(--glass-card, 52%), transparent);
+  background: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) var(--glass-chrome, 76%), transparent);
   backdrop-filter: blur(var(--glass-blur));
   -webkit-backdrop-filter: blur(var(--glass-blur));
   border-color: var(--glass-border-rim);

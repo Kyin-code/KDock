@@ -6727,10 +6727,18 @@ function applyThemeStudioFast(st, persistLocal = false) {
   const blurVal = Math.max(1, Math.round(9 - glassVal * .115));
   root.dataset.glass = hasImage ? "1" : "0";
   const g = glassVal / 100;
-  // #40 / REQ-23 单通道分层真通透玻璃曲线：满格时让底图清晰可见，同时保留面板/卡片/弹层的纵深边界与高光描边
-  r.setProperty("--glass-chrome", `${Math.round(98 - g * 76)}%`);
-  r.setProperty("--glass-surf", `${Math.round(94 - g * 78)}%`);
-  r.setProperty("--glass-work", `${Math.round(94 - g * 84)}%`);
+  // Composite against the worst possible photo: black in light mode, white in dark.
+  // Keep clear gutters. Only the additional layer under navigation text needs to
+  // reach the same coverage as the bars and panels: total = base + (1-base)*fill.
+  const floor = resolvedLight ? 66 : 76;
+  const textCover = Math.round(98 - (98 - floor) * glassVal / 80);
+  const nav = Math.round(94 - g * 78);
+  const fill = Math.ceil(100 * (textCover - nav) / (100 - nav));
+  r.setProperty("--glass-chrome", textCover + "%");
+  r.setProperty("--glass-surf", textCover + "%");
+  r.setProperty("--glass-work", textCover + "%");
+  r.setProperty("--glass-nav", nav + "%");
+  r.setProperty("--glass-nav-fill", fill + "%");
   r.setProperty("--glass-card", `${Math.round(94 - g * 72)}%`);
   r.setProperty("--glass-content", `${Math.round(96 - g * 88)}%`);
   r.setProperty("--glass-input", `${Math.round(96 - g * 64)}%`);

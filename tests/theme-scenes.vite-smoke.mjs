@@ -15,6 +15,96 @@ const executablePath = [
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
   "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
 ].find(existsSync);
+// Sample the composited pixels, including the image, glass and backdrop filters.
+// A palette-only assertion cannot detect gray-on-gray text over a split photograph.
+async function checkImageContrast(page, open) {
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.locator('.navitem[data-tab="batch"]').evaluate(el => el.click());
+  await page.waitForSelector("#bt-in-col");
+  const cases = [
+    { left: "#000", right: "#fff", mode: "light" },
+    { left: "#fff", right: "#000", mode: "dark" },
+    { left: "#000", right: "#000", mode: "dark" },
+    { left: "#fff", right: "#fff", mode: "light" },
+  ];
+  let min = 21;
+  for (const picture of cases) {
+    await open();
+    const data = await page.evaluate(({ left, right }) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 640;
+      canvas.height = 360;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = left;
+      ctx.fillRect(0, 0, 278, 360);
+      ctx.fillStyle = right;
+      ctx.fillRect(278, 0, 362, 360);
+      return canvas.toDataURL().split(",")[1];
+    }, picture);
+    await page.setInputFiles("#ts-file", { name: "split.png", mimeType: "image/png", buffer: Buffer.from(data,"base64") });
+    await page.waitForSelector("#ts-name");
+    await page.click(".ts-editor button[type=submit]");
+    assert.equal(await page.getAttribute("html", "data-resolved-theme"), picture.mode);
+    for (const [opacity, glass] of [[86,47], [100,60], [100,80]]) {
+      if (opacity !== 86) await open();
+      await page.evaluate(values => {
+        for (const [key, value] of Object.entries(values)) {
+          const el = document.getElementById("ts-scene-" + key);
+          el.value = value;
+          el.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+      }, { opacity, glass });
+      await page.click("#settings-close");
+      await page.mouse.move(0, 0);
+      const shot = await page.screenshot({ animations: "disabled" });
+      const samples = await page.evaluate(async png => {
+        const image = new Image();
+        image.src = "data:image/png;base64," + png;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(image, 0, 0);
+        const lum = rgb => {
+          const [r,g,b] = rgb.map(c => c <= 10 ? c / 3294.6 : ((c / 255 + .055) / 1.055) ** 2.4);
+          return .2126*r + .7152*g + .0722*b;
+        };
+        const selectors = ["link","agent","talk","runtime"].map(id =>
+          '.navitem[data-tab="' + id + '"]:not(.active) > span:first-of-type');
+        return [...selectors, "#tb-page", ".tb-name", "#stats", "#bt-in-status", "#bt-out-status"].map(selector => {
+          const el = document.querySelector(selector);
+          const { x, y, width, height } = el.getBoundingClientRect();
+          if (!width || !height || !el.textContent.trim() || y < 0 || y + height > image.height) {
+            throw new Error("Text not visible: " + selector);
+          }
+          const pixels = ctx.getImageData(x,y,width,height).data;
+          const counts = new Map();
+          for (let i = 0; i < pixels.length; i += 4) {
+            const key = pixels[i] * 65536 + pixels[i+1] * 256 + pixels[i+2];
+            counts.set(key, (counts.get(key) || 0) + 1);
+          }
+          const [color] = [...counts].sort((a,b) => b[1] - a[1])[0];
+          const bg = [color >> 16, color >> 8 & 255, color & 255];
+          ctx.clearRect(0,0,1,1);
+          ctx.fillStyle = getComputedStyle(el).color;
+          ctx.fillRect(0,0,1,1);
+          const [r,g,b,a] = ctx.getImageData(0,0,1,1).data;
+          const fg = [r,g,b].map((v,k) => bg[k] + (v - bg[k]) * a / 255);
+          const x1 = lum(fg), x2 = lum(bg);
+          return { selector, bg, fg, ratio: (Math.max(x1,x2)+.05)/(Math.min(x1,x2)+.05) };
+        });
+      }, shot.toString("base64"));
+      for (const sample of samples) {
+        assert.ok(sample.ratio >= 4.5, JSON.stringify({ picture, opacity, glass, ...sample }));
+        min = Math.min(min, sample.ratio);
+      }
+    }
+  }
+  console.log("Minimum screenshot contrast", min.toFixed(2));
+}
+
 const initial = {
   mode: "auto", darkPreset: "nord", atmosphere: "matrix",
   bg: { enabled: true, source: "folder", folder: "example", intervalMin: 5, scope: "workspace" },
@@ -253,6 +343,7 @@ try {
       return JSON.stringify(prefs.splashBgHsl) === JSON.stringify(hsl);
     }), true);
   }
+  await checkImageContrast(page, open);
   assert.deepEqual(errors, []);
   console.log("Window themes, style isolation, managed images, migration, motion and layout passed");
 } finally {

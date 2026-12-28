@@ -463,6 +463,7 @@ html[data-tab="capture"][data-fs="1"] .capbar { display: none; }
   opacity: .85; pointer-events: none;
 }
 .navitem > .navico { flex-basis: 20px; }
+:root[data-scene] .navitem { color: hsl(var(--foreground)); }
 .navitem:hover { color: hsl(var(--foreground)); background: hsl(var(--accent) / 0.5); }
 .navitem.active, .navrow:has(.navitem.active) {
   background: hsl(var(--primary) / .14); color: hsl(var(--foreground)); font-weight: 600;
