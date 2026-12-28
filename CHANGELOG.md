@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.95 -->
+## v0.3.95
+
+### 新增
+
+- feat(theme): merge Track T-F1+R2 full-window themes and 6 design system styles
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.94 -->
 ## v0.3.94
 
