@@ -1,5 +1,13 @@
 # Changelog
 
+<!-- semifold:release version=0.3.94 -->
+## v0.3.94
+
+### 修复
+
+- test(talk): wait for async member-menu copyTitle before asserting clipboard
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.93 -->
 ## v0.3.93
 
