@@ -530,6 +530,7 @@ async function hostTest(lang){
   await asterTitle.click({button:"right"});
   await page.waitForSelector("#talk-member-menu[open]");
   await page.click('#talk-member-menu [data-action="copyTitle"]');
+  await page.waitForFunction(()=>window.copy==="Aster · KDock");
   assert.equal(await page.evaluate(()=>window.copy),"Aster · KDock");
   await page.fill("#talk-message","");
   await page.locator("#talk-side").evaluate(el=>el.scrollTop=0);
