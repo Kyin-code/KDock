@@ -1,6 +1,5 @@
 import { SHORTCUT_DEFS } from "./shortcuts.js";
-import { SCENES } from "./theme-scenes.js";
-import { DARK_PRESETS, LIGHT_PRESETS, ATMOSPHERE_MODES, TERMINAL_THEMES, ACCENT_SWATCHES } from "./theme-studio.js";
+import { SCENES, STYLES } from "./theme-scenes.js";
 
 // Stable targets are available before lazy pages mount. Index names and help
 // text, never user-entered form values, credentials, command args or paths.
@@ -14,34 +13,13 @@ const fields = {
     ["opt-ascii-default", "默认开启 ASCII 交互", "Default ASCII mode", "全局 串口 终端 terminal"],
   ],
   theme: [
-    ["ts-scenes", "全窗场景", "Window scenes", "换肤 皮肤 背景 壁纸 主题 秋叶 落叶 风景 skin theme background wallpaper scene"],
-    ["ts-scene-opacity", "场景背景不透明度", "Scene opacity", "背景 透明度 opacity"],
-    ["ts-scene-glass", "场景玻璃透明度", "Scene glass", "毛玻璃 玻璃 透明度 glass"],
-    ["ts-scene-leaves", "动态落叶", "Falling leaves", "枫叶 秋天 动效 motion"],
-    ["theme-seg", "主题模式", "Theme mode", "换肤 皮肤 外观 配色 浅色 深色 跟随系统 明亮 暗色 夜间 日间 skin theme dark light auto"],
-    ["ts-dark-grid", "深色主题", "Dark presets", "换肤 皮肤 暗黑 配色 skin dark palette"],
-    ["ts-light-grid", "浅色主题", "Light presets", "换肤 皮肤 亮色 配色 skin light palette"],
-    ["ts-atm-grid", "动态氛围", "Atmosphere", "氛围 背景 特效 background"],
-    ["ts-atm-int", "氛围强度", "Atmosphere intensity"],
-    ["ts-glass", "玻璃透明度", "Glass transparency", "毛玻璃 透明"],
-    ["ts-glass-blur", "玻璃模糊", "Glass blur"],
-    ["ts-lbl-glass-scope", "玻璃作用范围", "Glass scope", "工作区 全窗口 workspace"],
-    ["ts-accents", "强调色", "Accent color", "换肤 皮肤 主题色 颜色 配色 skin accent color"],
-    ["ts-custom-acc", "自定义强调色", "Custom accent", "hex 颜色 主题色"],
-    ["ts-term-theme", "终端主题", "Terminal theme", "换肤 皮肤 终端配色"],
-    ["ts-log-transparency", "传输日志透明度", "Transfer log transparency", "串口 输出 底色 终端 背景 通透度 serial terminal opacity background"],
-    ["ts-bg-enable", "背景图片与壁纸", "Background wallpaper", "背景 壁纸 背景图 换肤 皮肤 自定义 图片 开启 background wallpaper image"],
-    ["ts-bg-src-seg", "背景来源", "Wallpaper source", "背景 壁纸 单张图片 文件夹 file folder"],
-    ["ts-bg-file", "选择背景图片文件", "Wallpaper file", "背景 壁纸 图片"],
-    ["ts-bg-folder", "壁纸文件夹与重新扫描", "Wallpaper folder and rescan", "背景 壁纸 文件夹"],
-    ["ts-bg-order", "壁纸轮播顺序", "Wallpaper order", "背景 壁纸 随机 shuffle"],
-    ["ts-bg-interval", "壁纸切换间隔", "Wallpaper interval", "背景 壁纸 轮播"],
-    ["ts-bg-op", "壁纸不透明度", "Wallpaper opacity", "背景 壁纸 透明度"],
-    ["ts-bg-blur", "壁纸模糊", "Wallpaper blur", "背景 壁纸 模糊"],
-    ["ts-bg-dim", "壁纸暗化", "Wallpaper dimming", "背景 壁纸 遮罩 亮度"],
-    ["ts-bg-scope", "壁纸作用范围", "Wallpaper scope", "背景 壁纸"],
-    ["ts-bg-fit", "壁纸填充方式", "Wallpaper fit", "背景 壁纸 平铺 缩放 裁切"],
-    ["ts-anchor-grid", "壁纸位置", "Wallpaper anchor", "背景 壁纸 对齐"],
+    ["theme-seg", "纯色主题", "Solid theme", "换肤 皮肤 外观 配色 浅色 深色 跟随系统 明亮 暗色 skin dark light auto"],
+    ["ts-scenes", "全窗主题", "Window theme", "换肤 皮肤 背景 壁纸 落叶 风景 skin theme background wallpaper scene"],
+    ["ts-import", "发图制作全窗主题", "Create a window theme", "图片 拖拽 粘贴 自定义 壁纸 编辑 删除 取色 image drop paste custom edit delete"],
+    ["ts-scene-opacity", "背景强度", "Background strength", "背景图 透明度 opacity"],
+    ["ts-scene-glass", "面板通透度", "Panel transparency", "玻璃 毛玻璃 glass blur"],
+    ["ts-motion", "主题动态效果", "Theme motion", "动画 落叶 轻雪 细雨 电弧 浮泡 星尘 萤火虫 蒲公英 motion effects"],
+    ["ts-styles", "界面风格", "Interface style", "外观 圆角 边框 层次 动效 密度 spacing shape animation"],
     ["ui-font-scale", "字号", "Font size", "字体大小 文字大小 字号大小 字体 放大 缩小 font size text size"],
     ["ui-zoom", "界面缩放", "UI scale", "缩放 比例 放大 缩小 zoom scale dpi 显示比例"],
     ["ui-font", "字体", "Font", "界面字体 字体大小 font family"],
@@ -176,10 +154,11 @@ export function detectModifiedSettings(storage = () => localStorage, doc = docum
     try {
       const s = JSON.parse(studioRaw);
       if (s?.scene?.id && s.scene.id !== "none") modified.add("#ts-scenes");
-      if (s?.bg?.enabled) modified.add("#ts-bg-enable");
-      if (s?.accent && s.accent !== "default") modified.add("#ts-accents");
-      // Theme Studio stores terminal theme under `terminalTheme` with default "follow".
-      if (s?.terminalTheme && s.terminalTheme !== "follow") modified.add("#ts-term-theme");
+      if (s?.custom?.length) modified.add("#ts-import");
+      if (s?.style && s.style !== "fluent") modified.add("#ts-styles");
+      if (s?.scene?.motion === false) modified.add("#ts-motion");
+      if (s?.scene?.opacity != null && s.scene.opacity !== 86) modified.add("#ts-scene-opacity");
+      if (s?.scene?.glass != null && s.scene.glass !== 47) modified.add("#ts-scene-glass");
     } catch {}
   }
   if (get("kdock_browser_home")) modified.add("#set-kb-home");
@@ -209,10 +188,11 @@ export function settingsIndex(api, tabs) {
     add("shortcuts", '[data-action="' + def.id + '"]', def.titleZh, def.titleEn,
       [def.descZh, def.descEn, key].join(" "), { hint:key || (english ? def.descEn : def.descZh) });
   }
-  for (const [items, attr, target] of [[SCENES,"scene"],[DARK_PRESETS,"preset"],[LIGHT_PRESETS,"preset"],
-    [ATMOSPHERE_MODES,"atm"],[ACCENT_SWATCHES,"acc"],[TERMINAL_THEMES,"", "#ts-term-theme"]]) {
-    for (const item of items) add("theme", target || '[data-' + attr + '="' + item.id + '"]',
-      item.name, item.enName || item.en, [item.id,item.desc,item.enDesc].join(" "));
+  for (const scene of SCENES) {
+    add("theme", '#ts-scenes [data-scene="' + scene.id + '"]', scene.name, scene.en, scene.effect);
+  }
+  for (const [id, name] of Object.entries(STYLES)) {
+    add("theme", '#ts-styles [data-style="' + id + '"]', name, name, "界面风格 style " + id);
   }
   for (const [key, [zh, en]] of Object.entries(cache)) add("cache", '[data-key="' + key + '"]', zh, en, "清理缓存 clear cache " + key);
   const data = api.sources();

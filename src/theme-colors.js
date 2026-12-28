@@ -1,16 +1,5 @@
-export const TS_ACCENT_HEX = { cyan: "#0ea5e9", indigo: "#6366f1", violet: "#a855f7", teal: "#14b8a6", emerald: "#10b981", rose: "#ec4899", crimson: "#f43f5e", amber: "#f59e0b" };
-export const TS_LEGACY_DARK = { slate: "obsidian", ocean: "obsidian", mint: "nord", forest: "nord", twilight: "tokyo", amber: "oscillo", sakura: "mocha" };
-export const TS_LEGACY_LIGHT = { slate: "porcelain", ocean: "porcelain", mint: "latte", forest: "latte", twilight: "latte", amber: "paper", sakura: "paper" };
-
-function hexToHslFast(hex) {
-  const m = /^#?([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(String(hex || ""));
-  if (!m) return null;
-  const r = parseInt(m[1], 16) / 255, g = parseInt(m[2], 16) / 255, b = parseInt(m[3], 16) / 255;
-  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
-  const s = d ? d / (l > 0.5 ? 2 - max - min : max + min) : 0;
-  const h = d ? (max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60 : 0;
-  return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) };
-}
+// Splash still imports these names for pre-studio installations.
+export const TS_LEGACY_DARK = {}, TS_LEGACY_LIGHT = {};
 
 // HSL tokens as used in CSS. Compute contrast in linear sRGB, after accent clamping.
 export function luminance(token) {
@@ -30,9 +19,40 @@ export function foreground(primary) {
 }
 
 export function accentToken(view, light) {
-  const hex = view.accent === "custom" ? view.accentHex : TS_ACCENT_HEX[view.accent];
-  const hsl = hex && hexToHslFast(hex);
-  if (!hsl) return "";
-  const l = light ? Math.min(46, Math.max(30, hsl.l)) : Math.max(62, Math.min(78, hsl.l));
-  return `${hsl.h} ${Math.max(48, hsl.s)}% ${l}%`;
+  const picture = view.picture;
+  if (!picture || !Number.isFinite(picture.hue)) return "";
+  const hue = picture.hue, sat = Math.max(18, Math.min(100, Number(picture.saturation) || 0));
+  // Clamp against the dimmest solid surface as well as the button label.
+  let l = light ? 45 : 62;
+  while (l >= 0 && l <= 100) {
+    const token = `${hue} ${sat}% ${l}%`;
+    const y = luminance(token);
+    if (light ? (.78 + .05) / (y + .05) >= 4.5 : (y + .05) / (.04 + .05) >= 4.5) return token;
+    l += light ? -1 : 1;
+  }
+  return "";
+}
+
+// Weighted 3-bit RGB histogram ignores transparent pixels and tiny bright highlights.
+export function analyzePixels(bytes) {
+  const buckets = new Map();
+  let total = 0, brightness = 0, best;
+  for (let i = 0; i < bytes.length; i += 4) {
+    const r = bytes[i], g = bytes[i+1], b = bytes[i+2], a = bytes[i+3] / 255;
+    if (!a) continue;
+    const key = (r >> 5) * 64 + (g >> 5) * 8 + (b >> 5);
+    const bucket = buckets.get(key) || { weight: 0, r: 0, g: 0, b: 0 };
+    buckets.set(key, bucket);
+    bucket.r += r * a; bucket.g += g * a; bucket.b += b * a;
+    bucket.weight += a;
+    if (!best || bucket.weight > best.weight) best = bucket;
+    brightness += (.2126 * r + .7152 * g + .0722 * b) * a;
+    total += a;
+  }
+  if (!best) throw new Error("Empty wallpaper");
+  const [r, g, b] = [best.r, best.g, best.b].map(v => v / (best.weight * 255));
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
+  const s = d ? d / (l > 0.5 ? 2 - max - min : max + min) : 0;
+  const h = d ? (max === r ? (g - b) / d + (g < b ? 6 : 0) : max === g ? (b - r) / d + 2 : (r - g) / d + 4) * 60 : 0;
+  return { hue: Math.round(h), saturation: Math.round(s * 100), dark: brightness / total < 134 };
 }

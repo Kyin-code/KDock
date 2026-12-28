@@ -176,9 +176,7 @@
   box-shadow: var(--shadow-2), inset 0 1px 0 hsl(0 0% 100% / var(--glass-edge-a, 0.16));
 }
 
-:root[data-glass="1"][data-term-theme]:not([data-term-theme="follow"]) :is(.rx, .shellcard .outpane > .rx, #dock-pty) {
-  background: color-mix(in srgb, var(--term-bg) var(--glass-content, 62%), transparent);
-}
+
 
 /* Raised dialogs & floating overlays — one shared surface & backdrop filter */
 :root[data-glass="1"] :is(.modal, .kdmodal) {
@@ -293,18 +291,6 @@
   }
 }
 
-:root[data-scene] .ts-prev-bg {
-  background: var(--scene-image) var(--scene-pos, 60% 52%) / cover no-repeat;
-  inset: 0;
-  filter: none;
-  opacity: var(--scene-opacity);
-}
-
-:root[data-scene] .ts-prev-left {
-  background: color-mix(in srgb, var(--surface-1) 88%, transparent);
-  padding: 8px;
-  border-radius: var(--radius-md);
-}
 
 :root[data-scene] .btn.primary {
   background: hsl(var(--primary));
@@ -344,15 +330,6 @@
   border-top: 1px solid color-mix(in srgb, var(--surface-line) 36%, transparent);
 }
 
-:root[data-log-custom] :is(
-  .split:has(.workpane.shell:not([hidden]) #xfer-terminal-host:not([hidden])),
-  .workpane.shell:has(#xfer-terminal-host:not([hidden])),
-  .shellcard:has(#xfer-terminal-host:not([hidden])),
-  #xfer-terminal-host
-) {
-  background: transparent;
-  backdrop-filter: none;
-}
 
 /* High-contrast log ink tokens + balanced halo for transparent scene backgrounds */
 :root {
@@ -379,8 +356,7 @@
   --log-edge: 255 255 255;
 }
 
-:root .shellcard .outpane > #rx,
-:root #ts-prev-term {
+:root .shellcard .outpane > #rx {
   background: color-mix(in srgb, var(--term-bg, var(--solid-surface-0, var(--surface-0))) var(--log-opacity, 100%), transparent);
   color: var(--log-ink);
   --edge: rgb(var(--log-edge) / var(--log-halo, 0));
@@ -394,20 +370,20 @@
     -1px 0 1px var(--edge-soft);
 }
 
-:root #ts-prev-term { backdrop-filter: none; }
+
 /* REQ-02 标注③: CLion-style translucent line-number gutter with subtle translucent vertical divider */
 #rx.lognum .nox {
   background: color-mix(in srgb, var(--solid-surface-2, var(--surface-2)) 32%, transparent);
   border-right: 1px solid color-mix(in srgb, var(--surface-line) 56%, transparent);
 }
-#rx .nox, #rx .ts, #ts-prev-term .tm-dim, #rx [data-level="debug"] { color: var(--log-muted); }
+#rx .nox, #rx .ts, #rx [data-level="debug"] { color: var(--log-muted); }
 #rx .rx-l, #rx .hexdump { color: var(--log-ink); }
-#rx .tx, #ts-prev-term .tm-tx { color: var(--log-tx); }
+#rx .tx { color: var(--log-tx); }
 #rx .sys { color: var(--log-sys); }
 #rx .rx-level { font-weight: 650; }
-#rx [data-level="info"], #ts-prev-term .tm-rx { color: var(--log-info); }
-#rx [data-level="ok"], #ts-prev-term .tm-ok { color: var(--log-ok); }
-#rx [data-level^="warn"], #ts-prev-term .tm-warn { color: var(--log-warn); }
+#rx [data-level="info"] { color: var(--log-info); }
+#rx [data-level="ok"] { color: var(--log-ok); }
+#rx [data-level^="warn"] { color: var(--log-warn); }
 #rx [data-level^="err"], #rx [data-level="fail"] { color: var(--log-error); }
 
 #rx::highlight(page-matches), #rx *::highlight(page-matches),
@@ -449,64 +425,55 @@
   background: color-mix(in srgb, hsl(var(--primary)) 10%, var(--glass-surface-input-focus));
 }
 
-/* ── 3. Theme Studio Scene Cards & Decorative Leaves ── */
-#ts-scenes {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 9px;
-  container-type: inline-size;
-}
-
-.ts-scene {
-  min-width: 0;
-  position: relative;
-  padding: 0;
-  border: 1px solid var(--surface-line);
-  border-radius: var(--radius-md);
-  overflow: hidden;
-  background: var(--surface-1);
-  color: hsl(var(--foreground));
-  font: 600 12px/1.35 var(--font-ui, inherit);
-  cursor: pointer;
-}
-
-.ts-scene::before {
-  content: "";
-  display: block;
-  height: clamp(58px, 11cqw, 106px);
-  background: var(--scene-image) 55% 52% / cover;
-}
-
-.ts-scene > span { display: block; padding: 6px 2px; overflow-wrap: anywhere; }
-.ts-scene:hover { border-color: hsl(var(--primary)); }
-.ts-scene:focus-visible,
-.ts-scene[aria-pressed="true"] {
-  outline: 2px solid hsl(var(--primary));
-  outline-offset: 1px;
-}
-.ts-scene[aria-pressed="true"] .ts-card-check { opacity: 1; transform: none; font-style: normal; }
-
-@container app (max-width: 820px) {
-  #ts-scenes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
+/* Each effect uses a handful of compositor-friendly particles. No timers or canvas loop. */
 @media (prefers-reduced-motion: no-preference) {
-  :root[data-falling-leaves] #kd-scene i {
-    position: absolute;
-    width: 21px;
-    height: 23px;
-    left: 20%;
-    top: -24px;
+  :root[data-effect] #kd-scene i {
+    position: absolute; left: 14%; top: -5%; width: 6px; height: 6px;
+    background: white; border-radius: 50%;
+    animation: kd-snow 14s linear -4s infinite;
+  }
+  :root[data-effect="leaves"] #kd-scene i {
+    width: 21px; height: 23px; border-radius: 0;
     background: linear-gradient(110deg, #ffb333, #d8430e 62%, #a01d0b);
     clip-path: polygon(49% 0,59% 33%,78% 17%,71% 44%,98% 38%,84% 55%,97% 60%,58% 76%,52% 74%,54% 100%,49% 100%,48% 74%,7% 78%,18% 62%,0 42%,30% 46%,21% 17%,42% 34%);
-    animation: kd-leaf 16s linear infinite -4s;
+    animation-name: kd-leaf;
   }
-  :root[data-falling-leaves] #kd-scene i:nth-child(2) { left: 33%; animation-duration: 19s; animation-delay: -13s; }
-  :root[data-falling-leaves] #kd-scene i:nth-child(3) { left: 52%; animation-duration: 14s; animation-delay: -7s; }
-  :root[data-falling-leaves] #kd-scene i:nth-child(4) { left: 65%; animation-duration: 21s; animation-delay: -18s; }
-  :root[data-falling-leaves] #kd-scene i:nth-child(5) { left: 75%; animation-duration: 17s; animation-delay: -2s; }
+  :root[data-effect="bubbles"] #kd-scene i {
+    width: 14px; height: 14px;
+    background: radial-gradient(circle at 30% 20%, white, transparent 30%);
+    box-shadow: inset 0 0 3px white;
+    animation-name: kd-bubble;
+  }
+  :root[data-effect="snow"] #kd-scene i { box-shadow: 4vw 15vh white, -7vw 48vh 1px white, 6vw 68vh white, -3vw -26vh white; }
+  :root[data-effect="seeds"] #kd-scene i {
+    background: radial-gradient(circle, white, transparent);
+    width: 15px; height: 15px; animation-name: kd-seed;
+  }
+  :root[data-effect="rain"] #kd-scene i {
+    height: 40px; width: 1px; background: linear-gradient(transparent,white);
+    box-shadow: 6vw 14vh 1px white, -8vw 63vh 1px white, 8vw -40vh white;
+    animation-name: kd-rain; animation-duration: 2s;
+  }
+  :root[data-effect="arcs"] #kd-scene i {
+    width: 20vw; height: 10vh; top: 30%; border-radius: 0;
+    clip-path: polygon(0 90%, 30% 24%, 45% 58%, 100% 0, 45% 62%, 30% 29%);
+    background: linear-gradient(110deg,transparent,white,hsl(var(--primary)),transparent);
+    animation-name: kd-arc;
+  }
+  :root[data-effect="fireflies"] #kd-scene i {
+    top: 72%; background: #fffab4; box-shadow: 0 0 8px 4px #fcea66;
+    animation-name: kd-firefly;
+  }
+  :root[data-effect="stars"] #kd-scene i {
+    top: 24%; width: 3px; height: 3px;
+    box-shadow: 2vw 16vh 2px white,-4vw 22vh white,-3vw -18vh 1px white,7vw 40vh white,0 0 8px 2px white;
+    animation-name: kd-star;
+  }
+  :root[data-effect] #kd-scene i:nth-child(2) { left: 32%; animation-delay: -11.4s; }
+  :root[data-effect] #kd-scene i:nth-child(3) { left: 53%; animation-delay: -7.2s; }
+  :root[data-effect] #kd-scene i:nth-child(4) { left: 68%; animation-delay: -1.7s; }
+  :root[data-effect] #kd-scene i:nth-child(5) { left: 87%; animation-delay: -9s; }
 }
-
 @keyframes kd-leaf {
   0%   { transform: translate(0, 0) rotate(15deg); opacity: 0; }
   24%  { transform: translate(-5cqw, 26cqh) rotate(-65deg) rotateY(56deg); opacity: 0.85; }
@@ -514,3 +481,10 @@
   75%  { transform: translate(-6cqw, 80cqh) rotate(160deg) rotateY(64deg); opacity: 0.8; }
   100% { transform: translate(-3cqw, 108cqh) rotate(250deg); opacity: 0; }
 }
+@keyframes kd-snow { from { transform: translateY(-72vh); } to { transform: translate(-7vw,140vh); } }
+@keyframes kd-bubble { from { transform: translateY(110vh) scale(.6); } to { transform: translate(4vw,25vh) scale(1.3); opacity: 0; } }
+@keyframes kd-seed { 0%,100% { opacity: 0; transform: translate(-12vw,60vh); } 50% { opacity: .9; transform: translate(15vw,34vh); } }
+@keyframes kd-rain { from { transform: translate(0,-65vh) rotate(4deg); } to { transform: translate(-6vw,152vh) rotate(4deg); opacity: .1; } }
+@keyframes kd-arc { 0%,42%,45%,48%,100% { opacity: 0; } 44%,46% { opacity: .7; transform: translate(-4vw,5vh); } }
+@keyframes kd-firefly { 0%,100% { opacity: 0; } 50% { opacity: .9; transform: translate(5vw,-35vh); } }
+@keyframes kd-star { 0%,53%,100% { opacity: .05; } 32%,88% { opacity: .95; transform: translateY(-5vh) scale(1.3); } }

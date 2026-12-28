@@ -62,10 +62,9 @@ async function jumpSetting(api, row) {
     node = [...document.querySelectorAll(names)].find(n => n.textContent === item)?.closest(".row,.sms-card");
   }
   if (await reveal(node)) return true;
-  // A conditional control may require a different scene, a folder, etc.
-  // Do not toggle a preference or trigger an import just to reveal a result.
-  const fallback = selector.startsWith("#ts-bg") ? "#ts-bg-src-seg" :
-    selector.startsWith("#ts-scene") ? "#ts-scenes" :
+  // Keep navigation read-only, including for image and style previews.
+  const fallback = selector.startsWith("#ts-style") ? "#ts-styles" :
+    selector.startsWith("#ts-") ? "#ts-scenes" :
     selector.startsWith("#ui-font") ? "#ui-font" :
     selector === "#sk-btn-import" ? "#sk-cards .empty-imp" : "";
   if (fallback) await reveal(find(fallback));

@@ -23,6 +23,7 @@ const KNOWN_UI_PREF_KEYS = new Set([
   "theme",
   "scheme",
   "themeStudio",
+  "splashBgHsl",
   "lang",
   "fontScale",
   "zoom",
@@ -606,7 +607,7 @@ export function createPrefsStore({
   uiFontCustomPrefix,
   sanitizeUiFontName,
   applyTheme,
-  applyScheme,
+  splashBgHsl,
   applyThemeStudio,
   applyLang,
   applyUiScale,
@@ -648,7 +649,7 @@ export function createPrefsStore({
       ...preservedExtras,
       prefsVersion: PREFS_SCHEMA_VERSION,
       theme: storage.getItem("kdock_theme") || "dark",
-      scheme: storage.getItem("kdock_scheme") || "ocean",
+      ...(splashBgHsl ? { splashBgHsl: splashBgHsl() } : {}),
       themeStudio,
       lang: getLang(),
       fontScale: storage.getItem("kdock_font_scale") || "normal",
@@ -667,7 +668,7 @@ export function createPrefsStore({
       preservedExtras,
       p.prefsVersion,
       p.theme,
-      p.scheme,
+      p.splashBgHsl,
       p.themeStudio,
       p.lang,
       p.fontScale,
@@ -782,7 +783,7 @@ export function createPrefsStore({
       return true;
     }
     if (p.theme) storage.setItem("kdock_theme", p.theme);
-    if (p.scheme) storage.setItem("kdock_scheme", p.scheme);
+
     if (p.themeStudio && typeof p.themeStudio === "object" && !Array.isArray(p.themeStudio)) {
       try { storage.setItem("kdock_theme_studio", JSON.stringify(p.themeStudio)); } catch (_) {}
     }
@@ -812,14 +813,17 @@ export function createPrefsStore({
     if (p.themeStudio && typeof applyThemeStudio === "function") {
       applyThemeStudio(p.themeStudio);
     } else {
-      applyTheme(storage.getItem("kdock_theme") || "dark");
-      applyScheme(storage.getItem("kdock_scheme") || "ocean");
+      if (p.theme) applyTheme(p.theme);
     }
     if (p.lang && p.lang !== getLang()) applyLang(p.lang);
     applyUiScale();
     syncUiScaleControls();
     applyAsciiDefault?.(readGlobalAsciiDefault(storage));
-    if (migrated) {
+    const changedTheme = splashBgHsl && (
+      JSON.stringify(p.splashBgHsl) !== JSON.stringify(splashBgHsl()) ||
+      JSON.stringify(p.themeStudio) !== JSON.stringify(snapshot().themeStudio)
+    );
+    if (migrated || changedTheme) {
       save();
     } else {
       lastKey = keyOf(snapshot());
