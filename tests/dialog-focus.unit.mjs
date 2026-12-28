@@ -79,6 +79,7 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
     "./styles/legacy-pages.css",
     "./styles/primitives.css",
     "./styles/glass-scenes.css",
+    "./styles/interface.css",
   ], "src/styles.css must preserve exact modular cascade order");
 
   assert.doesNotMatch(legacyCss, /\[data-theme="light"\]/, "legacy-pages.css must not keep [data-theme=\"light\"]");

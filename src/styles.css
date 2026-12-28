@@ -1,8 +1,7 @@
-/* KDock Stylesheet Entry — Ordered Design System Cascade
-   Note: src/theme-palettes.css remains at its original path as the single
-   palette source for 16 presets + 8 scenes (verified by theme-contrast). */
+/* Palette → components → glass → interface geometry. */
 @import "./styles/tokens.css";
 @import "./theme-palettes.css";
 @import "./styles/legacy-pages.css";
 @import "./styles/primitives.css";
 @import "./styles/glass-scenes.css";
+@import "./styles/interface.css";

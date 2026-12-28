@@ -598,12 +598,11 @@ try {
     await page.click("#tb-settings");
     await page.waitForSelector("#settings-modal:not([hidden])");
     await page.click('#settings-modal .modalnav button[data-set="theme"]');
-    await page.waitForSelector("#ts-accents button");
-    await page.locator('#ts-accents button[data-accent="rose"], #ts-accents button[data-accent="amber"], #ts-accents button').nth(2).click();
+    await page.click('#ts-scenes [data-scene="autumn"]');
     await page.keyboard.press("Escape");
     await page.waitForSelector("#settings-modal", { state: "hidden" });
     const priAfter = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--primary").trim());
-    assert.notEqual(priBefore, priAfter, "Changing accent alone must update --primary live");
+    assert.notEqual(priBefore, priAfter, "Switching window theme must update --primary live");
 
     // Glass ON + Autumn scene across ALL 21 non-exempt pages (kb WebView2 stays solid!)
     await setAppearance({ "data-glass": "1", "data-scene": "autumn" });

@@ -99,8 +99,8 @@ export const SHORTCUT_DEFS = [
     ["浏览器：重新加载", "Browser: reload"],
     ["仅在浏览器页生效；重新加载当前页面并保留其它标签。", "Only on Browser; reload the active page without replacing other tabs."]),
   shortcut("theme.nextBg", "tools", "Ctrl+Alt+B",
-    ["切换下一张背景图", "Next background image"],
-    ["当背景图使用文件夹轮播时，立即切换到下一张壁纸。", "Advance to the next wallpaper when background folder slideshow is enabled."]),
+    ["切换下一款全窗主题", "Next window theme"],
+    ["依次切换内置主题和已保存的图片主题。", "Cycle through built-in and saved image themes."]),
 ];
 
 const MODIFIERS = ["Ctrl", "Alt", "Shift"];

@@ -2588,7 +2588,7 @@ export function initBatch(opts) {
   getCurrentWebview().onDragDropEvent((ev) => {
     const pane = document.querySelector('.workpane[data-work="batch"]');
     const col = $id("bt-in-col");
-    if (!pane || pane.hidden || !col) return;
+    if (!pane || pane.hidden || !col || document.querySelector("#settings-modal:not([hidden])")) return;
     const t = ev.payload && ev.payload.type;
     col.classList.toggle("dragover", t === "over" || t === "enter");
     if (t === "drop") {

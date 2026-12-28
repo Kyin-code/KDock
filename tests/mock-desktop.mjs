@@ -37,13 +37,24 @@ export async function mockDesktop(page, initial = {}, lang = "zh") {
         if (cmd === "get_stats") return { connected: false, tx_bytes: 0, rx_bytes: 0, log_lines: 0 };
         if (cmd === "get_log" || cmd === "net_interfaces") return [];
         if (cmd === "default_save_dir") return "D:/KDock";
-        if (cmd === "bg_list_images") return ["example/pixel.png"];
-        if (cmd === "bg_load_image") {
-          if (!sessionStorage.getItem("delayTest")) {
-            sessionStorage.setItem("delayTest", "1");
-            await new Promise((done) => { window.finishRead = done; });
-          }
-          return { path: args.path, mime: "image/png", b64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" };
+        if (cmd === "theme_wallpaper_import") {
+          const count = 1 + Number(sessionStorage.uploads || 0);
+          sessionStorage.uploads = String(count);
+          if (args.path === "missing.png" || !!args.path === !!args.dataBase64) throw "invalid";
+          const id = count.toString(16).padStart(32, "0");
+          const dataBase64 = args.dataBase64 || "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+          const image = { id, mime: "image/png", dataBase64, width: 1, height: 1, size: atob(dataBase64).length };
+          sessionStorage.setItem(id, JSON.stringify(image));
+          return image;
+        }
+        if (cmd === "theme_wallpaper_load") {
+          const image = JSON.parse(sessionStorage.getItem(args.id));
+          if (!image) throw "missing";
+          return image;
+        }
+        if (cmd === "theme_wallpaper_delete") {
+          sessionStorage.removeItem(args.id);
+          return null;
         }
         return null;
       },

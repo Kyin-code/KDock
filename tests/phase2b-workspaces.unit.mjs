@@ -725,7 +725,7 @@ let suites = 0;
   );
   assert.equal(rcRestored.has("#opt-reconnect"), false);
 
-  // Non-default values (font, terminalTheme, zoom, theme, save dir, shortcuts, scene, accent) are detected.
+  // Non-default values (font, style, zoom, theme, save dir, shortcuts, scene, motion) are detected.
   const modified = detectModifiedSettings(
     makeStorage({
       kdock_theme: "light",
@@ -734,13 +734,13 @@ let suites = 0;
       kdock_ui_font: "Consolas",
       kdock_save_dir: "D:\\captures",
       kdock_shortcuts: '{"toggleHelp":"F2"}',
-      kdock_theme_studio: JSON.stringify({ scene: { id: "maple" }, accent: "amber", terminalTheme: "nord" }),
+      kdock_theme_studio: JSON.stringify({ scene: { id: "autumn", motion: false }, style: "ant" }),
     }),
     defaultDoc,
   );
   for (const sel of [
     "#theme-seg", "#ui-font-scale", "#ui-zoom", "#ui-font", "#set-output-dir",
-    "#set-shortcuts", "#ts-scenes", "#ts-accents", "#ts-term-theme",
+    "#set-shortcuts", "#ts-scenes", "#ts-motion", "#ts-styles",
   ]) {
     assert.equal(modified.has(sel), true, `expected modified selector ${sel}`);
   }
@@ -787,7 +787,9 @@ let suites = 0;
     ["字体大小", "#ui-font-scale"],
     ["换肤", "#theme-seg"],
     ["皮肤", "#theme-seg"],
-    ["背景", "#ts-bg-enable"],
+    ["背景", "#ts-scenes"],
+    ["风格", "#ts-styles"],
+    ["粘贴", "#ts-import"],
   ]) {
     const terms = splitQuery(query);
     const matches = rows.filter((row) => score(row, terms) >= 0);

@@ -760,8 +760,8 @@ export const HELP_GROUPS = [
       {
         id: "help-settings-theme",
         title: "主题与配色",
-        zh: "选择暗色 / 亮色 / 跟随系统主题、7 套配色方案、字号、界面放大倍率以及 UI 字体（内置预设、自定义系统字体与实时预览）。UI 字体作用于菜单、对话、表单、占位符、状态和信息面板；代码块、日志、地址与文本编辑器保留等宽字体。",
-        en: "Choose Dark / Light / Follow system mode, 7 accent schemes, font size, UI zoom, and UI font (built-in presets, custom system font, and live preview). The UI font applies to menus, chat, forms, placeholders, status and info panels; code, logs, addresses and text editors keep monospace."
+        zh: "全窗主题决定配色、图片和动态效果。选择纯色或八款内置主题，也可选取、拖入或粘贴静态 PNG、JPEG 或 WebP（不超过 20 MiB），自动提取颜色。点图片卡片的编辑可改名、调整明暗、选取效果或删除。背景强度与面板通透度独立调节。系统减少动态效果时暂停动画。\n界面风格只改变形状、间距和交互动效。下方可调整字号、缩放和字体，代码与日志保留等宽字体。",
+        en: "Window themes control colors, pictures and motion. Choose a solid theme or one of eight built-ins. Pick, drop or paste a static PNG, JPEG or WebP up to 20 MiB to extract colors. Edit an image card to rename, adjust brightness, choose an effect or delete it. Background strength and panel transparency are independent. Reduced motion pauses effects.\nInterface styles change shape, spacing and interactions. Adjust text size, zoom and fonts below. Code and logs stay monospaced."
       },
       {
         id: "help-settings-shortcuts",
@@ -939,7 +939,7 @@ export const HELP_TITLE_EN = {
   "GDB Server": "GDB Server",
   "固件与运行控制": "Firmware and execution control",
   "通用": "General",
-  "主题与配色": "Theme and accent",
+  "主题与配色": "Theme and style",
   "模型与供应商": "Models and providers",
   "技能与指导": "Skills and guidance",
   "工具开关": "Tool switches",

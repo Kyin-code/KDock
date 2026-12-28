@@ -194,13 +194,13 @@ try {
       setState: (s) => { studioState = s; },
     });
     studio.mountUi();
-    const cards = [...themeRoot.querySelectorAll(".ts-card")];
-    const atmCards = [...themeRoot.querySelectorAll(".ts-atm-card")];
-    const anchorBtns = [...themeRoot.querySelectorAll(".ts-anchor-btn")];
+    const cards = [...themeRoot.querySelectorAll(".ts-scene")];
+    const styles = [...themeRoot.querySelectorAll(".ts-style")];
+    const panels = [...themeRoot.querySelectorAll(".ts-section")];
     const scheme = {
       count: cards.length,
-      atmCount: atmCards.length,
-      anchorCount: anchorBtns.length,
+      styleCount: styles.length,
+      sectionCount: panels.length,
       width: cards[0]?.getBoundingClientRect().width || 0,
       height: cards[0]?.getBoundingClientRect().height || 0,
       gap: parseFloat(getComputedStyle(themeRoot.querySelector(".ts-grid")).gap),
@@ -273,9 +273,9 @@ try {
       || settingsPages.capacity.inputHeight < 34
       || settingsPages.capacity.inputWidth / settingsPages.capacity.fieldWidth < 0.85
       || settingsPages.capacity.maxWidth !== "none"
-      || settingsPages.scheme.count !== 16
-      || settingsPages.scheme.atmCount !== 8
-      || settingsPages.scheme.anchorCount !== 9
+      || settingsPages.scheme.count !== 8
+      || settingsPages.scheme.styleCount !== 6
+      || settingsPages.scheme.sectionCount !== 2
       || settingsPages.scheme.width < 120 || settingsPages.scheme.height < 64
       || settingsPages.scheme.gap < 6 || settingsPages.scheme.overflow > 2
       || !settingsPages.font.studio

@@ -6,11 +6,11 @@ import { open as dlgOpen, save as dlgSave } from "@tauri-apps/plugin-dialog";
 import { readFile, writeFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { ADVANCED_TABS, initAdvancedNav, openAdvancedNavFor } from "./nav-advanced.js";
 import { createShortcutManager, eventToShortcut } from "./shortcuts.js";
-import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./theme-colors.js";
+import { accentToken, foreground } from "./theme-colors.js";
 import { createSessionStatus, paintSessionRow } from "./agent-session-status.js";
 import { bindContextHelp, pageHelpTopics } from "./context-help.js";
 import { bindDialogFocus } from "./dialog-focus.js";
-import { effectiveTheme, logTransparency, normalizeLogTransparency, normalizeScene } from "./theme-scenes.js";
+import { effectiveTheme, legacyWallpaper, managedId, sanitizeThemeStudio } from "./theme-scenes.js";
 import {
   agentDisplayName,
   applySessionRenameResult,
@@ -6697,65 +6697,48 @@ async function bindToolOptions() {
   }
 }
 
-// ---------------- 外观：Theme Studio（主题画廊 + 动态氛围 + 自定义背景图） ----------------
+// Window themes own color and imagery. Interface styles only change geometry and motion.
 const THEME_STUDIO_KEY = "kdock_theme_studio";
-function normalizeThemeStudioFast(raw) {
-  const lt = localStorage.getItem("kdock_theme") || "dark", ls = localStorage.getItem("kdock_scheme") || "ocean";
-  const base = {
-    scene: normalizeScene(raw?.scene),
-    logTransparency: normalizeLogTransparency(raw?.logTransparency),
-    mode: lt === "light" || lt === "auto" ? lt : "dark",
-    darkPreset: TS_LEGACY_DARK[ls] || "obsidian", lightPreset: TS_LEGACY_LIGHT[ls] || "porcelain",
-    accent: "", accentHex: "#38bdf8", atmosphere: "aurora", atmIntensity: 68, glass: 46, glassBlur: 12, terminalTheme: "follow",
-    bg: { enabled: false, source: "file", file: "", folder: "", order: "random", intervalMin: 0, scope: "window", opacity: 55, blur: 0, dim: 10, fit: "cover", anchor: "center", lastImage: "" },
-  };
-  if (!raw || typeof raw !== "object") return base;
-  const merged = { ...base, ...raw, scene: base.scene, logTransparency: base.logTransparency, bg: { ...base.bg, ...(raw.bg && typeof raw.bg === "object" ? raw.bg : {}) } };
-  if (raw.glassBlur == null && typeof raw.glass === "number") {
-    merged.glassBlur = Math.round((Math.max(0, Math.min(100, raw.glass)) / 100) * 16);
-  }
-  return merged;
-}
+let themeStudioState, themeStudioApi, themeStudioPromise, legacyImage = "";
 
-let themeStudioState = normalizeThemeStudioFast(null);
-let themeStudioApi = null, themeStudioPromise = null, themeStudioStarted = false;
-
-const themeIsLight = () =>
-  document.documentElement.dataset.resolvedTheme === "light" ||
-  document.documentElement.dataset.theme === "light" ||
-  (document.documentElement.dataset.theme === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
 
 function applyThemeStudioFast(st, persistLocal = false) {
-  themeStudioState = normalizeThemeStudioFast(st);
+  themeStudioState = sanitizeThemeStudio(st, localStorage.getItem("kdock_theme"));
   const view = effectiveTheme(themeStudioState);
   const { scene } = view;
   const root = document.documentElement, r = root.style;
   if (scene.id) root.dataset.scene = scene.id;
   else delete root.dataset.scene;
-  root.toggleAttribute("data-falling-leaves", scene.id === "autumn" && scene.leaves && scene.opacity > 0);
+  root.dataset.uiStyle = view.style;
+  if (scene.motion && scene.opacity && view.picture?.effect && view.picture.effect !== "none") {
+    root.dataset.effect = view.picture.effect;
+  } else delete root.dataset.effect;
   r.setProperty("--scene-opacity", String(scene.opacity / 100));
   const resolvedLight = view.mode === "light" ||
     (view.mode === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
   root.dataset.theme = view.mode;
   root.dataset.resolvedTheme = resolvedLight ? "light" : "dark";
-  root.dataset.preset = resolvedLight ? view.lightPreset : view.darkPreset;
-  root.dataset.atm = view.atmosphere;
-  root.dataset.termTheme = view.terminalTheme;
-  const transparency = logTransparency(view);
-  root.toggleAttribute("data-log-custom", view.logTransparency !== null);
-  r.setProperty("--log-opacity", (100 - transparency) + "%");
-  r.setProperty("--log-halo", String(transparency / 100));
-  root.dataset.bgScope = view.bg.scope;
-  const hasBackdrop = view.atmosphere !== "none" || view.bg.enabled;
-  const glassVal = Math.max(0, Math.min(100, Number(view.glass) || 0));
-  const blurVal = Math.max(0, Math.min(24, Math.round(Number(view.glassBlur ?? 10) || 0)));
-  root.dataset.glass = scene.id || (glassVal > 0 && hasBackdrop) ? "1" : "0";
+  root.dataset.preset = "solid";
+  root.dataset.termTheme = "follow";
+  const hasImage = !!scene.id;
+  r.setProperty("--log-opacity", hasImage ? "0%" : "100%");
+  r.setProperty("--log-halo", hasImage ? "1" : "0");
+  const glassVal = hasImage ? scene.glass : 0;
+  const blurVal = Math.max(1, Math.round(9 - glassVal * .115));
+  root.dataset.glass = hasImage ? "1" : "0";
   const g = glassVal / 100;
-  r.setProperty("--atm-intensity", String((themeStudioState.atmIntensity || 68) / 100));
-  // #40 / REQ-23 单通道分层真通透玻璃曲线：满格时让底图清晰可见，同时保留面板/卡片/弹层的纵深边界与高光描边
-  r.setProperty("--glass-chrome", `${Math.round(98 - g * 76)}%`);
-  r.setProperty("--glass-surf", `${Math.round(94 - g * 78)}%`);
-  r.setProperty("--glass-work", `${Math.round(94 - g * 84)}%`);
+  // Composite against the worst possible photo: black in light mode, white in dark.
+  // Keep clear gutters. Only the additional layer under navigation text needs to
+  // reach the same coverage as the bars and panels: total = base + (1-base)*fill.
+  const floor = resolvedLight ? 66 : 76;
+  const textCover = Math.round(98 - (98 - floor) * glassVal / 80);
+  const nav = Math.round(94 - g * 78);
+  const fill = Math.ceil(100 * (textCover - nav) / (100 - nav));
+  r.setProperty("--glass-chrome", textCover + "%");
+  r.setProperty("--glass-surf", textCover + "%");
+  r.setProperty("--glass-work", textCover + "%");
+  r.setProperty("--glass-nav", nav + "%");
+  r.setProperty("--glass-nav-fill", fill + "%");
   r.setProperty("--glass-card", `${Math.round(94 - g * 72)}%`);
   r.setProperty("--glass-content", `${Math.round(96 - g * 88)}%`);
   r.setProperty("--glass-input", `${Math.round(96 - g * 64)}%`);
@@ -6779,46 +6762,33 @@ function applyThemeStudioFast(st, persistLocal = false) {
 }
 
 function ensureThemeStudio() {
-  if (themeStudioApi) return Promise.resolve(themeStudioApi);
-  if (!themeStudioPromise) {
-    themeStudioPromise = import("./theme-studio.js").then(({ createThemeStudio, sanitizeThemeStudio }) => {
-      themeStudioState = sanitizeThemeStudio(themeStudioState);
-      themeStudioApi = createThemeStudio({
-        invoke, dlgOpen, toast, en, getLang: () => LANG, onPersist: () => uiPrefsSave(),
-        applyCoreTheme: (next) => applyThemeStudioFast(next, true),
-        getState: () => themeStudioState,
-        setState: (next) => {
-          themeStudioState = sanitizeThemeStudio(next);
-          try { localStorage.setItem(THEME_STUDIO_KEY, JSON.stringify(themeStudioState)); localStorage.setItem("kdock_theme", themeStudioState.mode); } catch (_) {}
-        },
-      });
-      return themeStudioApi;
+  return themeStudioPromise ??= import("./theme-studio.js").then(({ createThemeStudio }) => {
+    themeStudioApi = createThemeStudio({
+      invoke, dlgOpen, toast, getLang: () => LANG, getState: () => themeStudioState,
+      applyCoreTheme: (next) => {
+        applyThemeStudioFast(next, true);
+        uiPrefsSave();
+      },
     });
-  }
-  return themeStudioPromise;
+    return themeStudioApi;
+  });
 }
 
-function syncThemeStudioRuntimeIfNeeded(onStartup = false) {
-  const a = themeStudioState.atmosphere;
-  if (!(a === "nebula" || a === "matrix" || a === "circadian" || themeStudioState.bg.enabled || themeStudioApi)) return;
-  const firstStart = onStartup && !themeStudioStarted;
-  if (onStartup) themeStudioStarted = true;
-  void ensureThemeStudio().then((api) => api.syncRuntime({ onStartup: firstStart }));
-}
-
-function applyScheme(id) {
-  localStorage.setItem("kdock_scheme", id);
-  applyThemeStudioFast({ ...themeStudioState, darkPreset: TS_LEGACY_DARK[id] || themeStudioState.darkPreset, lightPreset: TS_LEGACY_LIGHT[id] || themeStudioState.lightPreset }, true);
-  themeStudioApi?.refreshUi(); uiPrefsSave();
-}
 function applyTheme(mode) {
-  const { scene } = themeStudioState;
-  applyThemeStudioFast({ ...themeStudioState, scene: { ...scene, id: "" }, mode: mode === "light" || mode === "auto" ? mode : "dark" }, true);
-  if (scene.id) syncThemeStudioRuntimeIfNeeded();
-  else themeStudioApi?.syncRuntime({ skipBgReload: true });
+  applyThemeStudioFast({ ...themeStudioState, scene: { ...themeStudioState.scene, id: "" }, mode }, true);
+  themeStudioApi?.syncRuntime();
   uiPrefsSave();
 }
-function applyThemeStudioExternal(raw) { applyThemeStudioFast(raw, true); syncThemeStudioRuntimeIfNeeded(true); }
+
+function applyThemeStudioExternal(raw) {
+  legacyImage = legacyWallpaper(raw);
+  applyThemeStudioFast(raw, true);
+}
+
+function splashBgHsl() {
+  const value = getComputedStyle(document.documentElement).getPropertyValue("--background");
+  return value.trim().split(/\s+/).map(v => Math.round(parseFloat(v)));
+}
 
 // ── 字号 / 放大 / 字体 ─────────────────────────────────────────────
 // 字号是 UI 逻辑尺寸的一档，放大倍数是第二档；两者相乘后写到 #ui-root 的 zoom，
@@ -7006,12 +6976,12 @@ function bindUiScale() {
 function bindTheme() {
   let saved = null;
   try { saved = JSON.parse(localStorage.getItem(THEME_STUDIO_KEY) || "null"); } catch (_) {}
-  applyThemeStudioFast(saved, false);
+  applyThemeStudioExternal(saved);
   tbSyncTheme();
   matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
-    if ((themeStudioState.mode || "dark") === "auto") {
-      applyThemeStudioFast(themeStudioState, false);
-      themeStudioApi?.syncRuntime({ skipBgReload: true });
+    if (document.documentElement.dataset.theme === "auto") {
+      applyThemeStudioFast(themeStudioState);
+      uiPrefsSave();
     }
   });
   bindUiScale();
@@ -7156,7 +7126,7 @@ async function uiPrefsLoad() {
     uiFontCustomPrefix: UI_FONT_CUSTOM,
     sanitizeUiFontName,
     applyTheme,
-    applyScheme,
+    splashBgHsl,
     applyThemeStudio: applyThemeStudioExternal,
     applyLang,
     applyUiScale,
@@ -7169,7 +7139,11 @@ async function uiPrefsLoad() {
     onSaveError: (err) => toast(`${en("偏好保存失败：")}${err}`, true),
   });
   await prefsStore.load();
-  syncThemeStudioRuntimeIfNeeded(true);
+  if (legacyImage || managedId(themeStudioState.scene.id)) {
+    const path = legacyImage;
+    legacyImage = "";
+    void ensureThemeStudio().then(api => api.syncRuntime(path));
+  }
 }
 async function initTransferTabs() {
   const [{ createTransferTabsBridge }, { bindTransferLayout }, uxMod] = await Promise.all([
@@ -8345,7 +8319,7 @@ function bindShortcuts() {
       "batch.prevDiff": () => $("bt-diff-prev").click(),
       "capture.fullscreen": () => void ensureCapturePage().then((api) => api?.toggleFullscreen()),
       "browser.reload": () => globalThis.__kdockBrowserReload?.(),
-      "theme.nextBg": () => void ensureThemeStudio().then((api) => api.stepBg(1, true)),
+    "theme.nextBg": () => void ensureThemeStudio().then(api => api.nextTheme()),
     },
     canRun: (id) => {
       // 原生 Top-Layer dialog 打开时，先于 app.find / app.help 拦截一切背后全局快捷键

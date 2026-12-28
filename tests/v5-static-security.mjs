@@ -62,8 +62,6 @@ const PINNED_SAFE_HTML_SINKS = new Set([
   "src/skills-mcp-studio.js#8bd287cbf5d1c3fa", // esc(s.id) MCP json preview
   "src/skills-mcp-studio.js#a50af1b28264eb2f", // static MCP toolbar
   "src/skills-mcp-studio.js#1e5cd7a237251278", // esc(...) MCP server card
-  "src/theme-studio.js#c906ee89c0df2553",     // preset color swatch CSS custom properties
-  "src/theme-studio.js#9004f8beb653e533",     // static scene gallery section
   "src/tools-batch-calc.js#d4a68a0993cc4333", // pre-escaped highlight marks
   "src/tools-batch-calc.js#5fbc917aab2bf754", // numeric line-number gutter html
   "src/transfer-tabs.js#08c19835b31ae36d",    // pre-escaped lineRows(snapshot[i])
