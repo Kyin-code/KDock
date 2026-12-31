@@ -84,6 +84,7 @@ export async function testInspector(browser, url) {
     });
     const emit = (name,payload) => page.evaluate(([name,payload])=>window.emitInspector("agent://"+name,{session:"demo0", ...payload}),[name,payload]);
     const checkChrome = async () => {
+      if (await page.isVisible("#kb-bar-expand")) await page.click("#kb-bar-expand");
       await page.waitForSelector("#kb-url:visible");
       const result = await page.evaluate(() => {
         const editor = document.querySelector("#kb-address-editor").getBoundingClientRect();

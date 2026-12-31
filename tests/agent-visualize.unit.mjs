@@ -4,6 +4,7 @@ import {
   paletteKey,
   color,
   normalize,
+  parsePinoutFence,
   computeNiceRange,
   analyzeCartesian,
   computePlotBox,
@@ -88,6 +89,21 @@ assert.equal(
 );
 assert.deepEqual(parseViewBox("0 0 400 300"), { minX: 0, minY: 0, width: 400, height: 300, text: "0 0 400 300" });
 assert.deepEqual(parseViewBox("", "500px", "250px"), { minX: 0, minY: 0, width: 500, height: 250, text: "0 0 500 250" });
+
+// Auto-preview applies to explicit assistant pinout JSON only, with valid
+// dimensions or pin information. The legacy visualize parser is more permissive.
+{
+  const valid = {type:"pinout", package:"LQFP-100", body_mm:14, pitch_mm:0.5, ep_mm:0, land_pattern:true};
+  assert.deepEqual(parsePinoutFence(JSON.stringify(valid)), valid);
+  for (const patch of [
+    {type:undefined}, {type:"package"}, {type:"svg"}, {svg:"<svg/>"},
+    {pitch_mm:-1}, {ep_mm:[0,1]}, {package:"UNKNOWN"}, {pin_count:99},
+    {pins:"VDD"}, {pins:[false]}, {land_pattern:"true"},
+  ]) assert.equal(parsePinoutFence(JSON.stringify({...valid,...patch})),null);
+  for (const raw of ["[]","null",'{"type":"pinout"}',"{bad json}", "x".repeat(65537)]) {
+    assert.equal(parsePinoutFence(raw),null);
+  }
+}
 
 // 4. IC package pinout layout
 const lqfp100 = buildPinoutLayout({ package: "LQFP-100" });

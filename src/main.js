@@ -2674,7 +2674,7 @@ function kbPageTitle(page) {
 }
 
 let kbTabsDrawerOpen = false;
-let kbChromeCollapsed = false;
+let kbChromeCollapsed = true;
 let kbDrawerAnimGen = 0;
 let kbChromeAnimGen = 0;
 let kbDockModPromise = null;
@@ -2774,10 +2774,9 @@ async function kbSetChromeCollapsed(collapsed, animate = true) {
   kbChromeCollapsed = Boolean(collapsed);
   if (collapseBtn) collapseBtn.setAttribute("aria-expanded", String(!kbChromeCollapsed));
   if (expandBtn) {
-    expandBtn.hidden = !kbChromeCollapsed;
+    expandBtn.hidden = animate || !kbChromeCollapsed;
     expandBtn.setAttribute("aria-expanded", String(!kbChromeCollapsed));
-    const hostSpan = $("kb-expand-host");
-    if (hostSpan) hostSpan.textContent = kbAddressLabel(kbUrl) || en("地址栏");
+    kbSetLocation(kbUrl);
   }
   kbEmptyText();
   if (!chrome) return;
@@ -2864,7 +2863,7 @@ function kbAddressLabel(url) {
 function kbSetLocation(url) {
   kbPaintIcon($("kb-location-icon"), kbPageOf().icon);
   const hostSpan = $("kb-expand-host");
-  if (hostSpan) hostSpan.textContent = kbAddressLabel(url) || en("地址栏");
+  if (hostSpan) hostSpan.textContent = hostSpan.title = kbAddressLabel(url) || en("地址栏");
 }
 
 function kbShowAddressEditor(show) {
@@ -3099,6 +3098,15 @@ function kbSyncSoon() {
 function bindKb() {
   if (!$("kb-url")) return;
   const urlIn = $("kb-url");
+  void kbSetChromeCollapsed(true, false);
+  document.addEventListener("keydown", e => {
+    if (e.defaultPrevented || e.isComposing || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+    const key = e.key.toLowerCase();
+    if ((key !== "l" && key !== "t") || !kbVisible()) return;
+    if (e.target.closest?.("textarea,[contenteditable=true],input:not(#kb-url)")) return;
+    e.preventDefault();
+    if (!e.repeat) key === "t" ? kbNewTab(true) : kbShowAddressEditor(true);
+  });
   kbRenderTabs();
   invoke("kb_pages").then((pages) => {
     for (const page of pages || []) {
@@ -3145,8 +3153,14 @@ function bindKb() {
     invoke("kb_stop", { kind: kbActivePage }).catch((e) => toast(String(e), true));
   });
   $("kb-tabs-toggle")?.addEventListener("click", () => void kbSetTabsDrawer(!kbTabsDrawerOpen, true));
-  $("kb-bar-collapse")?.addEventListener("click", () => void kbSetChromeCollapsed(true, true));
-  $("kb-bar-expand")?.addEventListener("click", () => void kbSetChromeCollapsed(false, true));
+  $("kb-bar-collapse")?.addEventListener("click", async () => {
+    await kbSetChromeCollapsed(true, true);
+    if (kbChromeCollapsed && kbVisible()) $("kb-bar-expand")?.focus();
+  });
+  $("kb-bar-expand")?.addEventListener("click", async () => {
+    await kbSetChromeCollapsed(false, true);
+    if (!kbChromeCollapsed && kbVisible()) { urlIn.focus(); urlIn.select(); }
+  });
   urlIn.addEventListener("keydown", (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter") { e.preventDefault(); $("kb-open").click(); }
@@ -3456,12 +3470,13 @@ let adbDevs = [];
 let adbImg = null, adbLatest = null, adbApplying = false, adbFrames = 0, adbFpsT0 = 0, adbFps = 0;
 let adbWH = { w: 0, h: 0 };
 let adbAvailable = false;
-const ensureAdb = createAdbReady(adbInit, () => adbMdnsScan(true));
+let adbFailure = "missing";
+const ensureAdb = createAdbReady(adbInit, (current, refresh) => refresh ? adbRefreshDevices() : adbMdnsScan(true, current));
 let adbStCount = 1;          // 编号（adb push 能推出多台，这里给"多设备"留位置）
 
 function requireAdbReadyDevice() {
   const serial = adbSerial();
-  const access = adbAccess(adbAvailable, adbDevs, serial, LANG === "en");
+  const access = adbAccess(adbAvailable, adbDevs, serial, LANG === "en", adbFailure);
   if (!access.ready) {
     toast(access.hint || en("请连接并选择一台已授权调试设备"), true);
     return "";
@@ -3709,9 +3724,11 @@ function selectAdbAutoConnectService(services, { guid = "", host = "" } = {}) {
   return { ok: false, service: null, ambiguous: false };
 }
 
-async function adbMdnsScan(silent) {
+async function adbMdnsScan(silent, current = () => true) {
+  if (!adbAvailable || !current()) return null;
   try {
     const r = await invoke("adb_mdns");
+    if (!adbAvailable || !current()) return null;
     adbMdnsLast = parseAdbMdns(r.list || []);
     renderAdbWireless(adbMdnsLast);
     const connectable = adbMdnsLast.find((service) => service.kind === "adb-tls-connect")
@@ -3721,6 +3738,7 @@ async function adbMdnsScan(silent) {
     }
     return { ...r, services: adbMdnsLast.slice() };
   } catch (e) {
+    if (!adbAvailable || !current()) return null;
     adbMdnsLast = [];
     renderAdbWireless([]);
     if (!silent) toast(String(e));
@@ -3815,6 +3833,7 @@ const adbMirrorCtrl = createAdbMirrorCoordinator({
 });
 let adbRefreshSeq = 0;
 async function adbRefreshDevices(silent) {
+  if (!adbAvailable) return;
   const request = ++adbRefreshSeq;
   const sel = $("adb-dev");
   try {
@@ -3859,7 +3878,8 @@ async function adbRefreshDevices(silent) {
     ensureAdb.invalidate();
     $("adb-dev").innerHTML = '<option value="">' + en("（adb 不可用）") + '</option>';
     adbState(String(e), "err");
-    adbControls?.update(false);
+    adbFailure = "devices_failed";
+    adbControls?.update(false, [], adbFailure);
     adbMirrorCtrl.onDevicesUpdated(false, []);
     adbWorkbenchApi?.onDeviceChanged();
     adbLog(String(e));
@@ -3914,13 +3934,17 @@ function adbOnShow() {
   void ensureAdb().catch(() => {});
   void ensureAdbWorkbench();
 }
-async function adbInit() {
-  const st = await invoke("adb_status").catch((e) => ({ ok: false, path: "", version: String(e) }));
-  if (!st.ok) {
+async function adbInit(current) {
+  const st = await invoke("adb_status").catch(() => ({ ok: false, reason: "unavailable" }));
+  if (!current()) return false;
+  if (!st?.ok) {
     adbAvailable = false;
-    adbState("没找到 adb", "err");
-    adbLog(en("没找到 adb.exe —— 到「环境配置 → Android Platform Tools（adb）」点一键安装。"));
-    adbControls?.update(false);
+    adbDevs = [];
+    adbFailure = st?.reason || "missing";
+    const hint = adbAccess(false, [], "", LANG === "en", adbFailure).hint;
+    adbState(hint, "err");
+    adbLog(hint);
+    adbControls?.update(false, [], adbFailure);
     adbMirrorCtrl.onDevicesUpdated(false, []);
     return false;
   }
@@ -3930,8 +3954,9 @@ async function adbInit() {
   adbState("已找到 adb", "ok");
   adbControls?.update(true, []);
   await adbRefreshDevices(true);
-  await adbMdnsScan(true);
-  return true;
+  if (!current() || !adbAvailable) return false;
+  await adbMdnsScan(true, current);
+  return current();
 }
 async function adbWaitForConnectService(guid, host, attempts = 8) {
   let lastScanFailed = false;
@@ -4006,7 +4031,7 @@ function bindAdb() {
     syncAdbCompactDrawers();
     window.addEventListener("resize", syncAdbCompactDrawers);
   }
-  adbOnShow();
+  if (document.documentElement.dataset.tab === "adb") adbOnShow();
   const switchAdbPage = (name) => {
     const page = showAdbPage(name);
     if (adbWorkbenchApi) adbWorkbenchApi.onPageChanged(page);
@@ -4023,7 +4048,7 @@ function bindAdb() {
       const preset = button.dataset.adbPreset;
       if (preset === "usb") {
         switchAdbPage("connect");
-        void adbRefreshDevices();
+        void ensureAdb(true);
       } else if (preset === "wireless") {
         switchAdbPage("connect");
         const pair = $("adb-pair-addr");
@@ -4045,7 +4070,7 @@ function bindAdb() {
     };
   });
   switchAdbPage(localStorage.getItem("kdock_adb_page") || "connect");
-  $("adb-refresh").onclick = () => adbRefreshDevices();
+  $("adb-refresh").onclick = () => ensureAdb(true);
   const wlLog = (t) => {
     const box = $("adb-wl-log");
     if (!box) return;
@@ -8994,7 +9019,7 @@ function agMd(text) {
   const visuals = [];
   let src = String(text == null ? "" : text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
   // #39: Support 4-backtick outer visualize fences & trailing language labels (e.g. ```visualize json)
-  // while leaving ordinary ```json code blocks completely untouched.
+  // Plain JSON stays code. Only complete, standalone pinout candidates reach the preview validator.
   src = src.replace(/^[ \t]*````(?:visualize|kdock-viz)(?:[ \t:][^\n]*)?[ \t]*\n([\s\S]*?)^[ \t]*````[ \t]*$/gim, (_m, config) => {
     const index = visuals.push(config.trim()) - 1;
     return `\u0000V${index}\u0000`;
@@ -9010,8 +9035,11 @@ function agMd(text) {
   });
   let s = agEscape(src);
   const blocks = [];
-  s = s.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n?([\s\S]*?)```/g, (_m, lang, code) => {
-    blocks.push({ lang: lang || "", code: code.replace(/\n$/, "") });
+  s = s.replace(/```([a-zA-Z0-9_+-]*)[ \t]*\n?([\s\S]*?)```/g, (full, lang, code, at, all) => {
+    const pin = /^json$/i.test(lang) && code.length <= 65536 && /"type"\s*:\s*"pinout"/.test(code)
+      && /^```json[ \t]*\n/i.test(full) && /\n[ \t]*$/.test(code)
+      && !all.slice(all.lastIndexOf("\n", at - 1) + 1, at).trim() && /^[ \t]*(?:\n|$)/.test(all.slice(at + full.length));
+    blocks.push({ lang: lang || "", code: code.replace(/\n$/, ""), pin });
     return "\u0000B" + (blocks.length - 1) + "\u0000";
   });
   // 流式输出中未闭合的围栏代码块：先渲染成 <pre> 避免满屏裸反引号闪烁
@@ -9053,7 +9081,8 @@ function agMd(text) {
   s = s.replace(/\u0000B(\d+)\u0000/g, (_m, i) => {
     const b = blocks[Number(i)];
     const attr = b.lang ? ` data-lang="${b.lang}"` : "";
-    return `<pre${attr}>${b.code}</pre>`;
+    const pre = `<pre${attr}>${b.code}</pre>`;
+    return b.pin ? `<div class="agpin-preview">${pre}</div>` : pre;
   });
   s = s.replace(/\u0000V(\d+)\u0000/g, (_m, i) =>
     `<div class="agvizmount" data-viz="${encodeURIComponent(visuals[Number(i)] || "")}"></div>`);
@@ -9112,7 +9141,7 @@ function agDecorateAssistant(root) {
     agMaterials().then(m => current() && m.decorate(root, decoratedSid, current)).catch(e => { if (current()) toast(String(e)); });
   }
   agDecorateCodeBlocks(root);
-  if (!root?.querySelector(".agvizmount")) return;
+  if (!root?.querySelector(".agvizmount, .agpin-preview")) return;
   const loading = agVisualImport ||= import("./agent-visualize.js");
   loading
     .then(({ renderVisualizations }) => current() && renderVisualizations(root, {
@@ -9576,18 +9605,20 @@ function agParseTable(text) {
 }
 
 function agDiffNode(raw) {
+  const host = document.createElement("div");
   const pre = document.createElement("pre");
-  pre.className = "agdiff";
-  for (const line of raw.split(/\r?\n/)) {
-    const span = document.createElement("span");
-    span.textContent = line + "\n";
-    if (/^diff --git|^index |^--- |^\+\+\+ /.test(line)) span.className = "meta";
-    else if (/^@@/.test(line)) span.className = "hunk";
-    else if (line.startsWith("+")) span.className = "add";
-    else if (line.startsWith("-")) span.className = "del";
-    pre.appendChild(span);
-  }
-  return pre;
+  pre.textContent = raw;
+  host.append(pre);
+  // Closed tools can contain many patches. Parse only when visible.
+  const observer = new IntersectionObserver(entries => {
+    if (!entries.some(entry => entry.isIntersecting)) return;
+    observer.disconnect();
+    Promise.all([import("./diff-review.js"), import("./styles/diff-review.css")])
+      .then(([m]) => m.showPatch(host, raw, (zh, en) => LANG === "en" ? en : zh))
+      .catch(() => host.replaceChildren(pre));
+  });
+  observer.observe(host);
+  return host;
 }
 
 function agToolResult(text, forceOpen) {
@@ -10296,7 +10327,7 @@ function agSetMeta(m, why) {
   agRenderPending();
   agRenderFailedSend();
 }
-let agOpenWs = {};          // 哪些工作区是展开的
+let agOpenWs = Object.create(null);          // 哪些工作区是展开的
 let agSessShown = {};       // 每个工作区先渲染多少个会话（会话多了别一次铺满 DOM）
 
 async function agLoadTree() {
@@ -10324,11 +10355,14 @@ function agRenderTree() {
   box.replaceChildren();
   for (const w of agWorkspaces) {
     const kids = agSessions.filter((x) => (x.ws || "default") === w.id);
-    const open = !!agOpenWs[w.id] || (agMeta && (agMeta.ws || "default") === w.id);
+    const open = agOpenWs[w.id] ?? (!!agMeta && (agMeta.ws || "default") === w.id);
     const row = document.createElement("div");
     row.className = "wsrow" + (open ? " open" : "");
     row.dataset.ws = w.id;
-    row.tabIndex = 0;
+    const toggle = document.createElement("button");
+    toggle.className = "ws-toggle";
+    toggle.type = "button";
+    toggle.setAttribute("aria-expanded", String(open));
     row.title = w.path || "";
     const caret = document.createElement("span");
     caret.className = "caret"; caret.textContent = open ? "▾" : "▸";
@@ -10350,8 +10384,15 @@ function agRenderTree() {
       e.stopPropagation();
       await agDeleteWorkspace(w);
     };
-    t.onclick = () => { agOpenWs[w.id] = !open; agRenderTree(); };
-    caret.onclick = () => { agOpenWs[w.id] = !open; agRenderTree(); };
+    caret.setAttribute("aria-hidden","true");
+    toggle.setAttribute("aria-label", t.textContent);
+    toggle.title = [w.name, w.path].filter(Boolean).join(" · ");
+    toggle.append(caret,t,p);
+    toggle.onclick = () => {
+      agOpenWs[w.id] = !open;
+      agRenderTree();
+      box.querySelector('[data-ws="' + CSS.escape(w.id) + '"] .ws-toggle')?.focus({preventScroll:true});
+    };
     row.oncontextmenu = (e) => {
       e.preventDefault();
       agWorkspaceMenu(w, e.clientX, e.clientY);
@@ -10362,8 +10403,18 @@ function agRenderTree() {
       const r = row.getBoundingClientRect();
       agWorkspaceMenu(w, r.left + 24, r.top + r.height);
     };
-    caret.style.cursor = "pointer";
-    row.appendChild(caret); row.appendChild(t); row.appendChild(p);
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "ws-more";
+    more.title = w.name + " · " + (LANG === "en" ? "Workspace actions" : "工作区操作");
+    more.setAttribute("aria-label", more.title);
+    more.setAttribute("aria-haspopup", "menu");
+    more.textContent = "⋯";
+    more.onclick = () => {
+      const rect = more.getBoundingClientRect();
+      agWorkspaceMenu(w,rect.left,rect.bottom);
+    };
+    row.append(toggle,more);
     if (w.id !== "default") row.appendChild(del);
     row.appendChild(plus);
     box.appendChild(row);
@@ -10383,7 +10434,7 @@ function agRenderTree() {
       const b = document.createElement("button");
       b.className = depth ? "sess subagent" : "sess";
       b.dataset.session = x.id;
-      b.style.paddingLeft = (12 + depth * 12) + "px";
+      b.style.paddingLeft = `min(${12 + depth * 12}px, 22%)`;
       const role = document.createElement("span");
       role.className = "role " + (depth || x.parent_session ? "sub" : "main");
       role.textContent = (depth || x.parent_session)
@@ -10511,9 +10562,11 @@ function agWorkspaceMenu(workspace, x, y) {
   };
   agWsMenuClose = close;
   const outside = (event) => { if (!menu.contains(event.target)) close(); };
-  const escape = (event) => { if (event.key === "Escape") close(); };
+  const opener = document.activeElement;
+  const escape = (event) => { if (event.key === "Escape") {close();opener?.focus();} };
   requestAnimationFrame(() => {
     if (closed) return;
+    menu.querySelector("button")?.focus({preventScroll:true});
     const r = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(6, Math.min(x, window.innerWidth - r.width - 6))}px`;
     menu.style.top = `${Math.max(6, Math.min(y, window.innerHeight - r.height - 6))}px`;
@@ -10729,7 +10782,7 @@ async function agOpenSession(id) {
         ? "trusted"
         : (agMeta.sandbox_network ? "workspace-net" : "workspace");
     }
-    agOpenWs[agMeta.ws || "default"] = true;
+    if (prevId !== agMeta.id) agOpenWs[agMeta.ws || "default"] = true;
     agUpdateHeader();
     agBuildRail();
     agRenderTree();

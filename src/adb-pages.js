@@ -19,13 +19,13 @@ export function showAdbPage(name, root = document, storage = localStorage) {
 // 单次并发探测共享结果。未找到工具或探测出错时释放缓存，重进页面即可重试。
 export function createAdbReady(init, onReady) {
   let pending = null, ready = false, revision = 0;
-  function ensure() {
+  function ensure(refresh = false) {
     if (pending) return pending;
     const current = revision;
     pending = Promise.resolve().then(() => {
       if (current !== revision) return false;
       const isCurrent = () => current === revision;
-      return ready ? onReady?.(isCurrent) : init(isCurrent);
+      return ready ? onReady?.(isCurrent, refresh) : init(isCurrent);
     }).then((result) => {
       if (revision !== current) return false;
       ready = result !== false;

@@ -37,3 +37,28 @@ Vite 生产构建与 `tests/bundle-budget.unit.mjs` 通过。首屏 JS 647.05 kB
 ### 后续串行集成
 
 等待集成人员同步新基线后，再接入导航树折叠和限高、浏览器默认收起、工具结果 Diff、硬件图 JSON 预览、底部审批状态、ADB 状态与重试。需要联合主题和后端分支重跑视觉与设备回归。本阶段未提交、合并或推送。
+
+## Wave 2B 导航、浏览器和 Agent 预览
+
+基线 `f0c8e33`，分支 `opt/frontend-tools`。仅在独立工作树修改，按仓库相对路径逐批锁定、重读、写入和释放。未提交、合并、推送或调整版本。
+
+### 交付范围
+
+- GH-27 会话列表在导航内独立滚动，当前工作区允许显式折叠。原生按钮支持 Enter 和空格，展开状态同步到 aria-expanded。窄栏次操作收进菜单，Escape 关闭并恢复焦点。多层会话缩进限制在行宽的 22%。
+- V-04 默认询问模式的触发器显示「按需审批」。原选项、权限语义、高危提示和待办入口保留。
+- V-10 打开 ADB 页时才检测。按 ready、missing、timeout、launch_failed、version_failed、invalid_version 区分结果。失败时停止设备枚举和 mDNS，设备列表失败另显「读取设备失败」。重试、USB 预设和首次检测共用在途请求。降级条保持单行，处理步骤见中英文帮助。
+- GH-44 默认显示 24 px 单行地址，保留主机、端口和路径。展开后可编辑，支持 Ctrl+L、Ctrl+T 和动态收折。静态全页夹具分别校验折叠与展开结构，真实点击、焦点和快速反转由 Edge 交互用例验证。
+- 工具结果中的统一补丁可见时加载共享 Diff，支持行号、词级高亮、并排切换、F7 和 Shift+F7。失败时保留文本，复制仍使用原输出。
+- GH-39 仅对助手已闭合的独立 JSON 围栏检测 pinout。配置须声明类型、支持的封装和引脚或尺寸信息，长度最多 65536 个 UTF-16 码元。校验失败、普通 JSON、未闭合围栏和用户消息保留原文。有效图示可展开 JSON 查看与复制。
+- V-14 实时图表把三组格式示例和数据源说明移至可展开的小节，保留首屏演示、文件和日志入口。
+
+### 验证
+
+新增 `node tests/frontend-wave2b.vite-smoke.mjs`，以 Mock Desktop 和无头 Edge 检查 52 条会话、12 层子会话和 98 / 128 / 176 / 230 px 四种导航宽度。确认讨论室可见、无横滚、键盘操作和菜单焦点正确。另测 Diff 变更导航与文本安全、引脚图严格匹配和原文回看、浏览器快捷键、ADB 全状态及重试。
+
+五种 ADB 检测失败均仅发一次 status。设备列表失败后无 mDNS。模拟恢复时连续点击两次重试及一次 USB 预设，仅触发一组 status → devices → mDNS，已就绪后连点只枚举一次。未连接实机，未验证原生 WebView2 子窗口焦点。
+
+- 11 项 Node 校验通过，覆盖 agent-visualize、frontend-diff、frontend-talk、adb-wireless、shared-browser、i18n、v5-static-security、v4-wave1-ui、v5-wave2-agent-talk、v2-a1、v2-wave2。
+- Edge 冒烟通过 frontend-wave2b、frontend-interactions、v5-agent-browser-talk、v5-wave4a-pages、live-chart、agent-typography 和 ui-polish。实图复核窄栏、引脚图、Diff、浏览器收折、ADB 降级条和图表空态。
+- `all-pages.vite-smoke` 已通过浏览器部分，随后静态 datacalc 右栏为 306 × 39 px，低于 40 px 下限。已通知负责人，由 UI 分支处理静态单标题右栏，合并后还需重跑完整套件。未放宽门槛。
+- Vite 生产构建和 `tests/bundle-budget.unit.mjs` 通过。首屏 JS 648.79 kB，gzip 243.89 kB，入口 369.99 kB，距 650 kB 上限余 1.21 kB。构建保留旧产物，预算基于本次 manifest。运行测试时将 Vite 缓存重定向至本工作树的 dist，避免写入共享依赖目录。

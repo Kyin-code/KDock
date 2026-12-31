@@ -1021,27 +1021,30 @@ export function createLiveChart(ctx) {
               <h3 id="ch-empty-title"></h3>
               <p id="ch-empty-sub" class="hint"></p>
             </div>
-            <div class="ch-empty-formats">
-              <div class="ch-fmt-chip">
-                <span class="ch-fmt-tag" id="ch-fmt-csv-tag"></span>
-                <code>1.23, 4.56, 7.89</code>
-              </div>
-              <div class="ch-fmt-chip">
-                <span class="ch-fmt-tag" id="ch-fmt-kv-tag"></span>
-                <code>temp=25.3, hum=60.1</code>
-              </div>
-              <div class="ch-fmt-chip">
-                <span class="ch-fmt-tag" id="ch-fmt-json-tag"></span>
-                <code>{"v": 3.30, "i": 0.12}</code>
-              </div>
-            </div>
             <div id="ch-empty-diag" class="ch-empty-diag" hidden></div>
             <div class="ch-empty-acts">
               <button id="ch-empty-demo" class="btn primary" type="button"></button>
               <button id="ch-empty-import-file" class="btn" type="button"></button>
               <button id="ch-empty-import" class="btn" type="button"></button>
             </div>
-            <div id="ch-empty-tip" class="ch-empty-tip"></div>
+            <details class="ch-examples">
+              <summary id="ch-examples-title"></summary>
+              <div class="ch-empty-formats">
+                <div class="ch-fmt-chip">
+                  <span class="ch-fmt-tag" id="ch-fmt-csv-tag"></span>
+                  <code>1.23, 4.56, 7.89</code>
+                </div>
+                <div class="ch-fmt-chip">
+                  <span class="ch-fmt-tag" id="ch-fmt-kv-tag"></span>
+                  <code>temp=25.3, hum=60.1</code>
+                </div>
+                <div class="ch-fmt-chip">
+                  <span class="ch-fmt-tag" id="ch-fmt-json-tag"></span>
+                  <code>{"v": 3.30, "i": 0.12}</code>
+                </div>
+              </div>
+              <div id="ch-empty-tip" class="ch-empty-tip"></div>
+            </details>
           </div>
         </div>
       </div>
@@ -1178,10 +1181,8 @@ export function createLiveChart(ctx) {
     }
 
     q("ch-empty-title").textContent = pick("等待数值遥测数据", "Waiting for Numeric Telemetry");
-    q("ch-empty-sub").textContent = pick(
-      "连接串口 / TCP / SSH 自动绘图，或直接导入本地 CSV / 会话日志，亦可在传输页打开历史会话自动同步生成。",
-      "Connect Serial / TCP / SSH to plot live, import a local CSV / session file, or load history in Transfer to sync automatically.",
-    );
+    q("ch-empty-sub").textContent = pick("连接串口、TCP 或 SSH 开始绘图，也可以导入文件或日志。", "Connect via Serial, TCP or SSH, or import a file or log.");
+    q("ch-examples-title").textContent = pick("查看数据格式示例", "View data formats");
     q("ch-fmt-csv-tag").textContent = pick("CSV / 空格", "CSV / Space");
     q("ch-fmt-kv-tag").textContent = pick("键值 (自动命名)", "Key=Val (Auto-named)");
     q("ch-fmt-json-tag").textContent = "JSON";
@@ -1189,8 +1190,8 @@ export function createLiveChart(ctx) {
     q("ch-empty-import-file").textContent = pick("导入数据文件", "Import Data File");
     q("ch-empty-import").textContent = pick("从当前日志导入", "Import Current Log");
     q("ch-empty-tip").textContent = pick(
-      "提示：每个传输标签独立隔离不串台；导入文件与历史回放会自动锁定边界，避免实时串口混入。",
-      "Tip: Each transfer tab stays strictly isolated; imported files and history snapshots lock boundaries against live port traffic.",
+      "各连接独立绘图。导入或回放的曲线不会混入实时数据。",
+      "Each connection has its own plot. Live data stays separate from imports and replays.",
     );
 
     q("ch-p-title-src").textContent = pick("数据源与解析", "Source & Parser");

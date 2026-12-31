@@ -66,8 +66,16 @@
   max-width: min(360px, 42vw);
 }
 
+.adb-status-pill:has(#adb-dev[hidden]) .adb-status-meta,
 .adb-status-pill .hint:empty {
   display: none;
+}
+
+.adb-status-pill .hint { font-size: 11.5px; line-height: 1.4; }
+
+.adb-status-pill > .btn {
+  flex: none;
+  white-space: nowrap;
 }
 
 .adb-preset-strip {
