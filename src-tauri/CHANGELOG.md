@@ -1,5 +1,17 @@
 # Changelog
 
+<!-- semifold:release version=0.3.96 -->
+## v0.3.96
+
+### 修复
+
+- merge: integrate opt/lead-docs (Wave 3 signoff docs)
+
+### Dependencies
+
+- Update kdock-core to 0.3.96.
+<!-- semifold:release:end -->
+
 <!-- semifold:release version=0.3.95 -->
 ## v0.3.95
 
