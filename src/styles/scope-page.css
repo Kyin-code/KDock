@@ -125,11 +125,18 @@
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
 }
 .sc-conn-group #sc-port {
-  width: 50px;
+  min-width: 56px;
+  width: 56px;
   height: 26px;
-  padding: 0 6px;
+  padding: 0 5px;
+  text-align: center;
   font-size: 12px;
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+.sc-conn-group #sc-port::-webkit-inner-spin-button,
+.sc-conn-group #sc-port::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
 }
 .sc-conn-group #sc-open,
 .sc-conn-group #sc-close {
@@ -145,6 +152,49 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11.5px;
+}
+/* Compact single-row fit at 1080p@175% (CSS 1097px): keep #sc-port 5555, points select, and Auto Refresh 100% visible. */
+@container app (max-width: 1240px) {
+  .workpane[data-work="scope"] .scopetoolbar {
+    gap: 3px;
+    padding: 4px 5px;
+  }
+  .workpane[data-work="scope"] .scopetoolbar .sep {
+    display: none;
+  }
+  .workpane[data-work="scope"] .scopetoolbar .btn.small,
+  .sc-conn-group #sc-open,
+  .sc-conn-group #sc-close {
+    padding: 0 5px;
+    font-size: 11.5px;
+  }
+  .sc-conn-group {
+    gap: 3px;
+  }
+  .sc-conn-group #sc-host {
+    width: 96px;
+    padding: 0 5px;
+    font-size: 11.5px;
+  }
+  .sc-conn-group #sc-port {
+    min-width: 52px;
+    width: 52px;
+    padding: 0 4px;
+    font-size: 11.5px;
+  }
+  .sc-conn-group #sc-state {
+    max-width: 4.5rem;
+    font-size: 11px;
+  }
+  .workpane[data-work="scope"] .scopetoolbar #sc-wave-points {
+    max-width: 98px;
+    padding-inline: 4px;
+    font-size: 11.5px;
+  }
+  .workpane[data-work="scope"] .scopetoolbar label.chk {
+    font-size: 11.5px;
+    gap: 3px;
+  }
 }
 .workpane[data-work="scope"] .scopetoolbar #sc-model {
   display: inline-flex;
