@@ -149,8 +149,15 @@ try {
     throw new Error(`Select arrows are not vertically centered: ${JSON.stringify(selectArrowAlignment)}`);
   }
 
+  await page.evaluate(() => window.__showAllPagesPage("kb"));
+  await page.waitForSelector("#kb-bar-expand:visible");
+  assert.equal(await page.locator("#kb-chrome").isHidden(), true);
+  assert.equal(await page.getAttribute("#kb-bar-expand", "aria-expanded"), "false");
   const browserUi = await page.evaluate(() => {
-    window.__showAllPagesPage("kb");
+    // This layout fixture only mounts the split markup. The live toggle and
+    // keyboard focus are exercised by v5-agent-browser-talk.
+    document.getElementById("kb-bar-expand").hidden = true;
+    document.getElementById("kb-chrome").hidden = false;
     const rect = (selector) => document.querySelector(selector)?.getBoundingClientRect();
     const toolbar = rect(".kbtoolbar");
     const address = rect("#kb-url");

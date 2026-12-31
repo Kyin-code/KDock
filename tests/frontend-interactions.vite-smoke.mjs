@@ -109,6 +109,10 @@ try {
   await go("kb");
   const emitPage = data => page.evaluate(data => window.emitTest("kb://page", {page:"browser",url:"https://example.invalid/",...data}), data);
   await emitPage({loading:true});
+  await page.waitForSelector("#kb-bar-expand:visible");
+  assert.equal(await page.locator("#kb-expand-host").textContent(), "example.invalid");
+  await page.click("#kb-bar-expand");
+  await page.waitForSelector("#kb-url:focus");
   await page.click("#kb-reload.loading");
   assert.equal(await page.evaluate(() => window.stoppedPage), "browser");
   await emitPage({cancelled:true});

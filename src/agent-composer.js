@@ -45,7 +45,9 @@ export function bindAgentComposer(deps) {
   const syncSelect = ({ select, trigger, menu, wrap, level, getDescriptions }) => {
     const selected = select.selectedOptions[0];
     trigger.disabled = select.disabled || !selected;
-    trigger.querySelector(".agselect-value").textContent = selected?.textContent.trim() || "";
+    const onDemand = select.id === "ag-perm" && select.value === "ask";
+    trigger.querySelector(".agselect-value").textContent = onDemand
+      ? l("按需审批", "On demand") : selected?.textContent.trim() || "";
     trigger.dataset.level = level(select.value);
     trigger.dataset.tip = [select.dataset.tip || select.title, selected?.dataset.description].filter(Boolean).join(" · ");
     if (wrap.hidden || trigger.disabled) {
@@ -595,7 +597,7 @@ export function bindAgentComposer(deps) {
       "ag-perm",
       () => ({
         read: l("不会执行写入、设备操作或烧录", "No writes, device actions or flashing"),
-        ask: l("危险动作执行前先询问你", "Ask before risky actions"),
+        ask: l("本机工作区按需审批，高风险操作先询问", "Ask before risky actions in the local workspace"),
         auto: l("危险动作直接执行，不再逐条确认", "Run risky actions without step-by-step approval"),
       }),
       (value) => value === "auto" ? "caution" : value === "ask" ? "warn" : "default",

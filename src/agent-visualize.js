@@ -1,5 +1,5 @@
 import { sanitizeSvgToElement, serializeSvgForExport } from "./agent-visualize-svg.js";
-import { drawPinout } from "./agent-visualize-pinout.js";
+import { drawPinout, resolvePackageSpec } from "./agent-visualize-pinout.js";
 import { drawBitfield, drawTiming } from "./agent-visualize-hw.js";
 
 import { fitLabel, labelWidth, layoutTicks, indexSamples, nearestSample } from "./agent-visualize-layout.js";
@@ -1357,11 +1357,54 @@ export function renderVisualization(mount, configOverride) {
   renderCache.set(mount, { configOverride, width: mount.clientWidth });
 }
 
+// Ordinary JSON is never inferred as hardware. Reject foreign payloads and
+// validate dimensions and pin counts before handing off to the pinout renderer.
+export function parsePinoutFence(raw) {
+  if (typeof raw !== "string" || raw.length > 65536) return null;
+  try {
+    const cfg = JSON.parse(raw);
+    if (cfg?.type !== "pinout" || typeof cfg.package !== "string" ||
+        ["svg","markup","content","series","__proto__","constructor","prototype"].some(k => Object.hasOwn(cfg,k))) return null;
+    const {pinCount} = resolvePackageSpec(cfg);
+    if (cfg.land_pattern != null && typeof cfg.land_pattern !== "boolean") return null;
+    if (cfg.pins != null) {
+      if (typeof cfg.pins !== "object") return null;
+      const pins = Object.values(cfg.pins);
+      if (pins.length > pinCount || pins.some(pin => pin != null && typeof pin !== "string" &&
+          (typeof pin !== "object" || Array.isArray(pin) || typeof (pin.name ?? pin.label) !== "string"))) return null;
+    }
+    if (!Object.keys(cfg.pins || {}).length && cfg.pitch_mm == null && cfg.body_mm == null && cfg.lead_span_mm == null) return null;
+    return cfg;
+  } catch {
+    return null;
+  }
+}
+
+function previewPinout(box) {
+  box.classList.remove("agpin-preview");
+  const raw = box.querySelector("pre")?.textContent;
+  const config = parsePinoutFence(raw);
+  if (!config) return;
+  const mount = html("div", "agvizmount");
+  mount.dataset.viz = encodeURIComponent(raw);
+  const source = html("details", "agpin-source");
+  source.append(html("summary", "", isEnglish() ? "View JSON" : "查看 JSON 原文"), ...box.childNodes);
+  box.append(mount, source);
+  try {
+    renderVisualization(mount, config);
+    source.open = !mount.querySelector(".agviz-pinout");
+  } catch {
+    mount.remove();
+    source.open = true;
+  }
+}
+
 export function renderVisualizations(root = document, options = null) {
   if (options && typeof options.onOpenWorkbench === "function") {
     workbenchOpener = options.onOpenWorkbench;
   }
   root.querySelectorAll?.(".agvizmount").forEach((mount) => renderVisualization(mount));
+  root.querySelectorAll?.(".agpin-preview").forEach(previewPinout);
   if (!themeObserver && typeof MutationObserver === "function") {
     themeObserver = new MutationObserver(() => {
       document.querySelectorAll(".agvizmount").forEach((mount) => renderVisualization(mount, renderCache.get(mount)?.configOverride));

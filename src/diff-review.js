@@ -77,6 +77,17 @@ export function parsePatch(value) {
   return {files,truncated:cut};
 }
 
+// Keep one keyboard navigation sequence across files in an Agent tool result.
+export function showPatch(host, raw, tr) {
+  const {files, truncated} = parsePatch(raw);
+  if (!files.length) return;
+  const blocks = files.flatMap(file => [
+    ...(file.title === "Diff" ? [] : [{type:"meta", rows:[{kind:"meta", text:file.title}]}]),
+    ...file.blocks,
+  ]);
+  return showReview(host, {blocks, truncated}, tr, "Diff");
+}
+
 export {diffPrefix};
 
 export function compareSnapshots(a,b) {

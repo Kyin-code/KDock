@@ -824,6 +824,11 @@ try {
     await page.click("#nav-advanced-toggle");
   }
   await page.click('.navitem[data-tab="kb"]');
+  await page.waitForSelector("#kb-bar-expand:visible");
+  assert.equal(await page.isVisible("#kb-url"),false,"The browser starts with a read-only address");
+  const slim = await page.locator("#kb-bar-expand").boundingBox();
+  assert.ok(slim && slim.height<=28 && slim.width>100);
+  await page.keyboard.press("Control+l");
   await page.waitForSelector("#kb-url:visible");
   assert.equal(await page.locator(".kbemptytitle").count(), 0, "Giant '等待 Agent 打开页面' card must be removed");
   assert.equal(await page.locator("#kb-tabs-drawer").isVisible(), false, "Multi-tab drawer must stay hidden at 1 tab");
@@ -834,7 +839,8 @@ try {
   await page.locator("#kb-chrome").waitFor({ state: "hidden" });
   assert.equal(await page.locator("#kb-chrome").isVisible(), false, "#kb-chrome must collapse cleanly");
   const hostTopCollapsed = await page.locator("#kb-host").evaluate((el) => el.getBoundingClientRect().top);
-  assert.ok(hostTopExpanded - hostTopCollapsed >= 26, `Collapsing browser bar must reclaim >=26px height, got ${hostTopExpanded - hostTopCollapsed}px`);
+  assert.ok(hostTopCollapsed < hostTopExpanded && hostTopExpanded - hostTopCollapsed + slim.height >= 26,
+    "The full toolbar should be replaced by a single slim address row");
   assert.match(await page.locator("#kb-empty").innerText(), /展开地址栏|Show address bar/, "#417: collapsed empty hint must prompt to expand bar");
   await page.click("#kb-bar-expand");
   await page.waitForSelector("#kb-chrome:visible");
