@@ -31,7 +31,7 @@
   max-height: min(36cqh, 232px);
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
+  border-radius: var(--panel-radius);
   border: 1px solid var(--surface-line-soft);
 }
 :is(html[data-tab="logic"], html:has(.workpane[data-work="logic"]:not([hidden]))).noparam .split {
@@ -85,9 +85,9 @@
 .workpane[data-work="logic"] .latopbar {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
-  border-radius: 9px;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: var(--panel-radius);
   border: 1px solid var(--surface-line-soft);
   background: var(--glass-surface-card, var(--surface-1));
   flex: 0 0 auto;
@@ -97,6 +97,15 @@
 }
 .workpane[data-work="logic"] .latopbar::-webkit-scrollbar {
   display: none;
+}
+.workpane[data-work="logic"] .latopbar > .grow {
+  flex: 1 1 4px;
+  min-width: 0;
+}
+.workpane[data-work="logic"] .latopbar .btn.small {
+  padding: 0 7px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .workpane[data-work="logic"] .latopbar .la-grp {
   display: inline-flex;
@@ -108,11 +117,29 @@
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
   font-size: 11px;
-  min-width: 9ch;
+  min-width: 0;
   white-space: nowrap;
 }
+.workpane[data-work="logic"] #la-span:empty {
+  display: none;
+}
 .workpane[data-work="logic"] #la-scn {
-  max-width: 14rem;
+  flex: 0 1 11.5rem;
+  min-width: 7rem;
+  max-width: 13.5rem;
+}
+@container app (max-width: 1360px) {
+  .workpane[data-work="logic"] .latopbar {
+    gap: 3px;
+    padding: 4px 6px;
+  }
+  .workpane[data-work="logic"] .latopbar .btn.small {
+    padding: 0 6px;
+    font-size: 12px;
+  }
+  .workpane[data-work="logic"] #la-scn {
+    max-width: 9.5rem;
+  }
 }
 
 /* 3. Dual-Canvas waveform stage (#41: static waveform canvas + lightweight overlay canvas) */
@@ -152,10 +179,10 @@
   gap: 3px;
 }
 .workpane[data-work="logic"] .lalabel-mini {
-  font-size: 10px;
-  padding: 0 5px;
-  min-height: 18px;
-  height: 18px;
+  font-size: 11px;
+  padding: 0 6px;
+  min-height: 20px;
+  height: 20px;
   line-height: 1;
 }
 .workpane[data-work="logic"] .lalabel .laval {
@@ -338,7 +365,7 @@
   color: hsl(var(--foreground) / 0.85);
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .la-dock-toggle {
   margin-left: auto;
@@ -400,7 +427,7 @@
 }
 .ladec-details > summary::before {
   content: "▸";
-  font-size: 10px;
+  font-size: 11px;
   color: hsl(var(--muted-foreground));
   transition: transform 0.14s ease;
 }
@@ -450,7 +477,7 @@
 }
 .la-dec-group > summary::before {
   content: "▸";
-  font-size: 10px;
+  font-size: 11px;
   color: hsl(var(--muted-foreground));
   transition: transform 0.14s ease;
 }
@@ -519,7 +546,7 @@
   background: color-mix(in srgb, hsl(var(--primary)) 12%, var(--surface-1));
 }
 .la-search-hit .hit-kind {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   color: hsl(var(--primary));
 }
@@ -532,7 +559,7 @@
 .la-search-hit .hit-t {
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
-  font-size: 10.5px;
+  font-size: 11px;
   color: hsl(var(--muted-foreground));
 }
 
@@ -548,7 +575,7 @@
   justify-content: space-between;
   gap: 8px;
   padding: 5px 8px;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--surface-line-soft);
   background: var(--surface-1);
 }

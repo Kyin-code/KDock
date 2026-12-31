@@ -1,9 +1,9 @@
 /* ==========================================================================
-   KDock Design Tokens — Single Source of Truth
-   Visual ethos: Precision desktop instrument × minimalist workbench
-   (low visual noise, hairline dividers, 4-tier radii, 3-tier heights, layered z-index).
-   Note: src/theme-palettes.css stays at its original path and is imported right
-   after this file so all 16 presets + 8 scenes override palette surfaces cleanly.
+   KDock Design Tokens — Single Source of Truth (Minimalist Precision Workbench)
+   3-layer token system:
+     1. Base geometry, spacing (4px grid), 4-tier radii, 3-tier heights, z-index
+     2. Semantic surface, ink, status, navigation, and global Diff tokens
+     3. Theme palettes (src/theme-palettes.css imported immediately after)
    ========================================================================== */
 
 :root {
@@ -12,24 +12,44 @@
   --font-mono: "Cascadia Code", "Cascadia Mono", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --mono: var(--font-mono);
 
-  /* 4-tier radius scale (+ 0px flush panes & pill) */
+  /* 4px Spacing Scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* 4-tier Radius Scale (+ 0px flush panes & pill) */
   --radius-0: 0px;
   --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
   --radius-xl: 16px;
   --radius-pill: 999px;
-  --radius: 1.1rem;
+  --radius: var(--radius-lg);
   --panel-radius: var(--radius-lg);   /* 12px — cards & floating panels */
   --row-radius: var(--radius-md);     /* 8px  — list items, nav active, Agent corners */
   --dialog-radius: var(--radius-xl);  /* 16px — unified modal & dialog shells */
 
-  /* 3-tier control height scale */
+  /* 3-tier Control Height Contract (shared across all toolbars & forms) */
   --ctl-h-sm: 28px;
   --ctl-h-md: 32px;
   --ctl-h-lg: 36px;
+  --control-h: var(--ctl-h-md);
 
-  /* Unified z-index layering scale */
+  /* Navigation & Secondary Menu Contract (shared with nav/sidebar layout) */
+  --nav-row-h: 32px;
+  --nav-child-h: 28px;
+  --nav-indent: 12px;
+  --nav-icon-slot: 20px;
+
+  /* Motion (restrained precision micro-interactions) */
+  --motion-fast: 120ms;
+  --motion-base: 160ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Unified z-index Layering Scale */
   --z-sticky: 10;
   --z-popover: 900;
   --z-dropdown: 1200;
@@ -39,7 +59,7 @@
   --z-toast: 2200;
   --z-tooltip: 2300;
 
-  /* Icon scale (verified by settings-ui guard) */
+  /* Icon Scale (verified by settings-ui guard) */
   --icon-xs: 13px;
   --icon-sm: 15px;
   --icon-md: 18px;
@@ -55,16 +75,16 @@
   --log-opacity: 100%;
   --log-halo: 0;
   --glass-blur: 12px;
-  --glass-sat: 1.45;
-  --glass-chrome: 74%;
-  --glass-surf: 66%;
-  --glass-work: 60%;
-  --glass-card: 64%;
-  --glass-content: 58%;
-  --glass-input: 66%;
-  --glass-input-focus: 76%;
-  --glass-modal: 86%;
-  --glass-edge-a: 0.14;
+  --glass-sat: 1.35;
+  --glass-chrome: 72%;
+  --glass-surf: 64%;
+  --glass-work: 56%;
+  --glass-card: 60%;
+  --glass-content: 52%;
+  --glass-input: 64%;
+  --glass-input-focus: 78%;
+  --glass-modal: 84%;
+  --glass-edge-a: 0.16;
   --param-w: 330px;
   --param-max: 30cqh;
   --rt-params-height: 25%;
@@ -78,141 +98,224 @@
   --kdn-dur: 3200ms;
   --update-pct: 0%;
 
-  /* Base dark palette fallback (before preset/theme-palettes.css activates) */
-  --scheme-h: 205;
-  --scheme-sd: 72%;
+  /* Base minimalist dark palette fallback (before theme-palettes.css activates) */
+  --scheme-h: 210;
+  --scheme-sd: 76%;
   --scheme-sl: 74%;
-  --scheme-ll: 40%;
-  --background: var(--scheme-h) 24% 10%;
-  --foreground: 214 38% 96%;
-  --card: var(--scheme-h) 22% 13.5%;
-  --card-foreground: 214 38% 96%;
-  --primary: var(--scheme-h) var(--scheme-sd) 72%;
-  --primary-foreground: 226 30% 14%;
-  --secondary: 223 20% 20%;
-  --secondary-foreground: 214 38% 96%;
-  --muted: 223 18% 18%;
-  --muted-foreground: 217 16% 72%;
-  --accent: var(--scheme-h) 20% 20%;
-  --accent-foreground: 214 38% 96%;
+  --scheme-ll: 44%;
+  --background: 222 16% 8%;
+  --foreground: 215 24% 94%;
+  --card: 222 15% 11.5%;
+  --card-foreground: 215 24% 94%;
+  --primary: 205 88% 64%;
+  --primary-foreground: 0 0% 0%;
+  --secondary: 222 13% 16.5%;
+  --secondary-foreground: 215 20% 90%;
+  --muted: 222 13% 14%;
+  --muted-foreground: 216 12% 66%;
+  --accent: 212 24% 18%;
+  --accent-foreground: 215 24% 94%;
   --info: var(--primary);
-  --destructive: 0 82% 68%;
+  --destructive: 0 80% 67%;
   --destructive-foreground: 0 0% 100%;
-  --success: 149 48% 54%;
+  --success: 152 56% 52%;
   --success-foreground: 0 0% 100%;
-  --warning: 42 96% 66%;
-  --warning-foreground: 226 30% 14%;
-  --border: 224 14% 28%;
+  --warning: 38 92% 62%;
+  --warning-foreground: 226 30% 12%;
+  --border: 222 12% 22%;
   --input: var(--border);
   --ring: var(--primary);
 
-  --tint-h: 224;
-  --surface-0: hsl(var(--background));
-  --surface-1: hsl(var(--tint-h) 20% 14.5%);
-  --surface-2: hsl(var(--tint-h) 18% 18%);
-  --surface-3: hsl(var(--tint-h) 16% 22.5%);
-  --surface-line: hsl(var(--tint-h) 17% 27%);
-  --surface-line-soft: hsl(var(--tint-h) 17% 24% / 0.75);
-  --bar-bg: hsl(var(--tint-h) 30% 17.5%);
-  --bar-fg: hsl(var(--tint-h) 35% 88%);
-  --bar-line: hsl(var(--tint-h) 24% 24%);
-  --bottombar-bg: hsl(var(--tint-h) 32% 6%);
-  --bottombar-fg: hsl(var(--tint-h) 32% 78%);
-  --surface-overlay: hsl(var(--card));
-  --shadow-1: 0 10px 28px rgba(0, 0, 0, 0.24);
-  --shadow-2: 0 20px 48px rgba(0, 0, 0, 0.32);
-  --bg-spot-1: rgba(120, 160, 255, 0.16);
-  --bg-spot-2: rgba(90, 200, 190, 0.12);
-  --toolbar-chip-bg: rgba(35, 43, 61, 0.85);
+  --tint-h: 222;
+  --surface-0: #0d1015;
+  --surface-1: #13171f;
+  --surface-2: #191f29;
+  --surface-3: #222936;
+  --surface-line: rgba(148, 163, 184, 0.19);
+  --surface-line-soft: rgba(148, 163, 184, 0.11);
+  --bar-bg: #10141b;
+  --bar-fg: #e2e8f0;
+  --bar-line: rgba(148, 163, 184, 0.15);
+  --bottombar-bg: #0c0f14;
+  --bottombar-fg: #cbd5e1;
+  --surface-overlay: #171c25;
+  --shadow-1: 0 8px 24px rgba(0, 0, 0, 0.24);
+  --shadow-2: 0 18px 44px rgba(0, 0, 0, 0.34);
+  --bg-spot-1: transparent;
+  --bg-spot-2: transparent;
+  --toolbar-chip-bg: rgba(28, 35, 48, 0.86);
+
+  /* Global Semantic Category Accents (used by USB / badges / domain tags) */
+  --cat-blue: 205 80% 64%;
+  --cat-red: 354 78% 68%;
+  --cat-amber: 38 86% 64%;
+  --cat-green: 146 52% 56%;
+  --cat-teal: 178 52% 56%;
+  --cat-indigo: 234 72% 72%;
+  --cat-slate: 216 18% 68%;
+  --cat-purple: 276 62% 72%;
+  --cat-warm: 22 52% 66%;
+
+  /* Global Unified Diff Semantic Color Contract (Dark) */
+  --diff-add-bg: color-mix(in srgb, hsl(var(--success)) 16%, var(--surface-0));
+  --diff-add-fg: color-mix(in srgb, hsl(var(--success)) 78%, hsl(var(--foreground)));
+  --diff-del-bg: color-mix(in srgb, hsl(var(--destructive)) 16%, var(--surface-0));
+  --diff-del-fg: color-mix(in srgb, hsl(var(--destructive)) 76%, hsl(var(--foreground)));
+  --diff-mod-bg: color-mix(in srgb, hsl(var(--warning)) 14%, var(--surface-0));
+  --diff-inline-bg: color-mix(in srgb, hsl(var(--primary)) 26%, transparent);
+  --diff-add-inline-bg: color-mix(in srgb, hsl(var(--success)) 32%, transparent);
+  --diff-del-inline-bg: color-mix(in srgb, hsl(var(--destructive)) 32%, transparent);
+  --diff-ws-bg: color-mix(in srgb, hsl(var(--warning)) 24%, transparent);
+  --diff-hunk-bg: color-mix(in srgb, hsl(var(--primary)) 12%, var(--surface-1));
+  --diff-hunk-fg: color-mix(in srgb, hsl(var(--primary)) 78%, hsl(var(--foreground)));
+  --diff-fold-bg: color-mix(in srgb, var(--surface-2) 86%, var(--surface-1));
+  --diff-fold-fg: hsl(var(--muted-foreground));
+  --diff-focus: hsl(var(--primary));
+  --diff-gutter-fg: hsl(var(--muted-foreground));
+
+  /* Compatibility aliases for Talk Diff (--atd-*), Batch Diff (--btd-*), and Transfer Compare (--cmp-*) */
+  --atd-add-bg: var(--diff-add-bg);
+  --atd-add-fg: var(--diff-add-fg);
+  --atd-del-bg: var(--diff-del-bg);
+  --atd-del-fg: var(--diff-del-fg);
+  --atd-mod-bg: var(--diff-mod-bg);
+  --atd-inline-bg: var(--diff-inline-bg);
+  --atd-hunk-bg: var(--diff-hunk-bg);
+  --atd-hunk-fg: var(--diff-hunk-fg);
+  --atd-gutter-fg: var(--diff-gutter-fg);
+  --btd-add-bg: var(--diff-add-bg);
+  --btd-add-fg: var(--diff-add-fg);
+  --btd-del-bg: var(--diff-del-bg);
+  --btd-del-fg: var(--diff-del-fg);
+  --btd-mod-bg: var(--diff-mod-bg);
+  --btd-inline-bg: var(--diff-inline-bg);
+  --btd-ws-bg: var(--diff-ws-bg);
+  --btd-focus: var(--diff-focus);
+  --btd-gutter-fg: var(--diff-gutter-fg);
+  --cmp-add-bg: var(--diff-add-bg);
+  --cmp-add-fg: var(--diff-add-fg);
+  --cmp-del-bg: var(--diff-del-bg);
+  --cmp-del-fg: var(--diff-del-fg);
+  --cmp-mod-bg: var(--diff-mod-bg);
+  --cmp-inline-bg: var(--diff-inline-bg);
+  --cmp-hunk-bg: var(--diff-hunk-bg);
+  --cmp-gutter-fg: var(--diff-gutter-fg);
 }
 
-/* Base light fallback (both data-resolved-theme and pre-JS data-theme/auto) */
+/* Base minimalist light fallback (both data-resolved-theme and pre-JS data-theme/auto) */
 :root[data-resolved-theme="light"],
 :root[data-theme="light"]:not([data-resolved-theme="dark"]) {
-  --background: 220 43% 97%;
-  --foreground: 228 18% 18%;
+  --background: 220 20% 97%;
+  --foreground: 222 24% 14%;
   --card: 0 0% 100%;
-  --card-foreground: 228 18% 18%;
-  --primary: var(--scheme-h) var(--scheme-sl) var(--scheme-ll);
+  --card-foreground: 222 24% 14%;
+  --primary: 217 80% 46%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 217 40% 93%;
-  --secondary-foreground: 226 20% 24%;
-  --muted: 220 32% 92%;
-  --muted-foreground: 222 15% 38%;
-  --accent: var(--scheme-h) 60% 92%;
-  --accent-foreground: 225 28% 22%;
+  --secondary: 220 18% 93%;
+  --secondary-foreground: 222 20% 22%;
+  --muted: 220 16% 93%;
+  --muted-foreground: 220 12% 38%;
+  --accent: 216 58% 93%;
+  --accent-foreground: 222 30% 18%;
   --info: var(--primary);
-  --destructive: 0 72% 52%;
+  --destructive: 0 74% 48%;
   --destructive-foreground: 0 0% 100%;
-  --success: 150 55% 38%;
+  --success: 151 64% 26%;
   --success-foreground: 0 0% 100%;
-  --warning: 38 92% 46%;
+  --warning: 31 90% 31%;
   --warning-foreground: 28 92% 12%;
-  --border: 220 26% 84%;
+  --border: 220 16% 85%;
   --input: var(--border);
   --ring: var(--primary);
 
   --tint-h: 220;
-  --surface-0: hsl(var(--tint-h) 55% 96%);
-  --surface-1: hsl(var(--tint-h) 52% 97.6%);
-  --surface-2: hsl(var(--tint-h) 48% 98.8%);
-  --surface-3: hsl(var(--tint-h) 42% 94.5%);
-  --surface-line: hsl(var(--tint-h) 32% 86%);
-  --surface-line-soft: hsl(var(--tint-h) 32% 89%);
-  --bar-bg: hsl(var(--tint-h) 52% 94.5%);
-  --bar-fg: hsl(var(--tint-h) 45% 20%);
-  --bar-line: hsl(var(--tint-h) 38% 84%);
-  --bottombar-bg: var(--bar-bg);
-  --bottombar-fg: hsl(var(--tint-h) 35% 24%);
-  --surface-overlay: hsl(var(--card));
-  --shadow-1: 0 8px 24px rgba(57, 75, 119, 0.10);
-  --shadow-2: 0 18px 44px rgba(57, 75, 119, 0.14);
-  --bg-spot-1: rgba(140, 181, 255, 0.22);
-  --bg-spot-2: rgba(132, 219, 200, 0.18);
-  --toolbar-chip-bg: rgba(255, 255, 255, 0.82);
+  --surface-0: #f4f6f9;
+  --surface-1: #f9fafc;
+  --surface-2: #ffffff;
+  --surface-3: #edf0f5;
+  --surface-line: rgba(15, 23, 42, 0.12);
+  --surface-line-soft: rgba(15, 23, 42, 0.075);
+  --bar-bg: #eff2f7;
+  --bar-fg: #18202c;
+  --bar-line: rgba(15, 23, 42, 0.10);
+  --bottombar-bg: #eef1f6;
+  --bottombar-fg: #334155;
+  --surface-overlay: #ffffff;
+  --shadow-1: 0 6px 20px rgba(15, 23, 42, 0.08);
+  --shadow-2: 0 16px 40px rgba(15, 23, 42, 0.13);
+  --bg-spot-1: transparent;
+  --bg-spot-2: transparent;
+  --toolbar-chip-bg: rgba(255, 255, 255, 0.88);
+
+  --cat-blue: 209 68% 36%;
+  --cat-red: 352 66% 42%;
+  --cat-amber: 34 80% 34%;
+  --cat-green: 150 62% 28%;
+  --cat-teal: 179 68% 28%;
+  --cat-indigo: 242 52% 44%;
+  --cat-slate: 215 18% 36%;
+  --cat-purple: 274 56% 42%;
+  --cat-warm: 30 22% 34%;
+
+  /* Global Unified Diff Semantic Color Contract (Light) */
+  --diff-add-bg: color-mix(in srgb, hsl(var(--success)) 11%, var(--surface-2));
+  --diff-add-fg: color-mix(in srgb, hsl(var(--success)) 88%, hsl(var(--foreground)));
+  --diff-del-bg: color-mix(in srgb, hsl(var(--destructive)) 10%, var(--surface-2));
+  --diff-del-fg: color-mix(in srgb, hsl(var(--destructive)) 86%, hsl(var(--foreground)));
+  --diff-mod-bg: color-mix(in srgb, hsl(var(--warning)) 13%, var(--surface-2));
+  --diff-inline-bg: color-mix(in srgb, hsl(var(--primary)) 20%, transparent);
+  --diff-add-inline-bg: color-mix(in srgb, hsl(var(--success)) 24%, transparent);
+  --diff-del-inline-bg: color-mix(in srgb, hsl(var(--destructive)) 22%, transparent);
+  --diff-ws-bg: color-mix(in srgb, hsl(var(--warning)) 24%, transparent);
+  --diff-hunk-bg: color-mix(in srgb, hsl(var(--primary)) 9%, var(--surface-1));
+  --diff-hunk-fg: color-mix(in srgb, hsl(var(--primary)) 84%, hsl(var(--foreground)));
+  --diff-fold-bg: var(--surface-3);
+  --diff-fold-fg: hsl(var(--muted-foreground));
+  --diff-focus: hsl(var(--primary));
+  --diff-gutter-fg: hsl(var(--muted-foreground));
 }
 
 @media (prefers-color-scheme: light) {
   :root[data-theme="auto"]:not([data-resolved-theme="dark"]) {
-    --background: 220 43% 97%;
-    --foreground: 228 18% 18%;
+    --background: 220 20% 97%;
+    --foreground: 222 24% 14%;
     --card: 0 0% 100%;
-    --card-foreground: 228 18% 18%;
-    --primary: var(--scheme-h) var(--scheme-sl) var(--scheme-ll);
+    --card-foreground: 222 24% 14%;
+    --primary: 217 80% 46%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 217 40% 93%;
-    --secondary-foreground: 226 20% 24%;
-    --muted: 220 32% 92%;
-    --muted-foreground: 222 15% 38%;
-    --accent: var(--scheme-h) 60% 92%;
-    --accent-foreground: 225 28% 22%;
+    --secondary: 220 18% 93%;
+    --secondary-foreground: 222 20% 22%;
+    --muted: 220 16% 93%;
+    --muted-foreground: 220 12% 38%;
+    --accent: 216 58% 93%;
+    --accent-foreground: 222 30% 18%;
     --info: var(--primary);
-    --destructive: 0 72% 52%;
+    --destructive: 0 74% 48%;
     --destructive-foreground: 0 0% 100%;
-    --success: 150 55% 38%;
+    --success: 151 64% 26%;
     --success-foreground: 0 0% 100%;
-    --warning: 38 92% 46%;
+    --warning: 31 90% 31%;
     --warning-foreground: 28 92% 12%;
-    --border: 220 26% 84%;
+    --border: 220 16% 85%;
     --input: var(--border);
     --ring: var(--primary);
     --tint-h: 220;
-    --surface-0: hsl(var(--background));
-    --surface-1: hsl(var(--tint-h) 45% 99.6%);
-    --surface-2: hsl(0 0% 100%);
-    --surface-3: hsl(var(--tint-h) 42% 96.5%);
-    --surface-line: hsl(var(--tint-h) 28% 88%);
-    --surface-line-soft: hsl(var(--tint-h) 28% 90% / 0.8);
-    --bar-bg: hsl(var(--tint-h) 52% 94.5%);
-    --bar-fg: hsl(var(--tint-h) 45% 20%);
-    --bar-line: hsl(var(--tint-h) 38% 84%);
-    --bottombar-bg: var(--bar-bg);
-    --bottombar-fg: hsl(var(--tint-h) 35% 24%);
-    --surface-overlay: hsl(var(--card));
-    --shadow-1: 0 8px 24px rgba(57, 75, 119, 0.10);
-    --shadow-2: 0 18px 44px rgba(57, 75, 119, 0.14);
-    --bg-spot-1: rgba(140, 181, 255, 0.22);
-    --bg-spot-2: rgba(132, 219, 200, 0.18);
-    --toolbar-chip-bg: rgba(255, 255, 255, 0.82);
+    --surface-0: #f4f6f9;
+    --surface-1: #f9fafc;
+    --surface-2: #ffffff;
+    --surface-3: #edf0f5;
+    --surface-line: rgba(15, 23, 42, 0.12);
+    --surface-line-soft: rgba(15, 23, 42, 0.075);
+    --bar-bg: #eff2f7;
+    --bar-fg: #18202c;
+    --bar-line: rgba(15, 23, 42, 0.10);
+    --bottombar-bg: #eef1f6;
+    --bottombar-fg: #334155;
+    --surface-overlay: #ffffff;
+    --shadow-1: 0 6px 20px rgba(15, 23, 42, 0.08);
+    --shadow-2: 0 16px 40px rgba(15, 23, 42, 0.13);
+    --bg-spot-1: transparent;
+    --bg-spot-2: transparent;
+    --toolbar-chip-bg: rgba(255, 255, 255, 0.88);
   }
 }

@@ -6,6 +6,8 @@
  * WebView2 origin changes). SSH passwords are never persisted here.
  */
 
+import { sanitizeThemeStudio } from "./theme-scenes.js";
+
 export const TRANSFER_PREFS_KEY = "kdock_transfer_prefs";
 export const ASCII_DEFAULT_KEY = "kdock_ascii_default";
 export const PREFS_SCHEMA_VERSION = 2;
@@ -45,8 +47,11 @@ export function readGlobalAsciiDefault(storage = localStorage) {
 
 export function writeGlobalAsciiDefault(on, storage = localStorage) {
   const next = Boolean(on);
+  const encoded = next ? "1" : "0";
   try {
-    storage?.setItem(ASCII_DEFAULT_KEY, next ? "1" : "0");
+    if (storage?.getItem?.(ASCII_DEFAULT_KEY) !== encoded) {
+      storage?.setItem(ASCII_DEFAULT_KEY, encoded);
+    }
   } catch (_) {}
   return next;
 }
@@ -185,8 +190,11 @@ export function readStoredTransferPrefs(storage = localStorage) {
 export function writeStoredTransferPrefs(prefs, storage = localStorage) {
   const clean = sanitizeTransferPrefs(prefs);
   if (!clean) return null;
+  const encoded = JSON.stringify(clean);
   try {
-    storage.setItem(TRANSFER_PREFS_KEY, JSON.stringify(clean));
+    if (storage?.getItem?.(TRANSFER_PREFS_KEY) !== encoded) {
+      storage.setItem(TRANSFER_PREFS_KEY, encoded);
+    }
   } catch (_) {}
   return clean;
 }
@@ -782,32 +790,38 @@ export function createPrefsStore({
       lastKey = keyOf(snapshot());
       return true;
     }
-    if (p.theme) storage.setItem("kdock_theme", p.theme);
+    const setIfChanged = (k, v) => {
+      try {
+        if (storage.getItem(k) !== v) storage.setItem(k, v);
+      } catch (_) {}
+    };
+    if (p.theme) setIfChanged("kdock_theme", p.theme);
 
     if (p.themeStudio && typeof p.themeStudio === "object" && !Array.isArray(p.themeStudio)) {
-      try { storage.setItem("kdock_theme_studio", JSON.stringify(p.themeStudio)); } catch (_) {}
+      const normalizedStudio = sanitizeThemeStudio(p.themeStudio, p.theme || "dark");
+      try { setIfChanged("kdock_theme_studio", JSON.stringify(normalizedStudio)); } catch (_) {}
     }
-    if (p.lang) storage.setItem("kdock_lang", p.lang);
-    if (p.fontScale) storage.setItem("kdock_font_scale", p.fontScale);
-    if (p.zoom) storage.setItem("kdock_ui_zoom", p.zoom);
+    if (p.lang) setIfChanged("kdock_lang", p.lang);
+    if (p.fontScale) setIfChanged("kdock_font_scale", p.fontScale);
+    if (p.zoom) setIfChanged("kdock_ui_zoom", String(p.zoom));
     if (p.font) {
-      storage.setItem("kdock_ui_font", p.font);
+      setIfChanged("kdock_ui_font", p.font);
       if (String(p.font).startsWith(uiFontCustomPrefix)) {
-        storage.setItem("kdock_ui_font_custom", sanitizeUiFontName(String(p.font).slice(uiFontCustomPrefix.length)));
+        setIfChanged("kdock_ui_font_custom", sanitizeUiFontName(String(p.font).slice(uiFontCustomPrefix.length)));
       }
     }
-    if (typeof p.outputDir === "string") storage.setItem("kdock_output_dir", p.outputDir);
+    if (typeof p.outputDir === "string") setIfChanged("kdock_output_dir", p.outputDir);
     if (typeof p.asciiDefault === "boolean") {
       writeGlobalAsciiDefault(p.asciiDefault, storage);
     }
     if (p.shortcuts && typeof p.shortcuts === "object" && !Array.isArray(p.shortcuts)) {
-      storage.setItem("kdock_shortcuts", JSON.stringify(p.shortcuts));
+      setIfChanged("kdock_shortcuts", JSON.stringify(p.shortcuts));
     }
     if (p.transfer && typeof p.transfer === "object" && !Array.isArray(p.transfer)) {
       writeStoredTransferPrefs(p.transfer, storage);
     }
     if (p.transferTabs && typeof p.transferTabs === "object" && Array.isArray(p.transferTabs.tabs)) {
-      try { storage.setItem("kdock_transfer_tabs", JSON.stringify(p.transferTabs)); } catch (_) {}
+      try { setIfChanged("kdock_transfer_tabs", JSON.stringify(p.transferTabs)); } catch (_) {}
     }
     ready = true;
     if (p.themeStudio && typeof applyThemeStudio === "function") {

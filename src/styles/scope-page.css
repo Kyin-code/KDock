@@ -30,7 +30,7 @@
   max-height: min(36cqh, 236px);
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
+  border-radius: var(--panel-radius);
   border: 1px solid var(--surface-line-soft);
 }
 :is(html[data-tab="scope"], html:has(.workpane[data-work="scope"]:not([hidden]))).noparam .split {
@@ -73,25 +73,40 @@
 .workpane[data-work="scope"] .scopetoolbar {
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 5px 8px;
-  border-radius: 9px;
+  gap: 4px;
+  padding: 4px 7px;
+  border-radius: var(--panel-radius);
   border: 1px solid var(--surface-line-soft);
   background: var(--sc-card);
   flex: 0 0 auto;
-  flex-wrap: wrap;
-  overflow: visible;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.workpane[data-work="scope"] .scopetoolbar::-webkit-scrollbar {
+  display: none;
+}
+.workpane[data-work="scope"] .scopetoolbar .btn.small {
+  padding: 0 7px;
+  white-space: nowrap;
+}
+.workpane[data-work="scope"] .scopetoolbar #sc-wave-points {
+  max-width: 104px;
+}
+.workpane[data-work="scope"] .scopetoolbar label.chk {
+  white-space: nowrap;
 }
 .workpane[data-work="scope"] .sc-conn-group {
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   max-width: 100%;
 }
 .workpane[data-work="scope"] .scopetoolbar > * {
   flex: 0 0 auto;
 }
 .workpane[data-work="scope"] .scopetoolbar > .grow {
-  flex: 1 1 8px;
-  min-width: 4px;
+  flex: 1 1 4px;
+  min-width: 0;
 }
 .workpane[data-work="scope"] .scopeidentity {
   display: none !important;
@@ -103,14 +118,14 @@
   flex: 0 0 auto;
 }
 .sc-conn-group #sc-host {
-  width: 122px;
+  width: 108px;
   height: 26px;
   padding: 0 7px;
   font-size: 12px;
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
 }
 .sc-conn-group #sc-port {
-  width: 58px;
+  width: 50px;
   height: 26px;
   padding: 0 6px;
   font-size: 12px;
@@ -233,7 +248,7 @@
   color: hsl(var(--foreground) / 0.85);
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
-  font-size: 10.5px;
+  font-size: 11px;
 }
 .sc-dock-bar > .grow {
   flex: 1 1 6px;
@@ -398,7 +413,7 @@
   max-height: 150px;
   overflow: auto;
   padding: 6px 8px;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--surface-line-soft);
   background: var(--sc-card);
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;

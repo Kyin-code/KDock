@@ -363,7 +363,6 @@
                 <button id="set-output-dir-pick" class="btn small">选择目录</button>
                 <button id="set-output-dir-open" class="btn small">打开</button>
               </div>
-              <p class="hint" data-en="Stores logs, tool output, captures, and downloads. Created automatically if missing.">保存日志、工具输出、采集与下载文件，不存在时自动创建。</p>
               <div class="cardtitle">行为</div>
               <div class="settings-switches">
                 <label class="ts-switch"><input type="checkbox" id="opt-tray" /><span class="ts-switch-track"></span><span>关闭到托盘</span></label>
@@ -371,7 +370,6 @@
                 <label class="ts-switch"><input type="checkbox" id="opt-reconnect" checked /><span class="ts-switch-track"></span><span>断线自动重连</span></label>
                 <label class="ts-switch"><input type="checkbox" id="opt-ascii-default" /><span class="ts-switch-track"></span><span data-en="Default to ASCII mode (global)">默认开启 ASCII 交互（全局）</span></label>
               </div>
-              <p class="hint" data-en="Transfer connections inherit this default unless toggled individually on the toolbar.">传输连接默认继承此设置，可在工具栏切换「调试发送 / 终端直连」单独覆盖。</p>
               <div class="cardtitle" data-en="Transfer &amp; Session Defaults">传输与日志高级配置</div>
               <div class="field">
                 <label for="sess-path-tpl" data-en="Path template">路径模板</label>
@@ -473,7 +471,6 @@
                   <button id="ag-prov-export" class="btn small">导出…</button>
                   <button id="ag-prov-testall" class="btn small">全部测试</button>
                 </div>
-                <p class="hint" data-en="Import / export excludes API keys.">导入 / 导出不含 API Key。</p>
               </div>
 
               <!-- ② 添加模型：先选预设，再填表单；模型目录是另一条入口 -->
@@ -494,7 +491,6 @@
                     <button id="ag-open-catalog" class="btn small">从模型目录选择</button>
                   </div>
                   <div id="ag-preset-grid" class="preset-grid"></div>
-                  <p class="hint" data-en="Presets prefill endpoint and defaults; just add your API key.">选中预设后自动带入默认参数，仅需填写 API Key。</p>
                 </section>
 
                 <section id="ag-prov-step-form" hidden>
@@ -552,7 +548,6 @@
                     <div class="field"><label>可用思考强度</label>
                       <div id="ag-p-reasoning-modes" class="effortchips"></div>
                     </div>
-                    <p class="hint" data-en="Enable only levels supported by this model to avoid 400 errors.">仅勾选模型支持的档位，未支持的档位可能返回 400。</p>
                     <div class="field"><label for="ag-p-reasoning">默认思考强度</label>
                       <select id="ag-p-reasoning">
                         <option value="">跟随模型默认</option>
@@ -563,7 +558,6 @@
                       <span id="ag-p-reason-test-state" class="lb"></span>
                     </div>
                     <div id="ag-p-reason-result" class="reasonresult" hidden></div>
-                    <p class="hint" data-en="Sends one short request per checked level (uses a small amount of tokens); hidden-CoT models may report 0 chars.">向已勾选档位各发一次短请求（消耗少量 token）；隐藏 CoT 可能显示 0 字。</p>
                     <div class="field"><label for="ag-p-price-cur">价格</label>
                       <select id="ag-p-price-cur" class="tight">
                         <option value="USD">美元 / 百万 token</option>
@@ -594,12 +588,10 @@
                         <option value="0.9"></option><option value="1"></option>
                       </datalist>
                     </div>
-                    <p class="hint" data-en="0 is most deterministic (0–0.3 recommended for debugging); higher is more creative.">0 更稳定（调试建议 0~0.3），越高越发散。</p>
                   </details>
                   <details class="provadvanced" id="ag-prov-meta">
                     <summary><span>内部 ID 与维护</span><span class="grow"></span><span class="provsummary">一般无需修改</span></summary>
                     <div class="field"><label for="ag-p-id">内部 ID</label><input id="ag-p-id" data-en-ph="Auto-generated if empty" placeholder="留空自动生成" /></div>
-                    <p class="hint" data-en="Keep the original ID when editing an existing model.">编辑已有模型时请保持原 ID。</p>
                   </details>
                   <div class="trow">
                     <button id="ag-p-models" class="btn small">拉模型列表</button>
@@ -657,7 +649,6 @@
             <div class="setpane" data-setpane="netip" hidden>
               <div class="cardtitle" data-en="Public IP location">公网 IP 归属</div>
               <div id="netip-summary" class="aginfo"></div>
-              <p class="hint" data-en="Shows country/region only without saving your public IP; re-probes on network or proxy changes.">仅显示国家/地区，不保存公网 IP；网络或代理变化时自动探测。</p>
               <div class="cardtitle" data-en="Request budget">请求预算</div>
               <div id="netip-budget" class="aginfo"></div>
               <div class="cardtitle" data-en="Triggers and retries">触发与重试</div>
@@ -673,7 +664,6 @@
                 <span class="grow"></span>
                 <span id="netip-state" class="lb"></span>
               </div>
-              <p class="hint" data-en="Retries apply to manual refresh only (max 10); automatic probes use exponential backoff.">重试仅用于手动刷新（上限 10 次）；自动探测采用指数退避。</p>
             </div>
             <div class="setpane" data-setpane="cache" hidden>
               <div class="cachehero">
@@ -697,7 +687,6 @@
             </div>
 
             <div class="setpane" data-setpane="help" hidden>
-              <p class="hint" data-en="Hover over a section title for a quick tip. Use the Help menu for all topics on this page.">在分区标题上停留片刻可查看简短说明。顶部「帮助」菜单列出本页主题。</p>
               <div class="trow">
                 <button id="set-help-open" class="btn small primary">打开当前页帮助</button>
                 <span class="grow"></span>
@@ -766,7 +755,6 @@
             <!-- 工具：只读清单 + 开关 -->
             <div class="setpane" data-setpane="tools" hidden>
               <div class="cardtitle" data-en="Available tools">可用工具<span class="grow"></span><span id="set-tool-sum" class="lb"></span></div>
-              <p class="hint" data-en="Disable unused tools to reduce mis-calls; changes apply to new sessions.">关闭不需要的工具可减少误调；开关对新会话生效。</p>
               <input id="set-tool-filter" aria-label="搜索工具名 / 说明" class="dirinput" placeholder="搜索工具名 / 说明" />
               <div id="set-tool-list" class="agentlist scrollable"></div>
             </div>
@@ -786,7 +774,6 @@
                 <span class="grow"></span>
                 <span id="set-kb-state" class="lb"></span>
               </div>
-              <p class="hint" data-en="Shared with the Agent browser sidebar.">浏览器页与 Agent 侧栏共用同一页面与登录态。</p>
             </div>
 
             </div>
@@ -1182,7 +1169,6 @@
                   <span class="grow"></span>
                   <span id="env-rt-state" class="rtbadge off" data-en="Checking…">检测中…</span>
                 </div>
-                <p class="hint" data-en="Python 3.13 + angr bundled with KDock; no system Python, uv or Graphviz required.">随 KDock 分发的 Python 3.13 + angr；不需要系统 Python / uv / Graphviz。</p>
                 <div class="btnrow">
                   <button id="env-rt-prepare" class="btn small primary" data-en="Prepare / update analyzer">准备 / 更新分析器</button>
                   <button id="env-rt-open" class="btn small" title="打开分析器所在目录">定位</button>
@@ -1192,7 +1178,6 @@
               <section class="env-card-box">
                 <div class="cardtitle"><span>首次运行检查</span></div>
                 <div id="env-first" class="aginfo dcinfo"></div>
-                <p class="hint" data-en="Required items are core connection drivers (such as CH340). Missing items trigger a startup notice.">必需项为基础连接驱动（如 CH340 串口驱动），缺失时会在启动后提示。</p>
               </section>
 
               <section class="env-card-box">
@@ -1203,7 +1188,6 @@
                     <button id="env-dir-pick2" class="btn icon" title="选目录">…</button>
                   </div>
                 </div>
-                <p class="hint" data-en="Portable tools (archives and Git repositories) extract here; winget packages install to their system defaults. Leave blank for the default environment directory.">便携工具（压缩包与 Git 仓库）解压至此目录；winget 组件安装至系统默认路径。留空则自动使用默认环境目录。</p>
                 <p class="hint">小驱动可放入 <code id="env-bundled-path">drivers\&lt;组件id&gt;\</code>（支持 exe / msi / inf），安装时优先使用本地包。</p>
               </section>
             </div>
@@ -1349,7 +1333,6 @@
             <div>
               <span class="batcheyebrow">LINE PIPELINE</span>
               <b>批量文本</b>
-              <span class="batchsub" data-en="Input → live processing → results / line-by-line send">输入 → 实时处理 → 结果 / 逐行发送</span>
             </div>
             <span class="grow"></span>
             <span id="bt-count" class="batchcount"></span>
@@ -1493,7 +1476,6 @@
             <summary class="dcsum">
               <span class="dcttl">文件校验 / 哈希</span>
               <span class="grow"></span>
-              <span class="dchint">CRC16 / CRC32 / MD5 / SHA-1 / SHA-256</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -1508,8 +1490,7 @@
                 <label class="dclb">范围</label>
                 <div class="dcctl">
                   <span class="lb">偏移</span><input type="number" id="calc-file-off" class="num" value="0" min="0" />
-                  <span class="lb">长度</span><input type="number" id="calc-file-len" class="num" value="0" min="0" />
-                  <span class="hint">长度 0 = 算到文件末尾</span>
+                  <span class="lb">长度</span><input type="number" id="calc-file-len" class="num" value="0" min="0" title="长度 0 = 算到文件末尾" />
                 </div>
               </div>
               <div class="dcrow">
@@ -1541,7 +1522,6 @@
             <summary class="dcsum">
               <span class="dcttl">JSON 整理</span>
               <span class="grow"></span>
-              <span class="dchint">格式化 / 压缩 / 校验 / 排序键 / 转义</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -1589,7 +1569,6 @@
             <summary class="dcsum">
               <span class="dcttl">浮点 ↔ 数值</span>
               <span class="grow"></span>
-              <span class="dchint">左右随便在哪边输入，另一边实时跟着变</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -1622,7 +1601,6 @@
                 <label class="dclb"></label>
                 <div class="dcctl">
                   <button id="fl-use-calc" class="btn small" title="把计算器当前的值拿过来">用计算器当前值</button>
-                  <span class="hint">位侧支持 0x / 0b / 十进制整数；宽度 32/64 会同时给出两种精度</span>
                 </div>
               </div>
             </div>
@@ -1633,7 +1611,6 @@
             <summary class="dcsum">
               <span class="dcttl">进制 / 字节序</span>
               <span class="grow"></span>
-              <span class="dchint">任意进制互转、有符号/无符号、大小端翻转</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -1653,7 +1630,6 @@
             <summary class="dcsum">
               <span class="dcttl">AES 加解密</span>
               <span class="grow"></span>
-              <span class="dchint">CBC / CTR / GCM · 128 / 192 / 256 · 本地 WebCrypto</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -1710,7 +1686,6 @@
             <summary class="dcsum">
               <span class="dcttl">文本哈希 / HMAC</span>
               <span class="grow"></span>
-              <span class="dchint">SHA-1 / SHA-256 / SHA-384 / SHA-512 / HMAC-SHA256</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -1733,7 +1708,6 @@
             <summary class="dcsum">
               <span class="dcttl">RSA</span>
               <span class="grow"></span>
-              <span class="dchint">OAEP-SHA256 加解密 · PKCS#1-SHA256 签名验签 · 可生成密钥对</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -1755,7 +1729,6 @@
                 <div class="dcctl">
                   <div class="dcchips" id="rsa-genbits" data-val="2048"></div>
                   <button id="rsa-gen" class="btn small">生成密钥对</button>
-                  <span class="hint">生成的私钥只在你本机内存/框里，自己存好</span>
                   <span class="grow"></span>
                   <span id="rsa-keyinfo" class="lb"></span>
                 </div>
@@ -1791,7 +1764,6 @@
             <summary class="dcsum">
               <span class="dcttl">视频带宽计算</span>
               <span class="grow"></span>
-              <span class="dchint">分辨率 · 刷新率 · 色深 · 色度 → 峰值 / Line / Active / DSC + 各接口能不能扛</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -1803,8 +1775,6 @@
                   <span class="lb">@</span>
                   <input id="vb-r" class="num" type="number" value="144" step="0.01" min="1" />
                   <span class="lb">Hz</span>
-                  <span class="grow"></span>
-                  <span class="hint">CVT 系会把宽度向下取整到 8 的倍数（1366 → 1360）</span>
                 </div>
               </div>
               <div class="dcrow">
@@ -1821,7 +1791,7 @@
               </div>
               <div class="dcrow">
                 <label class="dclb">常用规格</label>
-                <div class="dcctl"><div class="dcchips" id="vb-preset"></div><span class="hint">点一下填进上面</span></div>
+                <div class="dcctl"><div class="dcchips" id="vb-preset"></div></div>
               </div>
               <div id="vb-out" class="aginfo dcinfo"></div>
               <div id="vb-ifaces" class="vblist"></div>
@@ -2169,7 +2139,6 @@
                     <button class="btn tiny" type="button" data-adb-preset="usb" title="刷新 USB 调试设备">USB 调试</button>
                     <button class="btn tiny" type="button" data-adb-preset="wireless" title="扫描、配对并自动连接无线设备">无线调试</button>
                   </div>
-                  <p class="hint">可在顶部设备下拉框随时切换 USB 或无线调试设备；USB 调试需先在手机上允许本机。</p>
                 </section>
 
                 <section class="adbsection">
@@ -2178,7 +2147,6 @@
                     <button id="adb-mdns" class="btn small" title="扫描局域网内的无线调试广播">扫描设备</button>
                   </div>
                   <div id="adb-wl-found" class="adbfound"></div>
-                  <p class="hint">配对成功后会自动等待连接服务广播并连接，不需要再次使用配对端口。</p>
                 </section>
               </div>
 
@@ -2195,8 +2163,6 @@
 
               <section class="adbsection">
                 <div class="cardtitle" data-help-topic="help-adb-wireless"><span class="help-label">连接地址</span>
-                  <span class="grow"></span>
-                  <span class="hint">来自无线调试广播，不是配对端口</span>
                 </div>
                 <div class="adbformrow">
                   <label for="adb-connect-addr">连接地址</label>
@@ -2768,8 +2734,6 @@
             <div class="field" data-flm="ftp ftps ftps_implicit"><label for="fl-net-user">用户名</label><input id="fl-net-user" data-hist="fl-net-user" placeholder="anonymous" /></div>
             <div class="field" data-flm="ftp ftps ftps_implicit"><label for="fl-net-pass">密码</label><input id="fl-net-pass" type="password" /></div>
             <div class="trow" data-flm="ftps ftps_implicit"><label class="chk" title="内网设备大多是自签名证书；不勾就一直用系统信任根校验"><input type="checkbox" id="fl-net-insecure" /> 不校验证书（自签名）</label></div>
-            <p class="hint" data-flm="ftp ftps ftps_implicit">FTP 的列表优先用 <code>MLSD</code>（带大小/时间），老服务器退回 <code>LIST</code>；传输一律二进制（TYPE I）。</p>
-            <p class="hint" data-flm="tftp">TFTP 没有目录/列表这一说：直接填要取或送的文件路径（相对根目录即可），端口默认 69。</p>
           </div>
           <div class="field" data-flm="tcp_client ftp ftps ftps_implicit tftp"><label for="fl-iface">网卡</label><select id="fl-iface" class="net-iface"></select></div>
           <div class="btnrow">
@@ -2815,7 +2779,6 @@
               <button id="fl-tftp-stop" class="btn small">停止</button>
             </div>
             <div class="state"><span class="dot" id="fl-tftp-state">未启动</span></div>
-            <p class="hint">示例：<code>tftp -i 本机IP GET kdock.bin</code></p>
             <pre id="fl-tftp-log" class="dbgout tftplog"></pre>
           </details>
         </div>
@@ -2854,7 +2817,6 @@
             <summary class="dcsum">
               <span class="dcttl">查找 / 替换 / 改写</span>
               <span class="grow"></span>
-              <span class="dchint">Ctrl+F 找 · F3 下一个</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -2904,10 +2866,6 @@
                   <button id="bt-indent-run" class="btn small primary">整理</button>
                 </div>
               </div>
-              <div class="dcrow">
-                <label class="dclb"></label>
-                <div class="dcctl"><span class="hint">这一卡改的是<b>左边输入框</b>；范围选「选中部分」时只改选中的那段；正则里的 ^ $ 在「每一行」和「整篇」下含义不同。</span></div>
-              </div>
               <p class="hint" id="bt-msg"></p>
               <div class="dcctl"><span class="hint" id="bt-steps"></span><button class="btn small" id="bt-undo-replace" hidden></button></div>
             </div>
@@ -2918,7 +2876,6 @@
             <summary class="dcsum">
               <span class="dcttl">JSON 整理</span>
               <span class="grow"></span>
-              <span class="dchint">格式化 · 压缩</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -2932,7 +2889,6 @@
                   <button id="bt-json-min" class="btn small">压缩成一行</button>
                 </div>
               </div>
-              <p class="hint">按标准 JSON 解析后再排版（看不懂就告诉你错在第几个字符，并退一步按花括号重排）。一行一份 JSON 的日志也认。</p>
             </div>
           </details>
 
@@ -2941,7 +2897,6 @@
             <summary class="dcsum">
               <span class="dcttl">逐行处理</span>
               <span class="grow"></span>
-              <span class="dchint">实时作用在结果与发送</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -2979,7 +2934,6 @@
                   </select>
                 </div>
               </div>
-              <p class="hint">前缀 / 后缀里可以写 <code>\r</code> <code>\n</code> <code>\t</code>（按控制字符发）。</p>
             </div>
           </details>
 
@@ -2988,7 +2942,6 @@
             <summary class="dcsum">
               <span class="dcttl">输出格式</span>
               <span class="grow"></span>
-              <span class="dchint">原样 · HEX · JSON · CSV</span>
             </summary>
             <div class="dcbody">
               <div class="dcrow">
@@ -3008,7 +2961,6 @@
                 <label class="dclb"></label>
                 <div class="dcctl">
                   <button id="bt-out-to-in" class="btn small" title="把右边结果搬回左边输入，接着往下处理">结果 → 输入</button>
-                  <span class="hint">HEX 那几种按 UTF-8 字节转（中文也行）</span>
                 </div>
               </div>
             </div>
@@ -3032,21 +2984,16 @@
         <div class="parampane" data-param="datacalc" hidden>
           <div class="cardtitle" data-help-topic="help-datacalc-main"><span class="help-label">串口常用换算</span></div>
           <div id="calc-baud" class="aginfo"></div>
-          <p class="hint">位时间 = 1 / 波特率。开 8N1 时一个字节 10 位，所以 115200 下发一个字节约 86.8 µs。</p>
-          <div class="cardtitle" data-help-topic="help-datacalc-main"><span class="help-label">说明</span></div>
-          <p class="hint">左边是「文件校验 / 浮点 / 进制字节序 / AES / RSA」。AES 与 RSA 走系统的 WebCrypto（浏览器内实现，不发到网上）；密钥只在你本机的框里，不写盘。</p>
         </div>
 
         <!-- 文字识别（OCR）参数说明 -->
         <div class="parampane" data-param="ocr" hidden>
           <div class="cardtitle"><span data-en="Local OCR">本地文字识别</span></div>
-          <p class="hint" data-en="Runs locally on Windows OCR without uploading images. Agent can also invoke ocr_read on workspace screenshots.">完全在本机调用 Windows OCR 识别，不上传图片。Agent 也可通过 ocr_read 工具直接读取工作区截图文字。</p>
         </div>
 
         <!-- 浏览器页使用整块工作区；右栏只保留共享浏览器入口。 -->
         <div class="parampane kbpane" data-param="kb" hidden>
           <div class="cardtitle" data-help-topic="help-kb-shared"><span class="help-label">共享浏览器</span></div>
-          <p class="hint">完整页面显示在中间工作区。地址、登录状态、Cookie 和后退历史由这一块共享浏览器维护。</p>
           <button class="btn small" data-kb-focus-main>在中间打开</button>
         </div>
 
@@ -3083,7 +3030,6 @@
                 <select id="rt-hex-arch"><option value="" data-en="Auto (Cortex-M vectors)">自动探测 Cortex-M 向量表</option><option value="ARMCortexM">ARM Cortex-M</option><option value="ARMEL">ARM little-endian</option><option value="ARMCortexA">ARM Cortex-A</option><option value="MIPS32">MIPS32</option></select>
               </div>
               <div class="field"><label for="rt-hex-entry" data-en="Entry">入口</label><input id="rt-hex-entry" placeholder="0x08000101（可留空）" data-en-ph="0x08000101 (optional)" /></div>
-              <p class="hint" data-en="Segment addresses come from HEX. If detection fails, specify the architecture and entry or select a matching ELF/AXF.">HEX 自带分段地址。探测失败时请指定架构和入口，或选择配套的 ELF/AXF。</p>
             </details>
             <details class="rt-sub" id="rt-bin-box" hidden>
               <summary data-help-topic="help-runtime-bin"><span class="help-label" data-en="BIN parameters">BIN 参数</span></summary>
@@ -3091,7 +3037,6 @@
               <div class="field"><label>架构</label><select id="rt-bin-arch"><option value="ARMCortexM">ARM Cortex-M</option><option value="ARMEL">ARM little-endian</option><option value="ARMCortexA">ARM Cortex-A</option><option value="MIPS32">MIPS32</option></select></div>
               <div class="field"><label>入口</label><input id="rt-bin-entry" placeholder="0x08000101（可留空）" data-en-ph="0x08000101 (optional)" /></div>
               <div class="field"><label data-en="Vector table">向量表</label><input id="rt-vector-base" placeholder="自动发现，可覆盖" data-en-ph="Auto-detected; can override" /></div>
-              <p class="hint">BIN 没有符号表时无法可靠找到 main。优先使用 ELF；只有 BIN 时请在符号表中按地址查看 CFG。</p>
             </details>
           </details>
           <details class="rt-section" id="rt-selected" hidden>
@@ -3124,7 +3069,6 @@
                   <button type="button" id="rt-group-add" class="btn tiny">＋ 新建</button>
                 </span>
               </summary>
-              <p class="hint">启用的分组会按名称或地址识别函数，并默认收起其下游分支；设置保存在本机。</p>
               <div id="rt-groups" class="rtgroups"></div>
               <div id="rt-group-editor" class="rtgroupeditor" hidden>
                 <div class="field"><label>名称</label><input id="rt-group-name" placeholder="例如：日志模块" /></div>
@@ -3345,7 +3289,6 @@
             <button id="sc-close" class="btn">断开</button>
           </div>
           <div class="state"><span class="dot" id="sc-state">未连接</span></div>
-          <p class="hint">RIGOL DS1000Z 系标配的网口口子（TCP 5555，SCPI 文本）。连上之后 agent 也能用同一套 scope_* 工具干同样的事。</p>
 
           <div class="cardtitle" data-help-topic="help-scope-channels"><span class="help-label">通道</span></div>
           <div id="sc-channels" class="scchans"></div>
@@ -3479,9 +3422,7 @@
                 <option value="640x360">640 × 360</option>
               </select>
             </div>
-            <p class="hint" data-caps="rtsp rtmp h264" hidden>FFmpeg 负责解码（含 H.264），按上面这个尺寸等比缩放 + 黑边填充；没装 FFmpeg 就到「环境配置」一键安装。</p>
           </details>
-          <p class="hint">全屏：点上面的【⛶ 全屏】或按 F11；退出按 Esc 或 F11。VNC 全屏后鼠标键盘直接作用到被控端（「允许控制键鼠」打开时）。</p>
         </div>
 
         <!-- 安卓 ADB 已移除常驻右侧栏（REQ-13），状态与预设已收敛至主区顶部 -->
@@ -3504,14 +3445,12 @@
           <div class="la-results">
           <div class="cardtitle" data-help-topic="help-logic-decoder"><span class="help-label">解码结果</span><span class="grow"></span><span id="la-dec-count" class="lb"></span></div>
           <div id="la-dec-results" class="ladecresults"></div>
-          <p class="hint">缩小时波形上的标签会自动避让；完整结果始终在这里。</p>
           </div>
 
           <details class="adv">
             <summary data-help-topic="help-logic-source"><span class="help-label">数据来源与采样率</span></summary>
             <div class="field"><label for="la-rate">采样率</label>
               <div class="inline"><input id="la-rate" type="number" value="1000000" /><span class="lb">Hz</span></div></div>
-            <p class="hint">支持内置示例场景、sigrok 真机采集（fx2lafw / DSLogic / Saleae）、VCD、CSV 与原始二进制（1 字节 = 8 通道）。</p>
           </details>
 
           <details class="adv">

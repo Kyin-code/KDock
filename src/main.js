@@ -10,7 +10,7 @@ import { accentToken, foreground } from "./theme-colors.js";
 import { createSessionStatus, paintSessionRow } from "./agent-session-status.js";
 import { bindContextHelp, pageHelpTopics } from "./context-help.js";
 import { bindDialogFocus } from "./dialog-focus.js";
-import { effectiveTheme, legacyWallpaper, managedId, sanitizeThemeStudio } from "./theme-scenes.js";
+import { computeGlassTokens, effectiveTheme, legacyWallpaper, managedId, sanitizeThemeStudio } from "./theme-scenes.js";
 import {
   agentDisplayName,
   applySessionRenameResult,
@@ -6697,7 +6697,7 @@ async function bindToolOptions() {
   }
 }
 
-// Window themes own color and imagery. Interface styles only change geometry and motion.
+// Window themes own color, imagery, and layered glass translucency on the unified KDock design system.
 const THEME_STUDIO_KEY = "kdock_theme_studio";
 let themeStudioState, themeStudioApi, themeStudioPromise, legacyImage = "";
 
@@ -6709,7 +6709,7 @@ function applyThemeStudioFast(st, persistLocal = false) {
   const root = document.documentElement, r = root.style;
   if (scene.id) root.dataset.scene = scene.id;
   else delete root.dataset.scene;
-  root.dataset.uiStyle = view.style;
+  delete root.dataset.uiStyle;
   if (scene.motion && scene.opacity && view.picture?.effect && view.picture.effect !== "none") {
     root.dataset.effect = view.picture.effect;
   } else delete root.dataset.effect;
@@ -6720,35 +6720,13 @@ function applyThemeStudioFast(st, persistLocal = false) {
   root.dataset.resolvedTheme = resolvedLight ? "light" : "dark";
   root.dataset.preset = "solid";
   root.dataset.termTheme = "follow";
-  const hasImage = !!scene.id;
-  r.setProperty("--log-opacity", hasImage ? "0%" : "100%");
-  r.setProperty("--log-halo", hasImage ? "1" : "0");
-  const glassVal = hasImage ? scene.glass : 0;
-  const blurVal = Math.max(1, Math.round(9 - glassVal * .115));
-  root.dataset.glass = hasImage ? "1" : "0";
-  const g = glassVal / 100;
-  // Composite against the worst possible photo: black in light mode, white in dark.
-  // Keep clear gutters. Only the additional layer under navigation text needs to
-  // reach the same coverage as the bars and panels: total = base + (1-base)*fill.
-  const floor = resolvedLight ? 66 : 76;
-  const textCover = Math.round(98 - (98 - floor) * glassVal / 80);
-  const nav = Math.round(94 - g * 78);
-  const fill = Math.ceil(100 * (textCover - nav) / (100 - nav));
-  r.setProperty("--glass-chrome", textCover + "%");
-  r.setProperty("--glass-surf", textCover + "%");
-  r.setProperty("--glass-work", textCover + "%");
-  r.setProperty("--glass-nav", nav + "%");
-  r.setProperty("--glass-nav-fill", fill + "%");
-  r.setProperty("--glass-card", `${Math.round(94 - g * 72)}%`);
-  r.setProperty("--glass-content", `${Math.round(96 - g * 88)}%`);
-  r.setProperty("--glass-input", `${Math.round(96 - g * 64)}%`);
-  r.setProperty("--glass-input-focus", `${Math.round(98 - g * 48)}%`);
-  // Keep raised surfaces legible over text, even at maximum transparency.
-  r.setProperty("--glass-modal", `${Math.round(96 - g * 28)}%`);
-  r.setProperty("--glass-blur", `${glassVal > 0 ? blurVal : 0}px`);
-  r.setProperty("--glass-sat", (1 + g * 0.85).toFixed(2));
-  r.setProperty("--glass-edge-a", (0.08 + g * 0.26).toFixed(2));
-  r.setProperty("--glass-shadow-a", (0.06 + g * 0.16).toFixed(2));
+  const glass = computeGlassTokens(scene, resolvedLight);
+  r.setProperty("--log-opacity", glass.hasImage ? "0%" : "100%");
+  r.setProperty("--log-halo", glass.hasImage ? "1" : "0");
+  root.dataset.glass = glass.hasImage ? "1" : "0";
+  for (const [k, val] of Object.entries(glass)) {
+    if (k.startsWith("--")) r.setProperty(k, val);
+  }
   const v = accentToken(view, resolvedLight);
   if (v) {
     r.setProperty("--primary", v); r.setProperty("--ring", v);
@@ -6757,7 +6735,15 @@ function applyThemeStudioFast(st, persistLocal = false) {
     r.removeProperty("--primary"); r.removeProperty("--ring"); r.removeProperty("--primary-foreground");
   }
   if (persistLocal) {
-    try { localStorage.setItem(THEME_STUDIO_KEY, JSON.stringify(themeStudioState)); localStorage.setItem("kdock_theme", themeStudioState.mode); } catch (_) {}
+    try {
+      const nextJson = JSON.stringify(themeStudioState);
+      if (localStorage.getItem(THEME_STUDIO_KEY) !== nextJson) {
+        localStorage.setItem(THEME_STUDIO_KEY, nextJson);
+      }
+      if (localStorage.getItem("kdock_theme") !== themeStudioState.mode) {
+        localStorage.setItem("kdock_theme", themeStudioState.mode);
+      }
+    } catch (_) {}
   }
 }
 

@@ -276,17 +276,8 @@ try {
   assert.equal(await page.inputValue("#ts-scene-glass"), "40");
   assert.equal(await page.locator("#rx").evaluate(el => getComputedStyle(el).opacity), "1");
   const theme = () => page.evaluate(() => JSON.parse(localStorage.getItem("kdock_theme_studio")));
-  const colors = () => page.evaluate(() => {
-    const css = getComputedStyle(document.documentElement);
-    return ["--background", "--primary", "--foreground", "--surface-1"].map(k => css.getPropertyValue(k));
-  });
-  const before = await colors();
-  for (const style of ["fluent","material","apple","atlassian","carbon","ant"]) {
-    await page.click('#ts-styles [data-style="' + style + '"]');
-    assert.equal((await theme()).style, style);
-    assert.deepEqual(await colors(), before);
-    assert.equal((await theme()).scene.id, "autumn");
-  }
+  assert.equal(await page.locator("#ts-styles").count(), 0, "Legacy 6-vendor style switcher must be removed");
+  assert.equal((await theme()).style, "kdock");
   const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
   await page.setInputFiles("#ts-file", { name:"sample.png", mimeType:"image/png", buffer:Buffer.from(pixel,"base64") });
   await page.waitForSelector("#ts-name");
@@ -296,7 +287,7 @@ try {
   await page.click(".ts-editor button[type=submit]");
   const saved = await theme();
   assert.equal(saved.custom[0].name, "<test>");
-  assert.equal(saved.style, "ant");
+  assert.equal(saved.style, "kdock");
   assert.doesNotMatch(JSON.stringify(saved), /dataBase64|png|atmosphere|folder|darkPreset|path/);
   assert.equal(await page.getAttribute("html","data-effect"),"snow");
   assert.equal(await page.getAttribute("html","data-resolved-theme"),"light");

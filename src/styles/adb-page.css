@@ -238,7 +238,7 @@
   gap: 8px;
   align-items: center;
   padding: 6px 10px;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
   cursor: pointer;
   font-size: 12.5px;
@@ -344,7 +344,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
   cursor: pointer;
   min-width: 0;
@@ -376,7 +376,7 @@
   min-width: 196px;
   max-width: min(280px, calc(100vw - 16px));
   padding: 5px;
-  border-radius: 10px;
+  border-radius: var(--panel-radius);
   border: 1px solid var(--surface-line);
   background: var(--surface-1);
   color: hsl(var(--foreground));

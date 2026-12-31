@@ -274,8 +274,8 @@ try {
       || settingsPages.capacity.inputWidth / settingsPages.capacity.fieldWidth < 0.85
       || settingsPages.capacity.maxWidth !== "none"
       || settingsPages.scheme.count !== 8
-      || settingsPages.scheme.styleCount !== 6
-      || settingsPages.scheme.sectionCount !== 2
+      || settingsPages.scheme.styleCount !== 0
+      || settingsPages.scheme.sectionCount !== 1
       || settingsPages.scheme.width < 120 || settingsPages.scheme.height < 64
       || settingsPages.scheme.gap < 6 || settingsPages.scheme.overflow > 2
       || !settingsPages.font.studio
