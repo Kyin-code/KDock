@@ -124,9 +124,9 @@
   display: none;
 }
 .workpane[data-work="logic"] #la-scn {
-  flex: 0 1 11.5rem;
-  min-width: 7rem;
-  max-width: 13.5rem;
+  flex: 0 1 13rem;
+  min-width: 11rem;
+  max-width: 14.5rem;
 }
 @container app (max-width: 1360px) {
   .workpane[data-work="logic"] .latopbar {
@@ -138,7 +138,9 @@
     font-size: 12px;
   }
   .workpane[data-work="logic"] #la-scn {
-    max-width: 9.5rem;
+    flex: 0 1 11.5rem;
+    min-width: 11rem;
+    max-width: 12rem;
   }
 }
 
