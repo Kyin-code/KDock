@@ -13,7 +13,24 @@ fn update_at(
         let mut current = read_meta(path, id)
             .filter(|m| m.id == id)
             .ok_or("会话元数据不可用")?;
+        let old_workspace = current.workspace.clone();
+        let old_sandbox = current.sandbox_mode.clone();
+        let old_network = current.sandbox_network;
+        let old_perm = current.perm.clone();
+        let epoch = current.approval_epoch;
         change(&mut current)?;
+        if current.approval_epoch != epoch {
+            return Err("审批版本由会话管理".into());
+        }
+        let narrowed = current.perm != old_perm
+            && (current.perm == "read" || old_perm == "auto" || old_perm == "read");
+        if current.workspace != old_workspace || current.sandbox_mode != old_sandbox
+            || current.sandbox_network != old_network || narrowed
+        {
+            current.approval_epoch = epoch.checked_add(1).ok_or("审批版本超限")?;
+            current.allow.clear();
+            current.allow_cmd.clear();
+        }
         write_json(path, &current)?;
         Ok(current)
     })
@@ -97,7 +114,7 @@ pub(in crate::agent) fn session_set_sandbox(
 
 fn grant_at(path: &Path, waiter: &approval::Pending, rule: &str) -> Result<(), String> {
     update_at(path, &waiter.sid, |m| {
-        if m.perm == "read" || waiter.cancelled() {
+        if m.perm == "read" || waiter.cancelled() || !waiter.current(m) {
             return Err("审批已失效".into());
         }
         waiter.remember(m, rule);
@@ -187,7 +204,8 @@ mod tests {
         assert_eq!(live.tool_epoch, 1);
         assert_eq!(live.sandbox_mode, "workspace");
         assert!(!live.sandbox_network);
-        assert_eq!(live.allow, ["flash"]);
+        assert!(live.allow.is_empty());
+        assert_eq!(live.approval_epoch, 2);
         assert!(!approval::allowed(&live, "flash", &json!({})));
         assert!(!tools::can_dispatch(&live, "flash", &json!({}), true));
         assert!(!rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap());
@@ -195,6 +213,27 @@ mod tests {
             .unwrap()
             .is_none());
         assert!(grant_at(&path, &waiter, "flash").is_err());
+    }
+
+    #[test]
+    fn remembered_rules_and_old_replies_do_not_follow_a_workspace_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture(dir.path());
+        let (tx, _rx) = mpsc::channel();
+        let waiter = approval::Pending::new("s", "workspace_run", &json!({"cmd":"cargo test"}), tx);
+        grant_at(&path, &waiter, "cmd:cargo").unwrap();
+        let same = edit_at(&path, "s", |_| Ok(())).unwrap();
+        assert!(approval::allowed(&same, "workspace_run", &json!({"cmd":"cargo test"})));
+        let moved = edit_at(&path, "s", |m| {
+            m.workspace = "new-workspace".into();
+            Ok(())
+        }).unwrap();
+        assert!(moved.allow_cmd.is_empty());
+        assert_eq!(moved.approval_epoch, 1);
+        assert!(grant_at(&path, &waiter, "cmd:cargo").is_err());
+        let back = set_permission_at(&path, "s", "ask").unwrap();
+        assert_eq!(back.approval_epoch, 2);
+        assert!(back.allow_cmd.is_empty());
     }
 
     #[test]

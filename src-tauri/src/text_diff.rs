@@ -6,6 +6,7 @@
 use serde::Serialize;
 use similar::{ChangeTag, DiffOp, TextDiff};
 
+const MAX_INPUT_BYTES: usize = 1024 * 1024;
 const MAX_ROWS: usize = 12_000;
 const MAX_WORD_LINE_BYTES: usize = 4_096;
 
@@ -72,21 +73,31 @@ pub struct DiffOptions {
     pub ignore_whitespace: bool,
     pub ignore_timestamps: bool,
     pub context_lines: usize,
+    pub preserve_exact_lines: bool,
 }
 
-fn split_lines(text: &str) -> Vec<&str> {
+// Limit before allocating line keys. Keep the full line count for the UI, even
+// when only a prefix is compared. A cut inside a multibyte scalar rounds down.
+fn split_lines(text: &str, exact: bool) -> (Vec<&str>, usize, bool) {
     if text.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0, false);
     }
-    let trimmed = text.strip_suffix('\n').unwrap_or(text);
-    let trimmed = trimmed.strip_suffix('\r').unwrap_or(trimmed);
-    if trimmed.is_empty() && text == "\n" {
-        return vec![""];
+    let total = text.bytes().filter(|&b| b == b'\n').count()
+        + usize::from(exact || !text.ends_with('\n'));
+    let cut = text.len() > MAX_INPUT_BYTES;
+    let mut end = text.len().min(MAX_INPUT_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
     }
-    trimmed
-        .split('\n')
-        .map(|s| s.strip_suffix('\r').unwrap_or(s))
-        .collect()
+    let prefix = &text[..end];
+    let visible = if cut && prefix.ends_with('\n') {
+        &prefix[..prefix.len() - 1]
+    } else {
+        prefix
+    };
+    let lines = visible.split('\n').take(total.min(MAX_ROWS))
+        .map(|s| s.strip_suffix('\r').unwrap_or(s)).collect();
+    (lines, total, cut || total > MAX_ROWS)
 }
 
 /// 拆分行首时间戳前缀（例如 `[17:40:42.280] `、`[17:40:42.280 RX] `、`[2026-12-09 17:40:42.280] `、`17:40:42.280 `），
@@ -395,15 +406,6 @@ fn group_bounds(group: &[DiffOp]) -> (usize, usize, usize, usize) {
     )
 }
 
-fn group_len(group: &[DiffOp]) -> (usize, usize) {
-    let first = group.first().expect("non-empty diff group");
-    let last = group.last().expect("non-empty diff group");
-    (
-        last.old_range().end.saturating_sub(first.old_range().start),
-        last.new_range().end.saturating_sub(first.new_range().start),
-    )
-}
-
 fn context_block(
     left_orig: &[&str],
     right_orig: &[&str],
@@ -429,17 +431,17 @@ fn context_block(
 }
 
 pub fn build_diff(left: &str, right: &str, opts: DiffOptions) -> TextDiffResult {
-    let left_orig = split_lines(left);
-    let right_orig = split_lines(right);
-    let left_lines = left_orig.len();
-    let right_lines = right_orig.len();
+    let (left_orig, left_lines, left_cut) = split_lines(left, opts.preserve_exact_lines);
+    let (right_orig, right_lines, right_cut) = split_lines(right, opts.preserve_exact_lines);
 
     let left_keys: Vec<String> = left_orig.iter().map(|l| normalize_line(l, opts)).collect();
     let right_keys: Vec<String> = right_orig.iter().map(|l| normalize_line(l, opts)).collect();
 
     let left_refs: Vec<&str> = left_keys.iter().map(String::as_str).collect();
     let right_refs: Vec<&str> = right_keys.iter().map(String::as_str).collect();
-    let diff = TextDiff::from_slices(&left_refs, &right_refs);
+    let diff = TextDiff::configure()
+        .timeout(std::time::Duration::from_secs(2))
+        .diff_slices(&left_refs, &right_refs);
     let groups = diff.grouped_ops(opts.context_lines);
 
     let mut blocks: Vec<DiffBlock> = Vec::new();
@@ -450,12 +452,14 @@ pub fn build_diff(left: &str, right: &str, opts: DiffOptions) -> TextDiffResult 
     let mut modified = 0u64;
     let mut hunk_index = 0usize;
     let mut row_total = 0usize;
-    let mut truncated = false;
+    let mut truncated = left_cut || right_cut;
 
     for group in groups {
         let (old_start, new_start, next_old, next_new) = group_bounds(&group);
         if old_start > emitted_old && new_start > emitted_new {
-            let count = (old_start - emitted_old).min(new_start - emitted_new);
+            let gap = (old_start - emitted_old).min(new_start - emitted_new);
+            let count = gap.min(MAX_ROWS - row_total);
+            truncated |= count < gap;
             if count > 0 {
                 let block = context_block(&left_orig, &right_orig, emitted_old, emitted_new, count);
                 if let DiffBlock::Context { rows, .. } = &block {
@@ -465,16 +469,25 @@ pub fn build_diff(left: &str, right: &str, opts: DiffOptions) -> TextDiffResult 
             }
         }
 
-        let (old_len, new_len) = group_len(&group);
+        if row_total == MAX_ROWS {
+            truncated = true;
+            break;
+        }
         let mut rows = Vec::new();
         for op in &group {
+            let remaining = MAX_ROWS - row_total - rows.len();
+            let needed = op.old_range().len().max(op.new_range().len());
+            truncated |= needed > remaining;
+            if remaining == 0 {
+                break;
+            }
             match *op {
                 DiffOp::Equal {
                     old_index,
                     new_index,
                     len,
                 } => {
-                    for offset in 0..len {
+                    for offset in 0..len.min(remaining) {
                         rows.push(equal_row(
                             old_index + offset + 1,
                             new_index + offset + 1,
@@ -486,6 +499,7 @@ pub fn build_diff(left: &str, right: &str, opts: DiffOptions) -> TextDiffResult 
                 DiffOp::Delete {
                     old_index, old_len, ..
                 } => {
+                    let old_len = old_len.min(remaining);
                     for offset in 0..old_len {
                         rows.push(delete_row(
                             old_index + offset + 1,
@@ -497,6 +511,7 @@ pub fn build_diff(left: &str, right: &str, opts: DiffOptions) -> TextDiffResult 
                 DiffOp::Insert {
                     new_index, new_len, ..
                 } => {
+                    let new_len = new_len.min(remaining);
                     for offset in 0..new_len {
                         rows.push(insert_row(
                             new_index + offset + 1,
@@ -511,6 +526,8 @@ pub fn build_diff(left: &str, right: &str, opts: DiffOptions) -> TextDiffResult 
                     new_index,
                     new_len,
                 } => {
+                    let old_len = old_len.min(remaining);
+                    let new_len = new_len.min(remaining);
                     let paired = old_len.min(new_len);
                     for offset in 0..paired {
                         rows.push(replace_row(
@@ -540,6 +557,8 @@ pub fn build_diff(left: &str, right: &str, opts: DiffOptions) -> TextDiffResult 
             }
         }
 
+        let old_len = rows.iter().filter(|row| row.left_no.is_some()).count();
+        let new_len = rows.iter().filter(|row| row.right_no.is_some()).count();
         row_total += rows.len();
         blocks.push(DiffBlock::Hunk {
             hunk_index,
@@ -554,35 +573,18 @@ pub fn build_diff(left: &str, right: &str, opts: DiffOptions) -> TextDiffResult 
         emitted_old = emitted_old.max(next_old);
         emitted_new = emitted_new.max(next_new);
 
-        if row_total > MAX_ROWS {
-            truncated = true;
-            break;
-        }
     }
 
-    if !truncated {
-        if emitted_old <= left_lines && emitted_new <= right_lines {
-            let count = (left_lines - emitted_old + 1).min(right_lines - emitted_new + 1);
-            if count > 0 {
-                let block = context_block(&left_orig, &right_orig, emitted_old, emitted_new, count);
-                if let DiffBlock::Context { rows, .. } = &block {
-                    row_total += rows.len();
-                }
-                blocks.push(block);
-            }
-        } else if blocks.is_empty() {
-            let count = left_lines.min(right_lines);
-            if count > 0 {
-                blocks.push(context_block(&left_orig, &right_orig, 1, 1, count));
-            }
-        }
+    // Prefix cropping and output cropping are independent. Opposite-end
+    // insertion/deletion can put a pair of 12k inputs over the output limit.
+    let tail = (left_orig.len() + 1).saturating_sub(emitted_old)
+        .min((right_orig.len() + 1).saturating_sub(emitted_new));
+    let count = tail.min(MAX_ROWS - row_total);
+    truncated |= count < tail;
+    if count > 0 {
+        blocks.push(context_block(&left_orig, &right_orig, emitted_old, emitted_new, count));
     }
-
-    if row_total > MAX_ROWS {
-        truncated = true;
-    }
-
-    let identical = hunk_index == 0;
+    let identical = !truncated && hunk_index == 0;
     TextDiffResult {
         blocks,
         added,
@@ -597,26 +599,82 @@ pub fn build_diff(left: &str, right: &str, opts: DiffOptions) -> TextDiffResult 
 }
 
 #[tauri::command]
-pub fn compare_texts(
+pub async fn compare_texts(
     left: String,
     right: String,
     ignore_case: Option<bool>,
     ignore_whitespace: Option<bool>,
     ignore_timestamps: Option<bool>,
     context_lines: Option<usize>,
-) -> TextDiffResult {
+    preserve_exact_lines: Option<bool>,
+) -> Result<TextDiffResult, String> {
     let opts = DiffOptions {
         ignore_case: ignore_case.unwrap_or(false),
         ignore_whitespace: ignore_whitespace.unwrap_or(false),
         ignore_timestamps: ignore_timestamps.unwrap_or(false),
         context_lines: context_lines.unwrap_or(3).min(20),
+        preserve_exact_lines: preserve_exact_lines.unwrap_or(false),
     };
-    build_diff(&left, &right, opts)
+    tauri::async_runtime::spawn_blocking(move || build_diff(&left, &right, opts))
+        .await
+        .map_err(|err| format!("文本对比失败：{err}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn output_rows(result: &TextDiffResult) -> Vec<&DiffRow> {
+        result.blocks.iter().flat_map(|block| match block {
+            DiffBlock::Context { rows, .. } | DiffBlock::Hunk { rows, .. } => rows,
+        }).collect()
+    }
+
+    #[test]
+    fn input_and_output_limits_are_independent() {
+        let opts = DiffOptions { context_lines: 3, ..Default::default() };
+        let common = (1..MAX_ROWS).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        let exact = format!("{common}\nlast");
+        for (input, expected, cut) in [
+            (&common, MAX_ROWS - 1, false),
+            (&exact, MAX_ROWS, false),
+            (&format!("{exact}\nextra"), MAX_ROWS, true),
+        ] {
+            for (l, r) in [(input.as_str(), input.as_str()), (input, ""), ("", input)] {
+                let result = build_diff(l, r, opts);
+                assert_eq!(output_rows(&result).len(), expected);
+                assert_eq!(result.truncated, cut);
+                assert_eq!(result.identical, l == r && !cut);
+            }
+        }
+        let beyond = build_diff(&format!("{exact}\na"), &format!("{exact}\nb"), opts);
+        assert!(beyond.truncated && !beyond.identical);
+        assert_eq!(output_rows(&beyond).len(), MAX_ROWS);
+        let shorter = format!("{}\nx", common.rsplit_once('\n').unwrap().0);
+        let paired = build_diff(&exact, &shorter, opts);
+        assert!(!paired.truncated);
+        let rows = output_rows(&paired);
+        assert_eq!(rows.len(), MAX_ROWS);
+        assert_eq!(rows.last().unwrap().right_no, None);
+        let shifted = build_diff(&format!("first\n{common}"), &exact, opts);
+        assert!(shifted.truncated && !shifted.identical);
+        assert_eq!(output_rows(&shifted).len(), MAX_ROWS);
+        assert_eq!((shifted.added, shifted.deleted), (0, 1));
+    }
+
+    #[test]
+    fn bytes_stop_at_scalar_boundaries_and_eol_policy_is_explicit() {
+        let left = "a".repeat(MAX_INPUT_BYTES - 2);
+        let long = format!("{left}龙🐉");
+        let result = build_diff(&long, &long, DiffOptions::default());
+        assert!(result.truncated && !result.identical);
+        assert_eq!(output_rows(&result)[0].left_text.as_deref(), Some(left.as_str()));
+        assert_eq!(split_lines("a\r\n", true).0, ["a", ""]);
+        assert_eq!(split_lines("a\r\n", false).0, ["a"]);
+        assert_eq!(split_lines("\n", false).0, [""]);
+        assert_eq!(split_lines("", true).1, 0);
+        assert!(!split_lines(&"a".repeat(MAX_INPUT_BYTES), false).2);
+    }
 
     #[test]
     fn identical_texts_produce_single_context_block() {

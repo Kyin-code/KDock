@@ -79,12 +79,16 @@ pub static BLOCKS: &[Block] = &[
         id: "visualize",
         note: "消息内图表与工程图：受控 visualize JSON（统计图/封装引脚/寄存器位域/数字时序）与受控 SVG 矢量图",
         body: "当图表或示意图比文字/长表格更清晰，或用户要求画图/可视化时，在最终回复里按场景选用最合适的原生渲染块：\n\
-               1) 统计图表（```visualize JSON```）：\n\
+               统计图和硬件图必须使用独立的 visualize 围栏，内含一个完整 JSON 对象。不要套用 json 围栏或重复输出源码。未核实手册时明确标记示意，不编造出处。焊盘示例：\n\
+               ```visualize\n\
+               {\"type\":\"pinout\",\"package\":\"LQFP-100\",\"land_pattern\":true,\"source\":\"仅作示意，未核对手册\"}\n\
+               ```\n\
+               1) 统计图表（visualize）：\n\
                   type 支持 line / area / bar / barh / scatter / pie / donut / sparkline。\n\
                   例：{\"type\":\"line\",\"title\":\"耗时\",\"x\":[\"A\",\"B\",\"C\"],\"series\":[{\"name\":\"A\",\"values\":[1,3,2]}],\"y_unit\":\"ms\"}\n\
                   scatter/line 支持 series[].points=[{\"x\":1,\"y\":2,\"label\":\"P1\"}]、connect/closed、show_labels；几何坐标图加 \"aspect\":\"equal\" 保 1:1 等比；title/subtitle/x_label/x_unit/y_label/y_unit/height 均可选。\n\
-               2) 硬件专用结构图（```visualize JSON```，未核对的尺寸仅作示意，切勿用 scatter 散点去凑封装/时序/位域）：\n\
-                  · IC 封装与引脚分布（type:\"pinout\"）：指定 package（如 \"LQFP-100\"/\"QFN-32\"/\"DIP-8\"/\"SOIC-16\"/\"TSSOP-20\"/\"BGA-64\"），以顶视图左上角 Pin 1 逆时针绘制，须用 source 注明手册版本及页码，勿承诺生产精度；含倒角、Pin 1 标记、尺寸标注与引脚编号；可选 body_mm/lead_span_mm/pitch_mm/ep_mm/land_pattern:true/pins:{\"1\":{\"name\":\"PE2\",\"group\":\"gpio\"}}/groups。\n\
+               2) 硬件专用结构图（visualize，未核对的尺寸仅作示意，切勿用 scatter 散点去凑封装/时序/位域）：\n\
+                  · IC 封装与引脚分布（type:\"pinout\"）：指定 package（如 \"LQFP-100\"/\"QFN-32\"/\"DIP-8\"/\"SOIC-16\"/\"TSSOP-20\"/\"BGA-64\"），以顶视图左上角 Pin 1 逆时针绘制，已核对时用 source 注明手册版本及页码，勿承诺生产精度；含倒角、Pin 1 标记、尺寸标注与引脚编号；可选 body_mm/lead_span_mm/pitch_mm/ep_mm/land_pattern:true/pins:{\"1\":{\"name\":\"PE2\",\"group\":\"gpio\"}}/groups。\n\
                   · 寄存器位域/协议帧（type:\"bitfield\"）：指定 bits（8/16/32/64）与 fields:[{\"msb\":7,\"lsb\":5,\"name\":\"BR\",\"access\":\"RW\",\"reset\":\"000\",\"desc\":\"分频\"}]（未提及位自动填 Reserved 斜线）。\n\
                   · 数字总线时序（type:\"timing\"）：WaveDrom 风格 signals:[{\"name\":\"SCK\",\"wave\":\"0.P....0\"},{\"name\":\"MOSI\",\"wave\":\"x.=.=.x\",\"data\":[\"CMD\",\"D0\"]}]（字符支持 0/1/l/L/h/H/p/P/n/N/=/2-9/x/z/./|），可选 ticks/time_unit/edges。\n\
                3) 通用矢量图（框图、状态机、流程图、电路连接、内存映射、焊盘细部等）：\n\

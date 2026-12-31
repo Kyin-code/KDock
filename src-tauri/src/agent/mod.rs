@@ -55,6 +55,29 @@ const REPEAT_STOP: usize = 6;
 /// 被 max_tokens 截断后自动续写的次数上限（续写是"接着说完"，不是重跑）
 const MAX_TRUNC_CONTINUE: usize = 3;
 
+#[derive(Debug, PartialEq, Eq)]
+enum Truncation {
+    Complete,
+    FollowUp,
+    Continue,
+    Exhausted,
+}
+
+fn check_truncation(out: &mut llm::ChatOut, used: usize, pending: bool) -> Truncation {
+    if !matches!(out.finish.as_str(), "length" | "max_tokens" | "max_output_tokens") {
+        return Truncation::Complete;
+    }
+    // The entire batch is incomplete, even when its first call was valid JSON.
+    out.tool_calls.clear();
+    if pending {
+        Truncation::FollowUp
+    } else if used < MAX_TRUNC_CONTINUE {
+        Truncation::Continue
+    } else {
+        Truncation::Exhausted
+    }
+}
+
 /// 当前这一轮是否被要求停止。工具层里的长循环（读串口、传文件、烧录、升级…）不在 turn 的
 /// 调用栈上，拿不到那一轮的 `Arc<AtomicBool>`，所以这里挂一个进程级标志给它们查。
 pub static STOPPED: AtomicBool = AtomicBool::new(false);
@@ -814,7 +837,11 @@ pub fn agent_session_set_sandbox(
     network: Option<bool>,
 ) -> Result<Value, String> {
     let parsed = sandbox::SandboxMode::parse(&mode);
-    let meta = store::session_set_sandbox(&app, &id, parsed, network)?;
+    let meta = app.state::<Arc<AgentState>>().update_approvals(&app, |pending, events| {
+        let meta = store::session_set_sandbox(&app, &id, parsed, network)?;
+        approval::cancel_stale(pending, &meta, events);
+        Ok(meta)
+    })?;
     if parsed != sandbox::SandboxMode::Trusted { terminal::close(&id); }
     append_state_note(&app, &id);
     Ok(json!({
@@ -1042,7 +1069,7 @@ pub fn agent_approval_result(
             waiter.finish(id, "deleted", false, notify);
             return Ok(json!({ "ok": false, "reason": "原会话已不存在" }));
         };
-        if meta.id != waiter.sid
+        if !waiter.current(&meta)
             || meta.perm == "read"
             || waiter.cancelled()
             || store::tools_off(&app).contains(&waiter.tool)
@@ -1256,7 +1283,7 @@ pub fn agent_session_set_workspace(
     path: String,
 ) -> Result<Value, String> {
     let key = workspace_key(&path)?;
-    terminal::rebind(&id, || {
+    if terminal::rebind(&id, || {
         let mut changed = false;
         store::session_edit(&app, &id, |meta| {
             changed = workspace_key(&meta.workspace).as_ref().ok() != Some(&key);
@@ -1266,8 +1293,18 @@ pub fn agent_session_set_workspace(
             Ok(())
         })?;
         Ok(changed)
-    })?;
+    })? {
+        cancel_stale_approvals(&app, &id)?;
+    }
     Ok(json!({ "ok": true, "workspace": path }))
+}
+
+fn cancel_stale_approvals(app: &AppHandle, id: &str) -> Result<(), String> {
+    app.state::<Arc<AgentState>>().update_approvals(app, |pending, events| {
+        let meta = store::session_meta_of(app, id).ok_or("会话已不存在")?;
+        approval::cancel_stale(pending, &meta, events);
+        Ok(())
+    })
 }
 
 // ── 工作区 ──────────────────────────────────────────────────────────
@@ -1324,6 +1361,7 @@ pub fn agent_workspace_delete(app: AppHandle, id: String) -> Result<Value, Strin
                 })?;
                 Ok(rebound)
             })? {
+                cancel_stale_approvals(&app, &session.id)?;
                 moved_sessions += 1;
             }
         }
@@ -2682,6 +2720,8 @@ fn host_call(
 
 /// perm=ask：把"要不要执行 xxx"推给前端，等用户点
 fn ask_user(
+    expected: &store::SessionMeta,
+    unchanged: bool,
     app: &AppHandle,
     st: &AgentState,
     session: &str,
@@ -2695,14 +2735,16 @@ fn ask_user(
     let (tx, rx) = std::sync::mpsc::channel();
     let immediate = st.update_approvals(app, |pending, events| {
         let meta = store::session_meta_of(app, session).ok_or("会话已不存在")?;
-        if stop_requested() || meta.perm == "read" {
+        if stop_requested() || meta.perm == "read" || meta.approval_epoch != expected.approval_epoch {
             return Ok(Some(false));
         }
-        if meta.perm == "auto" {
+        if meta.perm == "auto" || (unchanged && approval::allowed(&meta, tool, args)) {
             return Ok(Some(true));
         }
-        pending.insert(id, approval::Pending::new(session, tool, args, tx));
-        events.requested(json!({"id": id, "session": session, "tool": tool, "args": args}));
+        let waiter = approval::Pending::new(session, tool, args, tx).bind(&meta, args, unchanged);
+        if waiter.join_or_insert(pending, id) {
+            events.requested(json!({"id": id, "session": session, "tool": tool, "args": args}));
+        }
         Ok(None)
     })?;
     if let Some(allowed) = immediate {
@@ -3398,7 +3440,11 @@ fn run_turn(
             let out = llm::chat(&provider, &key, &messages, &tools_schema, &stop, &mut sink);
             sink.finish();
             let _ = pump.join();
-            let out = out.map_err(|e| secrets.text(&e.to_string()))?;
+            let mut out = out.map_err(|e| secrets.text(&e.to_string()))?;
+            let truncation = check_truncation(
+                &mut out, trunc_continues,
+                handle.pending.lock().map(|p| !p.is_empty()).unwrap_or(false),
+            );
             let parsed_calls: Vec<(&llm::ToolCall, Result<Value, String>)> = out
                 .tool_calls
                 .iter()
@@ -3445,12 +3491,19 @@ fn run_turn(
             // 被 max_tokens 截断：正文可能一个字都没吐（思考就把额度吃光了）——
             // 直接结束的话，用户看到的是"它停在那儿、什么都没说"，还以为是 bug。
             // 和 codex / opencode 一样：自动接着把它说完（续写最多 MAX_TRUNC_CONTINUE 次）。
-            if matches!(
-                out.finish.as_str(),
-                "length" | "max_tokens" | "max_output_tokens"
-            ) && trunc_continues < MAX_TRUNC_CONTINUE
-                && handle.pending.lock().map(|p| p.is_empty()).unwrap_or(true)
-            {
+            if truncation == Truncation::FollowUp {
+                continue;
+            }
+            if truncation == Truncation::Exhausted {
+                return Err(format!(
+                    "模型输出仍被截断，已自动续写 {MAX_TRUNC_CONTINUE} 次。本轮未完成，未执行截断的工具调用。"
+                ));
+            }
+            if truncation == Truncation::Continue {
+                // Input can arrive while the previous response is being persisted.
+                if handle.pending.lock().is_ok_and(|p| !p.is_empty()) {
+                    continue;
+                }
                 trunc_continues += 1;
                 store::session_append(
                     &app,
@@ -3489,7 +3542,10 @@ fn run_turn(
                     continue;
                 }
                 // 什么产出都没有（正文空、思考空、也没工具调用）：说清楚，别静默结束
-                if out.content.trim().is_empty() && out.reasoning.trim().is_empty() {
+                if out.content.trim().is_empty() && !out.reasoning.trim().is_empty() {
+                    return Err("模型仅返回了思考内容，没有正文或工具调用，本轮未完成。".into());
+                }
+                if out.content.trim().is_empty() {
                     store::session_append(&app, &session_id, &Event::Note {
                         text: format!(
                             "模型这一轮没有任何产出（finish={}，prompt {} / completion {} tokens）。\
@@ -3621,25 +3677,26 @@ fn run_turn(
                 };
                 // 权限可以在回合运行中切换。每个工具执行前重新读取，不能复用
                 // turn 开始时的旧快照，否则切到“自动”后后续工具仍会逐条审批。
-                let live_meta = store::session_meta_of(&app, &session_id);
-                let perm_now = live_meta
-                    .as_ref()
-                    .map(|m| m.perm.clone())
-                    .unwrap_or_else(|| "ask".into());
+                let live_meta = store::session_meta_of(&app, &session_id).ok_or("会话已不存在")?;
+                if !live_meta.workspace.trim().is_empty()
+                    && std::path::Path::new(&live_meta.workspace) != ws
+                {
+                    return Err("工作区已切换，本轮工具调用已取消".into());
+                }
                 let ctx = ToolCtx {
                     app: &app,
                     state: &st,
                     workspace: ws.clone(),
                     session: &session_id,
-                    perm: &perm_now,
+                    perm: &live_meta.perm,
+                    approval_epoch: live_meta.approval_epoch,
                     secrets: &secrets,
                     approve: &|tool: &str, a: &Value| {
-                        ask_user(&app, &st, &session_id, tool, &secrets.args(tool, a))
+                        let display = secrets.args(tool, a);
+                        ask_user(&live_meta, display == *a, &app, &st, &session_id, tool, &display)
                     },
                     allowed: &|tool: &str, a: &Value| {
-                        live_meta
-                            .as_ref()
-                            .is_some_and(|m| approval::allowed(m, tool, a))
+                        approval::allowed(&live_meta, tool, a)
                     },
                     host: &|tool: &str, a: &Value, t: u64| {
                         host_call(&app, &st, &session_id, tool, a, t)
@@ -4460,6 +4517,28 @@ mod tests {
         assert!(llm::estimate_tokens(&h) <= 50);
         assert!(llm::estimate_tokens(&t) <= 50);
         assert!(h.is_char_boundary(h.len()) && t.is_char_boundary(0));
+    }
+
+    #[test]
+    fn truncated_batches_never_dispatch_even_after_retries_or_follow_up() {
+        for finish in ["length", "max_tokens", "max_output_tokens"] {
+            for (used, pending, expected) in [
+                (0, false, Truncation::Continue),
+                (MAX_TRUNC_CONTINUE, false, Truncation::Exhausted),
+                (MAX_TRUNC_CONTINUE, true, Truncation::FollowUp),
+            ] {
+                let mut out = llm::ChatOut::default();
+                out.finish = finish.into();
+                out.reasoning = "partial".into();
+                for raw in ["{}", "{"] {
+                    out.tool_calls.push(llm::ToolCall {
+                        id: "partial".into(), name: "workspace_write".into(), raw_args: raw.into(),
+                    });
+                }
+                assert_eq!(check_truncation(&mut out, used, pending), expected);
+                assert!(out.tool_calls.is_empty());
+            }
+        }
     }
 
     #[test]

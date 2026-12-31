@@ -14,7 +14,10 @@ pub(super) struct Pending {
     cmd: Option<String>,
     expires: std::time::Instant,
     stop: Option<Arc<AtomicBool>>,
-    pub tx: Sender<bool>,
+    tx: Sender<bool>,
+    followers: Vec<Sender<bool>>,
+    epoch: u64,
+    shared_args: Option<Value>,
 }
 
 pub(super) type Waiters = HashMap<u64, Pending>;
@@ -80,8 +83,56 @@ impl Pending {
             cmd: args.get("cmd").and_then(Value::as_str).map(str::to_owned),
             stop: CURRENT_STOP.with(|s| s.borrow().clone()),
             tx,
+            followers: Vec::new(),
+            epoch: 0,
+            shared_args: None,
         }
     }
+
+    pub(super) fn current(&self, meta: &store::SessionMeta) -> bool {
+        self.sid == meta.id && self.epoch == meta.approval_epoch
+    }
+
+    pub(super) fn bind(
+        mut self, meta: &store::SessionMeta, args: &Value, unchanged: bool,
+    ) -> Self {
+        self.epoch = meta.approval_epoch;
+        // Never reuse approval of a redacted payload, a host/remote action,
+        // arbitrary shell script, or a command outside the local sandbox.
+        if unchanged && meta.sandbox_mode == "workspace" && !meta.sandbox_network
+            && !meta.workspace.trim().is_empty() && meta.perm == "ask"
+            && matches!(self.tool.as_str(), "workspace_test" | "workspace_check" | "workspace_run")
+            && args.get("script").is_none() && args.get("shell").is_none()
+            && args.get("cwd").is_none_or(|cwd| cwd == ".")
+            && match args.get("cmd") {
+                None => self.tool != "workspace_run",
+                Some(cmd) => matches!(cmd.as_str(), Some("cargo test" | "cargo check" | "npm test" | "git status" | "git diff")),
+            }
+        {
+            self.shared_args = Some(args.clone());
+        }
+        self
+    }
+
+    pub(super) fn join_or_insert(self, pending: &mut Waiters, id: u64) -> bool {
+        if self.shared_args.is_some() && !self.cancelled() {
+            let same_run = |other: &Self| match (&self.stop, &other.stop) {
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                (None, None) => true,
+                _ => false,
+            };
+            if let Some(other) = pending.values_mut().find(|p| {
+                p.sid == self.sid && p.epoch == self.epoch && p.tool == self.tool
+                    && p.shared_args == self.shared_args && same_run(p) && !p.cancelled()
+            }) {
+                other.followers.push(self.tx);
+                return false;
+            }
+        }
+        pending.insert(id, self);
+        true
+    }
+
     /// Only the owner removed from Waiters can publish the terminal event.
     pub(super) fn finish(
         self,
@@ -91,6 +142,9 @@ impl Pending {
         notify: impl FnOnce(Value),
     ) -> bool {
         let allowed = self.tx.send(allow).is_ok() && allow;
+        for tx in self.followers {
+            let _ = tx.send(allowed);
+        }
         notify(serde_json::json!({
             "id":id, "session":self.sid, "reason":reason, "allowed":allowed
         }));
@@ -203,6 +257,19 @@ pub(super) fn cancel(
     n
 }
 
+pub(super) fn cancel_stale(waiters: &mut Waiters, meta: &store::SessionMeta, events: &mut Events) {
+    let mut stale: Vec<_> = waiters.iter()
+        .filter(|(_, w)| w.sid == meta.id && !w.current(meta))
+        .map(|(&id, _)| id)
+        .collect();
+    stale.sort_unstable();
+    for id in stale {
+        if let Some(waiter) = waiters.remove(&id) {
+            waiter.finish(id, "perm_changed", false, |v| events.resolved(v));
+        }
+    }
+}
+
 pub(super) fn change(waiters: &mut Waiters, sid: &str, perm: &str) -> (usize, Vec<Value>) {
     let mut events = Vec::new();
     let mut approved = 0;
@@ -223,6 +290,66 @@ mod tests {
     use serde_json::json;
     use std::sync::mpsc::channel;
     use std::time::Duration;
+    fn local_session() -> store::SessionMeta {
+        serde_json::from_value(json!({
+            "id":"s", "title":"test", "created":0, "updated":0, "workspace":"local",
+            "perm":"ask", "sandbox_mode":"workspace"
+        })).unwrap()
+    }
+
+    #[test]
+    fn same_local_request_shares_one_decision_and_scope_change_revokes_every_waiter() {
+        for revoke in [true, false] {
+            let mut meta = local_session();
+            let mut pending = Waiters::new();
+            let args = json!({"cmd":"cargo test"});
+            let mut replies = Vec::new();
+            for id in 1..=2 {
+                let (tx, rx) = channel();
+                replies.push(rx);
+                let waiter = Pending::new("s", "workspace_test", &args, tx).bind(&meta, &args, true);
+                assert_eq!(waiter.join_or_insert(&mut pending, id), id == 1);
+            }
+            let mut events = Events::default();
+            if revoke {
+                meta.approval_epoch += 1;
+                cancel_stale(&mut pending, &meta, &mut events);
+            } else {
+                let w = take(&mut pending, 1, Some("s"), None).unwrap().unwrap();
+                w.finish(1, "decided", true, |v| events.resolved(v));
+            }
+            assert!(pending.is_empty());
+            assert_eq!(events.0.len(), 1);
+            assert!(replies.iter().all(|rx| rx.try_recv() == Ok(!revoke)));
+        }
+    }
+
+    #[test]
+    fn sensitive_redacted_or_distinct_calls_do_not_coalesce() {
+        let mut meta = local_session();
+        let mut pending = Waiters::new();
+        for (tool, cmd, unchanged) in [
+            ("workspace_run", "cargo test", true),
+            ("workspace_run", "cargo check", true),
+            ("workspace_run", "cargo test", false),
+            ("ssh_run", "cargo test", true),
+            ("ssh_run", "cargo test", true),
+            ("workspace_run", "arbitrary", true),
+            ("workspace_run", "arbitrary", true),
+        ] {
+            let (tx, _rx) = channel();
+            let args = json!({"cmd":cmd});
+            let id = pending.len() as u64;
+            assert!(Pending::new("s", tool, &args, tx).bind(&meta, &args, unchanged)
+                .join_or_insert(&mut pending, id));
+        }
+        meta.sandbox_network = true;
+        let args = json!({"cmd":"cargo test"});
+        let (tx, _rx) = channel();
+        assert!(Pending::new("s", "workspace_run", &args, tx).bind(&meta, &args, true)
+            .join_or_insert(&mut pending, 80));
+    }
+
     #[test]
     fn immediate_stop_during_request_dispatch_is_ordered_and_unlocked() {
         let inbox = Mutex::new(Inbox::default());
