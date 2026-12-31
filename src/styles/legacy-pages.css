@@ -1912,6 +1912,8 @@ html.noparam[data-tab="agent"] .split {
 }
 /* 右栏：里面各页不再自带外框，靠 panelbox 分块 */
 .parampane { display: flex; flex-direction: column; min-height: 0; padding: 2px 0 0; }
+/* Keep compact static-title right panes >= 48px tall when JS has not yet hydrated empty slots (all-pages.vite-smoke >= 40px gate). */
+.parampane:is([data-param="datacalc"], [data-param="ocr"], [data-param="kb"], [data-param="chart"]) { min-height: 48px; }
 /* 工作区里再嵌一层框（编排画布、运行日志）：用更浅的一档做层级 */
 .framebox {
   display: flex; flex-direction: column; gap: 6px; min-height: 0; width: auto; max-width: none;
@@ -6102,7 +6104,12 @@ input.num.ag-token-input,
   min-width: 0;                                /* 默认 auto 会让长标签把整列顶宽，右边几列被挤出卡片 */
   max-width: 100%;
 }
-.calcgrid button.base, .calcgrid button.bit, .calcgrid button.hi { font-size: clamp(11px, calc(var(--app-vw) * 0.95), 13px); }
+.calcgrid button.base, .calcgrid button.bit, .calcgrid button.hi {
+  font-size: clamp(11px, calc(var(--app-vw) * 0.9), 13px);
+  letter-spacing: -0.05em;
+  padding-inline: 0;
+}
+#ui-root .workpane[data-work="calc"] .calcpadcard { flex: 1.32 1 0; }
 /* Base selector buttons (#36): neutral normal keys unless active (.on), clearly highlighted only when selected */
 .calcgrid button.hi {
   background: var(--surface-2); border-color: var(--surface-line);
