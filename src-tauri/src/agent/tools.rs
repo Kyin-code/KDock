@@ -1081,6 +1081,7 @@ pub struct ToolCtx<'a> {
     pub session: &'a str,
     /// 权限：read / ask / auto
     pub perm: &'a str,
+    pub approval_epoch: u64,
     pub(super) secrets: &'a super::redact::Secrets,
     /// perm=ask 时问用户（返回 true 才执行）
     pub approve: &'a dyn Fn(&str, &Value) -> Result<bool, String>,
@@ -1721,6 +1722,7 @@ fn parallel_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
         }
         parsed.push((name.to_string(), op.get("args").cloned().unwrap_or_else(|| json!({}))));
     }
+    let approval_epoch = ctx.approval_epoch;
     let parent_stop = super::CURRENT_STOP.with(|slot| slot.borrow().clone());
     let results: Vec<Result<String, String>> = std::thread::scope(|scope| {
         let mut handles = Vec::new();
@@ -1749,6 +1751,7 @@ fn parallel_read(ctx: &ToolCtx, args: &Value) -> Result<String, String> {
                     workspace: ws,
                     session: &sid,
                     perm: "read",
+                    approval_epoch,
                     secrets,
                     approve: &approve,
                     allowed: &allowed,
@@ -2745,7 +2748,8 @@ pub fn execute(ctx: &ToolCtx, name: &str, args: &Value) -> Result<String, String
     }
     let recheck = || {
         let live = store::session_meta_of(ctx.app, ctx.session).ok_or("会话已不存在")?;
-        if !can_dispatch(&live, name, args, approved)
+        if live.approval_epoch != ctx.approval_epoch
+            || !can_dispatch(&live, name, args, approved)
             || super::stop_requested()
             || store::tools_off(ctx.app).iter().any(|off| off == name)
             || (is_network_tool(name) && !network_allowed(ctx))
@@ -3625,6 +3629,11 @@ fn with_workspace_write_gate<T>(
         .workspace_write_gate
         .lock()
         .map_err(|_| "工作区写锁不可用".to_string())?;
+    // A queued mutation may have waited through a workspace or sandbox switch.
+    let live = store::session_meta_of(ctx.app, ctx.session).ok_or("会话已不存在")?;
+    if live.approval_epoch != ctx.approval_epoch || live.perm == "read" || super::stop_requested() {
+        return Err("等待工作区写锁时权限或任务已变化".into());
+    }
     run()
 }
 

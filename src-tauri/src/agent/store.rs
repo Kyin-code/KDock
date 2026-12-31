@@ -786,6 +786,9 @@ pub struct SessionMeta {
     /// 权限：read(只读) / ask(危险动作先问) / auto(自动)
     #[serde(default = "default_perm")]
     pub perm: String,
+    /// Bumped atomically when an outstanding approval must no longer dispatch.
+    #[serde(default)]
+    pub approval_epoch: u64,
     /// 命令执行边界：workspace=Windows AppContainer；trusted=明确使用宿主权限。
     #[serde(default = "default_sandbox")]
     pub sandbox_mode: String,
@@ -1165,6 +1168,7 @@ pub(super) fn session_new(
         sandbox_network,
         allow: Vec::new(),
         allow_cmd: Vec::new(),
+        approval_epoch: 0,
         plan: Vec::new(),
         goal: String::new(),
         user_name: String::new(),

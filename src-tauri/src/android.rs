@@ -103,17 +103,92 @@ fn sdev(serial: &str) -> Result<Vec<String>, String> {
     Ok(vec!["-s".into(), device_serial(serial)?.into()])
 }
 
-/// adb 在不在、版本是多少
-#[tauri::command]
-pub fn adb_status() -> Value {
-    match find_adb() {
-        Some(p) => {
-            let v = env_setup::run_text(p.to_string_lossy().as_ref(), &["version"]).unwrap_or_default();
-            let ver = v.lines().find(|l| l.to_lowercase().contains("android debug bridge")).unwrap_or("").trim().to_string();
-            json!({ "ok": true, "path": p.to_string_lossy(), "version": ver,
-                    "scrcpy": find_scrcpy().map(|s| s.to_string_lossy().to_string()) })
+const ADB_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+fn classify_version(code: i32, output: &str) -> (&'static str, String) {
+    if code != 0 {
+        return ("version_failed", String::new());
+    }
+    for line in output.lines().map(str::trim) {
+        if let Some(version) = line.strip_prefix("Android Debug Bridge version ") {
+            let mut parts = version.split('.');
+            if (0..3).all(|_| parts.next().is_some_and(|part| {
+                !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())
+            })) && parts.next().is_none() {
+                return ("ready", line.into());
+            }
         }
-        None => json!({ "ok": false, "path": "", "version": "", "scrcpy": find_scrcpy().map(|s| s.to_string_lossy().to_string()) }),
+    }
+    ("invalid_version", String::new())
+}
+
+fn probe_version(path: &std::path::Path) -> (&'static str, String) {
+    let started = Instant::now();
+    match crate::device_command::run_status(
+        std::process::Command::new(path).arg("version"),
+        "adb version", ADB_PROBE_TIMEOUT, 64 * 1024, None, || false,
+    ) {
+        Ok((code, output)) => classify_version(code, &output.stdout),
+        Err(err) if err.kind() == std::io::ErrorKind::TimedOut
+            || started.elapsed() >= ADB_PROBE_TIMEOUT => ("timeout", String::new()),
+        Err(_) => ("launch_failed", String::new()),
+    }
+}
+
+fn adb_probe(
+    path: Option<std::path::PathBuf>,
+    scrcpy: Option<std::path::PathBuf>,
+    probe: impl FnOnce(&std::path::Path) -> (&'static str, String),
+) -> Value {
+    let (reason, version) = match path.as_deref() {
+        Some(exe) => probe(exe),
+        None => ("missing", String::new()),
+    };
+    json!({
+        "ok": reason == "ready",
+        "reason": reason,
+        "path": path.unwrap_or_default().to_string_lossy(),
+        "version": version,
+        "scrcpy": scrcpy.map(|p| p.to_string_lossy().into_owned()),
+    })
+}
+
+/// Discovery and process startup can block even for a missing or broken SDK.
+/// Never start the adb server or enumerate devices during this probe.
+#[tauri::command]
+pub async fn adb_status() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| adb_probe(find_adb(), find_scrcpy(), probe_version))
+        .await
+        .map_err(|e| format!("ADB 检测失败：{e}"))
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::*;
+
+    #[test]
+    fn executable_presence_is_not_a_successful_probe() {
+        let banner = "Android Debug Bridge version 1.0.41";
+        let missing = adb_probe(None, Some("scrcpy.exe".into()), |_| panic!("no executable"));
+        assert_eq!(missing["reason"], "missing");
+        assert_eq!(missing["scrcpy"], "scrcpy.exe");
+        for (code, out, expected) in [
+            (1, banner, "version_failed"),
+            (0, "", "invalid_version"),
+            (0, "Android Debug Bridge version broken", "invalid_version"),
+            (0, "noise\r\nAndroid Debug Bridge version 1.0.41\r\nVersion 35", "ready"),
+        ] {
+            let s = adb_probe(Some("设备/adb.exe".into()), None, |_| classify_version(code, out));
+            assert_eq!(s["reason"], expected);
+            assert_eq!(s["ok"], expected == "ready");
+            assert_eq!(s["path"], "设备/adb.exe");
+            assert!(s["scrcpy"].is_null());
+        }
+        for reason in ["timeout", "launch_failed"] {
+            let s = adb_probe(Some("adb.exe".into()), None, |_| (reason, String::new()));
+            assert_eq!(s["ok"], false);
+            assert_eq!(s["reason"], reason);
+        }
     }
 }
 

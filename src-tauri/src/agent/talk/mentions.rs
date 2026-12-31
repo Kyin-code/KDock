@@ -58,6 +58,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn complete_mentions_need_no_newline_and_ambiguous_suffixes_do_not_broadcast() {
+        let mut room = Data::new("Demo", "主持人").unwrap();
+        room.add("测试", "agent", None, "", "").unwrap();
+        room.add("测试龙娘", "agent", None, "", "").unwrap();
+        assert_eq!(room.mentions("@测试龙娘").ids, [3]);
+        assert_eq!(room.mentions("＠测试龙娘 请看 @测试龙娘").ids, [3]);
+        assert_eq!(room.mentions("🐉@测试龙娘：进度").spans, [(2, 7, 3)]);
+        for text in [
+            "@测试龙娘们", "@测试-1", "@测试_X", "me@测试", "@@测试", "@alliance",
+            "＠所有人群", "@所有人2", "@all123", "mail@example.com",
+        ] {
+            let parsed = room.mentions(text);
+            assert!(parsed.ids.is_empty() && parsed.spans.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
     fn public_mentions_are_stable_unicode_and_unambiguous() {
         let mut d = Data::new("Demo", "主持人").unwrap();
         d.add("水", "agent", None, "", "").unwrap();
