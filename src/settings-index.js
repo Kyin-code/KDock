@@ -1,5 +1,5 @@
 import { SHORTCUT_DEFS } from "./shortcuts.js";
-import { SCENES, STYLES } from "./theme-scenes.js";
+import { SCENES } from "./theme-scenes.js";
 
 // Stable targets are available before lazy pages mount. Index names and help
 // text, never user-entered form values, credentials, command args or paths.
@@ -13,13 +13,12 @@ const fields = {
     ["opt-ascii-default", "默认开启 ASCII 交互", "Default ASCII mode", "全局 串口 终端 terminal"],
   ],
   theme: [
-    ["theme-seg", "纯色主题", "Solid theme", "换肤 皮肤 外观 配色 浅色 深色 跟随系统 明亮 暗色 skin dark light auto"],
+    ["theme-seg", "纯色主题", "Solid theme", "换肤 皮肤 外观 配色 风格 浅色 深色 跟随系统 明亮 暗色 skin style dark light auto"],
     ["ts-scenes", "全窗主题", "Window theme", "换肤 皮肤 背景 壁纸 落叶 风景 skin theme background wallpaper scene"],
     ["ts-import", "发图制作全窗主题", "Create a window theme", "图片 拖拽 粘贴 自定义 壁纸 编辑 删除 取色 image drop paste custom edit delete"],
     ["ts-scene-opacity", "背景强度", "Background strength", "背景图 透明度 opacity"],
     ["ts-scene-glass", "面板通透度", "Panel transparency", "玻璃 毛玻璃 glass blur"],
     ["ts-motion", "主题动态效果", "Theme motion", "动画 落叶 轻雪 细雨 电弧 浮泡 星尘 萤火虫 蒲公英 motion effects"],
-    ["ts-styles", "界面风格", "Interface style", "外观 圆角 边框 层次 动效 密度 spacing shape animation"],
     ["ui-font-scale", "字号", "Font size", "字体大小 文字大小 字号大小 字体 放大 缩小 font size text size"],
     ["ui-zoom", "界面缩放", "UI scale", "缩放 比例 放大 缩小 zoom scale dpi 显示比例"],
     ["ui-font", "字体", "Font", "界面字体 字体大小 font family"],
@@ -155,7 +154,6 @@ export function detectModifiedSettings(storage = () => localStorage, doc = docum
       const s = JSON.parse(studioRaw);
       if (s?.scene?.id && s.scene.id !== "none") modified.add("#ts-scenes");
       if (s?.custom?.length) modified.add("#ts-import");
-      if (s?.style && s.style !== "fluent") modified.add("#ts-styles");
       if (s?.scene?.motion === false) modified.add("#ts-motion");
       if (s?.scene?.opacity != null && s.scene.opacity !== 86) modified.add("#ts-scene-opacity");
       if (s?.scene?.glass != null && s.scene.glass !== 47) modified.add("#ts-scene-glass");
@@ -190,9 +188,6 @@ export function settingsIndex(api, tabs) {
   }
   for (const scene of SCENES) {
     add("theme", '#ts-scenes [data-scene="' + scene.id + '"]', scene.name, scene.en, scene.effect);
-  }
-  for (const [id, name] of Object.entries(STYLES)) {
-    add("theme", '#ts-styles [data-style="' + id + '"]', name, name, "界面风格 style " + id);
   }
   for (const [key, [zh, en]] of Object.entries(cache)) add("cache", '[data-key="' + key + '"]', zh, en, "清理缓存 clear cache " + key);
   const data = api.sources();

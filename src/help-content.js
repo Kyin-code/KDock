@@ -329,8 +329,8 @@ export const HELP_GROUPS = [
       {
         id: "help-files-start",
         title: "连接方式",
-        zh: "按设备支持的能力选择串口、TCP、FTP/FTPS 或 TFTP。串口/网口设备文件走设备服务；FTP/FTPS 和 TFTP 是标准文件协议。连接成功后目录区才会可用。",
-        en: "Choose serial, TCP, FTP/FTPS or TFTP according to the target. Serial/network modes use the device file service; FTP/FTPS and TFTP are standard protocols. The directory area becomes usable after connecting."
+        zh: "按设备支持的能力选择串口、TCP、FTP/FTPS 或 TFTP。串口/网口设备文件走设备服务；FTP/FTPS 目录列表优先使用 `MLSD`（含大小与时间），旧服务端自动回退 `LIST`；TFTP 无目录概念，直接填写相对根目录的文件路径（默认端口 69）。连接成功后目录区可用，选中或拉取文本/源码文件后可查看语法高亮与结构大纲。",
+        en: "Choose serial, TCP, FTP/FTPS or TFTP according to the target. Serial/network modes use the device file service; FTP/FTPS prefers `MLSD` (with size/time) and falls back to `LIST` on older servers; TFTP has no directory listing—enter the relative file path directly (default port 69). After connecting, select or pull text/source files to inspect syntax highlighting and the symbol outline."
       },
       {
         id: "help-files-dir",
@@ -411,8 +411,8 @@ export const HELP_GROUPS = [
       {
         id: "help-env-location",
         title: "安装位置",
-        zh: "统一存放便携工具、工具链和 Git 仓库。留空使用默认目录；修改后后续扫描和安装都使用该目录。不要指向会被清理的临时目录。",
-        en: "Shared location for portable tools, toolchains and Git repositories. Blank uses the default; scans and installs use the selected directory afterward. Avoid temporary folders."
+        zh: "便携工具（压缩包与 Git 仓库）解压至此目录，winget 组件安装至系统默认路径；留空自动使用默认环境目录。小驱动（支持 exe / msi / inf）可放入 `drivers/<组件id>/`，安装时优先使用本地包。必需项为基础连接驱动（如 CH340），缺失时会在启动后提示。不要指向会被清理的临时目录。",
+        en: "Portable tools (archives and Git repositories) extract here; winget packages install to their system defaults. Leave blank for the default environment directory. Small drivers (exe / msi / inf) can be placed under `drivers/<component-id>/` for offline local priority. Required items are core drivers (such as CH340) that trigger a startup notice if missing. Avoid temporary folders."
       },
       {
         id: "help-env-wch",
@@ -702,26 +702,26 @@ export const HELP_GROUPS = [
       {
         id: "help-datacalc-checksum",
         title: "文件校验与哈希",
-        zh: "选择文件后可计算 CRC32、CRC16、MD5、SHA1、SHA256，并可限定字节范围。CRC 多项式/初值按页面所列标准执行；范围计算不会修改文件。",
-        en: "Choose a file to calculate CRC32, CRC16, MD5, SHA1 or SHA256, optionally over a byte range. CRC parameters follow the displayed standard; the file is not modified."
+        zh: "选择文件后可计算 CRC16、CRC32、MD5、SHA-1、SHA-256，并可限定字节偏移与长度（长度 0 表示算至文件末尾）。CRC 多项式/初值按页面所列标准执行；范围计算不会修改文件。",
+        en: "Choose a file to calculate CRC16, CRC32, MD5, SHA-1 or SHA-256, optionally over an offset and byte length (length 0 reads to end of file). CRC parameters follow the displayed standard; the file is not modified."
       },
       {
         id: "help-datacalc-float",
         title: "浮点与字节序",
-        zh: "在 IEEE754 浮点、整数和二进制位之间转换，支持大小端解释。字节序选错会出现“数值完全不对但位模式正确”，先确认设备端字节序。",
-        en: "Convert between IEEE754 floats, integers and bits with endian selection. Wrong endianness produces a correct bit pattern but wrong numeric value."
+        zh: "在 IEEE754 浮点、整数和二进制位之间实时双向换算，支持大小端解释。位侧支持 `0x` / `0b` / 十进制整数；32/64 位宽度会同时给出单/双精度解析。字节序选错会出现“数值完全不对但位模式正确”，先确认设备端字节序。",
+        en: "Convert live in either direction between IEEE754 floats, integers and raw bits with endian selection. The bit input accepts `0x`, `0b` or decimal integers, and 32/64-bit modes display both precisions. Wrong endianness produces a correct bit pattern but wrong numeric value."
       },
       {
         id: "help-datacalc-base",
         title: "进制、字节与视频带宽",
-        zh: "进制换算和字节序适合协议字段；视频带宽计算根据分辨率、刷新率、色深、色度和 DSC 判断常见接口余量。结果用于估算，不替代硬件时序规范。",
-        en: "Base/byte-order tools help decode protocol fields; video bandwidth estimates interface headroom from resolution, refresh, depth, chroma and DSC. It is an estimate, not a timing compliance test."
+        zh: "支持任意进制互转、有符号/无符号解释与大小端翻转；视频带宽按分辨率、刷新率、色深、色度与 DSC 估算峰值/Line/Active 带宽及常见接口余量（CVT 时序会将宽度向下取整至 8 的倍数，如 1366 → 1360；点预设标签即可快速填充）。结果用于估算，不替代硬件时序规范。",
+        en: "Supports arbitrary base conversion, signed/unsigned interpretation and endian swap; video bandwidth estimates peak/line/active bandwidth and interface headroom from resolution, refresh, bit depth, chroma and DSC (CVT rounds width down to a multiple of 8, e.g. 1366 → 1360; click preset chips to autofill). Estimates do not replace hardware timing specs."
       },
       {
         id: "help-datacalc-crypto",
         title: "AES / RSA",
-        zh: "仅做离线加解密、密钥/填充格式和摘要演示。密钥和明文留在本机；生产环境请使用经过审计的加密库和密钥管理。",
-        en: "Offline encryption/decryption, key/padding and digest demonstrations. Keys and plaintext stay local; production systems should use audited crypto libraries and key management."
+        zh: "基于本地 WebCrypto 提供离线 AES（CBC/CTR/GCM，128/192/256）、SHA-1/256/384/512、HMAC-SHA256 与 RSA（OAEP-SHA256 加解密、PKCS#1-SHA256 签名验签、生成密钥对）。生成的私钥仅保留在本机内存与输入框中，请自行妥善保存；生产环境请使用经过审计的加密库和密钥管理。",
+        en: "Offline local WebCrypto tools for AES (CBC/CTR/GCM, 128/192/256), SHA-1/256/384/512, HMAC-SHA256 and RSA (OAEP-SHA256 encrypt/decrypt, PKCS#1-SHA256 sign/verify, keypair generation). Generated private keys stay only in local memory/fields—save them yourself; use audited libraries and KMS for production."
       },
     ],
   },
@@ -754,14 +754,14 @@ export const HELP_GROUPS = [
       {
         id: "help-settings-general",
         title: "通用",
-        zh: "语言、关闭到托盘、开机自启、自动重连与统一输出/日志目录等应用行为。修改立即写入本地偏好；自启依赖系统插件权限。",
-        en: "Language, close-to-tray, autostart, auto-reconnect, and shared output/log directory. Changes persist locally; autostart depends on the system plugin."
+        zh: "语言、关闭到托盘、开机自启、自动重连、默认 ASCII 交互与统一输出/日志目录（保存日志、工具输出、采集与下载文件，不存在时自动创建）。传输连接默认继承全局 ASCII 设置，可在工具栏「调试发送 / 终端直连」单独覆盖；路径模板留空按设备归类至 `KDock-Sessions/{target}`，可用 `{root}` `{target}` `{host}` `{port}` `{date}` `{time}` `{session}` `{index}` `{name}` `{mode}`。修改立即写入本地偏好；自启依赖系统插件权限。",
+        en: "Language, close-to-tray, autostart, auto-reconnect, global ASCII default, and shared output/log folder (stores logs, tool output, captures and downloads; created automatically if missing). Transfer connections inherit the ASCII default unless overridden on the toolbar; leave the path template blank to group under `KDock-Sessions/{target}` using `{root}` `{target}` `{host}` `{port}` `{date}` `{time}` `{session}` `{index}` `{name}` `{mode}`. Changes persist locally; autostart depends on the system plugin."
       },
       {
         id: "help-settings-theme",
         title: "主题与配色",
-        zh: "全窗主题决定配色、图片和动态效果。选择纯色或八款内置主题，也可选取、拖入或粘贴静态 PNG、JPEG 或 WebP（不超过 20 MiB），自动提取颜色。点图片卡片的编辑可改名、调整明暗、选取效果或删除。背景强度与面板通透度独立调节。系统减少动态效果时暂停动画。\n界面风格只改变形状、间距和交互动效。下方可调整字号、缩放和字体，代码与日志保留等宽字体。",
-        en: "Window themes control colors, pictures and motion. Choose a solid theme or one of eight built-ins. Pick, drop or paste a static PNG, JPEG or WebP up to 20 MiB to extract colors. Edit an image card to rename, adjust brightness, choose an effect or delete it. Background strength and panel transparency are independent. Reduced motion pauses effects.\nInterface styles change shape, spacing and interactions. Adjust text size, zoom and fonts below. Code and logs stay monospaced."
+        zh: "KDock 采用单一统一的极简精工界面体系，所有主题均贯穿全软件（含顶底栏、面板、弹窗、Diff 与开机页）。可选择默认纯色（跟随系统 / 浅色 / 深色）或八款内置全窗场景，也可拖拽、粘贴或选取 20 MiB 以内的静态 PNG/JPEG/WebP 自动取色制作图片主题；背景强度、面板通透度与动态效果可独立调节（系统开启减少动态效果时自动暂停动画）。下方可调节字号、界面缩放与界面字体，代码与 HEX 区域始终保持等宽字体。",
+        en: "KDock uses one unified minimalist workbench design system whose themes penetrate the entire app (bars, panels, dialogs, diffs and splash screen). Pick a solid theme (System / Light / Dark), one of eight full-window scenes, or drop/paste/pick a static PNG, JPEG or WebP up to 20 MiB to extract colors automatically. Background strength, panel transparency and motion are independent (reduced motion pauses animations). Adjust text size, UI scale and interface font below; code and HEX views stay monospaced."
       },
       {
         id: "help-settings-shortcuts",
@@ -772,8 +772,8 @@ export const HELP_GROUPS = [
       {
         id: "help-settings-model",
         title: "模型与供应商",
-        zh: "### 添加与管理\n- 支持 16 套常见供应商预设（含 DeepSeek、OpenAI、Anthropic、OpenRouter、Ollama、LM Studio 等）与「从模型目录选择」（基于 `models.dev` 自动填充上下文/输出预算与价格）。\n- API Key 使用 Windows DPAPI 按当前用户加密保存；支持导入/导出配置（不含密钥）及「拉模型列表」「测试」「全部测试」。\n- 高级设置支持峰谷计费、思考强度档位、支持工具/流式开关。\n### 思考强度测试\n「测试真实思考强度」会对每个勾选档位发一次小请求，记录接口可见的 reasoning、首字延迟、出字耗时和 token。隐藏 CoT 的接口显示 0 字只表示未暴露，不代表没有思考。",
-        en: "### Setup & management\n- Includes 16 provider presets (DeepSeek, OpenAI, Anthropic, OpenRouter, Ollama, LM Studio, etc.) plus Browse model catalog (`models.dev` auto-fill for context/output budgets and pricing).\n- API keys are encrypted per Windows user via DPAPI. Supports profile import/export (without keys), Fetch models, Test, and Test all.\n- Advanced settings cover peak/off-peak pricing, available reasoning efforts, and tool/streaming switches.\n### Reasoning test\nTest real reasoning efforts sends one small request per selected effort and records visible reasoning, first-token latency, generation time and tokens."
+        zh: "### 添加与管理\n- 支持 16 套常见供应商预设（选中后自动带入默认接口地址与参数，仅需填 API Key）与「从模型目录选择」（基于 `models.dev` 自动填充上下文/输出预算与价格）。\n- API Key 使用 Windows DPAPI 按当前用户加密保存；支持导入/导出配置（不含密钥）及「拉模型列表」「测试」「全部测试」。编辑已有模型时请保持原内部 ID。\n- 推理与计费：仅勾选模型实际支持的思考强度档位（未支持档位可能返回 400）；温度 0 最稳定（调试建议 0~0.3），越高越发散；支持峰谷计费与工具/图片/流式开关。\n### 思考强度测试\n「测试真实思考强度」会对每个勾选档位发一次小请求（消耗少量 token），记录接口可见的 reasoning、首字延迟、出字耗时和 token。隐藏 CoT 的接口显示 0 字只表示未暴露，不代表没有思考。",
+        en: "### Setup & management\n- Includes 16 provider presets (prefilling endpoint and defaults so you only enter your API key) plus Browse model catalog (`models.dev` auto-fill for context/output budgets and pricing).\n- API keys are encrypted per Windows user via DPAPI. Supports profile import/export (without keys), Fetch models, Test, and Test all. Keep the original internal ID when editing an existing model.\n- Reasoning & pricing: enable only reasoning levels supported by the model (unsupported levels may return 400); temperature 0 is most deterministic (0–0.3 recommended for debugging); supports peak/off-peak pricing and tool/vision/streaming switches.\n### Reasoning test\nTest real reasoning efforts sends one short request per checked level (uses a small amount of tokens) and records visible reasoning, first-token latency, generation time and tokens. Hidden-CoT models may report 0 chars."
       },
       {
         id: "help-settings-skills",
@@ -802,8 +802,8 @@ export const HELP_GROUPS = [
       {
         id: "help-settings-netip",
         title: "网络与公网归属",
-        zh: "控制公网 IP 归属探测的预算、代理、防抖和重试。界面只显示国家/地区，不保存公网 IP；网络变化事件触发探测。",
-        en: "Controls public-IP location budget, proxy, debounce and retries. The UI shows country/region only and does not persist the IP; network events trigger probes."
+        zh: "控制公网 IP 归属探测的预算、代理、防抖和重试。界面只显示国家/地区，不保存公网 IP；网络或代理变化时自动探测并采用指数退避，重试次数（上限 10 次）仅作用于手动刷新。",
+        en: "Controls public-IP location budget, proxy, debounce and retries. The UI shows country/region only without persisting the public IP; network or proxy changes trigger automatic probes with exponential backoff, while retries (max 10) apply only to manual refresh."
       },
       {
         id: "help-settings-cache",

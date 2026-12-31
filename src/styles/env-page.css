@@ -14,14 +14,14 @@
   align-items: center;
   gap: 4px;
   padding: 3px;
-  border-radius: 10px;
+  border-radius: var(--panel-radius);
   background: var(--surface-3);
   border: 1px solid var(--surface-line-soft);
 }
 
 .env-tab {
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--radius-md);
   background: transparent;
   color: color-mix(in srgb, hsl(var(--foreground)) 82%, hsl(var(--muted-foreground)));
   font: inherit;
@@ -59,7 +59,7 @@
   gap: 8px;
   flex-wrap: wrap;
   padding: 7px 10px;
-  border-radius: 10px;
+  border-radius: var(--panel-radius);
   border: 1px solid hsl(var(--warning) / 0.45);
   background: color-mix(in srgb, hsl(var(--warning)) 10%, var(--surface-1));
   font-size: 12px;

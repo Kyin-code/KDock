@@ -725,7 +725,8 @@ let suites = 0;
   );
   assert.equal(rcRestored.has("#opt-reconnect"), false);
 
-  // Non-default values (font, style, zoom, theme, save dir, shortcuts, scene, motion) are detected.
+  // Non-default values (font, zoom, theme, save dir, shortcuts, scene, motion) are detected;
+  // legacy vendor `style` values migrate cleanly without flagging removed `#ts-styles`.
   const modified = detectModifiedSettings(
     makeStorage({
       kdock_theme: "light",
@@ -740,10 +741,11 @@ let suites = 0;
   );
   for (const sel of [
     "#theme-seg", "#ui-font-scale", "#ui-zoom", "#ui-font", "#set-output-dir",
-    "#set-shortcuts", "#ts-scenes", "#ts-motion", "#ts-styles",
+    "#set-shortcuts", "#ts-scenes", "#ts-motion",
   ]) {
     assert.equal(modified.has(sel), true, `expected modified selector ${sel}`);
   }
+  assert.equal(modified.has("#ts-styles"), false, "removed legacy #ts-styles must not be flagged as modified");
 
   // Honest save feedback classification: browser home & MCP/Skills studios are manual-save ("pending");
   // autostart/tray/reconnect are "async"; studio search boxes are "ignore".
@@ -788,7 +790,7 @@ let suites = 0;
     ["换肤", "#theme-seg"],
     ["皮肤", "#theme-seg"],
     ["背景", "#ts-scenes"],
-    ["风格", "#ts-styles"],
+    ["风格", "#theme-seg"],
     ["粘贴", "#ts-import"],
   ]) {
     const terms = splitQuery(query);

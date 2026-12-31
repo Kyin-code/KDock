@@ -22,13 +22,14 @@
   --cap-well: var(--glass-surface-content, color-mix(in srgb, var(--surface-0) var(--glass-content, 58%), transparent));
 }
 
-/* 2. Streamlined single-row Top Control Bar */
+/* 2. Streamlined single-row Top Control Bar (GH-#45 unified 28px control height) */
 .workpane[data-work="capture"] .capbar {
+  --control-h: var(--ctl-h-sm, 28px);
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 6px 9px;
-  border-radius: 10px;
+  border-radius: var(--panel-radius);
   border: 1px solid var(--surface-line-soft);
   background: var(--cap-card);
   flex: 0 0 auto;
@@ -53,12 +54,19 @@
 .workpane[data-work="capture"] .capbar input[type="text"],
 .workpane[data-work="capture"] .capbar input[type="number"],
 .workpane[data-work="capture"] .capbar input[type="password"],
-.workpane[data-work="capture"] .capbar input:not([type]) {
-  height: 26px;
-  min-height: 26px;
-  padding: 0 7px;
+.workpane[data-work="capture"] .capbar input:not([type]),
+.workpane[data-work="capture"] .capbar .btn:not(.tiny) {
+  height: var(--control-h);
+  min-height: var(--control-h);
   font-size: 12px;
-  border-radius: 6px;
+  border-radius: var(--radius-md);
+}
+.workpane[data-work="capture"] .capbar select,
+.workpane[data-work="capture"] .capbar input[type="text"],
+.workpane[data-work="capture"] .capbar input[type="number"],
+.workpane[data-work="capture"] .capbar input[type="password"],
+.workpane[data-work="capture"] .capbar input:not([type]) {
+  padding: 0 8px;
 }
 .workpane[data-work="capture"] .capbar #cap-src {
   max-width: 146px;
@@ -66,7 +74,7 @@
 .cap-inline-group {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   flex: 0 0 auto;
 }
 .cap-inline-group[hidden] {
@@ -91,14 +99,14 @@
   min-width: 0;
   flex: 1 1 auto;
 }
-.cap-inline-group #cap-reload { flex: 0 0 26px; }
+.cap-inline-group #cap-reload { flex: 0 0 var(--control-h); }
 .cap-inline-group #cap-vnc-host {
   width: 132px;
-  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-family: var(--font-mono);
 }
 .cap-inline-group #cap-vnc-port {
   width: 60px;
-  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-family: var(--font-mono);
 }
 .cap-inline-group #cap-vnc-pass {
   width: 96px;
@@ -107,22 +115,27 @@
 .cap-inline-group #cap-rtmp-url,
 .cap-inline-group #cap-h264-url {
   width: 220px;
-  font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  font-family: var(--font-mono);
 }
 .cap-inline-group #cap-rtsp-tr {
   width: 84px;
 }
-.cap-inline-group .btn.icon {
-  height: 26px;
-  min-height: 26px;
-  width: 26px;
+.cap-inline-group .btn.icon,
+.workpane[data-work="capture"] .capbar .btn.icon {
+  height: var(--control-h);
+  min-height: var(--control-h);
+  width: var(--control-h);
+  min-width: var(--control-h);
   padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .workpane[data-work="capture"] .capbar #cap-start,
 .workpane[data-work="capture"] .capbar #cap-stop {
-  height: 26px;
-  min-height: 26px;
-  padding: 0 10px;
+  height: var(--control-h);
+  min-height: var(--control-h);
+  padding: 0 11px;
   font-size: 12px;
   white-space: nowrap;
 }
@@ -157,7 +170,7 @@
   align-items: center;
   gap: 8px 12px;
   padding: 6px 10px;
-  border-radius: 9px;
+  border-radius: var(--panel-radius);
   border: 1px solid var(--surface-line-soft);
   background: var(--cap-card);
   flex: 0 0 auto;
@@ -182,12 +195,14 @@
 }
 .cap-opt-item input.num {
   width: 58px;
-  height: 25px;
+  height: var(--ctl-h-sm, 28px);
+  min-height: var(--ctl-h-sm, 28px);
   padding: 0 6px;
   font-size: 12px;
 }
 .cap-opt-item select {
-  height: 25px;
+  height: var(--ctl-h-sm, 28px);
+  min-height: var(--ctl-h-sm, 28px);
   font-size: 12px;
 }
 .cap-subbar-tip {
@@ -203,7 +218,7 @@
   flex-direction: column;
   gap: 7px;
   padding: 8px 10px;
-  border-radius: 10px;
+  border-radius: var(--panel-radius);
   border: 1px solid var(--surface-line-soft);
   background: var(--cap-card);
   flex: 0 0 auto;
@@ -226,10 +241,11 @@
 }
 .cap-hist-head #cap-hist-alias {
   width: 170px;
-  height: 25px;
+  height: var(--ctl-h-sm, 28px);
+  min-height: var(--ctl-h-sm, 28px);
   padding: 0 8px;
-  font-size: 11.5px;
-  border-radius: 6px;
+  font-size: 12px;
+  border-radius: var(--radius-md);
 }
 .cap-hist-list {
   display: grid;
@@ -268,7 +284,7 @@
   min-width: 40px;
   height: 20px;
   padding: 0 6px;
-  border-radius: 5px;
+  border-radius: var(--radius-sm);
   background: color-mix(in srgb, hsl(var(--primary)) 15%, var(--surface-2));
   color: hsl(var(--foreground));
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;

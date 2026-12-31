@@ -4,108 +4,173 @@
     <meta charset="UTF-8" />
     <title>KDock</title>
     <style>
-      /* 启动画面：logo + 一条不定长进度条。主题/配色跟着用户上次的选择走
-         （同一个 origin 的 localStorage，所以能读到） */
+      /* Pre-module fallback aligned with Rust splash_prefs_hsl defaults (#131B20 / #F4F6FB).
+         Once theme-palettes.css loads, --surface-1 / --foreground / --primary / --ui-font take over seamlessly. */
       :root {
+        --font-ui: "MiSans", "HarmonyOS Sans SC", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
         --bg: 205 24% 10%;
-        --fg: 214 38% 96%;
-        --muted: 217 16% 62%;
-        --track: 224 18% 20%;
-        --primary: 217 92% 74%;
-        --border: 224 14% 26%;
+        --fg: 215 24% 94%;
+        --muted: 216 12% 66%;
+        --track: 222 14% 20%;
+        --primary: 205 88% 64%;
+        --border: 222 12% 22%;
       }
-      :root[data-theme="light"] {
+      :root[data-resolved-theme="light"],
+      :root[data-theme="light"]:not([data-resolved-theme="dark"]) {
         --bg: 220 43% 97%;
-        --fg: 228 18% 18%;
-        --muted: 222 15% 42%;
-        --track: 220 30% 90%;
-        --primary: 224 72% 56%;
-        --border: 220 26% 86%;
+        --fg: 222 24% 14%;
+        --muted: 220 12% 38%;
+        --track: 220 18% 89%;
+        --primary: 217 80% 46%;
+        --border: 220 16% 85%;
       }
       * { margin: 0; padding: 0; box-sizing: border-box; }
       html, body {
         height: 100%;
         background: var(--surface-1, hsl(var(--bg)));
         color: hsl(var(--foreground, var(--fg)));
-        font-family: "Segoe UI Variable", "Segoe UI", "Noto Sans SC", "Microsoft YaHei UI", system-ui, sans-serif;
+        font-family: var(--ui-font, var(--font-ui));
+        -webkit-font-smoothing: antialiased;
         user-select: none;
         -webkit-user-select: none;
         overflow: hidden;
       }
       .card {
         height: 100%;
-        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
-        border: 1px solid hsl(var(--border));
-        border-radius: 14px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        border: 1px solid var(--surface-line, hsl(var(--border)));
+        background: var(--surface-1, hsl(var(--bg)));
       }
-      .logo { width: 76px; height: 76px; object-fit: contain; filter: drop-shadow(0 6px 18px hsl(var(--primary) / 0.28)); }
-      .name { font-size: 19px; font-weight: 650; letter-spacing: .6px; }
-      .sub { font-size: 12px; color: hsl(var(--muted-foreground, var(--muted))); }
+      .logo {
+        width: 58px;
+        height: 58px;
+        object-fit: contain;
+        filter: drop-shadow(0 4px 12px hsl(var(--primary) / 0.18));
+      }
+      .name {
+        font-size: 18px;
+        font-weight: 620;
+        letter-spacing: 0.4px;
+        line-height: 1.2;
+      }
       .bar {
-        width: 232px; height: 5px; margin-top: 6px; border-radius: 999px;
-        background: hsl(var(--track)); overflow: hidden; position: relative;
+        width: 192px;
+        height: 2.5px;
+        margin-top: 6px;
+        border-radius: 999px;
+        background: var(--surface-3, hsl(var(--track)));
+        overflow: hidden;
+        position: relative;
       }
       .bar::after {
-        content: ""; position: absolute; top: 0; bottom: 0; width: 38%; border-radius: 999px;
+        content: "";
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        width: 36%;
+        border-radius: 999px;
         background: hsl(var(--primary));
-        animation: slide 1.15s cubic-bezier(.45,.15,.35,.85) infinite;
+        animation: slide 1.15s cubic-bezier(.45, .15, .35, .85) infinite;
       }
       @keyframes slide {
-        0%   { left: -40%; }
+        0%   { left: -38%; }
         100% { left: 100%; }
       }
-      .tip { font-size: 11.5px; color: hsl(var(--muted-foreground, var(--muted))); opacity: .85; margin-top: 2px; }
+      @media (prefers-reduced-motion: reduce) {
+        .bar::after { left: 32%; animation: none; opacity: 0.85; }
+      }
+      .sub {
+        font-size: 12px;
+        line-height: 1.4;
+        color: hsl(var(--muted-foreground, var(--muted)));
+        margin-top: 2px;
+      }
     </style>
   </head>
   <body>
     <div class="card">
       <img class="logo" src="/assets/kdock-logo.png" alt="KDock" />
       <div class="name">KDock</div>
-      <div class="bar"></div>
+      <div class="bar" aria-hidden="true"></div>
       <div class="sub" id="sub">Starting…</div>
-      <div class="tip" id="tip">串口 / 网络调试 · 烧录 · OTA · 设备助手</div>
     </div>
     <script type="module">
       import { effectiveTheme, normalizeScene } from "./src/theme-scenes.js";
-      import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken } from "./src/theme-colors.js";
+      import { TS_LEGACY_DARK, TS_LEGACY_LIGHT, accentToken, foreground } from "./src/theme-colors.js";
       import "./src/theme-palettes.css";
-      // 启动画面**不是靠延时**关的：前端把第一屏画完会通知后端来关它（后端另有 6 秒兜底）。
-      // 超过 2.5 秒还没关，说明是"会话/技能比较多，正在加载"——把话说清楚，别让人以为卡住了。
+
+      const FONT_STACKS = {
+        segoe: '"Segoe UI Variable", "Segoe UI"',
+        yahei: '"Microsoft YaHei UI", "Microsoft YaHei"',
+        misans: '"MiSans", "MiSans VF", "MiSans Normal"',
+        harmony: '"HarmonyOS Sans SC", "HarmonyOS Sans"',
+        pingfang: '"PingFang SC", "PingFang TC"',
+        noto: '"Noto Sans SC", "Source Han Sans SC", "HarmonyOS Sans SC"',
+        sourcehan: '"Source Han Sans SC", "Source Han Sans CN"',
+        dengxian: '"DengXian", "DengXian Light"',
+        simhei: '"SimHei"',
+        kaiti: '"KaiTi", "STKaiti"',
+        lxgw: '"LXGW WenKai", "LXGW WenKai Screen", "霞鹜文楷"',
+        inter: 'Inter, "Segoe UI Variable", system-ui',
+      };
+
+      function resolveFontStack(raw) {
+        const value = String(raw || "system").trim();
+        if (!value || value === "system") return "";
+        if (value.startsWith("custom:")) {
+          const clean = value.slice(7).replace(/[\u0000-\u001f"'`;{}<>\\]/g, "").trim().slice(0, 80);
+          return clean ? `"${clean}"` : "";
+        }
+        return FONT_STACKS[value] || "";
+      }
+
+      // Splash closes as soon as the main window signals ui_ready (backend 6s fallback).
+      // Purely reads local persisted preferences; never blocks on ADB, network, or model probes.
       setTimeout(() => {
-        const t = document.getElementById("tip");
-        if (t) t.textContent = window.__splashLoadingText || "Loading sessions and skills…";
+        const s = document.getElementById("sub");
+        if (s) s.textContent = window.__splashLoadingText || "Loading workspace…";
       }, 2500);
-      // Use the same palette tokens as the main window without its wallpaper.
+
       try {
         const ls = (k, d) => localStorage.getItem("kdock_" + k) ?? localStorage.getItem("h7test_" + k) ?? d;
         const lang = ls("lang", navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en");
-        document.documentElement.lang = lang;
-        const EN = {
-          tip: "Serial / network debug · flashing · OTA · device assistant",
-          loading: "Loading sessions and skills (a lot of chats takes a moment)…",
-          boot: "Starting…",
-        };
-        document.getElementById("tip").textContent = lang === "zh"
-          ? "串口 / 网络调试 · 烧录 · OTA · 设备助手"
-          : EN.tip;
-        document.getElementById("sub").textContent = lang === "zh" ? "正在启动…" : EN.boot;
-        let saved;
-        try { saved = JSON.parse(ls("theme_studio", "null")); } catch {}
-        const view = effectiveTheme({ ...saved, scene: normalizeScene(saved?.scene) });
+        const isZh = lang === "zh" || lang.toLowerCase().startsWith("zh");
+        document.documentElement.lang = isZh ? "zh-CN" : "en";
+        const sub = document.getElementById("sub");
+        if (sub) sub.textContent = isZh ? "启动中…" : "Starting…";
+        window.__splashLoadingText = isZh ? "加载工作区…" : "Loading workspace…";
+
+        const stack = resolveFontStack(ls("ui_font", "system"));
+        if (stack) document.documentElement.style.setProperty("--ui-font", `${stack}, var(--font-ui)`);
+
+        let saved = null;
+        try {
+          const parsed = JSON.parse(ls("theme_studio", "null"));
+          if (parsed && typeof parsed === "object") saved = parsed;
+        } catch (_) { saved = null; }
+
+        const view = effectiveTheme(saved ? { ...saved, scene: normalizeScene(saved.scene) } : null);
         const theme = view.mode || ls("theme", "dark");
         const light = theme === "light" || (theme === "auto" && matchMedia("(prefers-color-scheme: light)").matches);
         const root = document.documentElement;
         const scheme = ls("scheme", "ocean");
         root.dataset.theme = root.dataset.resolvedTheme = light ? "light" : "dark";
-        root.dataset.preset = light ? (view.lightPreset || TS_LEGACY_LIGHT[scheme] || "porcelain")
-          : (view.darkPreset || TS_LEGACY_DARK[scheme] || "obsidian");
+        root.dataset.preset = light
+          ? (view.lightPreset || TS_LEGACY_LIGHT[scheme] || "solid")
+          : (view.darkPreset || TS_LEGACY_DARK[scheme] || "solid");
         if (view.scene.id) root.dataset.scene = view.scene.id;
         const primary = accentToken(view, light);
-        if (primary) root.style.setProperty("--primary", primary);
-        window.__splashLoadingText = lang === "zh"
-          ? "正在加载会话与技能（对话多时会慢一点）…"
-          : EN.loading;
-      } catch (_) { /* 读不到就默认 */ }
+        if (primary) {
+          root.style.setProperty("--primary", primary);
+          root.style.setProperty("--primary-foreground", foreground(primary));
+        }
+      } catch (_) {
+        // Corrupted or unavailable storage falls back cleanly to built-in solid tokens.
+      }
     </script>
   </body>
 </html>

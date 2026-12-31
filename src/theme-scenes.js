@@ -9,10 +9,8 @@ export const SCENES = [
   { id: "whale", name: "云海鲸梦", en: "Whale Reverie", effect: "stars", dark: true },
 ];
 
-export const STYLES = {
-  fluent: "Fluent 2", apple: "Apple HIG", material: "Material 3",
-  carbon: "IBM Carbon", atlassian: "Atlassian", ant: "Ant Design",
-};
+export const DEFAULT_STYLE = "kdock";
+export const LEGACY_STYLES = Object.freeze(["fluent", "apple", "material", "carbon", "atlassian", "ant"]);
 export const managedId = id => typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
 const clamp = (value, fallback, max) => Number.isFinite(value)
   ? Math.max(0, Math.min(max, Math.round(value))) : fallback;
@@ -27,7 +25,9 @@ export function normalizeScene(raw) {
   };
 }
 
-// Build the persisted record from a whitelist. Paths and image bytes never enter v2.
+// Build the persisted record from a whitelist. Legacy 6-vendor styles migrate
+// idempotently to the unified native KDock system while keeping mode, scene,
+// and custom wallpapers intact. Paths and image bytes never enter v2.
 export function sanitizeThemeStudio(raw, fallback = "dark") {
   const scene = normalizeScene(raw?.scene);
   scene.motion = scene.motion === true;
@@ -47,8 +47,61 @@ export function sanitizeThemeStudio(raw, fallback = "dark") {
   }
   if (managedId(scene.id) && !seen.has(scene.id)) scene.id = "";
   return {
-    version: 2, mode: mode(raw?.mode, mode(fallback, "dark")), scene, custom,
-    style: typeof raw?.style === "string" && Object.hasOwn(STYLES, raw.style) ? raw.style : "fluent",
+    version: 2,
+    mode: mode(raw?.mode, mode(fallback, "dark")),
+    scene,
+    custom,
+    style: DEFAULT_STYLE,
+  };
+}
+
+// Returns true only when normalizing raw persisted state actually changed it
+// (e.g. legacy v1 or legacy vendor style migration), preventing redundant disk
+// writes on subsequent launches once normalized.
+export function themeStudioNeedsPersist(raw, normalized) {
+  if (!raw || typeof raw !== "object") return false;
+  try {
+    return JSON.stringify(raw) !== JSON.stringify(normalized);
+  } catch {
+    return true;
+  }
+}
+
+// Compute layered glass translucency tokens (GH-#40): keeps readable contrast
+// over worst-case split black/white wallpapers while opening up clear visual
+// depth between chrome, side rails, workspace, cards, content wells, inputs,
+// and raised dialogs.
+export function computeGlassTokens(scene, resolvedLight) {
+  const hasImage = !!scene?.id;
+  const glassVal = hasImage ? clamp(scene?.glass, 47, 80) : 0;
+  const g = glassVal / 100;
+  const blurVal = glassVal > 0 ? Math.max(4, Math.round(6 + g * 12)) : 0;
+  const ratio = glassVal / 80;
+  const chromeFloor = resolvedLight ? 60 : 68;
+  const surfFloor = resolvedLight ? 58 : 66;
+  const workFloor = resolvedLight ? 48 : 54;
+  const chromeCover = Math.round(96 - (96 - chromeFloor) * ratio);
+  const surfCover = Math.round(95 - (95 - surfFloor) * ratio);
+  const workCover = Math.round(94 - (94 - workFloor) * ratio);
+  const nav = Math.round(92 - g * 92);
+  const fill = Math.max(0, Math.ceil(100 * (surfCover - nav) / Math.max(1, 100 - nav)));
+  return {
+    hasImage,
+    glassVal,
+    "--glass-chrome": `${chromeCover}%`,
+    "--glass-surf": `${surfCover}%`,
+    "--glass-work": `${workCover}%`,
+    "--glass-nav": `${nav}%`,
+    "--glass-nav-fill": `${fill}%`,
+    "--glass-card": `${Math.round(92 - g * (resolvedLight ? 77 : 72))}%`,
+    "--glass-content": `${Math.round(94 - g * 90)}%`,
+    "--glass-input": `${Math.round(94 - g * 66)}%`,
+    "--glass-input-focus": `${Math.round(97 - g * 48)}%`,
+    "--glass-modal": `${Math.round(95 - g * 30)}%`,
+    "--glass-blur": `${blurVal}px`,
+    "--glass-sat": (1 + g * 0.72).toFixed(2),
+    "--glass-edge-a": (0.08 + g * 0.24).toFixed(2),
+    "--glass-shadow-a": (0.06 + g * 0.16).toFixed(2),
   };
 }
 

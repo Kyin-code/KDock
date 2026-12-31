@@ -128,7 +128,7 @@
 
 .nodecfg .sq-empty-state {
   padding: 12px 10px;
-  border-radius: 9px;
+  border-radius: var(--panel-radius);
   border: 1px dashed var(--surface-line);
   background: var(--surface-2);
   color: hsl(var(--muted-foreground));

@@ -1,5 +1,6 @@
 /* Lazy-loaded styles for REQ-05 Monitor & Device Manager (zero initial bundle impact).
-   All device category pills and status indicators maintain >= 4.5 contrast in Paper (light) & Nord (dark). */
+   All device category pills and status indicators derive from semantic --cat-* & --surface-*
+   tokens so they penetrate every theme and scene with >= 6:1 contrast. */
 
 .workpane[data-work="usb"].usbpane {
   display: flex;
@@ -26,7 +27,7 @@
   flex-wrap: wrap;
   gap: 6px 8px;
   padding: 5px 8px;
-  border-radius: 10px;
+  border-radius: var(--panel-radius, 12px);
   border: 1px solid var(--surface-line-soft);
   background: var(--usb-card);
 }
@@ -53,7 +54,7 @@
   flex: 1 1 150px;
   min-width: 110px;
   max-width: 280px;
-  height: 26px;
+  height: 28px;
   font-size: 12px;
 }
 .workpane[data-work="usb"] .usb-topbar .usb-opts-group {
@@ -70,9 +71,9 @@
   white-space: nowrap;
 }
 .workpane[data-work="usb"] .usb-topbar .btn.small {
-  height: 26px;
-  min-height: 26px;
-  padding: 0 9px;
+  height: var(--ctl-h-sm, 28px);
+  min-height: var(--ctl-h-sm, 28px);
+  padding: 0 10px;
   font-size: 11.5px;
   white-space: nowrap;
 }
@@ -89,7 +90,7 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  border-radius: 10px;
+  border-radius: var(--panel-radius, 12px);
   border: 1px solid var(--surface-line);
   background: var(--usb-well);
   overflow: hidden;
@@ -124,7 +125,7 @@
   min-height: 22px;
   padding: 0 8px;
   font-size: 11px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm, 6px);
   flex: 0 0 auto;
 }
 .workpane[data-work="usb"] .usb-pkt-count {
@@ -147,7 +148,7 @@
   background: var(--usb-well);
 }
 
-/* 3. Bottom status bar (holds capture state & admin/env actions cleanly out of the top bar) */
+/* 3. Bottom status bar */
 .workpane[data-work="usb"] .usb-statusbar {
   flex: 0 0 auto;
   display: flex;
@@ -175,7 +176,7 @@
   color: var(--usb-muted);
 }
 
-/* 4. Right Device Manager sidebar: clean header, soft pastel categorized rows, bottom admin footer */
+/* 4. Right Device Manager sidebar */
 .parampane[data-param="usb"].usbmanpane {
   display: flex;
   flex-direction: column;
@@ -192,7 +193,7 @@
   flex-direction: column;
   gap: 5px;
   padding: 7px 9px;
-  border-radius: 9px;
+  border-radius: var(--radius-md, 8px);
   border: 1px solid var(--surface-line-soft);
   background: var(--usb-card);
 }
@@ -225,14 +226,15 @@
   padding: 6px;
 }
 
-/* 5. Soft Pastel Device Category Color Coding (Paper light & Nord dark >= 4.5 WCAG contrast) */
+/* 5. Theme-aware Semantic Device Category Coding (zero hardcoded hexes; adapts to all palettes & scenes) */
 .parampane[data-param="usb"] .usbrow {
+  --usb-cat-hsl: var(--cat-slate);
   position: relative;
   padding: 4px 8px 4px 10px;
   margin-bottom: 2px;
-  border-radius: 7px;
+  border-radius: var(--radius-md, 8px);
   border: 1px solid transparent;
-  transition: background-color 0.12s ease, border-color 0.12s ease;
+  transition: background-color var(--motion-fast, 120ms) ease, border-color var(--motion-fast, 120ms) ease;
 }
 .parampane[data-param="usb"] .usbrow::before {
   content: "";
@@ -241,7 +243,7 @@
   top: 5px;
   bottom: 5px;
   width: 3px;
-  border-radius: 999px;
+  border-radius: var(--radius-pill, 999px);
   background: var(--usb-cat-bar, transparent);
 }
 .parampane[data-param="usb"] .usbrow.usbport {
@@ -251,11 +253,12 @@
   left: 10px;
 }
 .parampane[data-param="usb"] .usbrow[data-usb-cat] {
-  background: var(--usb-cat-row, transparent);
+  --usb-cat-bar: hsl(var(--usb-cat-hsl));
+  background: color-mix(in srgb, hsl(var(--usb-cat-hsl)) 10%, var(--usb-card));
 }
 .parampane[data-param="usb"] .usbrow:hover {
   border-color: var(--surface-line);
-  filter: brightness(0.985);
+  background: color-mix(in srgb, hsl(var(--usb-cat-hsl)) 14%, var(--usb-card));
 }
 .parampane[data-param="usb"] .usbrow.sel {
   background: hsl(var(--primary) / 0.16);
@@ -268,228 +271,52 @@
   color: var(--usb-muted);
 }
 
-/* Category pill badges — explicit Paper (light) & Nord (dark) high-contrast soft pastel tokens */
+.parampane[data-param="usb"] .usbrow[data-usb-cat="com"] { --usb-cat-hsl: var(--cat-blue); }
+.parampane[data-param="usb"] .usbrow[data-usb-cat="debug"],
+.parampane[data-param="usb"] .usbrow[data-usb-cat="bad"] { --usb-cat-hsl: var(--cat-red); }
+.parampane[data-param="usb"] .usbrow[data-usb-cat="hub"] { --usb-cat-hsl: var(--cat-amber); }
+.parampane[data-param="usb"] .usbrow[data-usb-cat="storage"] { --usb-cat-hsl: var(--cat-green); }
+.parampane[data-param="usb"] .usbrow[data-usb-cat="net"] { --usb-cat-hsl: var(--cat-teal); }
+.parampane[data-param="usb"] .usbrow[data-usb-cat="bt"] { --usb-cat-hsl: var(--cat-indigo); }
+.parampane[data-param="usb"] .usbrow[data-usb-cat="hid"] { --usb-cat-hsl: var(--cat-slate); }
+.parampane[data-param="usb"] .usbrow[data-usb-cat="audio"],
+.parampane[data-param="usb"] .usbrow[data-usb-cat="cam"] { --usb-cat-hsl: var(--cat-purple); }
+.parampane[data-param="usb"] .usbrow[data-usb-cat="host"],
+.parampane[data-param="usb"] .usbrow[data-usb-cat="composite"],
+.parampane[data-param="usb"] .usbrow[data-usb-cat="prn"] { --usb-cat-hsl: var(--cat-warm); }
+
+/* Category pill badges — high-contrast theme-native tint derived from --cat-* & --surface-2 */
 .parampane[data-param="usb"] .usbrow .tag {
+  --usb-pill-hsl: var(--usb-cat-hsl);
   flex: 0 0 auto;
   font-size: 10.5px;
   font-weight: 600;
   line-height: 1.55;
   padding: 0 6px;
-  border-radius: 999px;
-  color: var(--usb-pill-fg, hsl(var(--foreground)));
-  background: var(--usb-pill-bg, var(--surface-2));
-  box-shadow: inset 0 0 0 1px var(--usb-pill-bd, var(--surface-line-soft));
+  border-radius: var(--radius-pill, 999px);
+  color: color-mix(in srgb, hsl(var(--usb-pill-hsl)) 72%, hsl(var(--foreground)));
+  background: color-mix(in srgb, hsl(var(--usb-pill-hsl)) 16%, var(--surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, hsl(var(--usb-pill-hsl)) 36%, var(--surface-line-soft));
+}
+:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag {
+  color: color-mix(in srgb, hsl(var(--usb-pill-hsl)) 84%, hsl(var(--foreground)));
+  background: color-mix(in srgb, hsl(var(--usb-pill-hsl)) 12%, var(--surface-2));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, hsl(var(--usb-pill-hsl)) 30%, var(--surface-line-soft));
 }
 
-/* Light / Paper palette (pill bg pastel, deep ink >= 6.5:1) */
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="com"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="com"] {
-  --usb-cat-row: #eef6fd;
-  --usb-cat-bar: #2b74b8;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="debug"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="debug"],
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="bad"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="bad"] {
-  --usb-cat-row: #fdf0f1;
-  --usb-cat-bar: #c2394b;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="hub"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="hub"] {
-  --usb-cat-row: #fdf6e7;
-  --usb-cat-bar: #b77715;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="storage"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="storage"] {
-  --usb-cat-row: #edf9f2;
-  --usb-cat-bar: #238353;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="net"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="net"] {
-  --usb-cat-row: #ebf8f7;
-  --usb-cat-bar: #1e817e;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="bt"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="bt"] {
-  --usb-cat-row: #f1f0fd;
-  --usb-cat-bar: #544bc4;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="hid"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="hid"] {
-  --usb-cat-row: #f2f4f7;
-  --usb-cat-bar: #5a6778;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="audio"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="audio"],
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="cam"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="cam"] {
-  --usb-cat-row: #f7effd;
-  --usb-cat-bar: #8140b8;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="host"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="host"],
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="composite"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="composite"],
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow[data-usb-cat="prn"],
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow[data-usb-cat="prn"] {
-  --usb-cat-row: #f4f3ef;
-  --usb-cat-bar: #726a5e;
-}
-
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.com,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.com {
-  --usb-pill-bg: #e1effc;
-  --usb-pill-fg: #0b467e;
-  --usb-pill-bd: #b6d6f5;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.hub,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.hub {
-  --usb-pill-bg: #fdefd4;
-  --usb-pill-fg: #754200;
-  --usb-pill-bd: #efd19a;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.bt,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.bt {
-  --usb-pill-bg: #e8e7fc;
-  --usb-pill-fg: #312a98;
-  --usb-pill-bd: #c6c3f6;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.hid,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.hid {
-  --usb-pill-bg: #eaedf2;
-  --usb-pill-fg: #2f3b4c;
-  --usb-pill-bd: #cbd3de;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.storage,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.storage {
-  --usb-pill-bg: #dff5ea;
-  --usb-pill-fg: #0f5934;
-  --usb-pill-bd: #b0e2c9;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.net,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.net {
-  --usb-pill-bg: #dcf4f3;
-  --usb-pill-fg: #0c5453;
-  --usb-pill-bd: #a9dfdc;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.audio,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.audio,
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.cam,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.cam {
-  --usb-pill-bg: #f1e6fb;
-  --usb-pill-fg: #611d99;
-  --usb-pill-bd: #d8bff0;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.debug,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.debug,
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.bad,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.bad {
-  --usb-pill-bg: #fce4e7;
-  --usb-pill-fg: #941928;
-  --usb-pill-bd: #f2bcc3;
-}
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.prn,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.prn,
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.host,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.host,
-:root[data-resolved-theme="light"] .parampane[data-param="usb"] .usbrow .tag.composite,
-:root:not([data-resolved-theme="dark"]) .parampane[data-param="usb"] .usbrow .tag.composite {
-  --usb-pill-bg: #edeae3;
-  --usb-pill-fg: #453d33;
-  --usb-pill-bd: #d4cec3;
-}
-
-/* Dark / Nord palette (soft muted dark pastel surface + crisp pastel ink >= 6.5:1) */
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="com"] {
-  --usb-cat-row: rgba(136, 192, 208, 0.09);
-  --usb-cat-bar: #88c0d0;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="debug"],
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="bad"] {
-  --usb-cat-row: rgba(191, 97, 106, 0.12);
-  --usb-cat-bar: #e07a84;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="hub"] {
-  --usb-cat-row: rgba(235, 203, 139, 0.09);
-  --usb-cat-bar: #ebcb8b;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="storage"] {
-  --usb-cat-row: rgba(163, 190, 140, 0.09);
-  --usb-cat-bar: #a3be8c;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="net"] {
-  --usb-cat-row: rgba(143, 188, 187, 0.09);
-  --usb-cat-bar: #8fbcbb;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="bt"] {
-  --usb-cat-row: rgba(129, 161, 193, 0.1);
-  --usb-cat-bar: #a8b7f5;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="hid"] {
-  --usb-cat-row: rgba(216, 222, 233, 0.06);
-  --usb-cat-bar: #aeb8c9;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="audio"],
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="cam"] {
-  --usb-cat-row: rgba(180, 142, 173, 0.1);
-  --usb-cat-bar: #d0a8dc;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="host"],
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="composite"],
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow[data-usb-cat="prn"] {
-  --usb-cat-row: rgba(208, 135, 112, 0.08);
-  --usb-cat-bar: #dba48c;
-}
-
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.com {
-  --usb-pill-bg: #253b4f;
-  --usb-pill-fg: #a8dcff;
-  --usb-pill-bd: #3d6385;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.hub {
-  --usb-pill-bg: #453924;
-  --usb-pill-fg: #ffe09e;
-  --usb-pill-bd: #705c38;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.bt {
-  --usb-pill-bg: #313352;
-  --usb-pill-fg: #cbc8ff;
-  --usb-pill-bd: #515487;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.hid {
-  --usb-pill-bg: #363e4d;
-  --usb-pill-fg: #e2e8f2;
-  --usb-pill-bd: #535f73;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.storage {
-  --usb-pill-bg: #233e32;
-  --usb-pill-fg: #a3efc4;
-  --usb-pill-bd: #396652;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.net {
-  --usb-pill-bg: #213e42;
-  --usb-pill-fg: #9ef0ee;
-  --usb-pill-bd: #36666d;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.audio,
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.cam {
-  --usb-pill-bg: #3e2e4f;
-  --usb-pill-fg: #e8c4ff;
-  --usb-pill-bd: #664a82;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.debug,
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.bad {
-  --usb-pill-bg: #4a2831;
-  --usb-pill-fg: #ffc0c8;
-  --usb-pill-bd: #7a4250;
-}
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.prn,
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.host,
-:root[data-resolved-theme="dark"] .parampane[data-param="usb"] .usbrow .tag.composite {
-  --usb-pill-bg: #3c3735;
-  --usb-pill-fg: #f0d7c7;
-  --usb-pill-bd: #635a56;
-}
+.parampane[data-param="usb"] .usbrow .tag.com { --usb-pill-hsl: var(--cat-blue); }
+.parampane[data-param="usb"] .usbrow .tag.hub { --usb-pill-hsl: var(--cat-amber); }
+.parampane[data-param="usb"] .usbrow .tag.bt { --usb-pill-hsl: var(--cat-indigo); }
+.parampane[data-param="usb"] .usbrow .tag.hid { --usb-pill-hsl: var(--cat-slate); }
+.parampane[data-param="usb"] .usbrow .tag.storage { --usb-pill-hsl: var(--cat-green); }
+.parampane[data-param="usb"] .usbrow .tag.net { --usb-pill-hsl: var(--cat-teal); }
+.parampane[data-param="usb"] .usbrow .tag.audio,
+.parampane[data-param="usb"] .usbrow .tag.cam { --usb-pill-hsl: var(--cat-purple); }
+.parampane[data-param="usb"] .usbrow .tag.debug,
+.parampane[data-param="usb"] .usbrow .tag.bad { --usb-pill-hsl: var(--cat-red); }
+.parampane[data-param="usb"] .usbrow .tag.prn,
+.parampane[data-param="usb"] .usbrow .tag.host,
+.parampane[data-param="usb"] .usbrow .tag.composite { --usb-pill-hsl: var(--cat-warm); }
 
 @container app (max-width: 980px) {
   .workpane[data-work="usb"] .usb-topbar {

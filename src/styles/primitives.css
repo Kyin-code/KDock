@@ -1,30 +1,31 @@
 /* ==========================================================================
-   KDock Unified Primitives — Flat-Crisp Controls, 5-Dialog System & Focus Rings
-   Replaces the legacy bottom Tactile override patch with clean hairline depth,
-   unified 4-tier radii, 3-tier heights, and accessible :focus-visible styling.
+   KDock Unified Primitives — Minimalist Flat-Crisp Controls & 5-Dialog System
+   Single native design language: hairline borders, 4-tier radii, 3-tier
+   control heights (--ctl-h-sm/md/lg + container --control-h alignment),
+   and universal accessible :focus-visible rings.
    ========================================================================== */
 
 :root {
-  --ctl-inp-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.16);
+  --ctl-inp-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.14);
   --ctl-btn-bg: var(--surface-2);
   --ctl-btn-hover: var(--surface-3);
-  --ctl-btn-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --ctl-btn-shadow: none;
   --ctl-chk-bg: color-mix(in srgb, var(--surface-2) 88%, var(--surface-3));
   --ctl-chk-border: hsl(var(--foreground) / 0.28);
-  --ctl-chk-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.24);
+  --ctl-chk-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.20);
   --ctl-pri-bg: hsl(var(--primary));
-  --danger-fg: color-mix(in srgb, hsl(var(--destructive)) 50%, hsl(var(--foreground)));
+  --danger-fg: color-mix(in srgb, hsl(var(--destructive)) 54%, hsl(var(--foreground)));
   --focus-ring: 0 0 0 2px var(--surface-1), 0 0 0 4px hsl(var(--primary) / 0.65);
 }
 
 :root[data-resolved-theme="light"] {
-  --ctl-inp-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.04);
+  --ctl-inp-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.03);
   --ctl-btn-bg: var(--surface-2);
   --ctl-btn-hover: var(--surface-3);
-  --ctl-btn-shadow: 0 1px 1px rgba(15, 23, 42, 0.04);
+  --ctl-btn-shadow: none;
   --ctl-chk-bg: var(--surface-2);
   --ctl-chk-border: hsl(var(--foreground) / 0.28);
-  --ctl-chk-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.06);
+  --ctl-chk-shadow: inset 0 1px 1px rgba(15, 23, 42, 0.05);
   --danger-fg: color-mix(in srgb, hsl(var(--destructive)) 76%, hsl(var(--foreground)));
 }
 
@@ -37,8 +38,9 @@ input:not([type]),
 select,
 .ssh-recent,
 textarea {
+  border-radius: var(--radius-md);
   box-shadow: var(--ctl-inp-shadow);
-  transition: border-color 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+  transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, background-color var(--motion-fast) ease;
 }
 
 input[type="text"]:hover:not(:disabled):not(:focus),
@@ -82,7 +84,7 @@ input[type="checkbox"]:not(.sw) {
   box-shadow: var(--ctl-chk-shadow);
   cursor: pointer;
   vertical-align: middle;
-  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+  transition: background var(--motion-fast) ease, border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform 0.1s ease;
 }
 
 input[type="checkbox"]:not(.sw)::after {
@@ -94,7 +96,7 @@ input[type="checkbox"]:not(.sw)::after {
   border-bottom: 2px solid hsl(var(--primary-foreground));
   transform: rotate(42deg) scale(0.35);
   opacity: 0;
-  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.12s ease;
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.12s ease;
 }
 
 input[type="checkbox"]:not(.sw):not(:checked):hover:not(:disabled),
@@ -105,13 +107,13 @@ input[type="checkbox"]:not(.sw):not(:checked):hover:not(:disabled),
 
 input[type="checkbox"]:not(.sw):active:not(:disabled),
 .chk:active input[type="checkbox"]:not(.sw):not(:disabled) {
-  transform: scale(0.9);
+  transform: scale(0.92);
 }
 
 input[type="checkbox"]:not(.sw):checked {
   background: var(--ctl-pri-bg);
   border-color: hsl(var(--primary));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 input[type="checkbox"]:not(.sw):checked::after {
@@ -145,7 +147,7 @@ input[type="checkbox"]:not(.sw):disabled {
   pointer-events: none;
 }
 
-.chk { transition: color 0.14s ease; }
+.chk { transition: color var(--motion-fast) ease; }
 .chk:hover,
 .chk:has(input:checked) { color: hsl(var(--foreground)); }
 
@@ -168,7 +170,7 @@ input[type="radio"] {
   box-shadow: var(--ctl-chk-shadow);
   cursor: pointer;
   vertical-align: middle;
-  transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+  transition: background var(--motion-fast) ease, border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform 0.1s ease;
 }
 
 input[type="radio"]::after {
@@ -179,11 +181,11 @@ input[type="radio"]::after {
   background: hsl(var(--primary-foreground));
   transform: scale(0);
   opacity: 0;
-  transition: transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.12s ease;
+  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.12s ease;
 }
 
 input[type="radio"]:not(:checked):hover:not(:disabled) { border-color: hsl(var(--primary) / 0.68); }
-input[type="radio"]:active:not(:disabled) { transform: scale(0.9); }
+input[type="radio"]:active:not(:disabled) { transform: scale(0.92); }
 
 input[type="radio"]:checked {
   background: var(--ctl-pri-bg);
@@ -214,7 +216,7 @@ input[type="range"] {
     var(--sw-track-off);
   box-shadow: var(--sw-track-shadow);
   cursor: pointer;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
 }
 
 input[type="range"]:hover:not(:disabled) { border-color: hsl(var(--primary) / 0.55); }
@@ -230,31 +232,31 @@ input[type="range"]::-webkit-slider-thumb {
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
   cursor: grab;
-  transition: transform 0.16s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.15s ease;
+  transition: transform 0.14s var(--motion-ease), box-shadow var(--motion-fast) ease;
 }
 
 input[type="range"]:hover:not(:disabled)::-webkit-slider-thumb {
-  transform: scale(1.1);
-  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.28), 0 0 0 3px hsl(var(--primary) / 0.18);
+  transform: scale(1.08);
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.26), 0 0 0 3px hsl(var(--primary) / 0.18);
 }
 
 input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   cursor: grabbing;
-  transform: scale(1.15);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.30), 0 0 0 5px hsl(var(--primary) / 0.24);
+  transform: scale(1.12);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28), 0 0 0 5px hsl(var(--primary) / 0.24);
 }
 
 /* ── Flat-Crisp Buttons (Single source of truth: 28 / 32 / 36px; 4-tier radii) ── */
 .btn {
   height: var(--ctl-h-md);
-  padding: 0 14px;
+  padding: 0 13px;
   border-radius: var(--radius-md);
   background: var(--ctl-btn-bg);
   box-shadow: var(--ctl-btn-shadow);
-  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, transform 0.08s ease, color 0.14s ease;
+  transition: background var(--motion-fast) ease, border-color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform 0.08s ease, color var(--motion-fast) ease;
 }
 
-.btn.small { height: var(--ctl-h-sm); padding: 0 11px; font-size: 12px; border-radius: var(--radius-md); }
+.btn.small { height: var(--ctl-h-sm); padding: 0 10px; font-size: 12px; border-radius: var(--radius-md); }
 .btn.lg { height: var(--ctl-h-lg); padding: 0 16px; border-radius: var(--radius-md); }
 .btn.tiny { height: 22px; padding: 0 8px; font-size: 11px; border-radius: var(--radius-sm); }
 
@@ -263,14 +265,19 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
 #rt-log-clear { height: 26px; }
 .cmdgrp .btn { height: 22px; }
 
-/* IDEA-style sibling control alignment across toolbars, inline groups & parameter forms */
+/* Unified sibling control height alignment contract (--control-h / 28-32-36px) */
 :where(.trow, .inline, .btnrow, .dock-actions) { align-items: center; }
+:where(.trow) { --control-h: var(--ctl-h-sm); }
+:where(.inline, .btnrow) { --control-h: var(--ctl-h-md); }
+
 :where(.inline) > :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, .btn:not(.tiny):not(.small)) {
-  min-height: var(--ctl-h-md);
+  height: var(--control-h, var(--ctl-h-md));
+  min-height: var(--control-h, var(--ctl-h-md));
 }
 :where(.inline) > .btn.icon {
-  height: var(--ctl-h-md);
-  min-width: var(--ctl-h-md);
+  height: var(--control-h, var(--ctl-h-md));
+  min-height: var(--control-h, var(--ctl-h-md));
+  min-width: var(--control-h, var(--ctl-h-md));
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -280,7 +287,13 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   min-height: var(--ctl-h-md);
 }
 :where(.trow) > :is(select.tight, input.num, input.dirinput:not(#set-output-dir)) {
-  min-height: var(--ctl-h-sm);
+  height: var(--control-h, var(--ctl-h-sm));
+  min-height: var(--control-h, var(--ctl-h-sm));
+}
+/* Explicit row-level height lock helper (set --control-h on any container with .ctl-row) */
+:where(.ctl-row) > :is(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not(#set-output-dir), select, .btn:not(.tiny)) {
+  height: var(--control-h, var(--ctl-h-sm));
+  min-height: var(--control-h, var(--ctl-h-sm));
 }
 
 /* Ensure every standard <select> keeps unified custom chevron without outranking page overrides */
@@ -311,12 +324,12 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   background: hsl(var(--primary));
   border-color: hsl(var(--primary));
   color: hsl(var(--primary-foreground));
-  box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.16), 0 1px 2px hsl(0 0% 0% / 0.12);
+  box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.14);
   filter: none;
 }
 
 .btn.primary:hover:not(:disabled) {
-  border-color: hsl(var(--primary-foreground) / 0.36);
+  border-color: hsl(var(--primary-foreground) / 0.34);
   filter: brightness(1.05);
 }
 
@@ -357,7 +370,7 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   color: color-mix(in srgb, hsl(var(--foreground)) 82%, hsl(var(--muted-foreground)));
   font-weight: 500;
   white-space: nowrap;
-  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease;
 }
 
 .seg > label:hover:not(:has(input:checked)) {
@@ -378,7 +391,7 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   border-radius: var(--radius-sm);
   padding: 4px 6px;
   margin-left: -6px;
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
 }
 
 .adv > summary:hover,
@@ -396,7 +409,7 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
 :is(.modalbox, .dlgbox, .kdbox, #settings-modal .modalbox, #help-modal .modalbox) {
   border-radius: var(--dialog-radius);
   border: 1px solid var(--surface-line);
-  box-shadow: var(--shadow-2), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: var(--shadow-2), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
 .dlgclose {
@@ -404,10 +417,10 @@ input[type="range"]:active:not(:disabled)::-webkit-slider-thumb {
   height: 28px;
   flex: 0 0 28px;
   border-radius: var(--radius-md);
-  transition: background 0.14s ease, color 0.14s ease;
+  transition: background var(--motion-fast) ease, color var(--motion-fast) ease;
 }
 
-/* ── Universal Accessible :focus-visible Coverage (Fixes all 19 outline:none targets) ── */
+/* ── Universal Accessible :focus-visible Coverage ── */
 :is(button, a, [tabindex], summary, input, select, textarea):focus-visible {
   outline: 2px solid hsl(var(--primary));
   outline-offset: 2px;
@@ -469,16 +482,16 @@ input.calcout:focus-visible {
   box-shadow: 0 0 0 3px hsl(var(--primary) / 0.18);
 }
 
-/* ── Refined Scrollbars ── */
-::-webkit-scrollbar { width: 9px; height: 9px; }
+/* ── Refined Minimalist Scrollbars ── */
+::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-thumb {
   border-radius: var(--radius-pill);
   border: 2px solid transparent;
-  background: hsl(var(--muted-foreground) / 0.28);
+  background: hsl(var(--muted-foreground) / 0.26);
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: hsl(var(--muted-foreground) / 0.48);
+  background: hsl(var(--muted-foreground) / 0.46);
   background-clip: content-box;
 }
 

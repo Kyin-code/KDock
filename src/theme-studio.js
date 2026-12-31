@@ -1,5 +1,5 @@
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { SCENES, STYLES, managedId } from "./theme-scenes.js";
+import { SCENES, managedId } from "./theme-scenes.js";
 import { analyzePixels } from "./theme-colors.js";
 
 export { sanitizeThemeStudio } from "./theme-scenes.js";
@@ -137,7 +137,7 @@ export function createThemeStudio({ invoke, getLang, getState, applyCoreTheme, t
       if (editing) root.querySelector("#ts-name")?.focus();
     } catch {
       if (!migrating && ticket === generation) {
-        toast(t("无法导入图片。请选择 20 MiB 以内的静态 PNG、JPEG 或 WebP。",
+        toast(t("无法导入图片，请选择 20 MiB 以内的静态 PNG/JPEG/WebP。",
           "Cannot import image. Choose a static PNG, JPEG or WebP up to 20 MiB."), true);
       }
     } finally {
@@ -250,7 +250,7 @@ export function createThemeStudio({ invoke, getLang, getState, applyCoreTheme, t
     };
     const add = button(panel, t("＋ 发图制作全窗主题", "+ Create a window theme"), () => file.click(), "ts-drop");
     add.id = "ts-import";
-    element(add, "span", "", t("拖入或粘贴图片 · PNG / JPEG / WebP", "Drop or paste a PNG, JPEG or WebP"));
+    element(add, "span", "", t("PNG / JPEG / WebP", "PNG / JPEG / WebP"));
     const item = st.custom.find(s => s.id === editing);
     if (item) editForm(panel, item);
 
@@ -281,36 +281,14 @@ export function createThemeStudio({ invoke, getLang, getState, applyCoreTheme, t
     element(toggle, "span", "", t("主题动态效果", "Theme motion"));
   }
 
-  function renderStyles(panel, st) {
-    const grid = element(panel, "div", "ts-grid");
-    grid.id = "ts-styles";
-    for (const [id, name] of Object.entries(STYLES)) {
-      const card = button(grid, "", () => {
-        applyCoreTheme({ ...getState(), style: id });
-        for (const sibling of grid.children) sibling.setAttribute("aria-pressed", String(sibling === card));
-      }, "ts-card ts-style");
-      card.dataset.style = id;
-      card.setAttribute("aria-pressed", String(id === st.style));
-      const preview = element(card, "span", "ts-example");
-      preview.dataset.uiStyle = id;
-      preview.setAttribute("aria-hidden", "true");
-      for (const part of ["rail", "heading", "line", "action"]) element(preview, "i", "ts-" + part);
-      element(card, "span", "ts-title", name);
-    }
-  }
-
   function refreshUi() {
     if (!mounted) return;
     const st = getState();
     const active = root.contains(document.activeElement) ? document.activeElement.dataset : null;
     root.replaceChildren();
-    function section(title) {
-      const panel = element(root, "section", "ts-section");
-      element(panel, "h3", "cardtitle", title);
-      return panel;
-    }
-    renderThemes(section(t("全窗主题", "Window theme")), st);
-    renderStyles(section(t("界面风格", "Interface style")), st);
+    const panel = element(root, "section", "ts-section");
+    element(panel, "h3", "cardtitle", t("主题", "Theme"));
+    renderThemes(panel, st);
     if (active) {
       const target = [...root.querySelectorAll("button")].find(el =>
         (active.scene && el.dataset.scene === active.scene) || (active.mode && el.dataset.mode === active.mode));

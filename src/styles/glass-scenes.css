@@ -5,6 +5,7 @@
      - 6 checked dialog surfaces + .xfer-ctxmenu share identical --dialog-surface
        and --dialog-filter (blur) with opacity: 1 and filter: none
      - autumn default --log-opacity: 0% with transparent #rx .rxline rows
+     - primary vs muted typography hierarchy preserved in scene mode (>= 4.5:1)
    ========================================================================== */
 
 /* ── 1. Frosted Glass Hierarchy (#40 / REQ-23 Single-Pass Layered Translucency) ── */
@@ -25,6 +26,13 @@
   --glass-depth-shadow: 0 6px 24px rgba(0, 0, 0, var(--glass-shadow-a, 0.14));
   --dialog-surface: color-mix(in srgb, var(--surface-1) var(--glass-modal, 76%), transparent);
   --dialog-filter: blur(max(12px, var(--glass-blur, 10px) + 4px)) saturate(min(1.45, var(--glass-sat, 1.15)));
+
+  /* Keep Diff backgrounds legible over transparent scenes & custom wallpapers */
+  --diff-add-bg: color-mix(in srgb, hsl(var(--success)) 20%, color-mix(in srgb, var(--solid-surface-1) 82%, transparent));
+  --diff-del-bg: color-mix(in srgb, hsl(var(--destructive)) 20%, color-mix(in srgb, var(--solid-surface-1) 82%, transparent));
+  --diff-mod-bg: color-mix(in srgb, hsl(var(--warning)) 18%, color-mix(in srgb, var(--solid-surface-1) 82%, transparent));
+  --diff-hunk-bg: color-mix(in srgb, hsl(var(--primary)) 14%, color-mix(in srgb, var(--solid-surface-1) 84%, transparent));
+  --diff-fold-bg: color-mix(in srgb, var(--solid-surface-2) 78%, transparent);
 }
 
 /* Semantic surface token propagation: every child card, editor, list, table & pane across all 22 pages
@@ -45,51 +53,65 @@
   --surface-3: var(--solid-surface-3);
 }
 
-:root[data-glass="1"] :is(.split, .work, .shellcard, .xfer-terminal-host, .xfer-compare-host, .workpane[data-work="agent"]) {
+:root[data-glass="1"] :is(.split, .work, .shellcard, .xfer-terminal-host, .xfer-compare-host) {
   background: transparent;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   box-shadow: none;
 }
 
+/* Smooth full-bleed Agent frosted glass (V-04): eliminates harsh raw-wallpaper strips
+   above/below .agentbox while keeping >= 4.5:1 text contrast over split photos (#40). */
+:root[data-glass="1"] .work:has(> .workpane[data-work="agent"]:not([hidden])) {
+  padding: 0;
+}
+:root[data-glass="1"] .workpane[data-work="agent"] {
+  padding: 10px 12px;
+  background: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) var(--glass-surf, 58%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.35));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.35));
+  box-shadow: none;
+}
+
 :root[data-glass="1"] .workpane[data-work="agent"] > .framebox.agentbox {
-  background: color-mix(in srgb, var(--solid-surface-0) var(--glass-work, 76%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
-  border: 1px solid color-mix(in srgb, var(--surface-line) 55%, transparent);
+  background: color-mix(in srgb, var(--solid-surface-0, var(--surface-0)) 28%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid color-mix(in srgb, var(--surface-line) 32%, transparent);
   border-radius: var(--panel-radius);
 }
 
 :root[data-glass="1"] .workpane[data-work="agent"] > .inpane {
-  background: var(--glass-surface-1);
-  backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
+  background: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) 42%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: color-mix(in srgb, var(--surface-line) 38%, transparent);
 }
 
 :root[data-glass="1"] .titlebar {
-  background: color-mix(in srgb, var(--bar-bg) var(--glass-chrome, 74%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
+  background: color-mix(in srgb, var(--bar-bg) var(--glass-chrome, 72%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.45));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.45));
 }
 
 :root[data-glass="1"] .bottombar {
-  background: color-mix(in srgb, var(--bottombar-bg) var(--glass-chrome, 74%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.55));
+  background: color-mix(in srgb, var(--bottombar-bg) var(--glass-chrome, 72%), transparent);
+  backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.45));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(var(--glass-sat, 1.45));
 }
 
 :root[data-glass="1"] :is(.nav, .params) {
   background: color-mix(in srgb, var(--surface-1) var(--glass-surf, 52%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.45));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.45));
+  backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.4));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.4));
   border-color: var(--glass-border-rim);
   box-shadow: inset 0 1px 0 hsl(0 0% 100% / var(--glass-edge-a, 0.2));
 }
 
 :root[data-glass="1"] .workpane {
   background: color-mix(in srgb, var(--surface-2) var(--glass-work, 36%), transparent);
-  backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.45));
-  -webkit-backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.45));
+  backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.4));
+  -webkit-backdrop-filter: blur(var(--glass-blur, 10px)) saturate(var(--glass-sat, 1.4));
   box-shadow: inset 0 1px 0 hsl(0 0% 100% / var(--glass-edge-a, 0.2));
 }
 
@@ -175,8 +197,6 @@
   backdrop-filter: var(--dialog-filter);
   box-shadow: var(--shadow-2), inset 0 1px 0 hsl(0 0% 100% / var(--glass-edge-a, 0.16));
 }
-
-
 
 /* Raised dialogs & floating overlays — one shared surface & backdrop filter */
 :root[data-glass="1"] :is(.modal, .kdmodal) {
@@ -291,21 +311,26 @@
   }
 }
 
-
 :root[data-scene] .btn.primary {
   background: hsl(var(--primary));
-  box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.18), 0 1px 2px hsl(0 0% 0% / 0.14);
+  box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.16);
 }
 
-/* Ink and opacity are paired. Keep palette and action colors independent of style. */
+/* Preserve readable primary vs secondary typography hierarchy in scene mode
+   while keeping >= 4.5:1 contrast even over high-contrast split wallpapers. */
 :root[data-scene] #ui-root {
   --foreground: 0 0% 100%;
-  --muted-foreground: var(--foreground);
+  --muted-foreground: 215 16% 91%;
   --bar-fg: hsl(var(--foreground));
-  --bottombar-fg: var(--bar-fg);
+  --bottombar-fg: hsl(var(--muted-foreground));
   color: var(--bar-fg);
 }
-:root[data-scene][data-resolved-theme="light"] #ui-root { --foreground: 222 36% 8%; }
+:root[data-scene][data-resolved-theme="light"] #ui-root {
+  --foreground: 222 36% 8%;
+  --muted-foreground: 222 26% 17%;
+  --bar-fg: hsl(var(--foreground));
+  --bottombar-fg: hsl(var(--muted-foreground));
+}
 :root[data-scene] :is(.navgroup, .navadvanced-toggle.has-active, .bottombar .stats-inline) {
   color: hsl(var(--foreground));
 }
@@ -344,29 +369,28 @@
   border-top: 1px solid color-mix(in srgb, var(--surface-line) 36%, transparent);
 }
 
-
-/* High-contrast log ink tokens + balanced halo for transparent scene backgrounds */
+/* High-contrast log ink tokens derived from semantic tokens + balanced halo for transparent scenes */
 :root {
-  --log-ink: var(--term-fg, #f4f8ff);
-  --log-muted: #bdd0e4;
-  --log-info: #7cd6ff;
-  --log-ok: var(--term-ok, #83edbf);
-  --log-warn: var(--term-warn, #ffd176);
-  --log-error: #ff98a0;
-  --log-tx: var(--term-tx, #8cc0ff);
-  --log-sys: #e2beff;
+  --log-ink: var(--term-fg, hsl(var(--foreground)));
+  --log-muted: color-mix(in srgb, hsl(var(--muted-foreground)) 82%, hsl(var(--foreground)));
+  --log-info: color-mix(in srgb, hsl(var(--primary)) 84%, hsl(var(--foreground)));
+  --log-ok: var(--term-ok, color-mix(in srgb, hsl(var(--success)) 82%, hsl(var(--foreground))));
+  --log-warn: var(--term-warn, color-mix(in srgb, hsl(var(--warning)) 84%, hsl(var(--foreground))));
+  --log-error: color-mix(in srgb, hsl(var(--destructive)) 80%, hsl(var(--foreground)));
+  --log-tx: var(--term-tx, color-mix(in srgb, hsl(var(--primary)) 72%, hsl(var(--foreground))));
+  --log-sys: color-mix(in srgb, hsl(var(--cat-purple, 276 62% 72%)) 84%, hsl(var(--foreground)));
   --log-edge: 6 12 26;
 }
 
 :root[data-resolved-theme="light"][data-term-theme="follow"] {
-  --log-ink: #0f1b2e;
-  --log-muted: #33445b;
-  --log-info: #004e88;
-  --log-ok: #005b3c;
-  --log-warn: #8c3500;
-  --log-error: #a50e31;
-  --log-tx: #00429c;
-  --log-sys: #601d83;
+  --log-ink: hsl(var(--foreground));
+  --log-muted: hsl(var(--muted-foreground));
+  --log-info: color-mix(in srgb, hsl(var(--primary)) 88%, hsl(var(--foreground)));
+  --log-ok: hsl(var(--success));
+  --log-warn: hsl(var(--warning));
+  --log-error: hsl(var(--destructive));
+  --log-tx: color-mix(in srgb, hsl(var(--primary)) 92%, hsl(var(--foreground)));
+  --log-sys: hsl(var(--cat-purple, 274 56% 42%));
   --log-edge: 255 255 255;
 }
 
@@ -383,7 +407,6 @@
     1px 0 1px var(--edge-soft),
     -1px 0 1px var(--edge-soft);
 }
-
 
 /* REQ-02 标注③: CLion-style translucent line-number gutter with subtle translucent vertical divider */
 #rx.lognum .nox {
@@ -421,7 +444,6 @@
   background-color: color-mix(in srgb, var(--solid-surface-1, var(--surface-1)) var(--glass-content, 44%), transparent);
 }
 
-
 :root[data-glass="1"] .workpane[data-work="flash"] #fl-tools-box { background: var(--glass-surface-content); }
 :root[data-glass="1"] .workpane[data-work="batch"] .btarea { background-color: transparent; }
 :root[data-glass="1"] #rt-dock-body:has([data-rt-panel="log"]:not([hidden])) { background: transparent; }
@@ -430,10 +452,10 @@
   color: hsl(var(--foreground));
 }
 :root[data-glass="1"] .workpane#talk-root #talk-feed {
-  background: color-mix(in srgb, var(--solid-surface-0) max(52%,var(--glass-content,56%)), transparent);
+  background: color-mix(in srgb, var(--solid-surface-0) max(52%, var(--glass-content, 56%)), transparent);
 }
 :root[data-glass="1"] .workpane#talk-root .talk-post .talk-body {
-  background: color-mix(in srgb, var(--solid-surface-1) max(76%,var(--glass-input,70%)), transparent);
+  background: color-mix(in srgb, var(--solid-surface-1) max(76%, var(--glass-input, 70%)), transparent);
 }
 :root[data-glass="1"] .workpane#talk-root .talk-post[data-agent="false"] .talk-body {
   background: color-mix(in srgb, hsl(var(--primary)) 10%, var(--glass-surface-input-focus));

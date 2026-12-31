@@ -1,4 +1,4 @@
-/* Palette → components → glass → interface geometry. */
+/* Tokens → Palettes → Page styles → Primitives → Glass & Scenes → Theme Studio */
 @import "./styles/tokens.css";
 @import "./theme-palettes.css";
 @import "./styles/legacy-pages.css";
