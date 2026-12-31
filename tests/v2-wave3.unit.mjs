@@ -1199,7 +1199,7 @@ const read = (p) => readFile(resolve(root, p), "utf8");
   assert.match(flashSrc, /baud:\s*isRom \? rawRomBaud :/);
   assert.match(flashSrc, /file:\s*isRom \? rawFile :/);
   assert.match(flashSrc, /dfuPort:\s*isRom \? rawDfuPort :/);
-  assert.match(legacyCss, /:root\[data-resolved-theme="light"\] \.xfer-tab-sub\.miss\s*\{[\s\S]{0,120}#9a3412/i);
+  assert.match(legacyCss, /:root\[data-resolved-theme="light"\] \.xfer-tab-sub\.miss\s*\{[\s\S]{0,120}(?:#9a3412|hsl\(var\(--warning\)\))/i);
   assert.match(legacyCss, /@container app \(max-height:\s*340px\)[\s\S]*\.workpane\[data-work="agent"\][\s\S]*overflow-y:\s*auto/);
   assert.match(legacyCss, /@container app \(max-height:\s*340px\)[\s\S]*#kb-surface[\s\S]*overflow-y:\s*auto/);
   assert.match(talkCss, /@container app \(max-height:\s*340px\)[\s\S]*#talk-root[\s\S]*overflow-y:\s*auto/);
