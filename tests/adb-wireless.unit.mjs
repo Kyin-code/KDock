@@ -119,6 +119,16 @@ assert.match(html, /data-adb-preset="wireless"/);
   assert.equal(get("adb-mir-stop").disabled, false);
   get("adb-hint").next.onclick();
   assert.equal(environment, "adb");
+  for (const [code,label] of Object.entries({
+    timeout:"timed out", launch_failed:"Cannot start", version_failed:"version check failed",
+    invalid_version:"Invalid ADB", missing:"Platform Tools", devices_failed:"scan failed"
+  })) {
+    ui.update(false, [], code);
+    assert.ok(get("adb-hint").textContent.includes(label));
+    assert.equal(get("adb-refresh").textContent, "Retry ADB");
+    assert.equal(get("adb-pair").disabled, true);
+    assert.equal(get("adb-refresh").disabled, false);
+  }
   get("adb-dev").value = "tablet";
   ui.update(true, devices);
   assert.equal(get("adb-pair").disabled, false);

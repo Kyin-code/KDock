@@ -17,6 +17,44 @@
  */
 
 export const MAX_DIFF_ROWS = 12_000;
+export const MAX_DIFF_BYTES = 1024 * 1024;
+
+// Stop before a split surrogate pair; do not encode or split an unbounded input.
+const diffEncoder = new TextEncoder();
+export function diffPrefix(value, limit = MAX_DIFF_BYTES) {
+  const text = String(value ?? "");
+  let used = 0, index = 0;
+  if (text.length * 3 <= limit) {
+    return { text, truncated:false, bytes:diffEncoder.encode(text).length };
+  }
+  while (index < text.length) {
+    const cp = text.codePointAt(index);
+    const size = cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
+    if (used + size > limit) break;
+    used += size;
+    index += cp > 65535 ? 2 : 1;
+  }
+  return { text:text.slice(0,index), truncated:index < text.length, bytes:used };
+}
+
+function boundedInput(input, preserveExactLines) {
+  if (!Array.isArray(input)) {
+    const prefix = diffPrefix(input);
+    // A newline just before the byte boundary does not imply another empty line.
+    const lines = splitDiffLines(prefix.text, { preserveExactLines:preserveExactLines && !prefix.truncated, limit:MAX_DIFF_ROWS + 1 });
+    return {lines, clipped:prefix.truncated};
+  }
+  let remaining = MAX_DIFF_BYTES;
+  const lines = [];
+  for (let i=0; i<input.length && i<=MAX_DIFF_ROWS; i++) {
+    if (i && --remaining < 0) return {lines,clipped:true};
+    const part = diffPrefix(String(input[i]),remaining);
+    if (part.text || !part.truncated) lines.push(part.text);
+    if (part.truncated) return {lines,clipped:true};
+    remaining -= part.bytes;
+  }
+  return {lines,clipped:false};
+}
 const MAX_INLINE_CHARS = 4_096;
 const MAX_LCS_CELLS = 1_500_000;
 const MAX_MYERS_D = 1_600;
@@ -35,18 +73,18 @@ export function normalizeHighlightMode(raw) {
   return HL_MODES.includes(s) ? s : "word";
 }
 
-export function splitDiffLines(text, { preserveExactLines = false } = {}) {
+export function splitDiffLines(text, { preserveExactLines = false, limit } = {}) {
   const s0 = String(text ?? "");
   if (preserveExactLines) {
     if (!s0) return [];
-    return s0.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+    return s0.split("\n", limit).map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   }
   if (!s0) return [];
   let s = s0;
   if (s.endsWith("\n")) s = s.slice(0, -1);
   if (s.endsWith("\r")) s = s.slice(0, -1);
   if (s === "" && s0 === "\n") return [""];
-  return s.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
+  return s.split("\n", limit).map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
 }
 
 export function normalizeLineForDiff(line, opts = {}) {
@@ -899,13 +937,13 @@ export function computeUnifiedDiff(left, right, options = {}) {
   };
 
   const maxRows = Number.isFinite(options.maxRows) && options.maxRows > 0
-    ? Math.floor(options.maxRows)
+    ? Math.min(MAX_DIFF_ROWS, Math.max(1, Math.floor(options.maxRows)))
     : MAX_DIFF_ROWS;
 
-  const leftOrig = Array.isArray(left) ? left.map(String) : splitDiffLines(left, { preserveExactLines });
-  const rightOrig = Array.isArray(right) ? right.map(String) : splitDiffLines(right, { preserveExactLines });
-
-  let truncated = leftOrig.length > maxRows || rightOrig.length > maxRows;
+  const {lines:leftOrig,clipped:leftClip} = boundedInput(left,preserveExactLines);
+  const {lines:rightOrig,clipped:rightClip} = boundedInput(right,preserveExactLines);
+  const byteTruncated = leftClip || rightClip;
+  let truncated = byteTruncated || leftOrig.length > maxRows || rightOrig.length > maxRows;
   const leftWork = truncated ? leftOrig.slice(0, maxRows) : leftOrig;
   const rightWork = truncated ? rightOrig.slice(0, maxRows) : rightOrig;
   const leftKeys = leftWork.map((l) => normalizeLineForDiff(l, opts));
@@ -1241,6 +1279,7 @@ export function computeUnifiedDiff(left, right, options = {}) {
     renderedLeftCount,
     renderedRightCount,
     renderedRows: rowBudgetUsed,
+    byteTruncated,
     identical: !truncated && changes.length === 0,
     truncated,
     wsRule,

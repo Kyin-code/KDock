@@ -61,7 +61,7 @@ export async function testInspector(browser, url) {
       if (cmd.startsWith("kb_")) window.calls.push([cmd,args]);
       if (cmd === "kb_open") urls[args.kind] = args.url;
       if (cmd === "kb_current_url") return urls[args.kind] || "";
-      if (cmd === "kb_inspect") return JSON.stringify({html:"<h1>hello</h1>",text:"hello"});
+      if (cmd === "kb_inspect") return JSON.stringify({html:"<h1>hello</h1>",text:window.inspectorText??"hello"});
       return invoke(cmd,args);
     };
   });
@@ -156,6 +156,16 @@ export async function testInspector(browser, url) {
     await openWsMenu();
     await page.click('[data-browser-mode="text"]');
     await page.waitForFunction(()=>document.querySelector("#ag-br-body").textContent==="hello");
+    const br=page.locator('[data-agpane="browser"]');
+    await br.locator('[data-review="capture"]').click();
+    await page.evaluate(()=>{window.inspectorText="<em>updated</em>";});
+    await br.locator('[data-review="compare"]').click();
+    await br.locator(".kd-review .add").waitFor();
+    assert.equal(await br.locator(".kd-review em").count(),0);
+    assert.match(await br.locator(".kd-review").textContent(),/updated/);
+    await br.locator('[data-review="compare"]').click();
+    await br.locator('[data-review="discard"]').click();
+    assert.equal(await br.locator('[data-review="compare"]').isDisabled(),true);
     await openWsMenu();
     await page.click('[data-browser-mode="web"]');
     await openWsMenu();
@@ -181,6 +191,12 @@ export async function testInspector(browser, url) {
     assert.equal(await page.locator(".sess[data-state=terminal]").count(),0);
     await emit("tool_result",{id:"c2",name:"workspace_edit",ok:true,text:"edited"});
     await page.waitForSelector("#ag-git-files .add");
+    assert.equal(await page.locator("#ag-git-files .add").count(),1);
+    assert.equal(await page.locator("#ag-git-files .del").count(),1);
+    assert.equal(await page.locator("#ag-git-files .kdr-meta").count(),2);
+    await page.focus("#ag-git-files .kd-review");
+    await page.keyboard.press("F7");
+    assert.equal(await page.locator("#ag-git-files .kdr-current").count(),1);
     assert.equal(await active(),"git");
     assert.match(await page.locator("#ag-git-files").textContent(),/\+work/);
     await emit("tool_result",{id:"staged",name:"workspace_diff",args:{staged:true},ok:true,text:"diff"});

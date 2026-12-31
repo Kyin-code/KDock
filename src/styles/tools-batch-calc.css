@@ -125,7 +125,7 @@
   color: var(--tool-ink);
 }
 .workpane[data-work="batch"] .bt-filename {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -203,7 +203,10 @@
 
 /* ④ ⑤ Normalized compact right-hand Batch Processing controls & alignment */
 .parampane[data-param="batch"] {
+  --control-h: var(--ctl-h-sm, 28px);
   gap: 6px;
+  padding-bottom: 14px;
+  scroll-padding-bottom: 14px;
 }
 .parampane[data-param="batch"] .dcsection {
   margin-bottom: 0;
@@ -343,9 +346,32 @@
   white-space: nowrap;
 }
 .parampane[data-param="batch"] #bt-indent-run {
-  align-self: flex-end;
+  align-self: stretch;
   min-width: 64px;
 }
+.parampane[data-param="batch"] .dcrow:has(#bt-find-word) > .dcctl {
+  display: flex;
+  gap: 4px 12px;
+  flex-wrap: wrap;
+}
+.parampane[data-param="batch"] .dcrow > .dcctl > label.chk {
+  /* The grid already reserves the label column. Do not indent a second time. */
+  --plb: 0px;
+  --pgap: 0px;
+  padding-inline: 0;
+  min-height: 22px;
+  justify-content: flex-start;
+}
+.parampane[data-param="batch"] .dcrow > .dcctl > label.chk > input { margin: 0; }
+.parampane[data-param="batch"] .dcrow > .dcctl > :is(.dirinput,select,.num,.btn.small),
+.parampane[data-param="batch"] .dcsection > .dcsum .btn.small {
+  height: var(--control-h);
+  min-height: var(--control-h);
+}
+.parampane[data-param="batch"] #bt-indent > button { height: var(--control-h); }
+.parampane[data-param="batch"] .dcsection > .dcsum { min-height: 36px; }
+.workpane[data-work="batch"] { padding-bottom: 10px; }
+
 .parampane[data-param="batch"] #bt-find-count {
   font-family: "Cascadia Mono", Consolas, ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
@@ -398,12 +424,12 @@
   border: 1px solid var(--surface-line);
   overflow: hidden;
   --btd-gutter-w: 54px;
-  --btd-add-bg: hsl(var(--success) / 0.14);
-  --btd-del-bg: hsl(var(--destructive) / 0.13);
-  --btd-mod-l-bg: hsl(var(--primary) / 0.11);
-  --btd-mod-r-bg: hsl(var(--primary) / 0.15);
-  --btd-hl-bg: hsl(var(--warning) / 0.36);
-  --btd-ws-only-bg: hsl(var(--warning) / 0.16);
+  --btd-add-bg: var(--diff-add-bg, hsl(var(--success) / 0.14));
+  --btd-del-bg: var(--diff-del-bg, hsl(var(--destructive) / 0.13));
+  --btd-mod-l-bg: var(--diff-mod-bg, hsl(var(--primary) / 0.11));
+  --btd-mod-r-bg: var(--diff-mod-bg, hsl(var(--primary) / 0.15));
+  --btd-hl-bg: var(--diff-inline-bg, hsl(var(--warning) / 0.36));
+  --btd-ws-only-bg: var(--diff-ws-bg, hsl(var(--warning) / 0.16));
 }
 .workpane[data-work="batch"] #bt-diff[hidden] {
   display: none !important;
@@ -1247,3 +1273,22 @@
   }
   #dc-json-in, #dc-json-out { height:clamp(240px, 42cqh, 580px); font-family:var(--font-mono); }
 }
+
+/* The header keeps its filename flexible. Actions remain reachable at high zoom. */
+.workpane[data-work="batch"] :is(.btcol .cardtitle, #bt-diff .btdiffbar) {
+  --control-h: var(--ctl-h-sm, 28px);
+  gap: 6px;
+  min-height: calc(var(--control-h) + 8px);
+  padding-block: 3px;
+}
+.workpane[data-work="batch"] .btcol .cardtitle > .btcolacts {
+  min-width: 0; flex-shrink: 1; max-width: 100%; gap: 4px; overflow-x: auto; scrollbar-width: thin;
+}
+.workpane[data-work="batch"] .btcolacts > .btn.small,
+.workpane[data-work="batch"] #bt-diff .btdiffbar :is(.btd-select,.btn,#bt-diff-close,#bt-diff-right > button) {
+  height: var(--control-h);
+  min-height: var(--control-h);
+  flex-shrink: 0;
+  margin-inline: 0;
+}
+.workpane[data-work="batch"] #bt-diff .btd-ln { color:var(--diff-gutter-fg, hsl(var(--muted-foreground))); }

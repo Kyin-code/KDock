@@ -1138,16 +1138,16 @@ export function createTransferCompareController({
     // 统计
     const statsEl = doc.createElement("div");
     statsEl.className = "cmp-stats";
-    if (diff.identical) {
+    if (diff.identical && !diff.truncated) {
       const eq = doc.createElement("span");
       eq.className = "cmp-stat-eq";
       eq.textContent = label("一致", "Same");
       eq.title = en("两侧内容完全一致");
       statsEl.appendChild(eq);
-    } else if (diff.truncated && diff.hunkCount === 0) {
+    } else if (diff.truncated) {
       const tr = doc.createElement("span");
       tr.className = "cmp-stat-trunc";
-      tr.textContent = label("仅比前缀(截断)", "Prefix only");
+      tr.textContent = label("仅比前缀(截断)", "Prefix only") + (diff.byteTruncated ? " · 1 MiB" : "") + (diff.hunkCount ? " · " + diff.hunkCount : "");
       tr.title = label("仅比较了前缀行，后续内容未完整比对，非完全一致", "Truncated: only prefix compared; result incomplete");
       statsEl.appendChild(tr);
     } else {
@@ -1311,7 +1311,7 @@ export function createTransferCompareController({
       content.appendChild(empty);
       rightContent?.appendChild(empty.cloneNode(true));
     } else {
-      if (diff.identical) {
+      if (diff.identical && !diff.truncated) {
         const banner = doc.createElement("div");
         banner.className = "cmp-identical-banner";
         banner.textContent = en("两侧内容完全一致");

@@ -4,7 +4,7 @@ const at = /[@＠]/gu;
 const inAddress = /[A-Za-z0-9_.+@＠-]$/;
 const fold = text => text.replace(/[A-Z]/g, c => c.toLowerCase());
 
-function resolve(text, members) {
+export function resolve(text, members) {
   const names = [...members, {id:0,name:"all"}, {id:0,name:"所有人"}]
     .sort((a,b)=>b.name.length-a.name.length);
   const ids = new Set();
@@ -24,8 +24,13 @@ function resolve(text, members) {
 export const recipients=(text,members)=>resolve(text,members).members;
 export const hasUnresolvedMention=(text,members)=>resolve(text,members).unresolved;
 
-export function mentionPicker({input,menu,trigger,people,caption,avatar,allName,onInsert}) {
-  let options=[], selected=0, start=0;
+export function mentionPicker({input,menu,trigger,people,caption,avatar,allName,onInsert,onRefresh}) {
+  let options=[], selected=0, start=0, manual=false, composing=false;
+  const exact = () => {
+    const query=fold(input.value.slice(start+1,input.selectionStart));
+    return input.selectionStart===input.selectionEnd &&
+      (query==="all" || query==="所有人" || options.filter(m=>fold(m.name)===query).length===1);
+  };
   const close=()=>{
     menu.hidden=true;
     input.removeAttribute("aria-activedescendant");
@@ -74,21 +79,27 @@ export function mentionPicker({input,menu,trigger,people,caption,avatar,allName,
     }));
     menu.hidden=false;
     trigger.setAttribute("aria-expanded","true");
+    manual=false;
     select(0);
   }
   input.oninput=e=>{if(!e.isComposing)update();};
-  input.oncompositionstart=close;
-  input.oncompositionend=update;
+  input.oncompositionstart=()=>{composing=true;close();};
+  input.oncompositionend=()=>{composing=false;update();};
   input.onclick=update;
   input.onblur=close;
   input.onkeyup=e=>{if(["ArrowLeft","ArrowRight","Home","End"].includes(e.key))update();};
   input.onkeydown=e=>{
-    if(e.isComposing || e.keyCode===229 || e.shiftKey)return;
+    if(composing || e.isComposing || e.keyCode===229 || e.shiftKey)return;
+    if(e.key==="Enter" && e.repeat){e.preventDefault();return;}
+    if(!menu.hidden && e.key==="Enter" && !manual && exact()) close();
     if(!menu.hidden && ["ArrowDown","ArrowUp","Tab","Enter","Escape"].includes(e.key)){
       e.preventDefault();
       e.stopPropagation();
       if(e.key==="Escape")close();
-      else if(e.key.startsWith("Arrow"))select(selected+(e.key==="ArrowDown"?1:-1));
+      else if(e.key.startsWith("Arrow")){
+        manual=true;
+        select(selected+(e.key==="ArrowDown"?1:-1));
+      }
       else choose(options[selected]);
     }else if(e.key==="Enter"){
       e.preventDefault();
@@ -107,7 +118,15 @@ export function mentionPicker({input,menu,trigger,people,caption,avatar,allName,
   };
   return {
     close,
-    refresh(){if(!menu.hidden)update();},
+    refresh(){
+      onRefresh?.();
+      if(!menu.hidden && !composing){
+        const id=manual && options[selected]?.id;
+        update();
+        const idx=options.findIndex(m=>m.id===id);
+        if(!menu.hidden && idx>=0){manual=true;select(idx);}
+      }
+    },
     insert(m){start=input.selectionStart;choose(m);}
   };
 }

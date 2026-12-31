@@ -24,7 +24,8 @@ export function createAdbReady(init, onReady) {
     const current = revision;
     pending = Promise.resolve().then(() => {
       if (current !== revision) return false;
-      return ready ? onReady?.() : init();
+      const isCurrent = () => current === revision;
+      return ready ? onReady?.(isCurrent) : init(isCurrent);
     }).then((result) => {
       if (revision !== current) return false;
       ready = result !== false;
@@ -58,12 +59,22 @@ const deviceButtons = [
 ];
 
 // adb 可用时即允许配对。设备操作只认当前目标，不能回退到列表中另一台已授权设备。
-export function adbAccess(available, devices, serial, english = false) {
+export function adbAccess(available, devices, serial, english = false, reason = "missing") {
   const device = serial && devices.find((item) => item.serial === serial);
   const ready = !!available && device?.state === "device";
   const tr = (zh, en) => english ? en : zh;
   let hint = "";
-  if (!available) hint = tr("请在环境配置中安装 Android Platform Tools (adb)。", "Install Android Platform Tools (adb) in Environment.");
+  if (!available) {
+    switch (reason) {
+      case "timeout": hint = tr("ADB 检测超时", "ADB check timed out"); break;
+      case "launch_failed": hint = tr("无法启动 ADB", "Cannot start ADB"); break;
+      case "version_failed": hint = tr("ADB 版本检测失败", "ADB version check failed"); break;
+      case "invalid_version": hint = tr("ADB 版本信息无效", "Invalid ADB version"); break;
+      case "devices_failed": hint = tr("读取设备失败", "Device scan failed"); break;
+      case "missing": hint = tr("未安装 Android Platform Tools", "Android Platform Tools missing"); break;
+      default: hint = tr("ADB 不可用", "ADB unavailable");
+    }
+  }
   else if (!device) hint = tr("请连接并选择一台调试设备。", "Connect and select a device.");
   else if (device.state === "unauthorized") hint = tr("请在设备上允许 USB 调试，再刷新设备。", "Allow USB debugging on the device, then refresh.");
   else if (!ready) hint = tr("设备离线，请重新连接并刷新设备。", "Device offline. Reconnect and refresh.");
@@ -145,13 +156,18 @@ export function bindAdbControls({
   const serial = () => get("dev").value;
   const pkg = () => get("pkg").value.trim();
   let available = false, devices = [], revision = 0, lastSerial = serial();
-  const access = () => adbAccess(available, devices, serial(), english());
+  let reason = "missing";
+  const access = () => adbAccess(available, devices, serial(), english(), reason);
   const hint = get("hint");
   const setup = root.createElement("button");
   setup.type = "button";
   setup.className = "btn small";
   setup.onclick = () => openEnvironment("adb");
   hint.after(setup);
+  hint.setAttribute?.("role", "status");
+  const refresh = get("refresh");
+  const originalRefresh = refresh.textContent;
+  const originalTip = refresh.title;
 
   const mirror = bindMirrorInput({ get, access, serial, getSession, remoteXY, invoke, report: log, tr });
   const busy = new Set();
@@ -168,8 +184,19 @@ export function bindAdbControls({
     }
     // “刷新”兼作安装后的重试入口。保留停止投屏、结束进程与本地文件选择。
     setup.hidden = state.available;
-    setup.textContent = tr("前往环境配置", "Open Environment");
+    get("side-summary").hidden = !state.available;
+    get("dev").hidden = !state.available;
+    setup.textContent = tr("环境配置", "Environment");
+    refresh.textContent = state.available ? (english() ? "Refresh devices" : originalRefresh) : tr("重试检测", "Retry ADB");
+    refresh.title = state.available ? (english() ? "Scan connected devices" : originalTip) : tr("重新检测 ADB 和设备", "Check ADB and devices again");
     hint.textContent = state.hint || tr("已授权设备", "Authorized device") + " · " + serial();
+    hint.title = hint.textContent;
+    if (hint.style) {
+      hint.style.whiteSpace = "nowrap";
+      hint.style.minWidth = "0";
+      hint.style.overflow = "hidden";
+      hint.style.textOverflow = "ellipsis";
+    }
   }
 
   function report(text, error = false) {
@@ -261,7 +288,8 @@ export function bindAdbControls({
   render();
   return {
     render, mirror,
-    update(ok, list = []) {
+    update(ok, list = [], failure = "missing") {
+      reason = ok ? "ready" : failure;
       available = ok;
       devices = ok ? list : [];
       const next = serial();

@@ -1166,3 +1166,14 @@ button.talk-sum-chip:disabled {
   #talk-view-tools { margin-block: 0; }
   #talk-report-bar { padding-block: 1px; margin-bottom: 2px; }
 }
+
+#talk-recipients {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: hsl(var(--muted-foreground)); font-size: 12px; margin-block: 3px;
+}
+#talk-recipients[data-invalid="true"] { color: hsl(var(--destructive)); white-space: normal; overflow-wrap: anywhere; max-height: 3.2em; overflow-y: auto; }
+
+#talk-auth-status[hidden] { display: none; }
+#talk-root .talk-local-presets label:has(#talk-local-confirm) {
+  flex-basis: 100%; overflow-wrap: anywhere; min-width: 0;
+}

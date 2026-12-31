@@ -20,6 +20,8 @@ let rtChainAddrs = [];
 let rtSelection = new Set();
 let rtLevelGuides = [];
 let rtView = { x: 46, y: 32, k: 1 };
+// Refit after panels and logs settle, until the user takes over the viewport.
+let rtFitOnResize = false;
 let rtNodes = [];
 let rtEdges = [];
 let rtCollapsed = new Set();
@@ -1859,6 +1861,21 @@ function rtRenderEdges() {
   const mode = ($("rt-edge-mode") && $("rt-edge-mode").value) || "selected";
   const focus = rtSel || (chainMode ? rtChainRoot() : "");
   const hasFocus = !!focus && rtFocusSets.up.has(focus);
+  // Fan out direct calls in destination order so neighboring paths do not all
+  // share the same first/last pixels. Keep non-selected paths batched.
+  const ports = new Map();
+  if (hasFocus && mode !== "none") {
+    for (const side of ["from","to"]) {
+      const other = side === "from" ? "to" : "from";
+      const adjacent = rtEdges.filter(e => e[side] === focus && by.has(e[other]));
+      adjacent.sort((a,b) => by.get(a[other]).y - by.get(b[other]).y ||
+        by.get(a[other]).x - by.get(b[other]).x);
+      const half = rtLevelGuides.length ? 10 : 24;
+      if (adjacent.length > 1) adjacent.forEach((edge,i) => {
+        ports.set(edge,half * (2*i/(adjacent.length-1)-1));
+      });
+    }
+  }
   const groups = new Map();
   for (const e of rtEdges) {
     const a = by.get(e.from), b = by.get(e.to);
@@ -1876,7 +1893,9 @@ function rtRenderEdges() {
       if (!hasFocus) continue;
       if (!routeUp && !routeDown) continue;
     }
-    const ax = a.x + 188, ay = rtNodeCenterY(a), bx = b.x, byy = rtNodeCenterY(b);
+    const offset = ports.get(e) || 0;
+    const ax = a.x + 188, ay = rtNodeCenterY(a) + (e.from === focus ? offset : 0);
+    const bx = b.x, byy = rtNodeCenterY(b) + (e.to === focus ? offset : 0);
     const bend = Math.max(36, Math.abs(bx - ax) * 0.38);
     const d = bx >= ax
       ? `M ${ax} ${ay} C ${ax + bend} ${ay}, ${bx - bend} ${byy}, ${bx} ${byy}`
@@ -1901,8 +1920,14 @@ function rtRenderEdges() {
     group.paths.push(d);
     group.count += 1;
   }
-  for (const group of groups.values()) {
+  // Paint the first hop last so it stays visible above distant and cross-level paths.
+  const layers = [...groups.values()];
+  layers.sort((a,b) => Number(a.markerId === "rt-arrow-focus") - Number(b.markerId === "rt-arrow-focus"));
+  for (const group of layers) {
     const p = document.createElementNS(SQ_NS, "path");
+    if (hasFocus && group.markerId !== "rt-arrow-focus" && !group.cls.includes(" dim")) {
+      p.setAttribute("opacity", group.cls.includes("span-jump") ? ".22" : ".48");
+    }
     p.setAttribute("d", group.paths.join(" "));
     p.setAttribute("marker-end", `url(#${group.markerId})`);
     p.setAttribute("class", group.cls);
@@ -2034,6 +2059,7 @@ function rtNodeCenterY(node) {
 }
 function rtFit() {
   if (!rtNodes.length || !$("rt-canvas")) return;
+  rtFitOnResize = true;
   const x0 = Math.min(...rtNodes.map((n) => n.x)), x1 = Math.max(...rtNodes.map((n) => n.x)) + 210;
   const y0 = Math.min(...rtNodes.map((n) => n.y)), y1 = Math.max(...rtNodes.map((n) => n.y)) + 100;
   const cv = $("rt-canvas");
@@ -2047,13 +2073,13 @@ function rtFit() {
 
 function rtFocusRoot() {
   if (!rtNodes.length) return;
-  if (rtLevelGuides.length || rtScope() === "all") {
+  if (rtLevelGuides.length || rtScope() !== "chain") {
     rtFit();
     return;
   }
-  const chain = rtScope() === "chain";
-  const entry = rtScope() === "runtime" ? rtData && rtData.entry : chain ? rtChainRoot() : "";
-  const root = rtNodes.find((n) => (entry && n.addr === entry) || (!chain && rtScope() === "all" && n.name === "main")) || rtNodes[0];
+  rtFitOnResize = false;
+  const entry = rtChainRoot();
+  const root = rtNodes.find(n => entry && n.addr === entry) || rtNodes[0];
   const cv = $("rt-canvas");
   if (!cv) return;
   rtView.k = Math.min(0.86, Math.max(0.62, cv.clientWidth / 1180));
@@ -2209,6 +2235,7 @@ function rtCenter(addr) {
   const n = rtNodes.find((x) => x.addr === addr);
   if (!n || !$("rt-canvas")) return;
   const cv = $("rt-canvas");
+  rtFitOnResize = false;
   rtView.x = cv.clientWidth / 2 - (n.x + 94) * rtView.k;
   rtView.y = cv.clientHeight / 2 - rtNodeCenterY(n) * rtView.k;
   if (rtSelection.has(addr)) rtSel = addr;
@@ -2253,6 +2280,7 @@ function rtBindCanvas() {
     e.preventDefault();
     const r = cv.getBoundingClientRect(), ui = uiScaleValue();
     const mx = (e.clientX - r.left) / ui, my = (e.clientY - r.top) / ui;
+    rtFitOnResize = false;
     const k0 = rtView.k, k = Math.min(1.8, Math.max(Math.min(0.02,k0), k0 * (e.deltaY < 0 ? 1.12 : 1 / 1.12)));
     rtView.x = mx - (mx - rtView.x) * (k / k0);
     rtView.y = my - (my - rtView.y) * (k / k0);
@@ -2274,6 +2302,7 @@ function rtBindCanvas() {
     if (rtDrag.pan) {
       const ui = uiScaleValue();
       if (Math.abs(e.clientX - rtDrag.x) > 4 || Math.abs(e.clientY - rtDrag.y) > 4) rtDrag.moved = true;
+      if (rtDrag.moved) rtFitOnResize = false;
       rtView.x = rtDrag.vx + (e.clientX - rtDrag.x) / ui;
       rtView.y = rtDrag.vy + (e.clientY - rtDrag.y) / ui;
       rtApplyView();
@@ -2281,6 +2310,7 @@ function rtBindCanvas() {
       const n = rtNodes.find((x) => x.addr === rtDrag.id);
       if (!n) return;
       const w = rtScreenToWorld(e.clientX, e.clientY);
+      rtFitOnResize = false;
       n.x = Math.round(w.x - rtDrag.dx); n.y = Math.round(w.y - rtDrag.dy);
       const el = document.querySelector(`.rtfn[data-addr="${n.addr}"]`);
       if (el) { el.style.left = n.x + "px"; el.style.top = n.y + "px"; }
@@ -2314,10 +2344,13 @@ function rtBindCanvas() {
     new ResizeObserver(() => {
       const nextW = cv.clientWidth;
       const nextH = cv.clientHeight;
-      if (prevW > 0 && prevH > 0 && nextW > 0 && nextH > 0 && (nextW !== prevW || nextH !== prevH) && rtNodes.length) {
-        rtView.x += (nextW - prevW) / 2;
-        rtView.y += (nextH - prevH) / 2;
-        rtApplyView();
+      if (nextW > 0 && nextH > 0 && (nextW !== prevW || nextH !== prevH) && rtNodes.length) {
+        if (rtFitOnResize) rtFit();
+        else if (prevW > 0 && prevH > 0) {
+          rtView.x += (nextW - prevW) / 2;
+          rtView.y += (nextH - prevH) / 2;
+          rtApplyView();
+        }
       }
       if (nextW > 0 && nextH > 0) {
         prevW = nextW;

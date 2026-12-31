@@ -150,6 +150,7 @@ export function createCapturePage({
   let listenerPromise = null;
   let historyUiMounted = false;
   let historyEntries = [];
+  let historyRevision = 0;
   let renderHistoryList = () => {};
   let syncCaptureLabels = () => {};
 
@@ -450,7 +451,9 @@ export function createCapturePage({
   async function refreshHistory() {
     if (!historyUiMounted) return;
     try {
+      const rev = ++historyRevision;
       const list = await invoke("rs_history_list");
+      if (rev !== historyRevision) return;
       historyEntries = Array.isArray(list) ? list : [];
       renderHistoryList();
     } catch (_) {}
@@ -468,6 +471,7 @@ export function createCapturePage({
     try {
       const list = await invoke("rs_history_save", { target });
       if (Array.isArray(list)) {
+        historyRevision++;
         historyEntries = list;
         renderHistoryList();
       }
@@ -643,15 +647,29 @@ export function createCapturePage({
     // Clear legacy parampane so hidden duplicate [data-caps] wrappers don't linger
     param.replaceChildren();
 
-    histToggle.onclick = () => {
-      histPanel.hidden = !histPanel.hidden;
-      histToggle.setAttribute("aria-expanded", String(!histPanel.hidden));
-      if (!histPanel.hidden) void refreshHistory();
-    };
-    optsToggle.onclick = () => {
-      optsBar.hidden = !optsBar.hidden;
-      optsToggle.setAttribute("aria-expanded", String(!optsBar.hidden));
-    };
+    // History and video options share the space above the live preview.
+    const panels = [[histToggle,histPanel],[optsToggle,optsBar]];
+    function reveal(active) {
+      for (const [button,section] of panels) {
+        section.hidden = section !== active;
+        button.setAttribute("aria-expanded", String(!section.hidden));
+      }
+      if (active === histPanel) void refreshHistory();
+    }
+    for (const [button,section] of panels) {
+      button.setAttribute("aria-controls", section.id);
+      section.setAttribute("aria-labelledby", button.id);
+      button.onclick = () => reveal(section.hidden ? section : null);
+      const escape = e => {
+        if (e.key !== "Escape" || e.isComposing || section.hidden) return;
+        e.preventDefault();
+        e.stopPropagation();
+        reveal(null);
+        button.focus();
+      };
+      button.addEventListener("keydown",escape);
+      section.addEventListener("keydown",escape);
+    }
     histRefresh.onclick = () => void refreshHistory();
 
     renderHistoryList = () => {
@@ -660,8 +678,7 @@ export function createCapturePage({
       if (!historyEntries.length) {
         const empty = document.createElement("div");
         empty.className = "cap-hist-empty";
-        empty.textContent = tr("暂无远端连接历史，成功连接 VNC / RTSP / RTMP 后会自动记录主机与端口（不保存密码）。",
-          "No saved remote targets yet. Successful VNC / RTSP / RTMP sessions record host & port (never passwords).");
+        empty.textContent = tr("暂无历史连接（不保存密码）", "No saved targets. Passwords are never saved.");
         histList.appendChild(empty);
         return;
       }
@@ -686,6 +703,15 @@ export function createCapturePage({
         ep.className = "cap-hist-ep";
         ep.textContent = formatHistoryEndpoint(t);
         info.append(name, ep);
+        info.setAttribute("role","button");
+        info.setAttribute("aria-label", tr("填入连接信息", "Fill target") + " · " + name.textContent);
+        info.tabIndex = locked ? -1 : 0;
+        info.setAttribute("aria-disabled",String(locked));
+        info.onkeydown = event => {
+          if (event.isComposing || locked || !["Enter"," "].includes(event.key)) return;
+          event.preventDefault();
+          card.click();
+        };
 
         const acts = document.createElement("div");
         acts.className = "cap-hist-acts";
@@ -707,12 +733,13 @@ export function createCapturePage({
         delBtn.dataset.capHistRemove = "1";
         delBtn.textContent = "×";
         delBtn.title = tr("删除记录", "Remove target");
-        delBtn.setAttribute("aria-label", tr("删除记录", "Remove target"));
+        delBtn.setAttribute("aria-label", delBtn.title + " · " + name.textContent);
         delBtn.onclick = async (ev) => {
           ev.stopPropagation();
           try {
             const next = await invoke("rs_history_remove", { target: t });
             if (Array.isArray(next)) {
+              historyRevision++;
               historyEntries = next;
               renderHistoryList();
             }
