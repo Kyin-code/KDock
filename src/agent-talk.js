@@ -12,7 +12,7 @@ import {
   formatLeaseRemaining,
   createLeaseSnapshotGuard,
 } from "./agent-talk-coordination.js";
-import {mentionPicker,recipients,hasUnresolvedMention} from "./agent-talk-mentions.js";
+import {mentionPicker,recipients,resolve as resolveMentions} from "./agent-talk-mentions.js";
 import {mountMemberMenu} from "./agent-talk-menu.js";
 import {mountProjectAuthorization} from "./agent-talk-auth.js";
 import {mountTalkAccess,hasActiveGrant} from "./agent-talk-access.js";
@@ -931,7 +931,26 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
     createError.setAttribute("role","alert");
     createError.hidden=true;
     $("create-submit").before(createError);
+    const hint=document.createElement("div");
+    hint.id="talk-recipients";
+    hint.setAttribute("role","status");
+    hint.hidden=true;
+    $("dest").after(hint);
+    $("message").setAttribute("aria-describedby",hint.id);
+    const previewMentions=()=>{
+      const input=$("message");
+      const scope=(state?.members||[]).filter(m=>views?.inScope(m));
+      const {members,unresolved}=resolveMentions(input.value,scope);
+      const names=members.map(m=>"@"+m.name).join(" ");
+      const warning=unresolved?t("未识别的点名，请选定成员或在姓名后加空格。","Unknown mention. Select a member or add a space after the name."):"";
+      const value=[warning,names].filter(Boolean).join(" · ");
+      if(hint.textContent!==value)hint.textContent=hint.title=value;
+      hint.hidden=!value;
+      hint.dataset.invalid=String(unresolved);
+      input.setAttribute("aria-invalid",String(unresolved));
+    };
     const syncMessageHeight=()=>{
+      previewMentions();
       const ta=$("message");
       if(!ta)return;
       const stage=root.querySelector(".talk-stage");
@@ -993,7 +1012,8 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
       input:$("message"),menu:$("options"),trigger:$("at"),caption,avatar,
       people:()=>views.available(),
       allName:t("所有人","all"),
-      onInsert:syncMessageHeight
+      onInsert:()=>{syncMessageHeight();talkHighlight?.sync();},
+      onRefresh:previewMentions
     });
     memberMenu=mountMemberMenu({
       root,t,node,
@@ -1077,14 +1097,13 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
         }
         if(!await views.checkDraft())return;
         const scope=state.members.filter(views.inScope);
-        const addressed=recipients(text,scope);
+        const {members:addressed,unresolved}=resolveMentions(text,scope);
+        // Never silently widen an unresolved mention into an ordinary post.
+        if(unresolved){previewMentions();return;}
         const lead=state.members.find(m=>m.id===state.reporter);
         if(addressed.some(m=>m.taskOnly))toast(t("常驻 CLI 只接任务和目标，不会回复普通点名。","Resident CLI workers respond to assignments, not ordinary mentions."));
         const params={text,expectedMentions:addressed.map(m=>m.id).sort((a,b)=>a-b),expectedReporter:state.reporter||null};
         if(group)Object.assign(params,{groupId:group.id,expectedGroupMembers:[...group.members]});
-        if(hasUnresolvedMention(text,scope) && !await confirm(
-          t("存在未识别的 @ 名称。请在名字后加空格，或使用点名菜单。继续将按普通消息发送到当前讨论范围。","Unrecognized @name. Insert a space or use the mention menu. Continue as ordinary text in this conversation?"),
-          t("核对点名","Check mentions"),false,t("仍然发送","Send anyway")))return;
         if(!group&&!addressed.length&&lead?.online===false&&!await confirm(
           t("汇报人已离线，其他按需成员不会收到这个问题。可以先改派汇报人或直接 @ 在线成员。","Your reporter is offline. On-demand peers will miss this message. Choose another reporter or mention a member."),
           t("留给离线汇报人？","Leave for offline reporter?"),false,t("留言","Leave message")))return;
@@ -2280,7 +2299,8 @@ function mountRoom(root, {invoke, toast, ask, confirm, configure, english}, sess
   }
 
   function seenAtTail(){
-    if(streamFilter!=="all"||diffDrawer?.isOpen()||!session.canRead())return;
+    if(streamFilter!=="all")return;
+    if(diffDrawer?.isOpen()||!session.canRead())return;
     const feed=$("feed");
     if(!state||!feed.clientHeight||!feed.getClientRects().length||feed.scrollHeight-feed.scrollTop-feed.clientHeight>10)return;
     if(views.readCurrent())session.seen(state.last);

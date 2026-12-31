@@ -1,0 +1,31 @@
+.kd-review {
+  color: hsl(var(--foreground)); background: var(--surface-0); min-width: 0;
+  font: 12px/1.6 var(--font-mono); font-variant-numeric: tabular-nums;
+}
+.kd-review:focus-visible { outline: 2px solid var(--diff-focus, hsl(var(--ring))); outline-offset: -2px; }
+.kdr-bar, .kdr-tools {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px;
+  padding: 4px 6px; background: var(--surface-1); font: 12px var(--font-ui);
+}
+.kdr-tools { flex: none; }
+.kdr-bar { position: sticky; top: 0; z-index: 1; }
+.kdr-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kdr-count { font-variant-numeric: tabular-nums; }
+.kdr-header, .kdr-note, .kdr-meta, .kdr-hunk, .kdr-warn { padding: 3px 7px; overflow-wrap: anywhere; }
+.kdr-hunk { background: var(--diff-hunk-bg, var(--surface-2)); color: var(--diff-hunk-fg,hsl(var(--foreground))); scroll-margin-top: 48px; }
+.kdr-current { box-shadow: inset 3px 0 var(--diff-focus,hsl(var(--primary))); }
+.kdr-meta, .kdr-ln { color: var(--diff-gutter-fg,hsl(var(--muted-foreground))); }
+.kdr-warn { background: hsl(var(--warning) / .15); font-weight: 600; }
+.kd-review .kdr-fold { width: 100%; background: var(--diff-fold-bg, var(--surface-1)); color: var(--diff-fold-fg, hsl(var(--foreground))); }
+.kdr-cell { display: grid; grid-template-columns: 5ch minmax(0, 1fr); align-items: start; gap: .65em; padding: 1px 6px; }
+.kdr-ln { text-align: right; user-select:none; }
+.kdr-code { font: inherit; white-space: pre-wrap; tab-size: 4; overflow-wrap: anywhere; }
+.kdr-row { content-visibility: auto; contain-intrinsic-block-size: auto 22px; }
+.kdr-row .kdr-cell.add { background: var(--diff-add-bg,hsl(var(--success) / .15)); color: inherit; }
+.kdr-row .kdr-cell.del { background: var(--diff-del-bg,hsl(var(--destructive) / .14)); color: inherit; }
+.kdr-word { background: var(--diff-inline-bg,hsl(var(--warning) / .28)); }
+.kd-review:not(.kdr-split) .kdr-same .kdr-right { display: none; }
+.kdr-split .kdr-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.kdr-split .kdr-right { grid-column:2; border-inline-start:1px solid var(--surface-line); }
+.kdr-host { flex:1 1 0; min-height:0; overflow:auto; }
+.kdr-host:not([hidden]) ~ :is(#ag-br-body,#ag-tx-body) { display:none; }

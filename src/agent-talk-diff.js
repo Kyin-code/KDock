@@ -543,7 +543,7 @@ export function createTalkDiffDrawer({
 
   function syncToolbarLabels() {
     drawer.setAttribute("aria-label", pick("只读代码变更抽屉", "Read-only Git diff drawer"));
-    titleEl.textContent = pick("代码变更", "Git Changes");
+    titleEl.textContent = pick("代码变更 · HEAD ↔ 工作区", "Git Changes · HEAD ↔ Working tree");
     roBadge.textContent = pick("只读", "Read-only");
     syncElTip(refreshBtn, pick("刷新变更列表与当前文件", "Refresh changed files & active diff"));
     refreshBtn.setAttribute("aria-label", pick("刷新", "Refresh"));
@@ -733,15 +733,15 @@ export function createTalkDiffDrawer({
 
     // Stats (strictly honors truncated state — never claims identical when truncated!)
     statsEl.replaceChildren();
-    if (diff.identical) {
+    if (diff.identical && !diff.truncated) {
       const eq = doc.createElement("span");
       eq.className = "atd-stat-eq";
       eq.textContent = pick("一致", "Same");
       statsEl.appendChild(eq);
-    } else if (diff.truncated && changes.length === 0) {
+    } else if (diff.truncated) {
       const tr = doc.createElement("span");
       tr.className = "atd-stat-trunc";
-      tr.textContent = pick("仅比前缀(截断)", "Prefix only");
+      tr.textContent = pick("仅比前缀(截断)", "Prefix only") + (diff.byteTruncated ? " · 1 MiB" : "") + (changes.length ? " · " + changes.length : "");
       syncElTip(tr, pick("差异行数过多，仅比较前缀行，结果不完整", "Truncated: only prefix compared; result incomplete"));
       statsEl.appendChild(tr);
     } else {

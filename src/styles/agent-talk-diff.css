@@ -6,15 +6,15 @@
   --atd-surface-0: var(--surface-0, hsl(var(--background)));
   --atd-surface-1: var(--surface-1, hsl(var(--card)));
   --atd-surface-2: var(--surface-2, hsl(var(--muted)));
-  --atd-add-bg: color-mix(in srgb, hsl(var(--success)) 11%, var(--atd-surface-0));
-  --atd-del-bg: color-mix(in srgb, hsl(var(--destructive)) 11%, var(--atd-surface-0));
-  --atd-mod-l-bg: color-mix(in srgb, hsl(var(--primary)) 9%, var(--atd-surface-0));
-  --atd-mod-r-bg: color-mix(in srgb, hsl(var(--primary)) 12%, var(--atd-surface-0));
-  --atd-hl-bg: color-mix(in srgb, hsl(var(--warning)) 20%, var(--atd-surface-0));
-  --atd-ws-only-bg: color-mix(in srgb, hsl(var(--warning)) 12%, var(--atd-surface-0));
+  --atd-add-bg: var(--diff-add-bg, color-mix(in srgb, hsl(var(--success)) 11%, var(--atd-surface-0)));
+  --atd-del-bg: var(--diff-del-bg, color-mix(in srgb, hsl(var(--destructive)) 11%, var(--atd-surface-0)));
+  --atd-mod-l-bg: var(--diff-mod-bg, color-mix(in srgb, hsl(var(--primary)) 9%, var(--atd-surface-0)));
+  --atd-mod-r-bg: var(--diff-mod-bg, color-mix(in srgb, hsl(var(--primary)) 12%, var(--atd-surface-0)));
+  --atd-hl-bg: var(--diff-inline-bg, color-mix(in srgb, hsl(var(--warning)) 20%, var(--atd-surface-0)));
+  --atd-ws-only-bg: var(--diff-ws-bg, color-mix(in srgb, hsl(var(--warning)) 12%, var(--atd-surface-0)));
   --atd-ink-primary: color-mix(in srgb, hsl(var(--primary)) 48%, hsl(var(--foreground)) 52%);
-  --atd-ink-add: color-mix(in srgb, hsl(var(--success)) 56%, hsl(var(--foreground)) 44%);
-  --atd-ink-del: color-mix(in srgb, hsl(var(--destructive)) 48%, hsl(var(--foreground)) 52%);
+  --atd-ink-add: var(--diff-add-fg, color-mix(in srgb, hsl(var(--success)) 56%, hsl(var(--foreground)) 44%));
+  --atd-ink-del: var(--diff-del-fg, color-mix(in srgb, hsl(var(--destructive)) 48%, hsl(var(--foreground)) 52%));
   --atd-ink-muted: color-mix(in srgb, hsl(var(--muted-foreground)) 52%, hsl(var(--foreground)) 48%);
   --atd-ro-bg: color-mix(in srgb, hsl(var(--primary)) 11%, var(--atd-surface-2));
   --atd-badge-mod-bg: color-mix(in srgb, hsl(var(--primary)) 11%, var(--atd-surface-2));
@@ -38,10 +38,10 @@
 }
 :root[data-resolved-theme="dark"] .atd-drawer {
   --atd-ink-primary: color-mix(in srgb, hsl(var(--primary)) 56%, hsl(var(--foreground)) 44%);
-  --atd-ink-add: color-mix(in srgb, hsl(var(--success)) 56%, hsl(var(--foreground)) 44%);
-  --atd-ink-del: color-mix(in srgb, hsl(var(--destructive)) 46%, hsl(var(--foreground)) 54%);
+  --atd-ink-add: var(--diff-add-fg, color-mix(in srgb, hsl(var(--success)) 56%, hsl(var(--foreground)) 44%));
+  --atd-ink-del: var(--diff-del-fg, color-mix(in srgb, hsl(var(--destructive)) 46%, hsl(var(--foreground)) 54%));
   --atd-ink-muted: color-mix(in srgb, hsl(var(--muted-foreground)) 58%, hsl(var(--foreground)) 42%);
-  --atd-hl-bg: color-mix(in srgb, hsl(var(--warning)) 20%, var(--atd-surface-0));
+  --atd-hl-bg: var(--diff-inline-bg, color-mix(in srgb, hsl(var(--warning)) 20%, var(--atd-surface-0)));
   --atd-ro-bg: color-mix(in srgb, hsl(var(--primary)) 14%, var(--atd-surface-0));
   --atd-badge-mod-bg: color-mix(in srgb, hsl(var(--primary)) 14%, var(--atd-surface-0));
   --atd-badge-add-bg: color-mix(in srgb, hsl(var(--success)) 14%, var(--atd-surface-0));
@@ -696,3 +696,5 @@ svg.atd-ribbons path.atd-ribbon:hover {
     grid-template-columns: 184px minmax(0, 1fr);
   }
 }
+
+.atd-ln:not(:hover,:focus-visible) { color:var(--diff-gutter-fg, hsl(var(--muted-foreground))); }

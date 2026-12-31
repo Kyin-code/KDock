@@ -4,12 +4,12 @@
 .cmp-root {
   --cmp-gutter-w: 40px;
   --cmp-ribbon-mod: hsl(var(--primary));
-  --cmp-ribbon-add: hsl(var(--success));
-  --cmp-ribbon-del: hsl(var(--destructive));
-  --cmp-ws-only-bg: hsl(var(--warning) / 0.14);
+  --cmp-ribbon-add: var(--diff-add-fg, hsl(var(--success)));
+  --cmp-ribbon-del: var(--diff-del-fg, hsl(var(--destructive)));
+  --cmp-ws-only-bg: var(--diff-ws-bg, hsl(var(--warning) / 0.14));
 }
 :root[data-resolved-theme="light"] .cmp-root {
-  --cmp-ws-only-bg: hsl(var(--warning) / 0.18);
+  --cmp-ws-only-bg: var(--diff-ws-bg, hsl(var(--warning) / 0.18));
 }
 
 /* 1. Compact single-row toolbar (zero horizontal overflow at 1366/1440 zh & en) */
@@ -344,3 +344,9 @@
 .cmp-root[data-diff-hl="line"] .cmp-word {
   background: transparent;
 }
+
+.cmp-root .cmp-cell.cmp-add { background:var(--diff-add-bg, hsl(var(--success) / .14)); }
+.cmp-root .cmp-cell.cmp-del { background:var(--diff-del-bg, hsl(var(--destructive) / .14)); }
+.cmp-root .cmp-cell:is(.cmp-mod-left,.cmp-mod-right) { background:var(--diff-mod-bg, hsl(var(--primary) / .12)); }
+.cmp-root[data-diff-hl="word"] .cmp-word { background:var(--diff-inline-bg, hsl(var(--warning) / .28)); }
+.cmp-root .cmp-cell .cmp-ln { color:var(--diff-gutter-fg, hsl(var(--muted-foreground))); }

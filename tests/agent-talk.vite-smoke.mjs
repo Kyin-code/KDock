@@ -309,15 +309,18 @@ async function hostTest(lang){
   // V4 Wave 2: default-collapsed reversible authorization gate + multi-agent join link & rotation
   assert.equal(await page.locator("#talk-auth-fold").evaluate(el=>el.open),false,"#talk-auth-fold must start collapsed");
   assert.equal(await page.getAttribute("#talk-auth-req-badge","data-required"),"false");
+  assert.equal(await page.isVisible("#talk-auth-status"),false,"Optional mode should not prompt every member");
   await page.click("#talk-auth-fold > summary");
   assert.equal(await page.locator("#talk-auth-fold").evaluate(el=>el.open),true);
   await page.click("#talk-auth-require-btn");
   await page.click("#ag-dlg-ok");
   await page.waitForFunction(()=>document.getElementById("talk-auth-req-badge")?.dataset.required==="true");
+  assert.equal(await page.isVisible("#talk-auth-status"),true,"Strict mode should expose batch grants");
   assert.equal(await page.isDisabled("#talk-auth-require-btn"),false,"Auth gate toggle must remain enabled to turn OFF");
   await page.click("#talk-auth-require-btn");
   await page.click("#ag-dlg-ok");
   await page.waitForFunction(()=>document.getElementById("talk-auth-req-badge")?.dataset.required==="false");
+  assert.equal(await page.isVisible("#talk-auth-status"),false);
   await page.click("#talk-auth-fold > summary");
 
   await page.click("#talk-open-invite");
@@ -608,10 +611,25 @@ async function hostTest(lang){
   await page.selectOption("#talk-channel","0");
   await page.fill("#talk-message","@Aster看一下");
   await page.click("#talk-send");
-  await page.waitForSelector("#ag-dlg-ok");
-  await page.keyboard.press("Escape");
-  await page.waitForSelector("#ag-dlg-ok",{state:"hidden"});
+  await page.waitForSelector('#talk-recipients[data-invalid="true"]');
+  assert.ok(await page.isHidden("#ag-dlg-ok"));
   assert.equal(await page.inputValue("#talk-message"),"@Aster看一下");
+  await page.fill("#talk-message","@Aster");
+  await page.waitForSelector("#talk-options");
+  assert.equal(await page.innerText("#talk-recipients"),"@Aster");
+  // Count submit events without adding an extra post to this room fixture.
+  assert.deepEqual(await page.evaluate(()=>{
+    const input=document.querySelector("#talk-message");
+    let count=0;
+    const handler=e=>{e.preventDefault();e.stopImmediatePropagation();count++;};
+    input.form.addEventListener("submit",handler,true);
+    const enter=isComposing=>input.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",bubbles:true,cancelable:true,isComposing}));
+    enter(true);
+    const ime=count;
+    enter(false);
+    input.form.removeEventListener("submit",handler,true);
+    return [ime,count];
+  }),[0,1]);
   await page.fill("#talk-message","@Aster 负责页面");
   await page.click("#talk-task");
   assert.ok(await page.isVisible("#talk-task-isolation"));

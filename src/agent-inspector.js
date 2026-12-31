@@ -5,6 +5,10 @@ import {createPanelRegistry, createPanelInstancePool, createSplitPaneHost} from 
 
 // Session-owned tools. Only the browser is deliberately shared between sessions.
 const byId = id => document.getElementById(id);
+const reviewModule = async () => {
+  const [review] = await Promise.all([import("./diff-review.js"), import("./styles/diff-review.css")]);
+  return review;
+};
 const shellTools = new Set(["local_run","workspace_run","workspace_test","workspace_check","ssh_run","adb_shell"]);
 const gitTools = new Set(["workspace_diff","workspace_edit","workspace_write","workspace_patch","workspace_apply_patch"]);
 
@@ -208,6 +212,8 @@ export function bindInspector(api) {
     if (panels.length <= 1 && panels[0]?.id === view) return false;
     host.removeComponent(view, { byUser: true });
     current.tabs.close(view);
+    if (view==="browser") {browserCompare.clear();void browse();}
+    if (view==="editor") editorCompare.clear();
     current.alerts.delete(view);
     if (view === "preview") preview.clear();
     const nextState = host.getState();
@@ -350,6 +356,7 @@ export function bindInspector(api) {
     for (const p of panel.querySelectorAll(".agppane")) p.hidden = p.dataset.agpane !== current.view;
     if (wsShell) wsShell.hidden = current.view === "skills";
     for (const sec of panel.querySelectorAll("[data-ws-menu]")) sec.hidden = sec.dataset.wsMenu !== current.view;
+    if (current.view === "editor") editorCompare.set(current.name || "draft");
     if (current.view === "git") void refreshDiff();
     if (current.view === "terminal" && !current.interactive) output.scrollTop = output.scrollHeight;
     labels();
@@ -397,9 +404,88 @@ export function bindInspector(api) {
 
   // Render the real native page by default. Snapshots are plain text, never injected markup.
   let browseRev = 0, inspected = null;
+  // One bounded, in-memory baseline per visible surface. Never persist page contents.
+  function makeComparison(source, latest, read=()=>source.value) {
+    const toolbar=document.createElement("div"), host=document.createElement("div");
+    toolbar.className="dock-actions kdr-tools";
+    host.className="kdr-host";
+    host.hidden=toolbar.hidden=true;
+    source.before(toolbar,host);
+    let base=null, key=null, revision=0;
+    const btn=(name,action)=>{
+      const button=document.createElement("button");
+      button.type="button";button.className="btn small";
+      button.dataset.review=name;
+      button.onclick=safe(action);
+      toolbar.append(button);
+      return button;
+    };
+    function hide(){
+      revision++;
+      host.hidden=true;
+      host.replaceChildren();
+      labels();
+    }
+    function clear(){base=null;key=null;hide();toolbar.hidden=true;}
+    function set(next){
+      hide();
+      if (next!==key) base=null;
+      key=next;
+      toolbar.hidden=!key;
+      labels();
+    }
+    const capture=btn("capture",async()=>{
+      const rev=++revision;
+      const {diffPrefix}=await reviewModule();
+      if(rev!==revision || !key)return;
+      base=diffPrefix(read());
+      hide();
+    });
+    const compare=btn("compare",async()=>{
+      if(!host.hidden){hide();return;}
+      const rev=++revision;
+      const mod=await reviewModule();
+      if(!base || rev!==revision)return;
+      const next=await latest();
+      if(rev!==revision || !base || next==null)return;
+      host.hidden=false;
+      try {
+        mod.showReview(host,mod.compareSnapshots(base,mod.diffPrefix(next)),tr,tr("快照 ↔ 当前","Snapshot ↔ Current"));
+        host.scrollTop=0;
+      } catch(error){ hide();throw error; }
+      labels();
+    });
+    const discard=btn("discard",()=>{base=null;hide();});
+    function labels(){
+      capture.textContent=base?tr("更新快照","Replace snapshot"):tr("固定快照","Pin snapshot");
+      compare.disabled=!base;
+      compare.textContent=host.hidden?tr("对比","Compare"):tr("返回","Back");
+      compare.setAttribute("aria-pressed",String(!host.hidden));
+      discard.hidden=!base;
+      discard.textContent=tr("清除","Clear");
+    }
+    return {clear,set,hide,labels};
+  }
+  let browserMode="web", browserContent="";
+  const browserCompare=makeComparison(byId("ag-br-body"),async()=>{
+    const rev=browseRev, target=inspected;
+    if(!target)return null;
+    const data=await invoke("kb_inspect",{kind:target.id});
+    const page=api.browser();
+    if(rev!==browseRev || page.id!==target.id || page.url!==target.url)return null;
+    const doc=typeof data==="string"?JSON.parse(data):data;
+    const text=(browserMode==="text"?doc.text:doc.html)??"";
+    browserContent=text;
+    byId("ag-br-body").textContent=text || tr("页面为空","Empty page");
+    return text;
+  },()=>browserContent);
+  const editorCompare=makeComparison(editor,()=>editor.value);
   const modeButtons = [...panel.querySelectorAll("[data-browser-mode]")];
   async function browse(mode = "web") {
     const rev = ++browseRev;
+    browserMode=mode;
+    browserContent="";
+    browserCompare.set(null);
     const body = byId("ag-br-body");
     const live = mode === "web";
     for (const b of modeButtons) b.setAttribute("aria-pressed",String(b.dataset.browserMode === mode));
@@ -415,7 +501,10 @@ export function bindInspector(api) {
       const data = await invoke("kb_inspect",{kind:inspected.id});
       if (rev !== browseRev) return;
       const doc = typeof data === "string" ? JSON.parse(data) : data;
-      body.textContent = (mode === "text" ? doc.text : doc.html) || tr("页面为空","Empty page");
+      const content=(mode === "text" ? doc.text : doc.html)??"";
+      body.textContent=content || tr("页面为空","Empty page");
+      browserContent=content;
+      browserCompare.set(JSON.stringify([sid,inspected.id,inspected.url,mode]));
       body.scrollTop = 0;
     } catch(e) { if (rev === browseRev) body.textContent = String(e); }
   }
@@ -433,6 +522,7 @@ export function bindInspector(api) {
     Object.assign(state,{name,draft:text,origin,dirty});
     if (state !== current) return;
     clearCode();
+    editorCompare.set(state.name || "draft");
     editor.value = state.draft;
     filename.value = state.name;
     editor.scrollTop = editor.scrollLeft = 0;
@@ -443,6 +533,7 @@ export function bindInspector(api) {
   for (const el of [editor,filename]) el.oninput = () => {
     codePreview?.close();
     current.name = filename.value;
+    editorCompare.set(current.name || "draft");
     current.draft = editor.value;
     current.dirty = true;
     labels();
@@ -575,34 +666,25 @@ export function bindInspector(api) {
       if (!data?.repo) { stat.textContent = tr("当前工作区不是 Git 仓库","No Git repository in this workspace"); return; }
       let plus = 0, minus = 0, count = 0;
       const fragment = document.createDocumentFragment();
-      for (const patch of data.patch.split(/^diff --git /m).filter(Boolean)) {
-        if (count >= 500) { data.truncated = true; break; }
-        const rows = patch.split("\n");
-        const title = rows[0].split(" b/").pop();
-        const item = document.createElement("details"), head = document.createElement("summary");
-        head.textContent = title;
-        head.title = title;
-        const changes = rows.filter(line => /^[+-]/.test(line)).slice(2);
-        const added = changes.filter(line => line.startsWith("+")).length;
-        plus += added;
-        minus += changes.length - added;
-        const code = document.createElement("pre");
-        const draw = () => {
-          if (!item.open || code.hasChildNodes()) return;
-          const lines = document.createDocumentFragment();
-          for (const line of rows.slice(1,5001)) {
-            const div = document.createElement("span");
-            div.textContent = line+"\n";
-            div.className = line.startsWith("@@") ? "hunk" : line[0]==="+" ? "add" : line[0]==="-" ? "del" : "";
-            lines.append(div);
-          }
-          if (rows.length > 5001) lines.append(tr("…仅显示前 5000 行","…First 5000 lines shown"));
-          code.append(lines);
+      const {parsePatch,showReview}=await reviewModule();
+      if (rev !== gitRev) return;
+      const patch=parsePatch(data.patch || "");
+      const scope=current.staged ? tr("HEAD ↔ 暂存区","HEAD ↔ Index") : tr("暂存区 ↔ 工作区","Index ↔ Working tree");
+      data.truncated=Boolean(data.truncated || patch.truncated);
+      for (const file of patch.files) {
+        const item=document.createElement("details"), head=document.createElement("summary");
+        head.textContent=file.title+"  +"+file.added+" −"+file.deleted;
+        head.title=file.title;
+        plus+=file.added;
+        minus+=file.deleted;
+        const code=document.createElement("div");
+        const draw=()=>{
+          if(!item.open || code.hasChildNodes() || rev!==gitRev)return;
+          showReview(code,{blocks:file.blocks,truncated:data.truncated},tr,file.title);
         };
         item.append(head,code);
-        item.ontoggle = draw;
-        item.open = count++ === 0;
-        draw();
+        item.ontoggle=draw;
+        item.open=count++===0;
         fragment.append(item);
       }
       for (const file of data.untracked || []) {
@@ -619,7 +701,7 @@ export function bindInspector(api) {
         count++;
       }
       files.append(fragment);
-      stat.textContent = (count ? count+tr(" 个文件"," files")+"   +"+plus+"  −"+minus :
+      stat.textContent = scope+" · "+(count ? count+tr(" 个文件"," files")+"   +"+plus+"  −"+minus :
         tr("没有改动","No changes")) + (data.truncated ? tr(" · 仅显示部分内容"," · Partial results") : "");
     } catch(err) { if (rev === gitRev) stat.textContent = String(err); }
   }
@@ -629,9 +711,13 @@ export function bindInspector(api) {
     if (id === sid) { paintTerm(); return; }
     gitRev++;
     sid = id;
+    browserCompare.clear();
+    editorCompare.clear();
+    void browse();
     clearCode();
     current = get(id);
     editor.value = current.draft;
+    editorCompare.set(current.name || "draft");
     filename.value = current.name;
     cmd.value = current.command;
     gitMode.value = current.staged ? "index" : "work";

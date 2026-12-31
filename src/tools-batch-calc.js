@@ -1715,6 +1715,7 @@ function btDiffRender({ preserveScroll = false, reuseDiff = false, virtualU = nu
     stat.textContent = labelText;
     stat.title = detail;
     stat.dataset.detail = detail;
+    if (diff.byteTruncated) stat.textContent = uiText("仅比较前 1 MiB · 结果不完整", "First 1 MiB only · incomplete");
     stat.dataset.truncated = diff.truncated ? "1" : "0";
   }
   const leftHeadEl = $id("bt-diff-left-head");
@@ -1865,7 +1866,7 @@ function btDiffRender({ preserveScroll = false, reuseDiff = false, virtualU = nu
   for (let i = 0; i <= renderL; i++) {
     const hls = leftHairlinesBefore.get(i);
     if (hls) for (const ch of hls) leftFrag.appendChild(makeHairline(ch, "left"));
-    if (i < renderL) leftFrag.appendChild(makeSideRow("left", i, A[i], leftLineMeta.get(i)));
+    if (i < renderL) leftFrag.appendChild(makeSideRow("left", i, diff.leftLines[i], leftLineMeta.get(i)));
   }
   if (!A.length && !leftHairlinesBefore.size) {
     const empty = document.createElement("div");
@@ -1889,7 +1890,7 @@ function btDiffRender({ preserveScroll = false, reuseDiff = false, virtualU = nu
   for (let j = 0; j <= renderR; j++) {
     const hls = rightHairlinesBefore.get(j);
     if (hls) for (const ch of hls) rightFrag.appendChild(makeHairline(ch, "right"));
-    if (j < renderR) rightFrag.appendChild(makeSideRow("right", j, B[j], rightLineMeta.get(j)));
+    if (j < renderR) rightFrag.appendChild(makeSideRow("right", j, diff.rightLines[j], rightLineMeta.get(j)));
   }
   if (!B.length && !rightHairlinesBefore.size) {
     const empty = document.createElement("div");
